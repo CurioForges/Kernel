@@ -76,7 +76,7 @@ async fn main() -> Result<(),Box<dyn std::error::Error>>{
                         let mode=mode.clone();
                         tokio::spawn(async move{
                             let (r,mut w)=stream.into_split();let mut r=BufReader::new(r);let mut line=String::new();
-                            while let Ok(n)=r.read_line(&mut line){
+                            while let Ok(n)=r.read_line(&mut line).await{
                                 if n==0{break;}if w.write_all(format!("{mode}\n").as_bytes()).await.is_err(){break;}line.clear();
                             }
                         });
