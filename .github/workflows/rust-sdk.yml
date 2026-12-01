@@ -1,0 +1,29 @@
+name: Rust SDK
+on:
+  pull_request:
+    paths:
+      - 'sdk/rust/**'
+      - '.github/workflows/rust-sdk.yml'
+      - 'tests/cases/sdk/rust.rs'
+      - 'tests/sdk_e2e.rs'
+  push:
+    branches: [feat/rust-sdk]
+    paths:
+      - 'sdk/rust/**'
+      - '.github/workflows/rust-sdk.yml'
+      - 'tests/cases/sdk/rust.rs'
+      - 'tests/sdk_e2e.rs'
+permissions:
+  contents: read
+jobs:
+  sdk:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --manifest-path sdk/rust/Cargo.toml --all-targets
+      - run: cargo build --manifest-path sdk/rust/Cargo.toml --example domain
