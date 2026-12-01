@@ -22,6 +22,15 @@ async fn main() -> Result<(),Box<dyn std::error::Error>>{
             Ok(d.request("rust_sdk_test.echo","Echo",json!({}),msg.data,None).await?.data)
         }
     });
+    let d=domain.clone();
+    domain.handler("cross_language","Call a peer domain",move|msg|{
+        let d=d.clone();
+        async move {
+            let target=msg.data["target"].as_str().ok_or_else(||atelier_sdk::DomainExecutionFailed(json!({"error":"missing target"})))?;
+            Ok(d.request(target,"Echo",json!({}),msg.data["payload"].clone(),None).await?.data)
+        }
+    });
+    domain.handler("fail","Return opaque application error",|_|async{Err(atelier_sdk::DomainExecutionFailed(json!({"error":{"code":"demo","retryable":false}})))});
     domain.run().await?;
     Ok(())
 }

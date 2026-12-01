@@ -6,6 +6,8 @@ Current scope: lifecycle, two endpoints, handler dispatch, receipts, single and 
 Known acceptance gaps:
 - Compile and test on Linux AND Windows, then run against real kernel, including mixed language domains and managed port startup.
 - Rust std::fs cannot be monkey-patched. C4 uses explicit staged-file/put_object and open_vfs APIs; file_reference preserves the wire marker but automatic decoding to native handles is not yet equivalent to Python/Node. Rust language-specific C4 contract needs review; no kernel protocol change proposed.
-- Multi-target wait cancellation, shutdown during blocked IO, startup-failure ready frame flush, transport memory/backpressure, malformed frames, late terminal receipts and result lifetime require additional adversarial tests. request timeout retains late result unlike Python request cleanup; resolve parity before release.
+- Shutdown during blocked IO, startup-failure ready frame flush, transport memory/backpressure, malformed frames, late terminal receipts and result lifetime require additional adversarial tests. request cleans up its known message result on timeout/cancellation; use send + wait_result to retain late results.
 - Callback bodies should return promptly. No automatic business retry or default timeout. Transport closure and local timeout do not imply remote effects have been undone.
 - This is a draft, not an official release or parity claim.
+
+Real kernel integration: CI builds the SDK example, then runs cargo test --locked --test rust_sdk_e2e -- --ignored with Python and Node installed.

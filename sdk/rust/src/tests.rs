@@ -89,3 +89,25 @@ async fn events_have_no_receipts(){
     assert!(tokio::time::timeout(Duration::from_millis(30),r.read_line(&mut s)).await.is_err());
     d.shutdown();
 }
+
+#[tokio::test]
+async fn request_timeout_releases_result_but_wait_timeout_does_not(){
+    let d=AtelierDomain::new("a");
+    let (mut r,mut w)=connect_mock(&d);
+    let clone=d.clone();
+    let job=tokio::spawn(async move{clone.request("b.echo","Echo",json!({}),json!({}),Some(Duration::from_millis(150))).await});
+    let f=next(&mut r).await;
+    push(&mut w,json!({"frame_type":"receipt","message_id":"m","target":"b.echo","status":"sent","seq":f["seq"]})).await;
+    let e=job.await.unwrap().unwrap_err();assert_eq!(e.status,"local_timeout");assert_eq!(e.message_id.as_deref(),Some("m"));
+    assert_eq!(d.stats().results,0);
+    let clone=d.clone();
+    let job=tokio::spawn(async move{clone.send("b.echo","Echo",json!({}),json!({}),None).await});
+    let f=next(&mut r).await;
+    push(&mut w,json!({"frame_type":"receipt","message_id":"later","target":"b.echo","status":"sent","seq":f["seq"]})).await;
+    let id=job.await.unwrap().unwrap();
+    assert_eq!(d.wait_result(&id,Some(Duration::from_millis(20))).await.unwrap_err().status,"local_timeout");
+    assert_eq!(d.stats().results,1);
+    push(&mut w,json!({"frame_type":"receipt","message_id":"later","target":"b.echo","status":"completed","data":{"ok":true}})).await;
+    assert_eq!(d.wait_result(&id,None).await.unwrap().data["ok"],true);
+    d.shutdown();
+}

@@ -232,7 +232,7 @@ impl AtelierDomain {
     pub async fn send_many(&self, targets: &[&str], message_type: &str, params: Value, data: Value, timeout: Option<Duration>) -> Result<Vec<String>> {
         let mut names = Vec::new();
         for t in targets {
-            if !names.iter().any(|n: &String| n == t) { names.push((*t).to_owned()); }
+            if !names.iter().any(|n: &String| n.as_str() == *t) { names.push((*t).to_owned()); }
         }
         if names.is_empty() {
             return Err(DomainRequestError::local("invalid_request", json!({"reason":"targets required"})));
@@ -263,14 +263,14 @@ impl AtelierDomain {
     }
     pub async fn wait_results(&self, ids: &[String], timeout: Option<Duration>) -> Vec<Result<Receipt>> {
         // Each wait starts together; preserve order and individual failure.
-        let mut jobs = Vec::new();
-        for id in ids {
+        let mut jobs = tokio::task::JoinSet::new();
+        for (i,id) in ids.iter().enumerate() {
             let (d, id) = (self.clone(), id.clone());
-            jobs.push(tokio::spawn(async move { d.wait_result(&id, timeout).await }));
+            jobs.spawn(async move { (i,d.wait_result(&id, timeout).await) });
         }
-        let mut out = Vec::new();
-        for j in jobs {
-            out.push(j.await.unwrap_or_else(|e| Err(DomainRequestError::local("local_wait_failed", json!({"reason":e.to_string()})))));
+        let mut out = vec![Err(DomainRequestError::local("local_wait_failed",json!({})));ids.len()];
+        while let Some(result) = jobs.join_next().await {
+            if let Ok((i,result)) = result { out[i] = result; }
         }
         out
     }
@@ -283,8 +283,17 @@ impl AtelierDomain {
     }
     pub async fn request(&self, target: &str, message_type: &str, params: Value, data: Value, timeout: Option<Duration>) -> Result<Receipt> {
         let id = self.send(target,message_type,params,data,timeout).await?;
-        // Keep late results on timeout/cancellation: caller may retain the ID via send.
-        self.wait_result(&id,timeout).await
+        // request owns its result. As in Python/Node, callers who need late receipts
+        // should use send + wait_result instead.
+        struct RequestGuard(AtelierDomain,String);
+        impl Drop for RequestGuard {
+            fn drop(&mut self) { let _=self.0.forget_result(&self.1); }
+        }
+        let _guard=RequestGuard(self.clone(),id.clone());
+        self.wait_result(&id,timeout).await.map_err(|mut e|{
+            if e.message_id.is_none(){ e.message_id=Some(id); }
+            e
+        })
     }
     pub fn report_receipt(&self, id: &str, target: &str, status: &str, data: Value) -> Result<()> {
         self.write_frame(json!({"frame_type":"receipt","message_id":id,"target":target,"status":status,"data":data}))
