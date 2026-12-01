@@ -33,13 +33,13 @@ impl AtelierDomain {
     pub async fn unsubscribe_notify(&self)->Result<Value>{self.call("kernel.notify","UnsubscribeNotify",json!({}),json!({})).await}
     pub async fn subscribe_observer(&self)->Result<Value>{self.call("kernel.observer","SubscribeObserver",json!({}),json!({})).await}
     pub async fn unsubscribe_observer(&self)->Result<Value>{self.call("kernel.observer","UnsubscribeObserver",json!({}),json!({})).await}
-    pub fn log(&self,level:&str,message:&str,fields:Value)->Result<()>{
+    pub async fn log(&self,level:&str,message:&str,fields:Value)->Result<()>{
         let mut record=fields.as_object().cloned().unwrap_or_default();
         record.entry("layer").or_insert(json!("DOMAIN"));
         record.entry("component").or_insert(json!(self.domain()));
         record.insert("level".into(),json!(level));
         record.insert("message".into(),json!(message));
-        self.write_frame(json!({"frame_type":"log","record":record}))
+        self.write_frame(json!({"frame_type":"log","record":record})).await
     }
     pub async fn get_object(&self,path:&str,owner:Option<&str>)->Result<Value>{
         self.call("kernel.storage","StorageObjectGet",object_params(path,owner),json!({})).await
@@ -77,6 +77,15 @@ impl AtelierDomain {
         let m=self.get_object(path,owner).await?;
         let p=m["physical_path"].as_str().ok_or_else(||DomainRequestError::local("invalid_response",m.clone()))?;
         tokio::fs::File::open(p).await.map_err(file_error)
+    }
+    /// Resolve a C4 wire marker explicitly to a native read handle; JSON stays JSON.
+    pub async fn open_file_reference(&self,value:&Value)->Result<tokio::fs::File>{
+        let invalid=||DomainRequestError::local("invalid_request",json!({"reason":"invalid C4 file reference"}));
+        let map=value.as_object().filter(|m|m.len()==1).ok_or_else(invalid)?;
+        let r=map.get("__atelier_file__").and_then(Value::as_object).ok_or_else(invalid)?;
+        let owner=r.get("owner").and_then(Value::as_str).filter(|s|!s.is_empty()).ok_or_else(invalid)?;
+        let path=r.get("virtual_path").and_then(Value::as_str).filter(|s|!s.is_empty()).ok_or_else(invalid)?;
+        self.open_vfs(path,Some(owner)).await
     }
     pub fn file_reference(&self,path:&str,owner:Option<&str>)->Value{
         json!({"__atelier_file__":{"owner":owner.unwrap_or(self.domain()),"virtual_path":virtual_path(path)}})

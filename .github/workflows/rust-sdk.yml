@@ -6,6 +6,8 @@ on:
       - '.github/workflows/rust-sdk.yml'
       - 'tests/rust_sdk_e2e.rs'
       - 'tests/sdk_e2e.rs'
+      - 'docs/SDK_CONTRACT.md'
+      - 'docs/capabilities/port-bindings.md'
   push:
     branches: [feat/rust-sdk]
     paths:
@@ -34,4 +36,4 @@ jobs:
           node-version: '22'
       - run: cargo test --manifest-path sdk/rust/Cargo.toml --all-targets
       - run: cargo build --manifest-path sdk/rust/Cargo.toml --example domain
-      - run: cargo test --locked --test rust_sdk_e2e -- --ignored
+      - run: cargo test --locked --test rust_sdk_e2e -- --ignored --test-threads=1

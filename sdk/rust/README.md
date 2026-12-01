@@ -1,13 +1,34 @@
-# Atelier Rust SDK — initial implementation (unverified)
-Independent crate; no dependency on atelier_kernel. Wire reference: ../.. /docs/SDK_CONTRACT.md and Python/Node SDKs at the base commit. Rust exposes a single cloneable AtelierDomain, snake_case, Tokio async IO. Use cargo test --manifest-path sdk/rust/Cargo.toml. Example: cargo build --manifest-path sdk/rust/Cargo.toml --example domain.
- 
-Current scope: lifecycle, two endpoints, handler dispatch, receipts, single and multi-target sends, waits, timeout/orphan correlation, events, storage, supervisor, notification, logs, ports and explicit C4 object operations.
- 
-Known acceptance gaps:
-- Compile and test on Linux AND Windows, then run against real kernel, including mixed language domains and managed port startup.
-- Rust std::fs cannot be monkey-patched. C4 uses explicit staged-file/put_object and open_vfs APIs; file_reference preserves the wire marker but automatic decoding to native handles is not yet equivalent to Python/Node. Rust language-specific C4 contract needs review; no kernel protocol change proposed.
-- Shutdown during blocked IO, startup-failure ready frame flush, transport memory/backpressure, malformed frames, late terminal receipts and result lifetime require additional adversarial tests. request cleans up its known message result on timeout/cancellation; use send + wait_result to retain late results.
-- Callback bodies should return promptly. No automatic business retry or default timeout. Transport closure and local timeout do not imply remote effects have been undone.
-- This is a draft, not an official release or parity claim.
+# Atelier Rust SDK — candidate implementation
 
-Real kernel integration: CI builds the SDK example, then runs cargo test --locked --test rust_sdk_e2e -- --ignored with Python and Node installed.
+Independent crate, no dependency on kernel internals. Single cloneable AtelierDomain, snake_case, Tokio async IPC on Unix domain sockets and Windows named pipes. No default timeout or business retry.
+
+```sh
+cargo test --manifest-path sdk/rust/Cargo.toml --all-targets
+cargo build --manifest-path sdk/rust/Cargo.toml --example domain
+cargo test --locked --test rust_sdk_e2e -- --ignored
+```
+
+The integration suite requires Python and Node and the built SDK example. CI runs Linux and Windows; compilation or a mocked transport pass alone is not full acceptance.
+
+## C4 Rust language adaptation
+
+Rust cannot monkey-patch std::fs/tokio::fs, and Drop cannot await or report an asynchronous adoption failure. Therefore Rust **does not implement enable_file_interception or implicit adoption on Drop**. Use the SDK virtual-path APIs:
+
+```rust
+let meta = domain.write_vfs("vfs://out/example.bin", b"content").await?;
+let file = domain.open_vfs("vfs://out/example.bin", None).await?;
+let reference = domain.file_reference("out/example.bin", None);
+let file = domain.open_file_reference(&reference).await?;
+```
+
+For large streaming writes use new_staging_file(), write/flush and close the native handle, then put_object(virtual_path, &staging_path). Only a successful kernel receipt confirms adoption. A failed or interrupted put can leave staging or a committed object: preserve the staging path and reconcile with get_object/list_objects before retry; do not delete or retry blindly. write_vfs is the convenience method for in-memory bytes; for explicit recovery use the staged API. No raw writes into the indexed domain root. No automatic cleanup/overwrite retry.
+
+The wire marker is unchanged: {"__atelier_file__":{"owner":"domain","virtual_path":"out/example.bin"}}. JSON input/output remains serde_json::Value, not a file handle. Use open_file_reference on a marker (including a nested value selected by the domain). The native handle is read-only; put_object creates/overwrites via the kernel; cross-domain get/list/delete use the original owner rules. Python/Node retain existing automatic handle decoding on inbound messages. C4 does not introduce an OS sandbox; raw filesystem calls are not intercepted or statically covered by the existing Python/Node checker. The language-specific exception does not permit direct SQLite access or bypassing the kernel object index.
+
+## Transport specifics
+
+send(target, ..., Option<Duration>) and send_many(targets, ...) are the Rust single/multi-target forms. request consumes its known receipt on timeout/cancellation; send + wait_result retains late results. wait_results returns each outcome in input order. log and report_receipt are async to await transport writes. The SDK has one fixed serialized write buffer, not a business admission limit. Full buffer waits rather than rejecting or silently dropping. An explicit timeout before queue admission reports submitted=false; after enqueue an outcome can be uncertain. Shutdown or EOF ends local waits, never cancels remote effects.
+
+Managed port listeners must be bound inside run_with(on_start, on_close); ready and startup-error frames are flushed before returning. Event callbacks must return promptly.
+
+Current status: candidate; the preceding cross-language CI passed. This revision adds dedicated transport, C4 and managed-port tests. Release packaging and complete three-language parity are not yet claimed.

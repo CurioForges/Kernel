@@ -39,6 +39,16 @@ async def echo(msg):
 @d.handler("call_rust")
 async def call_rust(msg):
     return (await d.request("rust_sdk_test.echo","Echo",{},msg.data))["data"]
+@d.handler("file_read")
+async def file_read(msg):
+    with msg.data["file"] as f:
+        return {"text":f.read().decode("utf-8")}
+@d.handler("file_write")
+async def file_write(msg):
+    d.enable_file_interception()
+    with open("vfs://out/python.bin","wb") as f:
+        f.write(b"from python")
+    return {"file":{"__atelier_file__":{"owner":"py_peer","virtual_path":"out/python.bin"}}}
 asyncio.run(d.run_async())
 "#).unwrap();
     let mut python=DomainProcessSpec::new("py_peer",if cfg!(windows){"python"}else{"python3"},vec![script.to_string_lossy().to_string()]);
@@ -49,6 +59,8 @@ const {{ AtelierDomain }} = require({});
 const d = new AtelierDomain("node_peer");
 d.handler("echo", msg => msg.data);
 d.handler("call_rust", async msg => (await d.request("rust_sdk_test.echo","Echo",{{}},msg.data)).data);
+d.handler("file_read",async msg=>{{const f=msg.data.file;try{{return {{text:(await f.readFile()).toString("utf8")}};}}finally{{await f.close();}}}});
+d.handler("file_write",async ()=>{{d.enableFileInterception();await require("fs/promises").writeFile("vfs://out/node.bin","from node");return {{file:{{__atelier_file__:{{owner:"node_peer",virtual_path:"out/node.bin"}}}}}};}});
 d.run();
 "#,serde_json::to_string(&sdk.join("nodejs").to_string_lossy()).unwrap());
     let node=DomainProcessSpec::new("node_peer","node",vec!["-e".into(),script]);
@@ -79,6 +91,76 @@ d.run();
     let r=call(&client,"rust_sdk_test.fail",json!({}));
     assert_eq!(r.status,ContractStatus::ExecutionFailed);
     assert_eq!(r.data.unwrap()["error"]["code"],"demo");
+    for text in ["first rust object","overwritten rust object"] {
+        let result=call(&client,"rust_sdk_test.file_write",json!({"path":"vfs://out/rust.bin","text":text}));
+        assert_eq!(result.status,ContractStatus::Completed,"{:?}",result.data);
+        let data=result.data.unwrap();
+        assert_eq!(data["meta"]["size"],text.len());
+        for peer in ["py_peer.file_read","node_peer.file_read","rust_sdk_test.file_read"]{
+            let r=call(&client,peer,json!({"file":data["file"]}));
+            assert_eq!(r.status,ContractStatus::Completed,"{peer}: {:?}",r.data);
+            assert_eq!(r.data.unwrap()["text"],text);
+        }
+    }
+    for (peer,expected) in [("py_peer.file_write","from python"),("node_peer.file_write","from node")]{
+        let r=call(&client,peer,json!({}));assert_eq!(r.status,ContractStatus::Completed,"{:?}",r.data);
+        let r=call(&client,"rust_sdk_test.file_read",r.data.unwrap());
+        assert_eq!(r.status,ContractStatus::Completed,"{:?}",r.data);assert_eq!(r.data.unwrap()["text"],expected);
+    }
+    let r=call(&client,"rust_sdk_test.file_delete",json!({"path":"out/rust.bin"}));assert_eq!(r.status,ContractStatus::Completed,"{:?}",r.data);
+    let r=call(&client,"rust_sdk_test.file_read",json!({"file":{"__atelier_file__":{"owner":"rust_sdk_test","virtual_path":"out/rust.bin"}}}));
+    assert_eq!(r.status,ContractStatus::ExecutionFailed);
+    let r=call(&client,"rust_sdk_test.log",json!({}));assert_eq!(r.status,ContractStatus::Completed,"{:?}",r.data);
+    assert!(kernel.logger().recent_logs().iter().any(|r|r.source_domain.as_deref()==Some("rust_sdk_test")&&r.message.contains("rust sdk e2e")));
     drop(client);drop(kernel);
     let _=std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+#[ignore="requires built SDK example; invoked by Rust SDK CI"]
+fn rust_managed_ports_ready_and_failed_update(){
+    use std::net::{TcpListener,TcpStream};
+    use std::io::{BufRead,BufReader,Write};
+    fn query(address:&str,expected:&str)->TcpStream{
+        let deadline=Instant::now()+Duration::from_secs(10);
+        loop{
+            if let Ok(mut s)=TcpStream::connect(address){
+                s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut got=String::new();
+                if s.write_all(b"ping\n").is_ok()&&BufReader::new(s.try_clone().unwrap()).read_line(&mut got).is_ok()&&got.trim()==expected{return s;}
+            }
+            assert!(Instant::now()<deadline,"public port never returned {expected}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    fn line(s:&mut TcpStream)->String{
+        s.write_all(b"ping\n").unwrap();let mut got=String::new();BufReader::new(s.try_clone().unwrap()).read_line(&mut got).unwrap();got.trim().into()
+    }
+    let public=TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+    let executable=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("sdk/rust/target/debug/examples").join(if cfg!(windows){"domain.exe"}else{"domain"});
+    let make=|mode:&str,delay:&str|->DomainProcessSpec{
+        serde_json::from_value(json!({"domain_id":"rust_sdk_test","command":executable.to_string_lossy(),"args":[mode,delay],"auto_restart":false,"ports":[{"name":"http","listen":public}]})).unwrap()
+    };
+    let k=AtelierKernel::new_in_memory().unwrap();
+    k.supervisor().spawn_process_domain(make("old","0")).unwrap();
+    let old=k.supervisor().get_pid("rust_sdk_test").unwrap();
+    let mut held=query(&public,"old");
+    std::thread::scope(|scope|{
+        let spec=make("new","500");
+        let update=scope.spawn(||k.supervisor().update_process_domain("rust_sdk_test",Some(spec),None,Duration::from_secs(8)).unwrap());
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(line(&mut held),"old");
+        assert_ne!(update.join().unwrap().new_pid,old);
+    });
+    let mut fresh=query(&public,"new");
+    assert_eq!(line(&mut held),"old");
+    let current=k.supervisor().get_pid("rust_sdk_test");
+    let err=k.supervisor().update_process_domain("rust_sdk_test",Some(make("bad","0")),None,Duration::from_secs(5));
+    assert!(err.as_ref().unwrap_err().to_string().contains("intentional Rust startup failure"),"{err:?}");
+    assert_eq!(k.supervisor().get_pid("rust_sdk_test"),current);
+    assert_eq!(line(&mut fresh),"new");let _=query(&public,"new");
+    drop(held);drop(fresh);
+    k.supervisor().stop_process_domain("rust_sdk_test");
+    drop(k);
+    assert!(TcpListener::bind(&public).is_ok(),"relay port not released");
 }

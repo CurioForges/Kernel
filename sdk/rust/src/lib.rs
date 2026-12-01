@@ -11,10 +11,13 @@ use std::{
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
-    sync::{mpsc, watch},
+    sync::{mpsc, oneshot, watch},
 };
 
 const ORPHAN_LIMIT: usize = 4096;
+// One serialized transport buffer; no business admission quota or drop-on-full policy.
+const WRITE_BUFFER: usize = 1;
+struct Outbound { frame: Value, written: Option<oneshot::Sender<()>> }
 type Result<T> = std::result::Result<T, DomainRequestError>;
 type FutureResult = Pin<Box<dyn Future<Output = HandlerResult> + Send>>;
 type Handler = Arc<dyn Fn(Message) -> FutureResult + Send + Sync>;
@@ -102,7 +105,7 @@ struct Entry {
 #[derive(Default)]
 struct State {
     next_seq: u64,
-    writer: Option<mpsc::UnboundedSender<Value>>,
+    writer: Option<mpsc::Sender<Outbound>>,
     started: bool,
     closed: bool,
     pending: HashMap<u64, Submission>,
@@ -213,18 +216,37 @@ impl AtelierDomain {
         t.results = s.results.len();
         t
     }
-    fn enqueue_locked(s: &mut State, frame: Value) -> Result<()> {
-        if !s.closed {
-            if let Some(tx) = &s.writer {
-                if tx.send(frame).is_ok() { return Ok(()); }
-            }
-        }
+    fn reject_write(s: &mut State) -> DomainRequestError {
         s.stats.dropped_frames += 1;
         s.stats.local_backpressure += 1;
-        Err(DomainRequestError::local("local_backpressure", json!({"submitted":false,"reason":"sdk closed or not connected"})))
+        DomainRequestError::local("local_backpressure", json!({"submitted":false,"reason":"sdk closed or not connected"}))
     }
-    fn write_frame(&self, frame: Value) -> Result<()> {
-        Self::enqueue_locked(&mut self.0.state.lock().unwrap(), frame)
+    async fn write_permit(&self, timeout: Option<Duration>) -> Result<mpsc::OwnedPermit<Outbound>> {
+        let writer = {
+            let mut s = self.0.state.lock().unwrap();
+            match s.writer.clone() {
+                Some(tx) if !s.closed => tx,
+                _ => return Err(Self::reject_write(&mut s)),
+            }
+        };
+        let permit = match timeout {
+            Some(t) => match tokio::time::timeout(t, writer.reserve_owned()).await {
+                Ok(p) => p,
+                Err(_) => return Err(DomainRequestError::local("local_timeout",json!({"submitted":false,"reason":"waiting for transport"}))),
+            },
+            None => writer.reserve_owned().await,
+        };
+        permit.map_err(|_|Self::reject_write(&mut self.0.state.lock().unwrap()))
+    }
+    async fn write_frame(&self, frame: Value) -> Result<()> {
+        let permit = self.write_permit(None).await?;
+        let (tx,rx)=oneshot::channel();
+        {
+            let mut s=self.0.state.lock().unwrap();
+            if s.closed {return Err(Self::reject_write(&mut s));}
+            permit.send(Outbound{frame,written:Some(tx)});
+        }
+        rx.await.map_err(|_|DomainRequestError::local("transport_closed",json!({"submitted":true,"reason":"frame not confirmed written"})))
     }
     pub async fn send(&self, target: &str, message_type: &str, params: Value, data: Value, timeout: Option<Duration>) -> Result<String> {
         Ok(self.send_many(&[target], message_type, params, data, timeout).await?.remove(0))
@@ -237,17 +259,22 @@ impl AtelierDomain {
         if names.is_empty() {
             return Err(DomainRequestError::local("invalid_request", json!({"reason":"targets required"})));
         }
+        let started=tokio::time::Instant::now();
+        let permit=self.write_permit(timeout).await?;
         let (tx, rx) = watch::channel(None);
         let seq = {
             let mut s = self.0.state.lock().unwrap();
+            if s.closed { return Err(Self::reject_write(&mut s)); }
             let seq = s.next_seq;
             s.next_seq += 1;
-            Self::enqueue_locked(&mut s, json!({"frame_type":"send","seq":seq,"targets":names,"message_type":message_type,"params":params,"data":data}))?;
+            let frame=json!({"frame_type":"send","seq":seq,"targets":names,"message_type":message_type,"params":params,"data":data});
             s.pending.insert(seq, Submission { targets:names, ids:HashMap::new(), tx, orphan:false });
+            permit.send(Outbound{frame,written:None});
             seq
         };
         let _guard = SubmissionGuard { domain:self.clone(), seq };
-        wait_value(rx, timeout).await
+        // Once queued, delivery may be uncertain on timeout. Never authorize a blind resend.
+        wait_value(rx, timeout.map(|t|t.saturating_sub(started.elapsed()))).await
     }
     pub async fn wait_result(&self, id: &str, timeout: Option<Duration>) -> Result<Receipt> {
         let rx = {
@@ -295,8 +322,8 @@ impl AtelierDomain {
             e
         })
     }
-    pub fn report_receipt(&self, id: &str, target: &str, status: &str, data: Value) -> Result<()> {
-        self.write_frame(json!({"frame_type":"receipt","message_id":id,"target":target,"status":status,"data":data}))
+    pub async fn report_receipt(&self, id: &str, target: &str, status: &str, data: Value) -> Result<()> {
+        self.write_frame(json!({"frame_type":"receipt","message_id":id,"target":target,"status":status,"data":data})).await
     }
     fn receive_receipt(&self, r: Receipt) {
         let mut s = self.0.state.lock().unwrap();
@@ -372,25 +399,26 @@ impl AtelierDomain {
         let name = msg.target.split_once('.').map(|(_,n)|n).unwrap_or("");
         let h = self.0.handlers.lock().unwrap().get(name).map(|(h,_)|h.clone());
         let Some(h) = h else {
-            let _ = self.report_receipt(&msg.message_id,&msg.target,"target_invalid",json!({"error":"unknown handler"}));
+            let d=self.clone();
+            tokio::spawn(async move {let _=d.report_receipt(&msg.message_id,&msg.target,"target_invalid",json!({"error":"unknown handler"})).await;});
             return;
         };
         let domain = self.clone();
         tokio::spawn(async move {
             let (id,target) = (msg.message_id.clone(),msg.target.clone());
-            if domain.report_receipt(&id,&target,"received",json!({})).is_err() { return; }
-            if domain.report_receipt(&id,&target,"started",json!({})).is_err() { return; }
+            if domain.report_receipt(&id,&target,"received",json!({})).await.is_err() { return; }
+            if domain.report_receipt(&id,&target,"started",json!({})).await.is_err() { return; }
             let (status,data) = match tokio::spawn(async move { h(msg).await }).await {
                 Ok(Ok(data)) => ("completed",data),
                 Ok(Err(DomainExecutionFailed(data))) => ("execution_failed",data),
                 Err(e) => ("execution_failed",json!({"error":"handler_exception","reason":e.to_string()})),
             };
-            let _ = domain.report_receipt(&id,&target,status,data);
+            let _ = domain.report_receipt(&id,&target,status,data).await;
         });
     }
     fn attach<R,W>(&self, reader:R, mut writer:W) -> Result<()>
     where R: AsyncRead + Unpin + Send + 'static, W: AsyncWrite + Unpin + Send + 'static {
-        let (tx,mut rx) = mpsc::unbounded_channel::<Value>();
+        let (tx,mut rx) = mpsc::channel::<Outbound>(WRITE_BUFFER);
         {
             let mut s = self.0.state.lock().unwrap();
             if s.closed || s.started {
@@ -406,19 +434,33 @@ impl AtelierDomain {
                 tokio::select! {
                     _ = stop.changed() => break,
                     value = rx.recv() => {
-                        let Some(value) = value else { break; };
-                        let mut bytes = match serde_json::to_vec(&value) {
-                            Ok(v) => v, Err(e) => { d.close_transport(&e.to_string(),true); break; }
+                        let Some(outbound) = value else { break; };
+                        let mut bytes = match serde_json::to_vec(&outbound.frame) {
+                            Ok(v) => v, Err(e) => { d.0.state.lock().unwrap().stats.dropped_frames+=1; d.close_transport(&e.to_string(),true); break; }
                         };
                         bytes.push(b'\n');
                         let write = async { writer.write_all(&bytes).await?; writer.flush().await };
-                        tokio::select! {
-                            _ = stop.changed() => break,
-                            r = write => if let Err(e) = r { d.close_transport(&e.to_string(),true); break; },
+                        let result=tokio::select! {
+                            biased;
+                            _ = stop.changed() => None,
+                            r = write => Some(r),
+                        };
+                        match result {
+                            Some(Ok(())) => if let Some(tx)=outbound.written {let _=tx.send(());},
+                            other => {
+                                d.0.state.lock().unwrap().stats.dropped_frames+=1;
+                                if let Some(Err(e))=other {d.close_transport(&e.to_string(),true);}
+                                break;
+                            }
                         }
                     }
                 }
             }
+            rx.close();
+            let mut dropped=0;
+            while rx.try_recv().is_ok(){dropped+=1;}
+            d.0.state.lock().unwrap().stats.dropped_frames+=dropped;
+            // Dropping the writer cancels the OS endpoint and wakes reserve waiters.
         });
         let d = self.clone();
         let mut stop = self.0.done.subscribe();
@@ -431,6 +473,11 @@ impl AtelierDomain {
                 match read {
                     Ok(0) => { d.close_transport("read stream closed",true); break; }
                     Ok(_) => {
+                        if bytes.last()!=Some(&b'\n') {
+                            d.0.state.lock().unwrap().stats.malformed_frames += 1;
+                            d.close_transport("truncated JSON line",true);
+                            break;
+                        }
                         if bytes.iter().all(|b| b.is_ascii_whitespace()) { continue; }
                         match serde_json::from_slice::<Value>(&bytes) {
                             Ok(v) if v.is_object() => d.handle_frame(v),
@@ -460,10 +507,10 @@ impl AtelierDomain {
         };
         self.request("kernel.registry","RegisterHandlers",json!({"handlers":names,"descriptions":descriptions}),json!({}),None).await?;
         if let Err(e) = on_start().await {
-            let _ = self.write_frame(json!({"frame_type":"ready","error":e.to_string()}));
+            let _ = self.write_frame(json!({"frame_type":"ready","error":e.to_string()})).await;
             return Err(e);
         }
-        if std::env::var("ATELIER_MANAGED_READY").as_deref() == Ok("1") { self.write_frame(json!({"frame_type":"ready"}))?; }
+        if std::env::var("ATELIER_MANAGED_READY").as_deref() == Ok("1") { self.write_frame(json!({"frame_type":"ready"})).await?; }
         let mut done = self.0.done.subscribe();
         while !*done.borrow() { if done.changed().await.is_err() { break; } }
         on_close().await?;

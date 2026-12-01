@@ -111,3 +111,97 @@ async fn request_timeout_releases_result_but_wait_timeout_does_not(){
     assert_eq!(d.wait_result(&id,None).await.unwrap().data["ok"],true);
     d.shutdown();
 }
+
+#[tokio::test]
+async fn malformed_unknown_and_duplicate_terminal_do_not_corrupt_result(){
+    let d=AtelierDomain::new("a");
+    let (mut r,mut w)=connect_mock(&d);
+    let clone=d.clone();
+    let j=tokio::spawn(async move{clone.send("b.x","Echo",json!({}),json!({}),None).await.unwrap()});
+    let f=next(&mut r).await;
+    w.write_all(b"{bad}\n").await.unwrap();
+    push(&mut w,json!({"frame_type":"receipt","message_id":"m","target":"b.x","seq":f["seq"],"status":"future_status"})).await;
+    push(&mut w,json!({"frame_type":"receipt","message_id":"unknown","target":"b.x","status":"completed"})).await;
+    for n in [1,2]{
+        push(&mut w,json!({"frame_type":"receipt","message_id":"m","target":"b.x","seq":f["seq"],"status":"completed","data":{"n":n}})).await;
+    }
+    let id=j.await.unwrap();
+    assert_eq!(d.wait_result(&id,None).await.unwrap().data["n"],1);
+    assert_eq!(d.stats().malformed_frames,1);
+    assert_eq!(d.stats().unknown_statuses,1);
+    assert!(d.stats().unmatched_receipts>=1);
+    d.shutdown();
+}
+#[tokio::test]
+async fn canceled_wait_does_not_consume_or_resubmit(){
+    let d=AtelierDomain::new("a");
+    let (mut r,mut w)=connect_mock(&d);
+    let clone=d.clone();
+    let j=tokio::spawn(async move{clone.send("b.x","Echo",json!({}),json!({}),None).await.unwrap()});
+    let f=next(&mut r).await;
+    push(&mut w,json!({"frame_type":"receipt","message_id":"m","target":"b.x","seq":f["seq"],"status":"sent"})).await;
+    let id=j.await.unwrap();
+    let clone=d.clone();let mid=id.clone();
+    let wait=tokio::spawn(async move{clone.wait_result(&mid,None).await});
+    for _ in 0..100 {
+        if d.0.state.lock().unwrap().results[&id].waiters==1{break;}
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert_eq!(d.forget_result(&id).unwrap_err().status,"result_in_use");
+    wait.abort();let _=wait.await;
+    assert_eq!(d.stats().results,1);
+    push(&mut w,json!({"frame_type":"receipt","message_id":"m","target":"b.x","status":"completed","data":{"ok":true}})).await;
+    assert_eq!(d.wait_result(&id,None).await.unwrap().data["ok"],true);
+    d.shutdown();
+}
+#[tokio::test]
+async fn blocked_writer_has_bounded_queue_and_shutdown_wakes_all(){
+    let d=AtelierDomain::new("a");
+    let (a,_peer)=tokio::io::duplex(32);
+    let (r,w)=tokio::io::split(a);d.attach(r,w).unwrap();
+    let mut jobs=Vec::new();
+    for _ in 0..24{
+        let d=d.clone();
+        jobs.push(tokio::spawn(async move{d.send("b.x","Large",json!({}),json!({"s":"x".repeat(128*1024)}),None).await}));
+    }
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert!(d.stats().pending<=WRITE_BUFFER+1,"writer queued too many submissions: {:?}",d.stats());
+    d.shutdown();
+    for j in jobs{assert!(tokio::time::timeout(Duration::from_secs(2),j).await.unwrap().unwrap().is_err());}
+    assert_eq!(d.stats().pending,0);
+    assert_eq!(d.stats().results,0);
+}
+#[tokio::test]
+async fn many_concurrent_large_frames_keep_correlation(){
+    let d=AtelierDomain::new("a");
+    let (mut r,mut w)=connect_mock(&d);
+    let mut jobs=Vec::new();
+    for i in 0..32{
+        let d=d.clone();
+        jobs.push(tokio::spawn(async move{
+            let receipt=d.request("b.echo","Echo",json!({}),json!({"i":i,"payload":"ü".repeat(65536)}),None).await.unwrap();
+            assert_eq!(receipt.data["i"],i);
+        }));
+    }
+    let mut frames=Vec::new();
+    for _ in 0..32{
+        let f=next(&mut r).await;
+        assert_eq!(f["data"]["payload"].as_str().unwrap().len(),131072);
+        frames.push(f);
+    }
+    for f in frames.into_iter().rev(){
+        push(&mut w,json!({"frame_type":"receipt","message_id":format!("m{}",f["seq"]),"target":"b.echo","seq":f["seq"],"status":"completed","data":{"i":f["data"]["i"]}})).await;
+    }
+    for j in jobs{tokio::time::timeout(Duration::from_secs(3),j).await.unwrap().unwrap();}
+    assert_eq!(d.stats().pending,0);assert_eq!(d.stats().results,0);
+    d.shutdown();
+}
+#[tokio::test]
+async fn partial_line_at_eof_never_dispatches(){
+    let d=AtelierDomain::new("a");let (r,mut w)=connect_mock(&d);
+    let (tx,mut rx)=mpsc::unbounded_channel();d.on_observation(move|v|{let _=tx.send(v);});
+    w.write_all(br#"{"message_type":"ObservationEvent","data":{"revision":3}}"#).await.unwrap();
+    drop(w);drop(r);
+    for _ in 0..100{if d.stats().transport_closed{break;}tokio::time::sleep(Duration::from_millis(5)).await;}
+    assert!(d.stats().transport_closed);assert_eq!(d.stats().malformed_frames,1);assert!(rx.try_recv().is_err());
+}
