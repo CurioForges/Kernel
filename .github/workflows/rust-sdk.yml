@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-22.04, windows-2022, macos-15-intel, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -37,3 +37,20 @@ jobs:
       - run: cargo test --manifest-path sdk/rust/Cargo.toml --all-targets
       - run: cargo build --manifest-path sdk/rust/Cargo.toml --example domain
       - run: cargo test --locked --test rust_sdk_e2e -- --ignored --test-threads=1
+      - run: cargo test --locked --test rust_discipline
+      - name: Verify packaged Rust SDK
+        if: matrix.os == 'ubuntu-22.04'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
+          test "$version" = "$(python -c 'import tomllib; print(tomllib.load(open("sdk/rust/Cargo.toml","rb"))["package"]["version"])')"
+          cargo package --manifest-path sdk/rust/Cargo.toml
+          mkdir -p dist/sdk
+          cp "sdk/rust/target/package/atelier-sdk-$version.crate" dist/sdk/
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-22.04'
+        with:
+          name: rust-sdk-candidate
+          path: dist/sdk/*.crate
+          if-no-files-found: error

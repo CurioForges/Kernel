@@ -6,6 +6,9 @@ on:
     branches: [master]
     paths:
       - '.github/workflows/build-kernel.yml'
+      - 'sdk/rust/**'
+      - 'tests/rust_sdk_e2e.rs'
+      - 'src/diag/rust_discipline.rs'
   push:
     tags:
       - 'v*'
@@ -31,6 +34,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
       - name: Verify version alignment and package SDKs
         shell: bash
         run: |
@@ -41,6 +45,11 @@ jobs:
           (cd sdk/nodejs && npm pack --pack-destination ../../dist/sdk)
           test -f "dist/sdk/atelier_sdk-${version}-py3-none-any.whl"
           test -f "dist/sdk/atelier-sdk-${version}.tgz"
+          rust_version=$(python -c 'import tomllib; print(tomllib.load(open("sdk/rust/Cargo.toml","rb"))["package"]["version"])')
+          test "$rust_version" = "$version"
+          cargo package --manifest-path sdk/rust/Cargo.toml
+          cp "sdk/rust/target/package/atelier-sdk-${version}.crate" dist/sdk/
+          test -f "dist/sdk/atelier-sdk-${version}.crate"
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
           python -m pip install --no-deps dist/sdk/*.whl
           python -c 'import atelier_sdk; print(atelier_sdk.__version__)'
@@ -91,6 +100,9 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked
+          cargo test --manifest-path sdk/rust/Cargo.toml --all-targets
+          cargo build --manifest-path sdk/rust/Cargo.toml --example domain
+          cargo test --locked --test rust_sdk_e2e -- --ignored --test-threads=1
           cargo build --release --locked
       - name: Package and smoke test
         shell: bash
@@ -110,7 +122,7 @@ jobs:
           shutil.copy2("kernel_boot.json", bundle / "kernel_boot.template.json")
           shutil.copytree("docs", bundle / "docs")
           shutil.copytree("dist/sdk", bundle / "sdk")
-          for lang in ("python", "nodejs"):
+          for lang in ("python", "nodejs", "rust"):
               dest = bundle / "sdk" / lang
               dest.mkdir()
               shutil.copy2(p("sdk") / lang / "README.md", dest / "README.md")
@@ -157,10 +169,10 @@ jobs:
         working-directory: packages
         run: |
           set -euo pipefail
-          for f in *.zip *.tar.gz *.whl *.tgz; do
+          for f in *.zip *.tar.gz *.whl *.tgz *.crate; do
             sha256sum "$f" > "$f.sha256"
           done
-          sha256sum *.zip *.tar.gz *.whl *.tgz > SHA256SUMS.txt
+          sha256sum *.zip *.tar.gz *.whl *.tgz *.crate > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:

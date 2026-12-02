@@ -2,7 +2,7 @@
 
 Windows 无界面内核为宿主提供 `Local\\AtelierKernelShutdown-<PID>` 命名事件。启动器发送该事件后，内核退出主循环并执行已有的 Supervisor 关闭和进程回收；这会中断仍在执行的任务。停止完成以内核进程实际退出为准。该入口是宿主管理接口，不改变域消息或 SDK。
 
-本文档面向**变体组装者**与**业务域开发者**，说明如何直接使用 **Atelier Kernel 预编译运行包** 与 **多语言 Domain SDK 安装包** 构建新的产品变体，**全程无需安装 Rust 编译环境，也无需修改内核源码**。
+本文档面向**变体组装者**与**业务域开发者**，说明如何直接使用 **Atelier Kernel 预编译运行包** 与 **多语言 Domain SDK 安装包** 构建新的产品变体，**使用 Python/Node.js 域无需安装 Rust 编译环境，也无需修改内核源码**；开发 Rust 域需要 Cargo，运行编译后的域不需要工具链。
 
 ---
 
@@ -18,7 +18,8 @@ atelier-kernel-runtime-<os>-<arch>/
 ├── docs/                                 # 4. 宪法、架构、能力与 SDK 文档（入口 docs/INDEX.md），含 kernel.svg 图标
 └── sdk/
     ├── atelier_sdk-<version>-py3-none-any.whl # 5. Python 域官方 SDK 安装包 (Wheel)
-    └── atelier-sdk-<version>.tgz              # 6. Node.js / TypeScript 域官方 SDK 安装包 (NPM Tarball)
+    ├── atelier-sdk-<version>.tgz              # Node.js SDK (NPM Tarball)
+    └── atelier-sdk-<version>.crate            # Rust SDK (Cargo source)
 ```
 
 ---
@@ -350,3 +351,5 @@ Each external domain accepts `auto_restart` (default true), `max_restarts` (defa
 从文件加载的 KernelBootConfig 会携带仅供内核使用、不会写入 JSON 的来源路径。监督器启动装配时记住该路径。UpdateDomain 未提供 spec 时重新读取和校验该文件，采用目标域最新 command、args、working_dir、env 及监督配置；不会修改其他域或重开数据库。文件不可读、解析/校验失败、目标域缺失时返回错误，保留旧域运行，不静默回退旧配置。显式 spec 优先；没有文件来源的嵌入式宿主继续使用内存规格。自动重启及普通重启行为不因本项修改而改变。
 
 域端口托管配置与SDK启动示例见 [端口绑定](capabilities/port-bindings.md)。公开端口只在启动配置的ports绑定中声明，域使用SDK分配的内部端点。
+
+Rust 域：解压 .crate，用 Cargo path 依赖引用，编译业务域，并将可执行文件配置为 command。详见 [Rust SDK](sdk/rust.md)。

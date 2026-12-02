@@ -32,3 +32,5 @@ send(target, ..., Option<Duration>) and send_many(targets, ...) are the Rust sin
 Managed port listeners must be bound inside run_with(on_start, on_close); ready and startup-error frames are flushed before returning. Event callbacks must return promptly.
 
 Current status: candidate; the preceding cross-language CI passed. This revision adds dedicated transport, C4 and managed-port tests. Release packaging and complete three-language parity are not yet claimed.
+
+The .crate distribution is version-aligned with the kernel. Four-platform CI and source-level Rust checks are now configured. See ../../docs/sdk/rust.md; no official release until acceptance.
