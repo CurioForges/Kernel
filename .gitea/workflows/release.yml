@@ -30,7 +30,7 @@ jobs:
     timeout-minutes: 60
     env:
       GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
-      GITEA_URL: https://atelier.hurcaguari.top
+      GITEA_URL: ${{ github.server_url }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -39,7 +39,6 @@ jobs:
           fetch-depth: 0
 
       - name: Resolve next version and notes
-        id: ver
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -59,8 +58,6 @@ jobs:
           "tag=$next"         >> $env:GITHUB_OUTPUT
           "version=$major.$minor.$patchN" >> $env:GITHUB_ENV
           "TAG=$next"         >> $env:GITHUB_ENV
-          $sha = (git rev-parse HEAD).Trim()
-          "sha=$sha"          >> $env:GITHUB_OUTPUT
           $subject = ("$(git log -1 --pretty=%s)").Trim()
           $body = ("$(git log -1 --pretty=%b)").Trim()
           $changes = if ($tags.Count -gt 0) { (@(git log --pretty='- %s (%h)' "$latest..HEAD") -join "`n").Trim() } else { '' }
@@ -78,6 +75,12 @@ jobs:
           $t = Get-Content $cargo -Raw
           $t = [regex]::Replace($t, '(?m)^version = "[^"]+"', "version = `"$v`"", 1)
           [System.IO.File]::WriteAllText((Join-Path (Get-Location) $cargo), $t, (New-Object System.Text.UTF8Encoding($false)))
+          $rust = 'sdk/rust/Cargo.toml'
+          $t = [regex]::Replace((Get-Content $rust -Raw), '(?m)^version = "[^"]+"', "version = `"$v`"", 1)
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) $rust), $t, (New-Object System.Text.UTF8Encoding($false)))
+          $lock = 'Cargo.lock'
+          $t = [regex]::Replace((Get-Content $lock -Raw), '(?m)(^name = "atelier_kernel"\r?\nversion = ")[^"]+', ('${1}' + $v))
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) $lock), $t, (New-Object System.Text.UTF8Encoding($false)))
           $pj = 'sdk/nodejs/package.json'
           if (Test-Path $pj) {
             $j = Get-Content $pj -Raw | ConvertFrom-Json
@@ -93,18 +96,17 @@ jobs:
             }
           git config user.name 'Atelier Release'
           git config user.email 'release@atelier.local'
-          git add -A Cargo.toml sdk
+          git add -A Cargo.toml Cargo.lock sdk
           git commit -q -m "release: v$v [skip ci]"
-          if ($LASTEXITCODE -eq 0) {
-            git push origin HEAD:master 2>$null
-            if ($LASTEXITCODE -ne 0) { "WARN: 版本提交未推送（非快进），构建继续" }
-          }
+          if ($LASTEXITCODE -ne 0) { throw "Release version commit failed" }
+          git push origin HEAD:master
+          if ($LASTEXITCODE -ne 0) { throw "Release version commit push failed" }
           "versions bumped to $v"
 
       - name: Build kernel binary
         shell: pwsh
         run: |
-          cargo build --release
+          cargo build --release --locked
           if (-not (Test-Path 'target\release\atelier-kernel.exe')) { throw "kernel binary missing" }
           "built $([math]::Round((Get-Item 'target\release\atelier-kernel.exe').Length/1MB,1)) MB"
 
@@ -117,6 +119,9 @@ jobs:
           Push-Location sdk\nodejs
           try { & npm pack --pack-destination ..\..\dist\sdk } finally { Pop-Location }
           if ($LASTEXITCODE -ne 0) { throw "npm pack failed" }
+          cargo package --manifest-path sdk/rust/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "Rust crate packaging failed" }
+          Copy-Item "sdk\rust\target\package\atelier-sdk-$env:version.crate" dist\sdk
           Get-ChildItem dist\sdk | ForEach-Object { "  $($_.Name)" }
 
       - name: Assemble runtime bundle
@@ -124,19 +129,20 @@ jobs:
         run: |
           $label = 'windows-x86_64'
           $rt = "dist\kernel-runtime-$label"
-          New-Item -ItemType Directory -Force "$rt\sdk\python","$rt\sdk\nodejs" | Out-Null
+          New-Item -ItemType Directory -Force "$rt\sdk\python","$rt\sdk\nodejs","$rt\sdk\rust" | Out-Null
           Copy-Item target\release\atelier-kernel.exe $rt -Force
           Copy-Item kernel_boot.json "$rt\kernel_boot.template.json" -Force
           Copy-Item README.md $rt -Force
           Copy-Item docs $rt -Recurse -Force
           Copy-Item sdk\python\README.md "$rt\sdk\python\README.md" -Force
           Copy-Item sdk\nodejs\README.md "$rt\sdk\nodejs\README.md" -Force
+          Copy-Item sdk\rust\README.md "$rt\sdk\rust\README.md" -Force
           Copy-Item dist\sdk\* "$rt\sdk" -Force
           $zip = "dist\Atelier-Kernel-runtime-$label-$env:TAG.zip"
           Compress-Archive -Path "$rt\*" -DestinationPath $zip -Force
           $h = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           "$h  $(Split-Path -Leaf $zip)" | Set-Content "$zip.sha256" -Encoding ASCII
-          Get-ChildItem dist\sdk\*.whl | ForEach-Object {
+          Get-ChildItem dist\sdk -File -Include *.whl,*.crate -Recurse | ForEach-Object {
             $hh = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hh  $($_.Name)" | Set-Content "$($_.FullName).sha256" -Encoding ASCII
           }
@@ -147,7 +153,7 @@ jobs:
         run: |
           $headers = @{ Authorization = "token $($env:GITEA_TOKEN)" }
           $api = "$env:GITEA_URL/api/v1/repos/Atelier/core-kernel"
-          $tagBody = @{ tag_name = $env:TAG; target = "${{ steps.ver.outputs.sha }}"; message = "release $env:TAG" } | ConvertTo-Json -Compress
+          $tagBody = @{ tag_name = $env:TAG; target = (git rev-parse HEAD).Trim(); message = "release $env:TAG" } | ConvertTo-Json -Compress
           try { Invoke-RestMethod -Uri "$api/tags" -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($tagBody)) -TimeoutSec 60 | Out-Null; "tag $env:TAG created" }
           catch { "tag exists or failed: $($_.Exception.Message)" }
           $notes = Get-Content release-notes.md -Raw
@@ -160,6 +166,8 @@ jobs:
           $assets += Get-ChildItem dist\sdk\*.whl | Select-Object -ExpandProperty FullName
           $assets += Get-ChildItem dist\sdk\*.whl.sha256 | Select-Object -ExpandProperty FullName
           $assets += Get-ChildItem dist\sdk\*.tgz | Select-Object -ExpandProperty FullName
+          $assets += Get-ChildItem dist\sdk\*.crate | Select-Object -ExpandProperty FullName
+          $assets += Get-ChildItem dist\sdk\*.crate.sha256 | Select-Object -ExpandProperty FullName
           foreach ($a in $assets) {
             $name = Split-Path -Leaf $a
             $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $a).Path)

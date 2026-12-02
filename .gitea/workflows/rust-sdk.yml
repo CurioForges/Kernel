@@ -1,0 +1,47 @@
+name: Rust SDK
+
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - '.gitea/workflows/rust-sdk.yml'
+      - '.gitea/workflows/release.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'kernel_boot.json'
+      - 'sdk/**'
+      - 'src/**'
+      - 'tests/**'
+
+jobs:
+  sdk:
+    runs-on: linux-x64
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test the SDK and kernel
+        run: |
+          cargo test --manifest-path sdk/rust/Cargo.toml --all-targets
+          cargo build --manifest-path sdk/rust/Cargo.toml --example domain
+          cargo test --locked --test rust_sdk_e2e -- --ignored --test-threads=1
+          cargo test --locked
+      - name: Check the release build and SDK crate
+        run: |
+          cargo build --release --locked
+          target/release/atelier-kernel --check kernel_boot.json
+          PYTHONPATH="$PWD/sdk/python" target/release/atelier-kernel --config kernel_boot.json --smoke-test
+          cargo package --manifest-path sdk/rust/Cargo.toml
+          version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          test -f "sdk/rust/target/package/atelier-sdk-$version.crate"
