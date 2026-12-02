@@ -3,7 +3,12 @@ use super::{ConstitutionReport, ConstitutionViolation};
 use std::{collections::{BTreeSet, HashMap}, path::{Path, PathBuf}};
 use syn::{spanned::Spanned, visit::{self, Visit}, Expr, Lit, UseTree};
 fn parts(p:&syn::Path)->Vec<String>{p.segments.iter().map(|s|s.ident.to_string()).collect()}
-fn forbidden(n:&str)->bool{matches!(n,"rusqlite"|"libsqlite3_sys"|"sqlite"|"sqlite3"|"sqlx"|"atelier_kernel")}
+fn forbidden(n:&str)->bool{matches!(n,"rusqlite"|"libsqlite3_sys"|"sqlite"|"sqlite3"|"atelier_kernel")}
+fn forbidden_path(p:&[String])->bool {
+    p.first().is_some_and(|x|forbidden(x)) ||
+        (p.first().is_some_and(|x|x=="sqlx") &&
+         p.iter().skip(1).any(|x|x=="sqlite"||x.starts_with("Sqlite")))
+}
 fn ipc(s:&str)->bool{s.starts_with("ATELIER_IPC_")}
 fn imports(t:&UseTree,mut p:Vec<String>,out:&mut Vec<(String,Vec<String>)>){
     match t{
@@ -20,7 +25,7 @@ impl<'ast> Visit<'ast> for Imports{
     fn visit_item_use(&mut self,n:&'ast syn::ItemUse){
         let mut entries=Vec::new();imports(&n.tree,vec![],&mut entries);
         for (a,p) in entries{
-            if p.first().is_some_and(|x|forbidden(x)){self.bad.push((n.span(),p.join("::")));}
+            if forbidden_path(&p){self.bad.push((n.span(),p.join("::")));}
             if a!="*"{self.aliases.entry(a).or_insert(p);}
         }
         visit::visit_item_use(self,n);
@@ -50,7 +55,7 @@ fn native_call(p:&[String])->bool{
     (fs||f)&&p.last().is_some_and(|x|matches!(x.as_str(),"open"|"create"|"create_new"|"read"|"read_to_string"|"write"|"copy"|"rename"|"remove_file"|"remove_dir"|"remove_dir_all"))
 }
 impl<'ast> Visit<'ast> for Check<'_>{
-    fn visit_path(&mut self,p:&'ast syn::Path){let v=self.resolve(p);if v.first().is_some_and(|x|forbidden(x)){self.issue("M4",p.span(),format!("direct database/kernel path: {}",v.join("::")));}visit::visit_path(self,p);}
+    fn visit_path(&mut self,p:&'ast syn::Path){let v=self.resolve(p);if forbidden_path(&v){self.issue("M4",p.span(),format!("direct database/kernel path: {}",v.join("::")));}visit::visit_path(self,p);}
     fn visit_item_extern_crate(&mut self,n:&'ast syn::ItemExternCrate){if forbidden(&n.ident.to_string()){self.issue("M4",n.span(),format!("forbidden crate: {}",n.ident));}visit::visit_item_extern_crate(self,n);}
     fn visit_lit_str(&mut self,s:&'ast syn::LitStr){if ipc(&s.value()){self.issue("M5",s.span(),"IPC environment is SDK-private".into());}visit::visit_lit_str(self,s);}
     fn visit_expr_call(&mut self,e:&'ast syn::ExprCall){

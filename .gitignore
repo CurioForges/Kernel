@@ -13,3 +13,6 @@ __pycache__/
 /sdk/python/dist/
 /sdk/nodejs/*.tgz
 node_modules/
+
+/sdk/rust/target/
+/sdk/rust/Cargo.lock

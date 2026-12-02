@@ -45,3 +45,16 @@ fn native_exemption_does_not_bypass_m4_m5(){
 }
 #[test]
 fn invalid_syntax_is_reported(){let f=Fixture::new();f.source("fn broken(");assert!(check_constitution(f.domain()).violations.iter().any(|v|v.rule=="M6"));}
+
+#[test]
+fn external_database_client_is_not_confused_with_sqlite_and_crate_root_resolves(){
+ let f=Fixture::new();
+ let d=f.0.join("standalone");
+ fs::create_dir_all(d.join("src")).unwrap();
+ fs::write(d.join("Cargo.toml"),"[package]\nname='example'\nversion='0.1.0'\n").unwrap();
+ fs::write(d.join("src/main.rs"),r#"use sqlx::PgPool;
+fn main(){let _=include_str!("../config.json");}"#).unwrap();
+ let r=check_constitution(&d);assert!(r.is_ok(),"{:?}",r.violations);
+ fs::write(d.join("src/main.rs"),"use sqlx::SqlitePool; fn main(){}").unwrap();
+ assert!(check_constitution(&d).violations.iter().any(|v|v.rule=="M4"));
+}

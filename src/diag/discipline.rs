@@ -511,7 +511,11 @@ fn scan_domain_source_file(path: &Path, report: &mut ConstitutionReport) {
     };
     report.checked_files += 1;
 
-    let domain_root = find_domain_root(path);
+    let domain_root = if path.extension().and_then(|e|e.to_str())==Some("rs") {
+        // A standalone Rust domain can be checked outside a variant's domains/ tree.
+        path.ancestors().skip(1).find(|p|p.join("Cargo.toml").is_file())
+            .map(Path::to_path_buf).unwrap_or_else(||find_domain_root(path))
+    }else{find_domain_root(path)};
     let depth = compute_directory_depth(path, &domain_root);
 
     // 域级声明式豁免：每个域在 `.atelier-c4-native` 里集中声明原生资产/工具路径。
