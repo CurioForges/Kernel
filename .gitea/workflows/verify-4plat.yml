@@ -29,11 +29,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          echo "=== [${{ matrix.label }}] Core-Kernel Real Compile (20261203-205533) ==="
+          echo "=== [${{ matrix.label }}] Core-Kernel Real Compile (20261203-210308) ==="
           uname -a
-          if ! command -v cargo >/dev/null 2>&1; then
-            export PATH="$HOME/.cargo/bin:$PATH"
-          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
           if ! command -v cargo >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
             export PATH="$HOME/.cargo/bin:$PATH"
@@ -49,13 +47,15 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          Write-Output "=== [windows-x64] Core-Kernel Real Compile (20261203-205533) ==="
+          Write-Output "=== [windows-x64] Core-Kernel Real Compile (20261203-210308) ==="
           [System.Environment]::OSVersion.VersionString
           $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
           if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
             Invoke-WebRequest -Uri "https://win.rustup.rs/x86_64" -OutFile "$env:TEMP\rustup-init.exe" -TimeoutSec 120
             & "$env:TEMP\rustup-init.exe" -y --profile minimal
             $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+          } else {
+            rustup update stable --no-self-update
           }
           rustc --version
           cargo --version
