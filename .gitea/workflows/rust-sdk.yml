@@ -25,12 +25,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
       - name: Test the SDK and kernel
         run: |
           cargo test --manifest-path sdk/rust/Cargo.toml --all-targets
@@ -43,5 +37,5 @@ jobs:
           target/release/atelier-kernel --check kernel_boot.json
           PYTHONPATH="$PWD/sdk/python" target/release/atelier-kernel --config kernel_boot.json --smoke-test
           cargo package --manifest-path sdk/rust/Cargo.toml
-          version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
           test -f "sdk/rust/target/package/atelier-sdk-$version.crate"
