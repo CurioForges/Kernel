@@ -1,0 +1,61 @@
+name: Kernel macOS ARM64 verification
+on:
+  push:
+    branches: [codex/kernel-macos-arm64-20261203]
+
+jobs:
+  macos-arm64:
+    runs-on: macos-arm64
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build macOS ARM64 runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Host: $(/usr/bin/uname -s)/$(/usr/bin/uname -m)"
+          if /usr/bin/arch -arm64 /usr/bin/true 2>/dev/null; then
+            echo "Native ARM64 execution available"
+            native_arm=1
+          else
+            echo "Native ARM64 execution unavailable; cross compiling"
+            native_arm=0
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v rustup >/dev/null; then
+            curl --fail --silent --show-error --location --retry 3 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          fi
+          rustup toolchain install stable --profile minimal
+          rustup target add --toolchain stable aarch64-apple-darwin
+          cargo +stable build --locked --release --target aarch64-apple-darwin
+          binary=target/aarch64-apple-darwin/release/atelier-kernel
+          /usr/bin/lipo -verify_arch arm64 "$binary"
+          /usr/bin/file "$binary"
+          rt=dist/kernel-runtime-darwin-arm64
+          mkdir -p "$rt/sdk/python" "$rt/sdk/nodejs" dist/artifacts
+          cp "$binary" README.md "$rt/"
+          cp kernel_boot.json "$rt/kernel_boot.template.json"
+          cp -R docs "$rt/"
+          cp sdk/python/README.md "$rt/sdk/python/"
+          cp sdk/nodejs/README.md "$rt/sdk/nodejs/"
+          python3 sdk/python/build_wheel.py "$rt/sdk"
+          npm pack ./sdk/nodejs --pack-destination "$rt/sdk"
+          if [ "$native_arm" = 1 ]; then
+            "$rt/atelier-kernel" --init dist/_smoke_variant
+            PYTHONPATH="$(find "$rt/sdk" -name '*.whl' -print -quit | sed "s#^#$(pwd)/#")" \
+              "$rt/atelier-kernel" --config dist/_smoke_variant/kernel_boot.json --smoke-test
+          fi
+          out=dist/artifacts/atelier-kernel-runtime-darwin-arm64-b3bdef5.tar.gz
+          tar -C "$rt" -czf "$out" .
+          (cd dist/artifacts && shasum -a 256 "$(basename "$out")" > "$(basename "$out").sha256")
+      - uses: actions/upload-artifact@v3
+        with:
+          name: atelier-kernel-macos-arm64
+          path: dist/artifacts/
+          if-no-files-found: error
+          retention-days: 7
