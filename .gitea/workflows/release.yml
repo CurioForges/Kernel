@@ -1,13 +1,16 @@
 name: Kernel release
 
-# master 有提交就自动发版：自动 patch 递增 → 构建 → 打 tag → 发 release → 按 topic 通知全部域仓库。
-# 开发在开发分支做，合并到 master 即代表"这一批要发布"。
+# master 有提交就自动发版：
+# 1. prepare (linux-x64)：版本递增、打包三语言 SDK（Python/Node/Rust）、创建 Tag 与 Release 并上传 SDK
+# 2. build-runtime (多平台矩阵)：分别在 linux-x64 / linux-arm64 / windows-x64 / macos-arm64 原生编译内核并上传产物
+# 3. notify-domains (linux-x64)：纯网络操作，按 topic 通知全部域仓库触发重建
 
 on:
   push:
     branches: [master]
     paths-ignore:
       - '.gitea/**'
+      - '.github/**'
       - 'ci/**'
       - 'docs/**'
       - '**/*.md'
@@ -24,10 +27,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  prepare:
     if: "!startsWith(github.event.head_commit.message, 'release:')"
-    runs-on: windows-x64
-    timeout-minutes: 60
+    runs-on: linux-x64
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      release_id: ${{ steps.rel.outputs.release_id }}
+      commit_sha: ${{ steps.bump.outputs.commit_sha }}
     env:
       GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
       GITEA_URL: ${{ github.server_url }}
@@ -39,186 +47,354 @@ jobs:
           fetch-depth: 0
 
       - name: Resolve next version and notes
-        shell: pwsh
+        id: ver
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          $bump = if ('${{ inputs.bump }}') { '${{ inputs.bump }}' } else { 'patch' }
-          $tags = @(git tag --list 'v*' --sort=-v:refname)
-          $latest = if ($tags.Count -gt 0) { $tags[0] } else { 'v0.0.0' }
-          $core = $latest.TrimStart('v')
-          $parts = $core.Split('.')
-          $major = [int]$parts[0]; $minor = [int]$parts[1]; $patchN = [int]$parts[2]
-          switch ($bump) {
-            'major' { $major++; $minor = 0; $patchN = 0 }
-            'minor' { $minor++; $patchN = 0 }
-            default { $patchN++ }
-          }
-          $next = "v$major.$minor.$patchN"
-          "prev=$latest"      >> $env:GITHUB_OUTPUT
-          "tag=$next"         >> $env:GITHUB_OUTPUT
-          "version=$major.$minor.$patchN" >> $env:GITHUB_ENV
-          "TAG=$next"         >> $env:GITHUB_ENV
-          $subject = ("$(git log -1 --pretty=%s)").Trim()
-          $body = ("$(git log -1 --pretty=%b)").Trim()
-          $changes = if ($tags.Count -gt 0) { (@(git log --pretty='- %s (%h)' "$latest..HEAD") -join "`n").Trim() } else { '' }
-          $notes = @($subject, '', $body, '', '### Changes since ' + $latest, $changes) -join "`n"
-          $notes = $notes.Trim()
-          [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'release-notes.md'), $notes, (New-Object System.Text.UTF8Encoding($false)))
-          "release: $latest -> $next  (bump=$bump)"
-          "subject: $subject"
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, subprocess
+
+          bump = (os.environ.get("INPUT_BUMP") or "patch").strip() or "patch"
+          tags = [t.strip() for t in subprocess.check_output(["git", "tag", "--list", "v*", "--sort=-v:refname"], text=True).splitlines() if t.strip()]
+          latest = tags[0] if tags else "v0.0.0"
+          major, minor, patch = (int(x) for x in latest.lstrip("v").split(".")[:3])
+          if bump == "major":
+              major += 1; minor = 0; patch = 0
+          elif bump == "minor":
+              minor += 1; patch = 0
+          else:
+              patch += 1
+          ver = f"{major}.{minor}.{patch}"
+          tag = f"v{ver}"
+
+          subject = subprocess.check_output(["git", "log", "-1", "--pretty=%s"], text=True).strip()
+          body = subprocess.check_output(["git", "log", "-1", "--pretty=%b"], text=True).strip()
+          changes = subprocess.check_output(["git", "log", "--pretty=- %s (%h)", f"{latest}..HEAD"], text=True).strip() if tags else ""
+          notes = "\n".join([subject, "", body, "", f"### Changes since {latest}", changes]).strip()
+          with open("release-notes.md", "w", encoding="utf-8") as f:
+              f.write(notes + "\n")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"prev={latest}\n")
+              out.write(f"tag={tag}\n")
+              out.write(f"version={ver}\n")
+          print(f"release: {latest} -> {tag} (bump={bump})")
+          PY
+        env:
+          INPUT_BUMP: ${{ inputs.bump }}
 
       - name: Bump package versions
-        shell: pwsh
+        id: bump
+        shell: bash
         run: |
-          $v = $env:version
-          $cargo = 'Cargo.toml'
-          $t = Get-Content $cargo -Raw
-          $t = [regex]::Replace($t, '(?m)^version = "[^"]+"', "version = `"$v`"", 1)
-          [System.IO.File]::WriteAllText((Join-Path (Get-Location) $cargo), $t, (New-Object System.Text.UTF8Encoding($false)))
-          $rust = 'sdk/rust/Cargo.toml'
-          $t = [regex]::Replace((Get-Content $rust -Raw), '(?m)^version = "[^"]+"', "version = `"$v`"", 1)
-          [System.IO.File]::WriteAllText((Join-Path (Get-Location) $rust), $t, (New-Object System.Text.UTF8Encoding($false)))
-          $lock = 'Cargo.lock'
-          $t = [regex]::Replace((Get-Content $lock -Raw), '(?m)(^name = "atelier_kernel"\r?\nversion = ")[^"]+', ('${1}' + $v))
-          [System.IO.File]::WriteAllText((Join-Path (Get-Location) $lock), $t, (New-Object System.Text.UTF8Encoding($false)))
-          $pj = 'sdk/nodejs/package.json'
-          if (Test-Path $pj) {
-            $j = Get-Content $pj -Raw | ConvertFrom-Json
-            $j.version = $v
-            [System.IO.File]::WriteAllText((Join-Path (Get-Location) $pj), ($j | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
-          }
-          Get-ChildItem sdk/python -Recurse -Filter '__init__.py' -ErrorAction SilentlyContinue |
-            Where-Object { (Get-Content $_.FullName -Raw) -match '__version__' } |
-            ForEach-Object {
-              $x = Get-Content $_.FullName -Raw
-              $x = [regex]::Replace($x, '(__version__\s*=\s*)"[^"]+"', ('$1"' + $v + '"'))
-              [System.IO.File]::WriteAllText($_.FullName, $x, (New-Object System.Text.UTF8Encoding($false)))
-            }
+          set -euo pipefail
+          VERSION="${{ steps.ver.outputs.version }}" python3 - <<'PY'
+          import json, os, pathlib, re
+
+          v = os.environ["VERSION"]
+          for p in [pathlib.Path("Cargo.toml"), pathlib.Path("sdk/rust/Cargo.toml")]:
+              t = p.read_text(encoding="utf-8")
+              t = re.sub(r'(?m)^version = "[^"]+"', f'version = "{v}"', t, count=1)
+              p.write_text(t, encoding="utf-8")
+
+          lock = pathlib.Path("Cargo.lock")
+          t = lock.read_text(encoding="utf-8")
+          t = re.sub(r'(?m)(^name = "atelier_kernel"\r?\nversion = ")[^"]+', r'\g<1>' + v, t)
+          lock.write_text(t, encoding="utf-8")
+
+          pj = pathlib.Path("sdk/nodejs/package.json")
+          if pj.exists():
+              j = json.loads(pj.read_text(encoding="utf-8"))
+              j["version"] = v
+              pj.write_text(json.dumps(j, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+          for init in pathlib.Path("sdk/python").rglob("__init__.py"):
+              txt = init.read_text(encoding="utf-8")
+              if "__version__" in txt:
+                  txt = re.sub(r'(__version__\s*=\s*)"[^"]+"', r'\g<1>"' + v + '"', txt)
+                  init.write_text(txt, encoding="utf-8")
+          PY
           git config user.name 'Atelier Release'
           git config user.email 'release@atelier.local'
           git add -A Cargo.toml Cargo.lock sdk
-          git commit -q -m "release: v$v [skip ci]"
-          if ($LASTEXITCODE -ne 0) { throw "Release version commit failed" }
+          git commit -q -m "release: v${{ steps.ver.outputs.version }} [skip ci]"
           git push origin HEAD:master
-          if ($LASTEXITCODE -ne 0) { throw "Release version commit push failed" }
-          "versions bumped to $v"
+          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Package three-language SDKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/sdk
+          python3 sdk/python/build_wheel.py dist/sdk
+          (cd sdk/nodejs && npm pack --pack-destination ../../dist/sdk)
+          cargo package --manifest-path sdk/rust/Cargo.toml --allow-dirty
+          cp "sdk/rust/target/package/atelier-sdk-${{ steps.ver.outputs.version }}.crate" dist/sdk/
+          python3 - <<'PY'
+          import hashlib, pathlib
+          for p in sorted(pathlib.Path("dist/sdk").iterdir()):
+              if p.suffix in (".whl", ".tgz", ".crate"):
+                  h = hashlib.sha256(p.read_bytes()).hexdigest()
+                  p.with_name(p.name + ".sha256").write_text(f"{h}  {p.name}\n", encoding="ascii")
+                  print(f"  {p.name} ({p.stat().st_size} bytes)")
+          PY
+
+      - name: Create tag, release, and upload SDK assets
+        id: rel
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.ver.outputs.tag }}" COMMIT_SHA="${{ steps.bump.outputs.commit_sha }}" python3 - <<'PY'
+          import json, os, pathlib, urllib.error, urllib.parse, urllib.request, uuid
+
+          base = os.environ["GITEA_URL"].rstrip("/")
+          repo = os.environ["GITHUB_REPOSITORY"]
+          api = f"{base}/api/v1/repos/{repo}"
+          tok = os.environ["GITEA_TOKEN"]
+          tag = os.environ["TAG"]
+          sha = os.environ["COMMIT_SHA"]
+
+          def req_json(method, path, payload=None):
+              data = json.dumps(payload).encode("utf-8") if payload is not None else None
+              hdrs = {"Authorization": f"token {tok}", "Accept": "application/json"}
+              if data is not None:
+                  hdrs["Content-Type"] = "application/json; charset=utf-8"
+              r = urllib.request.Request(api + path, data=data, headers=hdrs, method=method)
+              with urllib.request.urlopen(r, timeout=60) as resp:
+                  raw = resp.read().decode("utf-8", "replace").strip()
+                  return json.loads(raw) if raw else {}
+
+          try:
+              req_json("POST", "/tags", {"tag_name": tag, "target": sha, "message": f"release {tag}"})
+              print(f"tag {tag} created")
+          except urllib.error.HTTPError as e:
+              print(f"tag exists or skipped: HTTP {e.code}")
+
+          notes = pathlib.Path("release-notes.md").read_text(encoding="utf-8")
+          rel = req_json("POST", "/releases", {
+              "tag_name": tag,
+              "name": f"Atelier Kernel {tag}",
+              "body": notes,
+              "draft": False,
+              "prerelease": False,
+          })
+          rel_id = rel["id"]
+          print(f"release id={rel_id} tag={tag}")
+
+          for p in sorted(pathlib.Path("dist/sdk").iterdir()):
+              if not p.is_file():
+                  continue
+              boundary = uuid.uuid4().hex
+              body = (
+                  f"--{boundary}\r\n"
+                  f'Content-Disposition: form-data; name="attachment"; filename="{p.name}"\r\n'
+                  f"Content-Type: application/octet-stream\r\n\r\n"
+              ).encode("utf-8") + p.read_bytes() + f"\r\n--{boundary}--\r\n".encode("utf-8")
+              q = urllib.parse.urlencode({"name": p.name})
+              r = urllib.request.Request(
+                  f"{api}/releases/{rel_id}/assets?{q}",
+                  data=body,
+                  headers={
+                      "Authorization": f"token {tok}",
+                      "Content-Type": f"multipart/form-data; boundary={boundary}",
+                  },
+                  method="POST",
+              )
+              with urllib.request.urlopen(r, timeout=900):
+                  print(f"  ↑ {p.name}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"release_id={rel_id}\n")
+          PY
+
+  build-runtime:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: linux-x64
+            platform: linux-x86_64
+            ext: tar.gz
+          - runner: linux-arm64
+            platform: linux-aarch64
+            ext: tar.gz
+          - runner: windows-x64
+            platform: windows-x86_64
+            ext: zip
+          - runner: macos-arm64
+            platform: darwin-arm64
+            ext: tar.gz
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
+      GITEA_URL: ${{ github.server_url }}
+      PLATFORM: ${{ matrix.platform }}
+      ARCHIVE_EXT: ${{ matrix.ext }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+    steps:
+      - name: Checkout release commit
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.ATELIER_PAT }}
+          ref: ${{ needs.prepare.outputs.commit_sha }}
 
       - name: Build kernel binary
-        shell: pwsh
-        run: |
-          cargo build --release --locked
-          if (-not (Test-Path 'target\release\atelier-kernel.exe')) { throw "kernel binary missing" }
-          "built $([math]::Round((Get-Item 'target\release\atelier-kernel.exe').Length/1MB,1)) MB"
+        run: cargo build --release --locked
 
-      - name: Build SDK packages
-        shell: pwsh
+      - name: Assemble and upload runtime bundle
         run: |
-          New-Item -ItemType Directory -Force dist\sdk | Out-Null
-          & python sdk\python\build_wheel.py dist\sdk
-          if ($LASTEXITCODE -ne 0) { throw "python wheel build failed" }
-          Push-Location sdk\nodejs
-          try { & npm pack --pack-destination ..\..\dist\sdk } finally { Pop-Location }
-          if ($LASTEXITCODE -ne 0) { throw "npm pack failed" }
-          cargo package --manifest-path sdk/rust/Cargo.toml
-          if ($LASTEXITCODE -ne 0) { throw "Rust crate packaging failed" }
-          Copy-Item "sdk\rust\target\package\atelier-sdk-$env:version.crate" dist\sdk
-          Get-ChildItem dist\sdk | ForEach-Object { "  $($_.Name)" }
+          python - <<'PY'
+          import hashlib, json, os, pathlib, shutil, tarfile, urllib.parse, urllib.request, uuid, zipfile
 
-      - name: Assemble runtime bundle
-        shell: pwsh
-        run: |
-          $label = 'windows-x86_64'
-          $rt = "dist\kernel-runtime-$label"
-          New-Item -ItemType Directory -Force "$rt\sdk\python","$rt\sdk\nodejs","$rt\sdk\rust" | Out-Null
-          Copy-Item target\release\atelier-kernel.exe $rt -Force
-          Copy-Item kernel_boot.json "$rt\kernel_boot.template.json" -Force
-          Copy-Item README.md $rt -Force
-          Copy-Item docs $rt -Recurse -Force
-          Copy-Item sdk\python\README.md "$rt\sdk\python\README.md" -Force
-          Copy-Item sdk\nodejs\README.md "$rt\sdk\nodejs\README.md" -Force
-          Copy-Item sdk\rust\README.md "$rt\sdk\rust\README.md" -Force
-          Copy-Item dist\sdk\* "$rt\sdk" -Force
-          $zip = "dist\Atelier-Kernel-runtime-$label-$env:TAG.zip"
-          Compress-Archive -Path "$rt\*" -DestinationPath $zip -Force
-          $h = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$h  $(Split-Path -Leaf $zip)" | Set-Content "$zip.sha256" -Encoding ASCII
-          Get-ChildItem dist\sdk -File -Include *.whl,*.crate -Recurse | ForEach-Object {
-            $hh = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hh  $($_.Name)" | Set-Content "$($_.FullName).sha256" -Encoding ASCII
-          }
-          "runtime: $([math]::Round((Get-Item $zip).Length/1MB,1)) MB"
+          platform = os.environ["PLATFORM"]
+          ext = os.environ["ARCHIVE_EXT"]
+          tag = os.environ["TAG"]
+          rel_id = os.environ["RELEASE_ID"]
+          base = os.environ["GITEA_URL"].rstrip("/")
+          repo = os.environ["GITHUB_REPOSITORY"]
+          api = f"{base}/api/v1/repos/{repo}"
+          tok = os.environ["GITEA_TOKEN"]
 
-      - name: Create tag and release
-        shell: pwsh
-        run: |
-          $headers = @{ Authorization = "token $($env:GITEA_TOKEN)" }
-          $api = "$env:GITEA_URL/api/v1/repos/Atelier/core-kernel"
-          $tagBody = @{ tag_name = $env:TAG; target = (git rev-parse HEAD).Trim(); message = "release $env:TAG" } | ConvertTo-Json -Compress
-          try { Invoke-RestMethod -Uri "$api/tags" -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($tagBody)) -TimeoutSec 60 | Out-Null; "tag $env:TAG created" }
-          catch { "tag exists or failed: $($_.Exception.Message)" }
-          $notes = Get-Content release-notes.md -Raw
-          $relBody = @{ tag_name = $env:TAG; name = "Atelier Kernel $env:TAG"; body = $notes; draft = $false; prerelease = $false } | ConvertTo-Json -Compress
-          $rel = Invoke-RestMethod -Uri "$api/releases" -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($relBody)) -TimeoutSec 60
-          "release id=$($rel.id) tag=$($rel.tag_name)"
-          $assets = @()
-          $assets += Get-ChildItem dist\Atelier-Kernel-runtime-*.zip | Select-Object -ExpandProperty FullName
-          $assets += Get-ChildItem dist\Atelier-Kernel-runtime-*.zip.sha256 | Select-Object -ExpandProperty FullName
-          $assets += Get-ChildItem dist\sdk\*.whl | Select-Object -ExpandProperty FullName
-          $assets += Get-ChildItem dist\sdk\*.whl.sha256 | Select-Object -ExpandProperty FullName
-          $assets += Get-ChildItem dist\sdk\*.tgz | Select-Object -ExpandProperty FullName
-          $assets += Get-ChildItem dist\sdk\*.crate | Select-Object -ExpandProperty FullName
-          $assets += Get-ChildItem dist\sdk\*.crate.sha256 | Select-Object -ExpandProperty FullName
-          foreach ($a in $assets) {
-            $name = Split-Path -Leaf $a
-            $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $a).Path)
-            $boundary = [guid]::NewGuid().ToString()
-            $head = "--$boundary`r`nContent-Disposition: form-data; name=`"attachment`"; filename=`"$name`"`r`nContent-Type: application/octet-stream`r`n`r`n"
-            $tail = "`r`n--$boundary--`r`n"
-            $ms = New-Object System.IO.MemoryStream
-            $hb = [Text.Encoding]::UTF8.GetBytes($head); $tb = [Text.Encoding]::UTF8.GetBytes($tail)
-            $ms.Write($hb,0,$hb.Length); $ms.Write($bytes,0,$bytes.Length); $ms.Write($tb,0,$tb.Length)
-            Invoke-RestMethod -Uri "$api/releases/$($rel.id)/assets?name=$name" -Method Post -Headers $headers -ContentType "multipart/form-data; boundary=$boundary" -Body $ms.ToArray() -TimeoutSec 900 | Out-Null
-            "  ↑ $name"
-          }
+          exe = "atelier-kernel.exe" if platform.startswith("windows") else "atelier-kernel"
+          bin_path = pathlib.Path("target/release") / exe
+          if not bin_path.exists():
+              raise RuntimeError(f"kernel binary missing: {bin_path}")
 
+          rt = pathlib.Path(f"dist/kernel-runtime-{platform}")
+          if rt.exists():
+              shutil.rmtree(rt)
+          for sub in ["sdk/python", "sdk/nodejs", "sdk/rust"]:
+              (rt / sub).mkdir(parents=True, exist_ok=True)
+
+          shutil.copy2(bin_path, rt / exe)
+          shutil.copy2("kernel_boot.json", rt / "kernel_boot.template.json")
+          shutil.copy2("README.md", rt / "README.md")
+          shutil.copytree("docs", rt / "docs", dirs_exist_ok=True)
+          for lang in ("python", "nodejs", "rust"):
+              readme = pathlib.Path("sdk") / lang / "README.md"
+              if readme.exists():
+                  shutil.copy2(readme, rt / "sdk" / lang / "README.md")
+
+          # Download already-packaged SDK artifacts from this release so runtime bundle stays self-contained
+          rel_req = urllib.request.Request(f"{api}/releases/{rel_id}", headers={"Authorization": f"token {tok}", "Accept": "application/json"})
+          rel_data = json.loads(urllib.request.urlopen(rel_req, timeout=60).read().decode("utf-8"))
+          for asset in rel_data.get("assets", []):
+              name = asset.get("name", "")
+              if name.endswith((".whl", ".tgz", ".crate")):
+                  dl = urllib.request.Request(asset["browser_download_url"], headers={"Authorization": f"token {tok}"})
+                  (rt / "sdk" / name).write_bytes(urllib.request.urlopen(dl, timeout=300).read())
+
+          archive_name = f"Atelier-Kernel-runtime-{platform}-{tag}.{ext}"
+          archive_path = pathlib.Path("dist") / archive_name
+          if ext == "zip":
+              with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                  for f in sorted(rt.rglob("*")):
+                      if f.is_file():
+                          zf.write(f, f.relative_to(rt))
+          else:
+              with tarfile.open(archive_path, "w:gz") as tf:
+                  for f in sorted(rt.rglob("*")):
+                      tf.add(f, arcname=str(f.relative_to(rt)))
+
+          sha_hex = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+          sha_path = archive_path.with_name(archive_name + ".sha256")
+          sha_path.write_text(f"{sha_hex}  {archive_name}\n", encoding="ascii")
+
+          for p in (archive_path, sha_path):
+              boundary = uuid.uuid4().hex
+              body = (
+                  f"--{boundary}\r\n"
+                  f'Content-Disposition: form-data; name="attachment"; filename="{p.name}"\r\n'
+                  f"Content-Type: application/octet-stream\r\n\r\n"
+              ).encode("utf-8") + p.read_bytes() + f"\r\n--{boundary}--\r\n".encode("utf-8")
+              q = urllib.parse.urlencode({"name": p.name})
+              r = urllib.request.Request(
+                  f"{api}/releases/{rel_id}/assets?{q}",
+                  data=body,
+                  headers={
+                      "Authorization": f"token {tok}",
+                      "Content-Type": f"multipart/form-data; boundary={boundary}",
+                  },
+                  method="POST",
+              )
+              with urllib.request.urlopen(r, timeout=900):
+                  print(f"  ↑ {p.name} ({p.stat().st_size} bytes)")
+          PY
+
+  notify-domains:
+    needs: [prepare, build-runtime]
+    if: always() && needs.prepare.result == 'success'
+    runs-on: linux-x64
+    timeout-minutes: 15
+    env:
+      GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
+      GITEA_URL: ${{ github.server_url }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
       - name: Notify all domain repos
-        shell: pwsh
+        shell: bash
         run: |
-          # 域仓已不再自带 workflow 文件（构建由组织级作用域工作流 domain-build.yml 认领），
-          # 所以 actions/workflows/*/dispatches 一定 404 —— 触发方式只能靠 push 事件。
-          # 这里按 train 完整性判定：产物名已含 -k<kernel>-s<sdk> 的域跳过，其余域提交一次
-          # .atelier/kernel-train（内容带时间戳，保证产生一个新提交触发作用域工作流）。
-          $ErrorActionPreference = 'Continue'
-          $headers = @{ Authorization = "token $($env:GITEA_TOKEN)" }
-          $kv = $env:version
-          $stamp = "-k$kv-s$kv-"
-          $found = Invoke-RestMethod -Uri "$env:GITEA_URL/api/v1/repos/search?q=atelier-domain&topic=true&limit=50" -Headers $headers -TimeoutSec 30
-          $bumped = 0; $skip = 0; $fail = 0
-          foreach ($repo in $found.data) {
-            $full = $repo.full_name
-            $hasTrain = $false
-            try {
-              $rels = @(Invoke-RestMethod -Uri "$env:GITEA_URL/api/v1/repos/$full/releases?limit=5" -Headers $headers -TimeoutSec 30)
-              foreach ($rel in $rels) {
-                foreach ($asset in @($rel.assets)) {
-                  if ($asset.name -like "*$stamp*" -and $asset.name.EndsWith('.zip')) { $hasTrain = $true }
-                }
-              }
-            } catch { }
-            if ($hasTrain) { "  skip $($repo.name): already has $stamp"; $skip++; continue }
+          python3 - <<'PY'
+          import base64, datetime, json, os, urllib.error, urllib.request
 
-            $path = '.atelier/kernel-train'
-            $content = "$kv $((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))`n"
-            $sha = $null
-            try {
-              $cur = Invoke-RestMethod -Uri "$env:GITEA_URL/api/v1/repos/$full/contents/$path" -Headers $headers -TimeoutSec 30
-              $sha = $cur.sha
-            } catch { }
-            $body = @{ message = "chore: rebuild for kernel $kv"; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($content)); branch = 'master' }
-            if ($sha) { $body.sha = $sha; $method = 'Put' } else { $method = 'Post' }
-            try {
-              Invoke-RestMethod -Uri "$env:GITEA_URL/api/v1/repos/$full/contents/$path" -Method $method -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes(($body | ConvertTo-Json -Compress))) -TimeoutSec 60 | Out-Null
-              "  bumped $($repo.name) -> $path"; $bumped++
-            } catch { "  FAILED $($repo.name): $($_.Exception.Message)"; $fail++ }
-          }
-          "domains: bumped=$bumped skipped=$skip failed=$fail (train -k$kv-s$kv-)"
+          base = os.environ["GITEA_URL"].rstrip("/")
+          tok = os.environ["GITEA_TOKEN"]
+          kv = os.environ["VERSION"]
+          stamp = f"-k{kv}-s{kv}-"
+          hdrs = {"Authorization": f"token {tok}", "Accept": "application/json"}
+
+          def req(method, url, payload=None):
+              data = json.dumps(payload).encode("utf-8") if payload is not None else None
+              h = dict(hdrs)
+              if data is not None:
+                  h["Content-Type"] = "application/json; charset=utf-8"
+              r = urllib.request.Request(url, data=data, headers=h, method=method)
+              with urllib.request.urlopen(r, timeout=60) as resp:
+                  raw = resp.read().decode("utf-8", "replace").strip()
+                  return json.loads(raw) if raw else {}
+
+          found = req("GET", f"{base}/api/v1/repos/search?q=atelier-domain&topic=true&limit=50")
+          bumped = skip = fail = 0
+          for repo in found.get("data", []):
+              full = repo["full_name"]
+              has_train = False
+              try:
+                  rels = req("GET", f"{base}/api/v1/repos/{full}/releases?limit=5")
+                  for rel in rels:
+                      for a in rel.get("assets", []):
+                          if stamp in a.get("name", "") and a.get("name", "").endswith(".zip"):
+                              has_train = True
+              except Exception:
+                  pass
+              if has_train:
+                  print(f"  skip {repo['name']}: already has {stamp}")
+                  skip += 1
+                  continue
+
+              path = ".atelier/kernel-train"
+              now_z = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+              content_b64 = base64.b64encode(f"{kv} {now_z}\n".encode("utf-8")).decode("ascii")
+              sha = None
+              try:
+                  cur = req("GET", f"{base}/api/v1/repos/{full}/contents/{path}")
+                  sha = cur.get("sha")
+              except Exception:
+                  pass
+              body = {"message": f"chore: rebuild for kernel {kv}", "content": content_b64, "branch": "master"}
+              method = "POST"
+              if sha:
+                  body["sha"] = sha
+                  method = "PUT"
+              try:
+                  req(method, f"{base}/api/v1/repos/{full}/contents/{path}", body)
+                  print(f"  bumped {repo['name']} -> {path}")
+                  bumped += 1
+              except Exception as exc:
+                  print(f"  FAILED {repo['name']}: {exc}")
+                  fail += 1
+          print(f"domains: bumped={bumped} skipped={skip} failed={fail} (train {stamp})")
+          PY
