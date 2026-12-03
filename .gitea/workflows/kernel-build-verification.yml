@@ -24,6 +24,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Build and smoke-test Unix runtime
         if: matrix.runner != 'windows-x64'
         shell: bash
@@ -54,12 +57,16 @@ jobs:
           "Host: Windows/$arch"
           if ($arch -ne 'X64') { throw "Unexpected architecture $arch" }
           $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
-          if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+          $toolchain = 'stable-x86_64-pc-windows-gnu'
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
             $rustup = Join-Path $env:TEMP 'rustup-init.exe'
             Invoke-WebRequest 'https://win.rustup.rs/x86_64' -OutFile $rustup
-            & $rustup -y --profile minimal --default-toolchain stable
+            & $rustup -y --profile minimal --default-host x86_64-pc-windows-gnu --default-toolchain stable
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:RUSTUP_TOOLCHAIN = $toolchain
           rustc -vV
           cargo build --release --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -87,7 +94,7 @@ jobs:
           Compress-Archive -Path "$bundle/*" -DestinationPath $archive
           "$((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant())  $(Split-Path -Leaf $archive)" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii
       - name: Upload verification artifacts
-        uses: https://github.com/christopherhx/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+        uses: actions/upload-artifact@v3
         with:
           name: atelier-kernel-${{ matrix.runner }}
           path: dist/artifacts/
