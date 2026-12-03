@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use parking_lot::Mutex;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -329,14 +329,21 @@ impl DomainStorageEngine {
             .and_then(Value::as_u64)
             .unwrap_or(500) as usize;
 
+        let condition = match (record_id, category) {
+            (Some(_), Some(_)) => "WHERE record_id = ? AND category = ?",
+            (Some(_), None) => "WHERE record_id = ?",
+            (None, Some(_)) => "WHERE category = ?",
+            (None, None) => "",
+        };
+        let bindings = [record_id, category].into_iter().flatten();
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(&format!(
             "SELECT record_id, message_id, category, message_type, params, data, created_at, updated_at
-             FROM {table}
+             FROM {table} {condition}
              ORDER BY created_at ASC, record_id ASC"
         ))?;
 
-        let rows = stmt.query_map([], |row| {
+        let rows = stmt.query_map(params_from_iter(bindings), |row| {
             let params_raw: String = row.get(4)?;
             let data_raw: String = row.get(5)?;
             let record_id: String = row.get(0)?;
@@ -355,16 +362,6 @@ impl DomainStorageEngine {
         let mut matched = Vec::new();
         for item in rows {
             let record = item?;
-            if let Some(rid) = record_id
-                && record.record_id != rid
-            {
-                continue;
-            }
-            if let Some(cat) = category
-                && record.category != cat
-            {
-                continue;
-            }
             if let Some(filter_map) = filter
                 && !matches_json_filter(&record, filter_map)
             {
