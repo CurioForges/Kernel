@@ -34,8 +34,7 @@ jobs:
           rustup target add --toolchain stable aarch64-apple-darwin
           cargo +stable build --locked --release --target aarch64-apple-darwin
           binary=target/aarch64-apple-darwin/release/atelier-kernel
-          /usr/bin/lipo -verify_arch arm64 "$binary"
-          /usr/bin/file "$binary"
+          /usr/bin/file "$binary" | grep -E 'Mach-O.*arm64'
           rt=dist/kernel-runtime-darwin-arm64
           mkdir -p "$rt/sdk/python" "$rt/sdk/nodejs" dist/artifacts
           cp "$binary" README.md "$rt/"
