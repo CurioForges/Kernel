@@ -18,3 +18,5 @@
 跨域业务通信仍严格使用内核IPC消息契约，不能用内部TCP端点绕过域边界。ATELIER_PORT_BINDINGS、ATELIER_MANAGED_READY为内核保留环境变量，启动配置不允许伪造。
 
 验证：Python/Node真实双端口、延迟启动、原始启动错误回传、候选失败保留旧PID和入口、旧连接排空、转发进程崩溃恢复、主机关闭释放端口；真实Web隔离自更新连续18次健康探测0失败，stop/restart权限403。本地Windows已交叉编译检查；原生三平台运行结果以0.1.14发布工作流为准。
+
+Rust candidate SDK: bindings() returns the same endpoint map; use run_with(on_start,on_close) and await all private listeners before returning from on_start. A successful ready frame or startup error is flushed on the IPC writer before the SDK proceeds or exits. The Rust SDK integration suite tests delayed initialization, stable public ingress, old-connection draining and failed-candidate rollback. The test result is tracked in Rust SDK CI; this description does not assert unrun test success.

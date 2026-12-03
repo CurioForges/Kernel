@@ -1,4 +1,6 @@
 use std::collections::BTreeSet;
+#[path = "rust_discipline.rs"]
+mod rust_discipline;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -319,7 +321,7 @@ fn collect_domain_source_files(dir: &Path, out: &mut BTreeSet<PathBuf>) {
                 continue;
             }
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if matches!(ext, "py" | "js" | "mjs" | "cjs") {
+            if matches!(ext, "py" | "js" | "mjs" | "cjs" | "rs") {
                 out.insert(path);
             }
         }
@@ -332,6 +334,16 @@ fn find_domain_root(file_path: &Path) -> PathBuf {
             if parent.file_name().and_then(|n| n.to_str()) == Some("domains") {
                 return ancestor.to_path_buf();
             }
+        }
+    }
+    // A standalone Rust domain can be checked outside a variant's domains/ tree.
+    if file_path.extension().is_some_and(|ext| ext == "rs") {
+        if let Some(crate_root) = file_path
+            .ancestors()
+            .skip(1)
+            .find(|path| path.join("Cargo.toml").is_file())
+        {
+            return crate_root.to_path_buf();
         }
     }
     file_path.parent().unwrap_or(file_path).to_path_buf()
@@ -518,14 +530,15 @@ fn scan_domain_source_file(path: &Path, report: &mut ConstitutionReport) {
         .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/");
-    if native_manifest(&domain_root)
+    let native = native_manifest(&domain_root)
         .iter()
-        .any(|pattern| matches_native(pattern, &relative))
-    {
+        .any(|pattern| matches_native(pattern, &relative));
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if ext == "rs" {
+        rust_discipline::scan(path, &domain_root, &source, native, report);
         return;
     }
-
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if native { return; }
     match ext {
         "py" => {
             scan_python_source(path, &source, depth, report);

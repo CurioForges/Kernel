@@ -1,0 +1,543 @@
+//! Rust domain SDK. No dependency on kernel implementation internals.
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, VecDeque},
+    future::Future,
+    io,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    sync::{mpsc, oneshot, watch},
+};
+
+const ORPHAN_LIMIT: usize = 4096;
+// One serialized transport buffer; no business admission quota or drop-on-full policy.
+const WRITE_BUFFER: usize = 1;
+struct Outbound { frame: Value, written: Option<oneshot::Sender<()>> }
+type Result<T> = std::result::Result<T, DomainRequestError>;
+type FutureResult = Pin<Box<dyn Future<Output = HandlerResult> + Send>>;
+type Handler = Arc<dyn Fn(Message) -> FutureResult + Send + Sync>;
+type Callback = Arc<dyn Fn(Value) + Send + Sync>;
+pub type HandlerResult = std::result::Result<Value, DomainExecutionFailed>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DomainRequestError {
+    pub status: String,
+    pub data: Value,
+    pub message_id: Option<String>,
+}
+impl DomainRequestError {
+    fn local(status: &str, data: Value) -> Self {
+        Self { status: status.into(), data, message_id: None }
+    }
+}
+impl std::fmt::Display for DomainRequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.status, self.data)
+    }
+}
+impl std::error::Error for DomainRequestError {}
+#[derive(Clone, Debug)]
+pub struct DomainExecutionFailed(pub Value);
+impl From<DomainRequestError> for DomainExecutionFailed {
+    fn from(e: DomainRequestError) -> Self {
+        Self(json!({"status": e.status, "data": e.data, "message_id": e.message_id}))
+    }
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Message {
+    pub message_id: String,
+    #[serde(default)] pub logical_id: String,
+    pub target: String,
+    pub message_type: String,
+    pub source_domain: String,
+    #[serde(default)] pub params: Value,
+    #[serde(default)] pub data: Value,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct Receipt {
+    pub message_id: String,
+    pub target: String,
+    pub status: String,
+    #[serde(default)] pub data: Value,
+    #[serde(default)] pub seq: Option<u64>,
+    #[serde(flatten)] pub extra: HashMap<String, Value>,
+}
+fn terminal(status: &str) -> bool {
+    matches!(status, "completed" | "execution_failed" | "target_invalid" | "contract_invalid")
+}
+fn completed(r: Receipt) -> Result<Receipt> {
+    if r.status == "completed" { Ok(r) } else {
+        Err(DomainRequestError { status: r.status, data: r.data, message_id: Some(r.message_id) })
+    }
+}
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct TransportStats {
+    pub pending: usize,
+    pub results: usize,
+    pub orphans: usize,
+    pub dropped_orphan_receipts: u64,
+    pub local_backpressure: u64,
+    pub unmatched_receipts: u64,
+    pub malformed_frames: u64,
+    pub unknown_statuses: u64,
+    pub dropped_frames: u64,
+    pub transport_closed: bool,
+}
+type SubmissionResult = Result<Vec<String>>;
+type ReceiptResult = Result<Receipt>;
+struct Submission {
+    targets: Vec<String>,
+    ids: HashMap<String, String>,
+    tx: watch::Sender<Option<SubmissionResult>>,
+    orphan: bool,
+}
+struct Entry {
+    target: String,
+    tx: watch::Sender<Option<ReceiptResult>>,
+    waiters: usize,
+    consumed: bool,
+}
+#[derive(Default)]
+struct State {
+    next_seq: u64,
+    writer: Option<mpsc::Sender<Outbound>>,
+    started: bool,
+    closed: bool,
+    pending: HashMap<u64, Submission>,
+    orphans: VecDeque<u64>,
+    results: HashMap<String, Entry>,
+    stats: TransportStats,
+}
+struct Inner {
+    id: String,
+    state: Mutex<State>,
+    handlers: Mutex<HashMap<String, (Handler, String)>>,
+    callbacks: Mutex<HashMap<String, Vec<Callback>>>,
+    done: watch::Sender<bool>,
+}
+#[derive(Clone)]
+pub struct AtelierDomain(Arc<Inner>);
+
+struct SubmissionGuard { domain: AtelierDomain, seq: u64 }
+impl Drop for SubmissionGuard {
+    fn drop(&mut self) {
+        let mut s = self.domain.0.state.lock().unwrap();
+        if let Some(p) = s.pending.get_mut(&self.seq) {
+            if p.orphan { return; }
+            p.orphan = true;
+            s.orphans.push_back(self.seq);
+            while s.orphans.len() > ORPHAN_LIMIT {
+                if let Some(seq) = s.orphans.pop_front() {
+                    if s.pending.remove(&seq).is_some() {
+                        s.stats.dropped_orphan_receipts += 1;
+                    }
+                }
+            }
+        }
+    }
+}
+struct WaitGuard { domain: AtelierDomain, id: String, observed: bool }
+impl Drop for WaitGuard {
+    fn drop(&mut self) {
+        let mut s = self.domain.0.state.lock().unwrap();
+        if let Some(e) = s.results.get_mut(&self.id) {
+            e.waiters -= 1;
+            e.consumed |= self.observed;
+            if e.waiters == 0 && e.consumed {
+                s.results.remove(&self.id);
+            }
+        }
+    }
+}
+struct RunGuard(AtelierDomain);
+impl Drop for RunGuard {
+    fn drop(&mut self) { self.0.close_transport("run ended", false); }
+}
+async fn wait_value<T: Clone>(mut rx: watch::Receiver<Option<Result<T>>>, timeout: Option<Duration>) -> Result<T> {
+    let wait = async {
+        loop {
+            let value = rx.borrow().clone();
+            if let Some(v) = value { return v; }
+            if rx.changed().await.is_err() {
+                return Err(DomainRequestError::local("transport_closed", json!({"submitted":true})));
+            }
+        }
+    };
+    match timeout {
+        None => wait.await,
+        Some(t) => tokio::time::timeout(t, wait).await.unwrap_or_else(|_| {
+            Err(DomainRequestError::local("local_timeout", json!({"submitted":true})))
+        }),
+    }
+}
+
+impl AtelierDomain {
+    pub fn new(domain: impl Into<String>) -> Self {
+        let (done, _) = watch::channel(false);
+        Self(Arc::new(Inner {
+            id: domain.into(),
+            state: Mutex::new(State::default()),
+            handlers: Mutex::new(HashMap::new()),
+            callbacks: Mutex::new(HashMap::new()),
+            done,
+        }))
+    }
+    pub fn domain(&self) -> &str { &self.0.id }
+    pub fn handler<F, Fut>(&self, name: &str, description: &str, f: F)
+    where F: Fn(Message) -> Fut + Send + Sync + 'static,
+          Fut: Future<Output=HandlerResult> + Send + 'static {
+        let h: Handler = Arc::new(move |msg| Box::pin(f(msg)));
+        self.0.handlers.lock().unwrap().insert(name.into(), (h, description.into()));
+    }
+    fn on(&self, kind: &str, f: impl Fn(Value) + Send + Sync + 'static) {
+        self.0.callbacks.lock().unwrap().entry(kind.into()).or_default().push(Arc::new(f));
+    }
+    pub fn on_receipt(&self, f: impl Fn(Value)+Send+Sync+'static) { self.on("receipt", f); }
+    pub fn on_log(&self, f: impl Fn(Value)+Send+Sync+'static) { self.on("log", f); }
+    pub fn on_notify(&self, f: impl Fn(Value)+Send+Sync+'static) { self.on("notify", f); }
+    pub fn on_observation(&self, f: impl Fn(Value)+Send+Sync+'static) { self.on("observation", f); }
+    pub fn on_telemetry(&self, f: impl Fn(Value)+Send+Sync+'static) { self.on("telemetry", f); }
+    fn emit(&self, kind: &str, value: Value) {
+        let callbacks = self.0.callbacks.lock().unwrap().get(kind).cloned().unwrap_or_default();
+        for f in callbacks {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(value.clone())));
+        }
+    }
+    pub fn stats(&self) -> TransportStats {
+        let s = self.0.state.lock().unwrap();
+        let mut t = s.stats.clone();
+        t.pending = s.pending.len() - s.orphans.len();
+        t.orphans = s.orphans.len();
+        t.results = s.results.len();
+        t
+    }
+    fn reject_write(s: &mut State) -> DomainRequestError {
+        s.stats.dropped_frames += 1;
+        s.stats.local_backpressure += 1;
+        DomainRequestError::local("local_backpressure", json!({"submitted":false,"reason":"sdk closed or not connected"}))
+    }
+    async fn write_permit(&self, timeout: Option<Duration>) -> Result<mpsc::OwnedPermit<Outbound>> {
+        let writer = {
+            let mut s = self.0.state.lock().unwrap();
+            match s.writer.clone() {
+                Some(tx) if !s.closed => tx,
+                _ => return Err(Self::reject_write(&mut s)),
+            }
+        };
+        let permit = match timeout {
+            Some(t) => match tokio::time::timeout(t, writer.reserve_owned()).await {
+                Ok(p) => p,
+                Err(_) => return Err(DomainRequestError::local("local_timeout",json!({"submitted":false,"reason":"waiting for transport"}))),
+            },
+            None => writer.reserve_owned().await,
+        };
+        permit.map_err(|_|Self::reject_write(&mut self.0.state.lock().unwrap()))
+    }
+    async fn write_frame(&self, frame: Value) -> Result<()> {
+        let permit = self.write_permit(None).await?;
+        let (tx,rx)=oneshot::channel();
+        {
+            let mut s=self.0.state.lock().unwrap();
+            if s.closed {return Err(Self::reject_write(&mut s));}
+            permit.send(Outbound{frame,written:Some(tx)});
+        }
+        rx.await.map_err(|_|DomainRequestError::local("transport_closed",json!({"submitted":true,"reason":"frame not confirmed written"})))
+    }
+    pub async fn send(&self, target: &str, message_type: &str, params: Value, data: Value, timeout: Option<Duration>) -> Result<String> {
+        Ok(self.send_many(&[target], message_type, params, data, timeout).await?.remove(0))
+    }
+    pub async fn send_many(&self, targets: &[&str], message_type: &str, params: Value, data: Value, timeout: Option<Duration>) -> Result<Vec<String>> {
+        let mut names = Vec::new();
+        for t in targets {
+            if !names.iter().any(|n: &String| n.as_str() == *t) { names.push((*t).to_owned()); }
+        }
+        if names.is_empty() {
+            return Err(DomainRequestError::local("invalid_request", json!({"reason":"targets required"})));
+        }
+        let started=tokio::time::Instant::now();
+        let permit=self.write_permit(timeout).await?;
+        let (tx, rx) = watch::channel(None);
+        let seq = {
+            let mut s = self.0.state.lock().unwrap();
+            if s.closed { return Err(Self::reject_write(&mut s)); }
+            let seq = s.next_seq;
+            s.next_seq += 1;
+            let frame=json!({"frame_type":"send","seq":seq,"targets":names,"message_type":message_type,"params":params,"data":data});
+            s.pending.insert(seq, Submission { targets:names, ids:HashMap::new(), tx, orphan:false });
+            permit.send(Outbound{frame,written:None});
+            seq
+        };
+        let _guard = SubmissionGuard { domain:self.clone(), seq };
+        // Once queued, delivery may be uncertain on timeout. Never authorize a blind resend.
+        wait_value(rx, timeout.map(|t|t.saturating_sub(started.elapsed()))).await
+    }
+    pub async fn wait_result(&self, id: &str, timeout: Option<Duration>) -> Result<Receipt> {
+        let rx = {
+            let mut s = self.0.state.lock().unwrap();
+            let e = s.results.get_mut(id).ok_or_else(|| DomainRequestError::local("unknown_message", json!({"message_id":id})))?;
+            e.waiters += 1;
+            e.tx.subscribe()
+        };
+        let mut guard = WaitGuard { domain:self.clone(), id:id.into(), observed:false };
+        let r = wait_value(rx, timeout).await;
+        guard.observed = !matches!(&r, Err(e) if e.status == "local_timeout");
+        completed(r?)
+    }
+    pub async fn wait_results(&self, ids: &[String], timeout: Option<Duration>) -> Vec<Result<Receipt>> {
+        // Each wait starts together; preserve order and individual failure.
+        let mut jobs = tokio::task::JoinSet::new();
+        for (i,id) in ids.iter().enumerate() {
+            let (d, id) = (self.clone(), id.clone());
+            jobs.spawn(async move { (i,d.wait_result(&id, timeout).await) });
+        }
+        let mut out = vec![Err(DomainRequestError::local("local_wait_failed",json!({})));ids.len()];
+        while let Some(result) = jobs.join_next().await {
+            if let Ok((i,result)) = result { out[i] = result; }
+        }
+        out
+    }
+    pub fn forget_result(&self, id: &str) -> Result<bool> {
+        let mut s = self.0.state.lock().unwrap();
+        if s.results.get(id).is_some_and(|e| e.waiters > 0) {
+            return Err(DomainRequestError::local("result_in_use", json!({"message_id":id})));
+        }
+        Ok(s.results.remove(id).is_some())
+    }
+    pub async fn request(&self, target: &str, message_type: &str, params: Value, data: Value, timeout: Option<Duration>) -> Result<Receipt> {
+        let id = self.send(target,message_type,params,data,timeout).await?;
+        // request owns its result. As in Python/Node, callers who need late receipts
+        // should use send + wait_result instead.
+        struct RequestGuard(AtelierDomain,String);
+        impl Drop for RequestGuard {
+            fn drop(&mut self) { let _=self.0.forget_result(&self.1); }
+        }
+        let _guard=RequestGuard(self.clone(),id.clone());
+        self.wait_result(&id,timeout).await.map_err(|mut e|{
+            if e.message_id.is_none(){ e.message_id=Some(id); }
+            e
+        })
+    }
+    pub async fn report_receipt(&self, id: &str, target: &str, status: &str, data: Value) -> Result<()> {
+        self.write_frame(json!({"frame_type":"receipt","message_id":id,"target":target,"status":status,"data":data})).await
+    }
+    fn receive_receipt(&self, r: Receipt) {
+        let mut s = self.0.state.lock().unwrap();
+        if !terminal(&r.status) && !matches!(r.status.as_str(), "sent"|"received"|"started") {
+            s.stats.unknown_statuses += 1; return;
+        }
+        let mut claimed = false;
+        if let Some(seq) = r.seq {
+            let mut finished = false;
+            if let Some(p) = s.pending.get_mut(&seq) {
+                if p.targets.contains(&r.target) && !p.ids.contains_key(&r.target) {
+                    p.ids.insert(r.target.clone(),r.message_id.clone());
+                    claimed = true;
+                    finished = p.ids.len() == p.targets.len();
+                }
+            }
+            if claimed {
+                let (tx,_) = watch::channel(None);
+                s.results.insert(r.message_id.clone(), Entry { target:r.target.clone(),tx,waiters:0,consumed:false });
+            }
+            if finished {
+                if let Some(p) = s.pending.remove(&seq) {
+                    let ids = p.targets.iter().map(|t| p.ids[t].clone()).collect();
+                    p.tx.send_replace(Some(Ok(ids)));
+                    s.orphans.retain(|v| *v != seq);
+                }
+            }
+        }
+        if let Some(e) = s.results.get(&r.message_id) {
+            if e.target == r.target && terminal(&r.status) && e.tx.borrow().is_none() {
+                e.tx.send_replace(Some(Ok(r)));
+            }
+        } else if !claimed {
+            s.stats.unmatched_receipts += 1;
+        }
+    }
+    fn close_transport(&self, reason: &str, failure: bool) {
+        let mut s = self.0.state.lock().unwrap();
+        if s.closed { return; }
+        s.closed = true;
+        s.stats.transport_closed = failure;
+        s.writer.take();
+        let err = DomainRequestError::local("transport_closed", json!({"submitted":true,"reason":reason}));
+        for (_,p) in s.pending.drain() { p.tx.send_replace(Some(Err(err.clone()))); }
+        s.orphans.clear();
+        for (_,e) in s.results.drain() {
+            if e.tx.borrow().is_none() { e.tx.send_replace(Some(Err(err.clone()))); }
+        }
+        self.0.done.send_replace(true);
+    }
+    pub fn shutdown(&self) { self.close_transport("sdk closed", false); }
+    fn handle_frame(&self, frame: Value) {
+        if frame["frame_type"] == "receipt" {
+            match serde_json::from_value::<Receipt>(frame.clone()) {
+                Ok(r) => { self.receive_receipt(r); self.emit("receipt",frame); }
+                Err(_) => self.0.state.lock().unwrap().stats.malformed_frames += 1,
+            }
+            return;
+        }
+        let kind = match frame["message_type"].as_str() {
+            Some("LogEvent") => Some("log"),
+            Some("NotifyEvent") => Some("notify"),
+            Some("ObservationEvent") => Some("observation"),
+            Some("TelemetryEvent") => Some("telemetry"),
+            Some("KernelStats") => Some("observation"),
+            _ => None,
+        };
+        if let Some(kind) = kind { self.emit(kind, frame["data"].clone()); return; }
+        let msg: Message = match serde_json::from_value(frame) {
+            Ok(m) => m,
+            Err(_) => { self.0.state.lock().unwrap().stats.malformed_frames += 1; return; }
+        };
+        let name = msg.target.split_once('.').map(|(_,n)|n).unwrap_or("");
+        let h = self.0.handlers.lock().unwrap().get(name).map(|(h,_)|h.clone());
+        let Some(h) = h else {
+            let d=self.clone();
+            tokio::spawn(async move {let _=d.report_receipt(&msg.message_id,&msg.target,"target_invalid",json!({"error":"unknown handler"})).await;});
+            return;
+        };
+        let domain = self.clone();
+        tokio::spawn(async move {
+            let (id,target) = (msg.message_id.clone(),msg.target.clone());
+            if domain.report_receipt(&id,&target,"received",json!({})).await.is_err() { return; }
+            if domain.report_receipt(&id,&target,"started",json!({})).await.is_err() { return; }
+            let (status,data) = match tokio::spawn(async move { h(msg).await }).await {
+                Ok(Ok(data)) => ("completed",data),
+                Ok(Err(DomainExecutionFailed(data))) => ("execution_failed",data),
+                Err(e) => ("execution_failed",json!({"error":"handler_exception","reason":e.to_string()})),
+            };
+            let _ = domain.report_receipt(&id,&target,status,data).await;
+        });
+    }
+    fn attach<R,W>(&self, reader:R, mut writer:W) -> Result<()>
+    where R: AsyncRead + Unpin + Send + 'static, W: AsyncWrite + Unpin + Send + 'static {
+        let (tx,mut rx) = mpsc::channel::<Outbound>(WRITE_BUFFER);
+        {
+            let mut s = self.0.state.lock().unwrap();
+            if s.closed || s.started {
+                return Err(DomainRequestError::local("local_backpressure",json!({"submitted":false,"reason":"already run or closed"})));
+            }
+            s.started = true;
+            s.writer = Some(tx);
+        }
+        let d = self.clone();
+        let mut stop = self.0.done.subscribe();
+        tokio::spawn(async move {
+            while !*stop.borrow() {
+                tokio::select! {
+                    _ = stop.changed() => break,
+                    value = rx.recv() => {
+                        let Some(outbound) = value else { break; };
+                        let mut bytes = match serde_json::to_vec(&outbound.frame) {
+                            Ok(v) => v, Err(e) => { d.0.state.lock().unwrap().stats.dropped_frames+=1; d.close_transport(&e.to_string(),true); break; }
+                        };
+                        bytes.push(b'\n');
+                        let write = async { writer.write_all(&bytes).await?; writer.flush().await };
+                        let result=tokio::select! {
+                            biased;
+                            _ = stop.changed() => None,
+                            r = write => Some(r),
+                        };
+                        match result {
+                            Some(Ok(())) => if let Some(tx)=outbound.written {let _=tx.send(());},
+                            other => {
+                                d.0.state.lock().unwrap().stats.dropped_frames+=1;
+                                if let Some(Err(e))=other {d.close_transport(&e.to_string(),true);}
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            rx.close();
+            let mut dropped=0;
+            while rx.try_recv().is_ok(){dropped+=1;}
+            d.0.state.lock().unwrap().stats.dropped_frames+=dropped;
+            // Dropping the writer cancels the OS endpoint and wakes reserve waiters.
+        });
+        let d = self.clone();
+        let mut stop = self.0.done.subscribe();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(reader);
+            let mut bytes = Vec::new();
+            while !*stop.borrow() {
+                bytes.clear();
+                let read = tokio::select! { _ = stop.changed() => break, r = reader.read_until(b'\n', &mut bytes) => r };
+                match read {
+                    Ok(0) => { d.close_transport("read stream closed",true); break; }
+                    Ok(_) => {
+                        if bytes.last()!=Some(&b'\n') {
+                            d.0.state.lock().unwrap().stats.malformed_frames += 1;
+                            d.close_transport("truncated JSON line",true);
+                            break;
+                        }
+                        if bytes.iter().all(|b| b.is_ascii_whitespace()) { continue; }
+                        match serde_json::from_slice::<Value>(&bytes) {
+                            Ok(v) if v.is_object() => d.handle_frame(v),
+                            _ => d.0.state.lock().unwrap().stats.malformed_frames += 1,
+                        }
+                    }
+                    Err(e) => { d.close_transport(&e.to_string(),true); break; }
+                }
+            }
+        });
+        Ok(())
+    }
+    pub fn bindings(&self) -> Value {
+        std::env::var("ATELIER_PORT_BINDINGS").ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(||json!({}))
+    }
+    pub async fn run(&self) -> Result<()> {
+        self.run_with(||async { Ok(()) }, ||async { Ok(()) }).await
+    }
+    pub async fn run_with<S,SF,C,CF>(&self,on_start:S,on_close:C) -> Result<()>
+    where S:FnOnce()->SF, SF:Future<Output=Result<()>>, C:FnOnce()->CF, CF:Future<Output=Result<()>> {
+        let (r,w) = connect().await.map_err(|e| DomainRequestError::local("transport_closed",json!({"reason":e.to_string(),"submitted":false})))?;
+        self.attach(r,w)?;
+        let _guard = RunGuard(self.clone());
+        let (names,descriptions) = {
+            let h = self.0.handlers.lock().unwrap();
+            (h.keys().cloned().collect::<Vec<_>>(), h.iter().map(|(n,(_,d))|(n.clone(),d.clone())).collect::<HashMap<_,_>>())
+        };
+        self.request("kernel.registry","RegisterHandlers",json!({"handlers":names,"descriptions":descriptions}),json!({}),None).await?;
+        if let Err(e) = on_start().await {
+            let _ = self.write_frame(json!({"frame_type":"ready","error":e.to_string()})).await;
+            return Err(e);
+        }
+        if std::env::var("ATELIER_MANAGED_READY").as_deref() == Ok("1") { self.write_frame(json!({"frame_type":"ready"})).await?; }
+        let mut done = self.0.done.subscribe();
+        while !*done.borrow() { if done.changed().await.is_err() { break; } }
+        on_close().await?;
+        if self.stats().transport_closed {
+            Err(DomainRequestError::local("transport_closed",json!({"reason":"IPC terminated"})))
+        } else { Ok(()) }
+    }
+}
+
+#[cfg(unix)]
+async fn connect() -> io::Result<(impl AsyncRead+Unpin+Send+'static, impl AsyncWrite+Unpin+Send+'static)> {
+    use tokio::net::UnixStream;
+    let input = std::env::var_os("ATELIER_IPC_IN").ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"ATELIER_IPC_IN"))?;
+    let output = std::env::var_os("ATELIER_IPC_OUT").ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"ATELIER_IPC_OUT"))?;
+    let (r,_) = UnixStream::connect(input).await?.into_split();
+    let (_,w) = UnixStream::connect(output).await?.into_split();
+    Ok((r,w))
+}
+#[cfg(windows)]
+async fn connect() -> io::Result<(impl AsyncRead+Unpin+Send+'static, impl AsyncWrite+Unpin+Send+'static)> {
+    use tokio::net::windows::named_pipe::ClientOptions;
+    let input = std::env::var_os("ATELIER_IPC_IN").ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"ATELIER_IPC_IN"))?;
+    let output = std::env::var_os("ATELIER_IPC_OUT").ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"ATELIER_IPC_OUT"))?;
+    let r = ClientOptions::new().read(true).write(false).open(input)?;
+    let w = ClientOptions::new().read(false).write(true).open(output)?;
+    Ok((r,w))
+}
+
+mod facilities;
+#[cfg(test)] mod tests;
