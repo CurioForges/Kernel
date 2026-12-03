@@ -16,6 +16,10 @@ on:
 jobs:
   sdk:
     runs-on: linux-x64
+    container:
+      image: atelier-ci-linux:bookworm
+      # The process-tree tests stop parents and children together. Reap orphaned children.
+      options: --init
     timeout-minutes: 30
     defaults:
       run:
