@@ -1,0 +1,95 @@
+name: Kernel multiplatform build verification
+on:
+  push:
+    branches: [codex/kernel-multiplatform-20261203]
+
+jobs:
+  runtime:
+    name: Kernel ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: linux-x64
+            host: Linux/x86_64
+          - runner: linux-arm64
+            host: Linux/aarch64
+          - runner: macos-arm64
+            host: Darwin/arm64
+          - runner: windows-x64
+            host: Windows/X64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and smoke-test Unix runtime
+        if: matrix.runner != 'windows-x64'
+        shell: bash
+        env:
+          EXPECTED_HOST: ${{ matrix.host }}
+        run: |
+          set -euo pipefail
+          host="$(uname -s)/$(uname -m)"
+          echo "Host: $host"
+          test "$host" = "$EXPECTED_HOST"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v cargo >/dev/null; then
+            curl --fail --silent --show-error --location --retry 3 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          fi
+          rustc -vV
+          cargo fetch --locked
+          bash scripts/build_dist.sh
+          dist/kernel-runtime/atelier-kernel --version
+          mkdir -p dist/artifacts
+          cp dist/atelier-kernel-runtime-*.tar.gz dist/artifacts/
+          python3 -c 'import hashlib, pathlib; p=next(pathlib.Path("dist/artifacts").glob("*.tar.gz")); p.with_name(p.name+".sha256").write_text(hashlib.sha256(p.read_bytes()).hexdigest()+"  "+p.name+chr(10),encoding="ascii")'
+      - name: Build and smoke-test Windows runtime
+        if: matrix.runner == 'windows-x64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+          "Host: Windows/$arch"
+          if ($arch -ne 'X64') { throw "Unexpected architecture $arch" }
+          $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+          if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+            $rustup = Join-Path $env:TEMP 'rustup-init.exe'
+            Invoke-WebRequest 'https://win.rustup.rs/x86_64' -OutFile $rustup
+            & $rustup -y --profile minimal --default-toolchain stable
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          rustc -vV
+          cargo build --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bundle = 'dist/kernel-runtime-windows-x86_64'
+          New-Item -ItemType Directory -Path "$bundle/sdk/python","$bundle/sdk/nodejs","dist/artifacts" -Force | Out-Null
+          Copy-Item target/release/atelier-kernel.exe $bundle
+          Copy-Item kernel_boot.json "$bundle/kernel_boot.template.json"
+          Copy-Item README.md $bundle
+          Copy-Item docs "$bundle/docs" -Recurse
+          Copy-Item sdk/python/README.md "$bundle/sdk/python/README.md"
+          Copy-Item sdk/nodejs/README.md "$bundle/sdk/nodejs/README.md"
+          python sdk/python/build_wheel.py "$bundle/sdk"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm pack ./sdk/nodejs --pack-destination "$bundle/sdk"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = "$bundle/atelier-kernel.exe"
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $exe --init dist/_smoke_variant
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PYTHONPATH = (Get-ChildItem "$bundle/sdk/*.whl" | Select-Object -First 1).FullName
+          & $exe --config dist/_smoke_variant/kernel_boot.json --smoke-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archive = 'dist/artifacts/atelier-kernel-runtime-windows-x86_64.zip'
+          Compress-Archive -Path "$bundle/*" -DestinationPath $archive
+          "$((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant())  $(Split-Path -Leaf $archive)" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii
+      - name: Upload verification artifacts
+        uses: https://github.com/christopherhx/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+        with:
+          name: atelier-kernel-${{ matrix.runner }}
+          path: dist/artifacts/
+          if-no-files-found: error
+          retention-days: 7
