@@ -2,7 +2,12 @@ use atelier_kernel::check_constitution;
 use std::{fs,path::PathBuf};
 struct Fixture(PathBuf);
 impl Fixture{
- fn new()->Self{let p=std::env::temp_dir().join(format!("atelier-rust-check-{}",uuid::Uuid::new_v4()));fs::create_dir_all(p.join("domains/demo/src")).unwrap();Self(p)}
+ fn new() -> Self {
+     let root = std::env::temp_dir().join(format!("atelier-rust-check-{}", uuid::Uuid::new_v4()));
+     fs::create_dir_all(root.join("domains/demo/src")).unwrap();
+     fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+     Self(root)
+ }
  fn domain(&self)->PathBuf{self.0.join("domains/demo")}
  fn source(&self,s:&str){fs::write(self.domain().join("src/main.rs"),s).unwrap();}
 }
