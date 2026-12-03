@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 mod shutdown;
 
 use atelier_kernel::{
-    AtelierKernel, ContractStatus, DomainStatus, InteractiveFrontendDomain, KernelBootConfig,
-    KernelToDomainFrame, check_constitution,
+    AtelierKernel, ContractStatus, DomainStatus, DomainStorageEngine, InteractiveFrontendDomain,
+    KernelBootConfig, KernelToDomainFrame, check_constitution,
 };
 use serde_json::json;
 
@@ -423,9 +423,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let boot_config = KernelBootConfig::load_from_file(config_path)?;
 
     if args.iter().any(|a| a == "--rebuild-storage-indexes") {
-        let kernel =
-            AtelierKernel::open_with_db_and_root(&boot_config.db_path, &boot_config.project_root)?;
-        let created = kernel.storage().rebuild_indexes()?;
+        let created = DomainStorageEngine::rebuild_file_indexes(&boot_config.db_path)?;
         println!("[StorageIndexes] Built {created} missing indexes.");
         return Ok(());
     }

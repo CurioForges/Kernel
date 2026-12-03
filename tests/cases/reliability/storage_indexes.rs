@@ -96,6 +96,12 @@ fn storage_index_maintenance_resumes_after_failed_backfill_and_repairs_dropped_i
     let archived = native_indexes(&db, "store_archived");
     assert_eq!(archived.len(), 3);
     assert!(native_indexes(&db, "store_corrupt").is_empty());
+    let other_services: i64 = db.query_row(
+        "SELECT count(*) FROM sqlite_schema WHERE name IN ('messages','audit','hub_logs','objects')",
+        [],
+        |row| row.get(0),
+    ).unwrap();
+    assert_eq!(other_services, 0);
     assert!(!db.query_row("SELECT EXISTS(SELECT 1 FROM kernel_storage_index_backfilled WHERE table_name='store_corrupt')", [], |row| row.get::<_, bool>(0)).unwrap());
     db.execute("UPDATE store_corrupt SET data=?", [r#"{"repaired":true}"#])
         .unwrap();
@@ -182,6 +188,14 @@ fn storage_index_discovery_tracks_normal_writes_and_maintenance_respects_owner()
         native_indexes(&db, "store_index_owner").len(),
         keys.len() + 1
     );
+    let category_stats: String = db
+        .query_row(
+            "SELECT stat FROM sqlite_stat1 WHERE idx='idx_store_index_owner_category'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!category_stats.is_empty());
 }
 
 #[test]
@@ -223,4 +237,222 @@ fn storage_index_discovery_and_record_changes_roll_back_together() {
     drop(domain);
     drop(kernel);
     assert_built(&config, 3);
+}
+
+fn query_ids(db: &Path, queries: &[Value]) -> Vec<Vec<String>> {
+    let kernel = AtelierKernel::open_with_db(db).unwrap();
+    let reader = kernel.attach_domain("reader");
+    queries
+        .iter()
+        .map(|query| {
+            reader.storage_query(query.clone());
+            completed(reader.drain_frames())["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["record_id"].as_str().unwrap().to_owned())
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn storage_index_candidates_prefer_the_selective_key_in_a_multi_key_filter() {
+    let (path, config) = fixture();
+    let db = Connection::open(&path).unwrap();
+    create_legacy_table(
+        &db,
+        "store_filters",
+        r#"{"status":"ready","trace":"old"}"#,
+        "{}",
+    );
+    db.execute_batch(
+        r#"
+        WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM rows WHERE n < 40)
+        INSERT INTO store_filters SELECT 'rec_' || n, 'm_' || n, 'work', 'StorageInsert',
+            '{}', json_object('status','ready','trace','trace_' || n), n, n FROM rows;
+    "#,
+    )
+    .unwrap();
+    drop(db);
+    assert_built(&config, 2);
+
+    // A broad candidate would decode the first row before applying the selective JSON key.
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("UPDATE store_filters SET params='{' WHERE record_id='old'")
+        .unwrap();
+    drop(db);
+    let query = json!({"domain":"filters","filter":{"status":"ready","trace":"trace_8"}});
+    assert_eq!(query_ids(&path, &[query]), [vec!["rec_8"]]);
+}
+
+#[test]
+fn storage_index_candidates_match_unindexed_queries_and_use_both_partial_indexes() {
+    let (path, config) = fixture();
+    let literal = "a.['\"\\中文\u{0}";
+    {
+        let kernel = AtelierKernel::open_with_db(&path).unwrap();
+        let domain = kernel.attach_domain("filters");
+        for (id, data, extra) in [
+            (
+                "a",
+                json!({"status":"ready","flag":true,"tag":"x"}),
+                json!({"status":"ready","group":"g"}),
+            ),
+            (
+                "b",
+                json!({"status":"ready","flag":1,"tag":"x"}),
+                json!({"group":"h"}),
+            ),
+            (
+                "c",
+                json!({"status":"waiting","flag":1.0,"group":"g"}),
+                json!({"status":"ready","tag":"x"}),
+            ),
+            (
+                "d",
+                json!({"flag":null,"big":9223372036854775808_u64,"a":{"b":7}}),
+                json!({}),
+            ),
+            (
+                "e",
+                json!({"big":9223372036854775809_u64,"shape":{"a":1},"a.b":7}),
+                json!({}),
+            ),
+            (
+                "f",
+                json!({"shape":[1,2], (literal):"text\u{0}tail", "": "empty"}),
+                json!({}),
+            ),
+            ("g", json!({"flag":false}), json!({"legacy":null})),
+        ] {
+            let mut params = extra;
+            params["record_id"] = json!(id);
+            params["category"] = json!(if id == "c" { "archive" } else { "work" });
+            domain.storage_insert(params, data);
+            completed(domain.drain_frames());
+        }
+    }
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("UPDATE store_filters SET created_at=0")
+        .unwrap();
+    drop(db);
+
+    let queries = [
+        json!({"domain":"filters","filter":{"status":"ready"}}),
+        json!({"domain":"filters","filter":{"status":"ready","group":"g","tag":"x"}}),
+        json!({"domain":"filters","category":"work","filter":{"status":"ready","group":"h"},"limit":1}),
+        json!({"domain":"filters","filter":{"status":"ready"},"limit":0}),
+        json!({"domain":"filters","filter":{"flag":true}}),
+        json!({"domain":"filters","filter":{"flag":false}}),
+        json!({"domain":"filters","filter":{"flag":1}}),
+        json!({"domain":"filters","filter":{"flag":1.0}}),
+        json!({"domain":"filters","filter":{"flag":null}}),
+        json!({"domain":"filters","filter":{"legacy":null}}),
+        json!({"domain":"filters","filter":{"missing":null}}),
+        json!({"domain":"filters","filter":{"big":9223372036854775809_u64}}),
+        json!({"domain":"filters","filter":{"shape":{"a":1}}}),
+        json!({"domain":"filters","filter":{"shape":[1,2]}}),
+        json!({"domain":"filters","filter":{"a.b":7}}),
+        json!({"domain":"filters","filter":{(literal):"text\u{0}tail"}}),
+        json!({"domain":"filters","filter":{"":"empty"}}),
+    ];
+    let baseline = query_ids(&path, &queries);
+    assert_eq!(
+        baseline,
+        [
+            vec!["a", "b", "c"],
+            vec!["a", "c"],
+            vec!["b"],
+            vec!["a"],
+            vec!["a"],
+            vec!["g"],
+            vec!["b"],
+            vec!["c"],
+            vec!["d"],
+            vec!["g"],
+            vec![],
+            vec!["e"],
+            vec!["e"],
+            vec!["f"],
+            vec!["e"],
+            vec!["f"],
+            vec!["f"],
+        ]
+    );
+    let outcome = rebuild(&config);
+    assert!(
+        outcome.status.success(),
+        "{}",
+        String::from_utf8_lossy(&outcome.stderr)
+    );
+    assert_eq!(query_ids(&path, &queries), baseline);
+
+    let db = Connection::open(&path).unwrap();
+    let plan = db.prepare(r#"
+        EXPLAIN QUERY PLAN SELECT record_id FROM store_filters
+        WHERE (json_type(data, '$."status"') IS NOT NULL AND json_extract(data, '$."status"') IS ?1)
+           OR (json_type(params, '$."status"') IS NOT NULL AND json_extract(params, '$."status"') IS ?1)
+        ORDER BY created_at, record_id
+    "#).unwrap().query_map(["ready"], |row| row.get::<_, String>(3)).unwrap()
+        .collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(
+        plan.iter()
+            .filter(|line| line.contains("SEARCH store_filters USING INDEX idx_storage_json_"))
+            .count(),
+        2,
+        "{plan:?}"
+    );
+}
+
+#[test]
+fn storage_index_candidates_fall_back_when_a_column_is_pending_or_an_index_is_missing() {
+    let (path, config) = fixture();
+    let db = Connection::open(&path).unwrap();
+    create_legacy_table(&db, "store_filters", r#"{"status":"ready"}"#, "{}");
+    drop(db);
+    assert_built(&config, 1);
+
+    let query = json!({"domain":"filters","filter":{"status":"ready"}});
+    assert_eq!(
+        query_ids(&path, std::slice::from_ref(&query)),
+        [vec!["old"]]
+    );
+    {
+        let kernel = AtelierKernel::open_with_db(&path).unwrap();
+        let domain = kernel.attach_domain("filters");
+        domain.storage_insert(json!({"record_id":"new","status":"ready"}), json!({}));
+        completed(domain.drain_frames());
+    }
+    assert_eq!(
+        query_ids(&path, std::slice::from_ref(&query)),
+        [vec!["old", "new"]]
+    );
+    assert_built(&config, 2);
+    {
+        let kernel = AtelierKernel::open_with_db(&path).unwrap();
+        let domain = kernel.attach_domain("filters");
+        domain.storage_update(json!({"record_id":"old"}), json!({"status":"waiting"}));
+        completed(domain.drain_frames());
+        domain.storage_query(query.clone());
+        let receipt = completed(domain.drain_frames());
+        assert_eq!(receipt["count"], 1);
+        assert_eq!(receipt["items"][0]["record_id"], "new");
+        domain.storage_delete(json!({"record_id":"new"}));
+        completed(domain.drain_frames());
+        domain.storage_query(query.clone());
+        assert_eq!(completed(domain.drain_frames())["count"], 0);
+        domain.storage_insert(json!({"record_id":"second","status":"ready"}), json!({}));
+        completed(domain.drain_frames());
+    }
+    let db = Connection::open(&path).unwrap();
+    let params_status: String = db.query_row(
+        "SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='store_filters' AND sql LIKE '%json_extract(params,%status%'
+         AND name LIKE 'idx_storage_json_%'", [], |row| row.get(0),
+    ).unwrap();
+    db.execute_batch(&format!("DROP INDEX {params_status}"))
+        .unwrap();
+    drop(db);
+    assert_eq!(query_ids(&path, &[query]), [vec!["second"]]);
+    assert_built(&config, 1);
 }

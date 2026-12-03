@@ -1,8 +1,10 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
-use rusqlite::{Connection, TransactionBehavior, params};
-use serde_json::Value;
+use rusqlite::{
+    Connection, OptionalExtension, TransactionBehavior, params, types::Value as SqlValue,
+};
+use serde_json::{Map, Value};
 
 use super::{DomainStorageEngine, StorageError};
 
@@ -114,6 +116,10 @@ pub(super) fn rebuild(conn: &mut Connection) -> Result<usize, StorageError> {
             .prepare("SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = ? COLLATE NOCASE")?
             .query_map([&table], |row| row.get::<_, String>(0))?
             .collect::<Result<HashSet<_>, _>>()?;
+        let category_index = format!("idx_{table}_category");
+        let mut analyze_category = existing
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(&category_index));
         for column in JsonColumn::ALL {
             let keys = conn
                 .prepare(
@@ -129,10 +135,17 @@ pub(super) fn rebuild(conn: &mut Connection) -> Result<usize, StorageError> {
                 if !existing.contains(&name) {
                     let expression = column.expression(&key);
                     let present = column.present(&key);
-                    // Each DDL statement commits independently, so a retry starts at the missing index.
-                    conn.execute_batch(&format!(
-                        "CREATE INDEX {name} ON {table} ({expression}) WHERE {present}"
+                    // Publish each index together with its native selectivity statistics.
+                    let tx = conn.transaction()?;
+                    tx.execute_batch(&format!(
+                        "CREATE INDEX {name} ON {table} ({expression}) WHERE {present};
+                         ANALYZE {name}"
                     ))?;
+                    if let Some(category_index) = analyze_category.take() {
+                        // Give SQLite a comparable estimate when a query also filters by category.
+                        tx.execute_batch(&format!("ANALYZE {category_index}"))?;
+                    }
+                    tx.commit()?;
                     created += 1;
                 }
             }
@@ -142,11 +155,7 @@ pub(super) fn rebuild(conn: &mut Connection) -> Result<usize, StorageError> {
 }
 
 fn backfill(conn: &mut Connection, table: &str) -> Result<(), StorageError> {
-    if conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM kernel_storage_index_backfilled WHERE table_name = ?)",
-        [table],
-        |row| row.get::<_, bool>(0),
-    )? {
+    if is_backfilled(conn, table)? {
         return Ok(());
     }
 
@@ -185,4 +194,108 @@ fn backfill(conn: &mut Connection, table: &str) -> Result<(), StorageError> {
     )?;
     tx.commit()?;
     Ok(())
+}
+
+fn is_backfilled(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM kernel_storage_index_backfilled WHERE table_name = ?)",
+        [table],
+        |row| row.get(0),
+    )
+}
+
+fn estimated_index_matches(
+    conn: &Connection,
+    table: &str,
+) -> rusqlite::Result<HashMap<String, u64>> {
+    let has_stats = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !has_stats {
+        return Ok(HashMap::new());
+    }
+    conn.prepare_cached(
+        "SELECT idx, stat FROM sqlite_stat1 WHERE tbl = ? COLLATE NOCASE AND idx IS NOT NULL",
+    )?
+    .query_map([table], |row| {
+        let stats: String = row.get(1)?;
+        let average = stats
+            .split_ascii_whitespace()
+            .nth(1)
+            .and_then(|value| value.parse().ok());
+        Ok((row.get::<_, String>(0)?, average.unwrap_or(u64::MAX)))
+    })?
+    .collect()
+}
+
+/// One indexed key is enough for a candidate superset. The caller applies the full JSON filter.
+pub(super) fn candidate(
+    conn: &Connection,
+    table: &str,
+    filter: &Map<String, Value>,
+    parameter: usize,
+) -> Result<Option<(String, SqlValue)>, StorageError> {
+    if filter.is_empty() || !is_backfilled(conn, table)? {
+        return Ok(None);
+    }
+    let mut coverage = conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?4)
+         FROM kernel_storage_index_fields
+         WHERE table_name = ?1 AND field_key = ?2 AND field_column = ?3",
+    )?;
+    let estimates = if filter.len() > 1 {
+        estimated_index_matches(conn, table)?
+    } else {
+        HashMap::new()
+    };
+    let mut best: Option<(u64, String, SqlValue)> = None;
+    'keys: for (key, expected) in filter {
+        let binding = match expected {
+            Value::Null => SqlValue::Null,
+            Value::Bool(value) => SqlValue::Integer(i64::from(*value)),
+            Value::String(value) => SqlValue::Text(value.clone()),
+            Value::Number(number) => match number.as_i64() {
+                Some(integer) => SqlValue::Integer(integer),
+                None => continue,
+            },
+            _ => continue,
+        };
+        let mut terms = Vec::new();
+        let mut estimate = 0u64;
+        for column in JsonColumn::ALL {
+            let name = column.index_name(table, key);
+            let indexed: Option<bool> = coverage
+                .query_row(params![table, key, column.sql_name(), name], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            match indexed {
+                None => continue,
+                // A new key or missing index on either column could contain matching rows.
+                Some(false) => continue 'keys,
+                Some(true) => {
+                    estimate =
+                        estimate.saturating_add(estimates.get(&name).copied().unwrap_or(u64::MAX));
+                    terms.push(format!(
+                        "({} AND {} IS ?{parameter})",
+                        column.present(key),
+                        column.expression(key),
+                    ));
+                }
+            }
+        }
+        if !terms.is_empty()
+            && best
+                .as_ref()
+                .is_none_or(|(previous, _, _)| estimate < *previous)
+        {
+            best = Some((estimate, format!("({})", terms.join(" OR ")), binding));
+            if estimates.is_empty() || estimate == 1 {
+                break;
+            }
+        }
+    }
+    Ok(best.map(|(_, condition, binding)| (condition, binding)))
 }

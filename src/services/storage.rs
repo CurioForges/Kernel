@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use parking_lot::Mutex;
-use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value as SqlValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -144,8 +144,10 @@ impl DomainStorageEngine {
     }
 
     /// Backfills field discovery and builds outstanding expression indexes during maintenance.
-    pub fn rebuild_indexes(&self) -> Result<usize, StorageError> {
-        indexes::rebuild(&mut self.conn.lock())
+    pub fn rebuild_file_indexes(db_path: impl AsRef<Path>) -> Result<usize, StorageError> {
+        let (path, _owner) = super::ledger::acquire_database_owner(db_path.as_ref())?;
+        let engine = Self::open_file(path)?;
+        indexes::rebuild(&mut engine.conn.into_inner())
     }
 
     /// Ensures the dedicated storage table `store_<domain>` exists for `domain` and verifies M7 schema integrity.
@@ -343,14 +345,28 @@ impl DomainStorageEngine {
             .and_then(Value::as_u64)
             .unwrap_or(500) as usize;
 
-        let condition = match (record_id, category) {
-            (Some(_), Some(_)) => "WHERE record_id = ? AND category = ?",
-            (Some(_), None) => "WHERE record_id = ?",
-            (None, Some(_)) => "WHERE category = ?",
-            (None, None) => "",
-        };
-        let bindings = [record_id, category].into_iter().flatten();
+        let mut conditions = Vec::new();
+        let mut bindings = Vec::new();
+        for (column, value) in [("record_id", record_id), ("category", category)] {
+            if let Some(value) = value {
+                conditions.push(format!("{column} = ?"));
+                bindings.push(SqlValue::Text(value.to_owned()));
+            }
+        }
         let conn = self.conn.lock();
+        if record_id.is_none()
+            && let Some(filter) = filter
+            && let Some((candidate, binding)) =
+                indexes::candidate(&conn, table, filter, bindings.len() + 1)?
+        {
+            conditions.push(candidate);
+            bindings.push(binding);
+        }
+        let condition = if conditions.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", conditions.join(" AND "))
+        };
         let mut stmt = conn.prepare(&format!(
             "SELECT record_id, message_id, category, message_type, params, data, created_at, updated_at
              FROM {table} {condition}
