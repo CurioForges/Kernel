@@ -252,6 +252,9 @@ fn print_help() {
     println!("OPTIONS:");
     println!("  --config <path>   Path to boot configuration JSON (default: ./kernel_boot.json)");
     println!(
+        "  --rebuild-storage-indexes  Backfill domain storage and build missing indexes, then exit"
+    );
+    println!(
         "  --control-pipe <name>  Listen on a named control pipe and boot with ZERO domains;"
     );
     println!(
@@ -418,6 +421,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let boot_config = KernelBootConfig::load_from_file(config_path)?;
+
+    if args.iter().any(|a| a == "--rebuild-storage-indexes") {
+        let kernel =
+            AtelierKernel::open_with_db_and_root(&boot_config.db_path, &boot_config.project_root)?;
+        let created = kernel.storage().rebuild_indexes()?;
+        println!("[StorageIndexes] Built {created} missing indexes.");
+        return Ok(());
+    }
 
     if args.iter().any(|a| a == "--smoke-test") {
         return run_variant_smoke_test(config_path, &boot_config);

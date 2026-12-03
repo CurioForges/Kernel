@@ -11,6 +11,8 @@ use crate::core::protocol::{
     now_millis,
 };
 
+mod indexes;
+
 #[derive(Debug, Error)]
 pub enum StorageError {
     #[error("invalid log query: {0}")]
@@ -135,9 +137,15 @@ impl DomainStorageEngine {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
         )?;
+        conn.execute_batch(indexes::SCHEMA)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    /// Backfills field discovery and builds outstanding expression indexes during maintenance.
+    pub fn rebuild_indexes(&self) -> Result<usize, StorageError> {
+        indexes::rebuild(&mut self.conn.lock())
     }
 
     /// Ensures the dedicated storage table `store_<domain>` exists for `domain` and verifies M7 schema integrity.
@@ -239,7 +247,7 @@ impl DomainStorageEngine {
         let data_str = serde_json::to_string(&msg.data)?;
         let now = now_millis();
 
-        let conn = self.conn.lock();
+        let mut conn = self.conn.lock();
 
         // Check existing record for idempotency on `message_id` or `record_id`.
         let existing_msg_id: Option<String> = conn
@@ -265,7 +273,8 @@ impl DomainStorageEngine {
                     domain.to_string(),
                 ));
             }
-            conn.execute(
+            let tx = conn.transaction()?;
+            tx.execute(
                 &format!(
                     "UPDATE {table}
                      SET message_id = ?1, category = ?2, message_type = ?3, params = ?4, data = ?5, updated_at = ?6
@@ -281,6 +290,8 @@ impl DomainStorageEngine {
                     record_id
                 ],
             )?;
+            indexes::discover_write(&tx, table, &msg.data, Some(&msg.params))?;
+            tx.commit()?;
             return Ok(json!({
                 "domain": domain,
                 "record_id": record_id,
@@ -289,7 +300,8 @@ impl DomainStorageEngine {
             }));
         }
 
-        conn.execute(
+        let tx = conn.transaction()?;
+        tx.execute(
             &format!(
                 "INSERT INTO {table} (record_id, message_id, category, message_type, params, data, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
@@ -305,6 +317,8 @@ impl DomainStorageEngine {
                 now
             ],
         )?;
+        indexes::discover_write(&tx, table, &msg.data, Some(&msg.params))?;
+        tx.commit()?;
 
         Ok(json!({
             "domain": domain,
@@ -394,7 +408,7 @@ impl DomainStorageEngine {
             .and_then(Value::as_bool)
             .unwrap_or(true);
 
-        let conn = self.conn.lock();
+        let mut conn = self.conn.lock();
         let existing_data: Option<String> = conn
             .query_row(
                 &format!("SELECT data FROM {table} WHERE record_id = ?1"),
@@ -421,7 +435,8 @@ impl DomainStorageEngine {
         let new_data_str = serde_json::to_string(&final_data)?;
         let now = now_millis();
 
-        let updated = conn.execute(
+        let tx = conn.transaction()?;
+        let updated = tx.execute(
             &format!(
                 "UPDATE {table}
                  SET message_id = ?1, data = ?2, updated_at = ?3
@@ -429,6 +444,10 @@ impl DomainStorageEngine {
             ),
             params![msg.message_id, new_data_str, now, record_id],
         )?;
+        if updated != 0 {
+            indexes::discover_write(&tx, table, &final_data, None)?;
+        }
+        tx.commit()?;
 
         Ok(json!({
             "record_id": record_id,
