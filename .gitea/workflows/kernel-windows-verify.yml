@@ -1,0 +1,58 @@
+name: Kernel Windows x64 verification
+on:
+  push:
+    branches: [codex/ci-storage-windows-8d93323]
+
+jobs:
+  windows:
+    runs-on: windows-x64
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 8d93323df911ae0751218e0dbe983a3a3a10f1e6
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test the SDK and kernel on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Invoke-Checked([string]$Program) {
+            & $Program @args
+            if ($LASTEXITCODE -ne 0) { throw "$Program failed with exit code $LASTEXITCODE" }
+          }
+          $expected = '8d93323df911ae0751218e0dbe983a3a3a10f1e6'
+          $actual = (Invoke-Checked git rev-parse HEAD).Trim()
+          if ($actual -ne $expected) { throw "Unexpected source commit $actual" }
+          $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+          Write-Host "Windows cloud verification for $actual on $arch"
+          if ($env:OS -ne 'Windows_NT' -or $arch -ne 'X64') { throw "Unexpected runner $env:OS/$arch" }
+          $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+          $toolchain = 'stable-x86_64-pc-windows-msvc'
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            $installer = Join-Path $env:RUNNER_TEMP 'rustup-init.exe'
+            Invoke-WebRequest 'https://win.rustup.rs/x86_64' -OutFile $installer
+            Invoke-Checked $installer -y --profile minimal --default-host x86_64-pc-windows-msvc --default-toolchain stable
+          }
+          Invoke-Checked rustup toolchain install $toolchain --profile minimal
+          $env:RUSTUP_TOOLCHAIN = $toolchain
+          Invoke-Checked rustc -vV
+          Invoke-Checked python --version
+          Invoke-Checked node --version
+          $env:PYTHONPATH = (Resolve-Path 'sdk/python').Path
+          Invoke-Checked cargo test --manifest-path sdk/rust/Cargo.toml --all-targets
+          Invoke-Checked cargo build --manifest-path sdk/rust/Cargo.toml --example domain
+          Invoke-Checked cargo test --locked --test rust_sdk_e2e '--' --ignored --test-threads=1
+          Invoke-Checked cargo test --locked '--' --test-threads=1
+          Invoke-Checked cargo build --locked --release
+          $binary = (Resolve-Path 'target/release/atelier-kernel.exe').Path
+          Invoke-Checked $binary --check kernel_boot.json
+          $smoke = Join-Path $env:RUNNER_TEMP ('atelier-storage-smoke-' + [guid]::NewGuid().ToString('N'))
+          Invoke-Checked $binary --init $smoke
+          $config = Join-Path $smoke 'kernel_boot.json'
+          Invoke-Checked $binary --check $config
+          Invoke-Checked $binary --config $config --smoke-test
+          Invoke-Checked cargo package --manifest-path sdk/rust/Cargo.toml
+          Write-Host "WINDOWS_STORAGE_CI_PASSED $actual"
