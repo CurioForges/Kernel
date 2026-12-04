@@ -21,6 +21,10 @@ on:
         type: choice
         options: [patch, minor, major]
         default: patch
+      resume_tag:
+        description: 续发已提交版本（例如 v0.0.5，留空则递增版本）
+        type: string
+        required: false
 
 concurrency:
   group: release-${{ github.repository }}
@@ -28,23 +32,46 @@ concurrency:
 
 jobs:
   prepare:
-    if: "!startsWith(github.event.head_commit.message, 'release:')"
+    if: github.ref_name == 'master' && (github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'release:'))
     runs-on: linux-x64
     timeout-minutes: 30
     outputs:
       version: ${{ steps.ver.outputs.version }}
       tag: ${{ steps.ver.outputs.tag }}
       release_id: ${{ steps.rel.outputs.release_id }}
-      commit_sha: ${{ steps.bump.outputs.commit_sha }}
+      commit_sha: ${{ steps.source.outputs.commit_sha }}
     env:
       GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
       GITEA_URL: ${{ github.server_url }}
     steps:
+      - name: Make Node.js and npm available on the runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v node >/dev/null && command -v npm >/dev/null; then
+            exit 0
+          fi
+          version=22.23.5
+          distribution="node-v${version}-linux-x64"
+          archive="${distribution}.tar.gz"
+          node_dir=$(mktemp -d)
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://nodejs.org/dist/v${version}/${archive}" -o "${node_dir}/${archive}"
+          printf '%s  %s\n' \
+            c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1 \
+            "${node_dir}/${archive}" | sha256sum --check
+          tar -xzf "${node_dir}/${archive}" -C "$node_dir"
+          rm -- "${node_dir}/${archive}"
+          printf '%s\n' "${node_dir}/${distribution}/bin" >> "$GITHUB_PATH"
+
       - name: Checkout
         uses: actions/checkout@v4
         with:
           token: ${{ secrets.ATELIER_PAT }}
           fetch-depth: 0
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Resolve next version and notes
         id: ver
@@ -52,24 +79,49 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import os, subprocess
+          import os, re, subprocess, tomllib
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], text=True).strip()
 
           bump = (os.environ.get("INPUT_BUMP") or "patch").strip() or "patch"
-          tags = [t.strip() for t in subprocess.check_output(["git", "tag", "--list", "v*", "--sort=-v:refname"], text=True).splitlines() if t.strip()]
+          tags = git("tag", "--list", "v*", "--sort=-v:refname").splitlines()
           latest = tags[0] if tags else "v0.0.0"
-          major, minor, patch = (int(x) for x in latest.lstrip("v").split(".")[:3])
-          if bump == "major":
-              major += 1; minor = 0; patch = 0
-          elif bump == "minor":
-              minor += 1; patch = 0
+          tag = os.environ.get("RESUME_TAG", "").strip()
+          resume_commit = ""
+          notes_head = "HEAD"
+          if tag:
+              if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+                  raise SystemExit(f"Invalid resume_tag: {tag}")
+              if tag in tags:
+                  raise SystemExit(f"{tag} already has a tag")
+              subject = f"release: {tag} [skip ci]"
+              candidates = git("log", "--first-parent", "--format=%H", "--fixed-strings", f"--grep={subject}")
+              for sha in candidates.splitlines():
+                  if git("show", "-s", "--format=%s", sha) == subject:
+                      resume_commit = sha
+                      break
+              if not resume_commit:
+                  raise SystemExit(f"No version commit for {tag} on master")
+              ver = tag[1:]
+              commit_version = tomllib.loads(git("show", f"{resume_commit}:Cargo.toml"))["package"]["version"]
+              if commit_version != ver:
+                  raise SystemExit(f"{resume_commit} has version {commit_version}, expected {ver}")
+              notes_head = f"{resume_commit}^"
           else:
-              patch += 1
-          ver = f"{major}.{minor}.{patch}"
-          tag = f"v{ver}"
+              major, minor, patch = (int(x) for x in latest.lstrip("v").split(".")[:3])
+              if bump == "major":
+                  major, minor, patch = major + 1, 0, 0
+              elif bump == "minor":
+                  minor, patch = minor + 1, 0
+              else:
+                  patch += 1
+              ver = f"{major}.{minor}.{patch}"
+              tag = f"v{ver}"
 
-          subject = subprocess.check_output(["git", "log", "-1", "--pretty=%s"], text=True).strip()
-          body = subprocess.check_output(["git", "log", "-1", "--pretty=%b"], text=True).strip()
-          changes = subprocess.check_output(["git", "log", "--pretty=- %s (%h)", f"{latest}..HEAD"], text=True).strip() if tags else ""
+          subject = git("log", "-1", "--pretty=%s", notes_head)
+          body = git("log", "-1", "--pretty=%b", notes_head)
+          changes = git("log", "--pretty=- %s (%h)", f"{latest}..{notes_head}") if tags else ""
           notes = "\n".join([subject, "", body, "", f"### Changes since {latest}", changes]).strip()
           with open("release-notes.md", "w", encoding="utf-8") as f:
               f.write(notes + "\n")
@@ -78,13 +130,22 @@ jobs:
               out.write(f"prev={latest}\n")
               out.write(f"tag={tag}\n")
               out.write(f"version={ver}\n")
-          print(f"release: {latest} -> {tag} (bump={bump})")
+              out.write(f"resume_commit={resume_commit}\n")
+          print(f"release: {latest} -> {tag}" + (f" (resume {resume_commit})" if resume_commit else f" (bump={bump})"))
           PY
         env:
           INPUT_BUMP: ${{ inputs.bump }}
+          RESUME_TAG: ${{ inputs.resume_tag }}
+
+      - name: Check out existing version commit
+        if: steps.ver.outputs.resume_commit != ''
+        shell: bash
+        env:
+          RESUME_COMMIT: ${{ steps.ver.outputs.resume_commit }}
+        run: git checkout --detach "$RESUME_COMMIT"
 
       - name: Bump package versions
-        id: bump
+        if: steps.ver.outputs.resume_commit == ''
         shell: bash
         run: |
           set -euo pipefail
@@ -118,8 +179,6 @@ jobs:
           git config user.email 'release@atelier.local'
           git add -A Cargo.toml Cargo.lock sdk
           git commit -q -m "release: v${{ steps.ver.outputs.version }} [skip ci]"
-          git push origin HEAD:master
-          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Package three-language SDKs
         shell: bash
@@ -139,13 +198,25 @@ jobs:
                   print(f"  {p.name} ({p.stat().st_size} bytes)")
           PY
 
+      - name: Record release commit
+        id: source
+        shell: bash
+        env:
+          RESUME_COMMIT: ${{ steps.ver.outputs.resume_commit }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RESUME_COMMIT" ]; then
+            git push origin HEAD:master
+          fi
+          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Create tag, release, and upload SDK assets
         id: rel
         shell: bash
         run: |
           set -euo pipefail
-          TAG="${{ steps.ver.outputs.tag }}" COMMIT_SHA="${{ steps.bump.outputs.commit_sha }}" python3 - <<'PY'
-          import json, os, pathlib, urllib.error, urllib.parse, urllib.request, uuid
+          TAG="${{ steps.ver.outputs.tag }}" COMMIT_SHA="${{ steps.source.outputs.commit_sha }}" python3 - <<'PY'
+          import json, os, pathlib, urllib.parse, urllib.request, uuid
 
           base = os.environ["GITEA_URL"].rstrip("/")
           repo = os.environ["GITHUB_REPOSITORY"]
@@ -164,11 +235,8 @@ jobs:
                   raw = resp.read().decode("utf-8", "replace").strip()
                   return json.loads(raw) if raw else {}
 
-          try:
-              req_json("POST", "/tags", {"tag_name": tag, "target": sha, "message": f"release {tag}"})
-              print(f"tag {tag} created")
-          except urllib.error.HTTPError as e:
-              print(f"tag exists or skipped: HTTP {e.code}")
+          req_json("POST", "/tags", {"tag_name": tag, "target": sha, "message": f"release {tag}"})
+          print(f"tag {tag} created")
 
           notes = pathlib.Path("release-notes.md").read_text(encoding="utf-8")
           rel = req_json("POST", "/releases", {
@@ -246,8 +314,8 @@ jobs:
         run: cargo build --release --locked
 
       - name: Assemble and upload runtime bundle
+        shell: python
         run: |
-          python - <<'PY'
           import hashlib, json, os, pathlib, shutil, tarfile, urllib.parse, urllib.request, uuid, zipfile
 
           platform = os.environ["PLATFORM"]
@@ -323,7 +391,6 @@ jobs:
               )
               with urllib.request.urlopen(r, timeout=900):
                   print(f"  ↑ {p.name} ({p.stat().st_size} bytes)")
-          PY
 
   notify-domains:
     needs: [prepare, build-runtime]
