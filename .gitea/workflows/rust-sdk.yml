@@ -16,10 +16,6 @@ on:
 jobs:
   sdk:
     runs-on: linux-x64
-    container:
-      image: atelier-ci-linux:bookworm
-      # The process-tree tests stop parents and children together. Reap orphaned children.
-      options: --init
     timeout-minutes: 30
     defaults:
       run:
@@ -34,7 +30,26 @@ jobs:
           cargo test --manifest-path sdk/rust/Cargo.toml --all-targets
           cargo build --manifest-path sdk/rust/Cargo.toml --example domain
           cargo test --locked --test rust_sdk_e2e -- --ignored --test-threads=1
-          cargo test --locked
+          # Run on the cloud host and reap orphaned grandchildren from the process-tree tests.
+          python3 - <<'PY'
+          import ctypes
+          import os
+
+          PR_SET_CHILD_SUBREAPER = 36
+          libc = ctypes.CDLL(None, use_errno=True)
+          if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+              errno = ctypes.get_errno()
+              raise OSError(errno, os.strerror(errno))
+
+          test_pid = os.fork()
+          if test_pid == 0:
+              os.execlp("cargo", "cargo", "test", "--locked")
+          while True:
+              pid, status = os.wait()
+              if pid == test_pid:
+                  result = os.waitstatus_to_exitcode(status)
+                  raise SystemExit(result if result >= 0 else 128 - result)
+          PY
       - name: Check the release build and SDK crate
         run: |
           cargo build --release --locked
