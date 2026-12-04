@@ -20,7 +20,7 @@
 
 ### C2 · 两层消息结构与 10 类标准 `message_type` 契约
 - **上层为内核契约元数据**：包含 `logical_id`、`message_id`、`source_domain`、`targets`、`message_type`、`params`、`timestamp`。
-- **内层为业务数据包（`data`）**：标准 JSON 格式。业务数据结构演进、字段校验、前端数据脱敏等均由对应业务域自治，**内核行为与数据库表结构完全零感知**。
+- **内层为业务数据包（`data`）**：标准 JSON 格式。业务数据结构演进、字段校验、前端数据脱敏等均由对应业务域自治。业务字段演进不改变内核消息契约或域表列结构；[按域存储索引](capabilities/storage-indexes.md) 由内核按通用 JSON 规则维护。
 - **`message_type` 与内置基础设施契约**：
   1. **跨域业务消息投递策略（`target = "<domain>.<handler>"`，严格 4-stage 回执闭环）**：
      - `Durable`：写入 SQLite 持久投递账本（`messages` 活行 + `audit` 终态审计）；内存仅保留有界在途身份与故障反馈元信息，支持跨重启状态恢复与审计（未显式指定时默认按 `Durable` 处理）；

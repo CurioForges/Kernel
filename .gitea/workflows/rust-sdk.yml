@@ -16,15 +16,28 @@ on:
 jobs:
   sdk:
     runs-on: linux-x64
-    container:
-      image: atelier-ci-linux:bookworm
-      # The process-tree tests stop parents and children together. Reap orphaned children.
-      options: --init
     timeout-minutes: 30
     defaults:
       run:
         shell: bash
     steps:
+      - name: Make Node.js available on the runner
+        run: |
+          if command -v node >/dev/null; then
+            exit 0
+          fi
+          version=22.23.5
+          distribution="node-v${version}-linux-x64"
+          archive="${distribution}.tar.gz"
+          node_dir=$(mktemp -d)
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://nodejs.org/dist/v${version}/${archive}" -o "${node_dir}/${archive}"
+          printf '%s  %s\n' \
+            c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1 \
+            "${node_dir}/${archive}" | sha256sum --check
+          tar -xzf "${node_dir}/${archive}" -C "$node_dir"
+          rm -- "${node_dir}/${archive}"
+          printf '%s\n' "${node_dir}/${distribution}/bin" >> "$GITHUB_PATH"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -34,7 +47,26 @@ jobs:
           cargo test --manifest-path sdk/rust/Cargo.toml --all-targets
           cargo build --manifest-path sdk/rust/Cargo.toml --example domain
           cargo test --locked --test rust_sdk_e2e -- --ignored --test-threads=1
-          cargo test --locked
+          # Run on the cloud host and reap orphaned grandchildren from the process-tree tests.
+          python3 - <<'PY'
+          import ctypes
+          import os
+
+          PR_SET_CHILD_SUBREAPER = 36
+          libc = ctypes.CDLL(None, use_errno=True)
+          if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+              errno = ctypes.get_errno()
+              raise OSError(errno, os.strerror(errno))
+
+          test_pid = os.fork()
+          if test_pid == 0:
+              os.execlp("cargo", "cargo", "test", "--locked")
+          while True:
+              pid, status = os.wait()
+              if pid == test_pid:
+                  result = os.waitstatus_to_exitcode(status)
+                  raise SystemExit(result if result >= 0 else 128 - result)
+          PY
       - name: Check the release build and SDK crate
         run: |
           cargo build --release --locked

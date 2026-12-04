@@ -6,3 +6,5 @@ mod ledger;
 mod regressions;
 #[path = "cases/reliability/adversarial.rs"]
 mod adversarial;
+#[path = "cases/reliability/storage_indexes.rs"]
+mod storage_indexes;

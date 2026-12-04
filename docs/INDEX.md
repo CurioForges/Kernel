@@ -30,6 +30,7 @@
 | [domain-state-observation.md](capabilities/domain-state-observation.md) | 域状态镜像：真实状态写入驱动、初始快照与最新状态合并、无轮询 |
 | [progress.md](capabilities/progress.md) | 进度终态：`running` / `completed` / `failed` / `cancelled` 与活动键回收 |
 | [log-query-pagination.md](capabilities/log-query-pagination.md) | `QueryLogs` 游标分页：`before_id`、页预算、继续游标 |
+| [storage-indexes.md](capabilities/storage-indexes.md) | `kernel.storage` 顶层 JSON 字段发现与索引维护 |
 | [outbox-overflow.md](capabilities/outbox-overflow.md) | 出口溢出：超过内存窗口时临时磁盘暂存及其边界 |
 | [process-diagnostics.md](capabilities/process-diagnostics.md) | 每代际进程故障诊断事件的字段与用法 |
 | [process-reaping.md](capabilities/process-reaping.md) | 进程回收可见性：回收完成前状态仍可观察 |
