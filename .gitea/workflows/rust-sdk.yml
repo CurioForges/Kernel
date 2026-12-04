@@ -21,6 +21,23 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: Make Node.js available on the runner
+        run: |
+          if command -v node >/dev/null; then
+            exit 0
+          fi
+          version=22.23.5
+          distribution="node-v${version}-linux-x64"
+          archive="${distribution}.tar.gz"
+          node_dir=$(mktemp -d)
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://nodejs.org/dist/v${version}/${archive}" -o "${node_dir}/${archive}"
+          printf '%s  %s\n' \
+            c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1 \
+            "${node_dir}/${archive}" | sha256sum --check
+          tar -xzf "${node_dir}/${archive}" -C "$node_dir"
+          rm -- "${node_dir}/${archive}"
+          printf '%s\n' "${node_dir}/${distribution}/bin" >> "$GITHUB_PATH"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
