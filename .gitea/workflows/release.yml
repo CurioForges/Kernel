@@ -47,20 +47,31 @@ jobs:
     steps:
       - name: Make Node.js and npm available on the runner
         shell: bash
-        run: |
+        env:
+          REQUIRE_NPM: "true"
+        run: &setup_linux_node |
           set -euo pipefail
-          if command -v node >/dev/null && command -v npm >/dev/null; then
+          if command -v node >/dev/null &&
+             { [ "${REQUIRE_NPM:-}" != true ] || command -v npm >/dev/null; }; then
             exit 0
           fi
           version=22.23.5
-          distribution="node-v${version}-linux-x64"
+          case "$(uname -m)" in
+            x86_64)
+              arch=x64
+              checksum=c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1
+              ;;
+            aarch64)
+              arch=arm64
+              checksum=8bd3dc69eee8f3f226315a80d7d1d4faccf217a4c8fae500168ac2e38f3bdba3
+              ;;
+          esac
+          distribution="node-v${version}-linux-${arch}"
           archive="${distribution}.tar.gz"
           node_dir=$(mktemp -d)
           curl --fail --silent --show-error --location --retry 3 \
             "https://nodejs.org/dist/v${version}/${archive}" -o "${node_dir}/${archive}"
-          printf '%s  %s\n' \
-            c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1 \
-            "${node_dir}/${archive}" | sha256sum --check
+          printf '%s  %s\n' "$checksum" "${node_dir}/${archive}" | sha256sum --check
           tar -xzf "${node_dir}/${archive}" -C "$node_dir"
           rm -- "${node_dir}/${archive}"
           printf '%s\n' "${node_dir}/${distribution}/bin" >> "$GITHUB_PATH"
@@ -261,6 +272,11 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
       RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
     steps:
+      - name: Make Node.js available for Linux checkout
+        if: startsWith(matrix.platform, 'linux-')
+        shell: bash
+        run: *setup_linux_node
+
       - name: Checkout release commit
         uses: actions/checkout@v4
         with:
@@ -376,6 +392,10 @@ jobs:
       TAG: ${{ needs.prepare.outputs.tag }}
       RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
     steps:
+      - name: Make Node.js available for checkout
+        shell: bash
+        run: *setup_linux_node
+
       - name: Checkout release workflow
         uses: actions/checkout@v4
         with:
