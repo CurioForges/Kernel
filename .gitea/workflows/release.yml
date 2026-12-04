@@ -1,9 +1,10 @@
 name: Kernel release
 
 # master 有提交就自动发版：
-# 1. prepare (linux-x64)：版本递增、打包三语言 SDK（Python/Node/Rust）、创建 Tag 与 Release 并上传 SDK
-# 2. build-runtime (多平台矩阵)：分别在 linux-x64 / linux-arm64 / windows-x64 / macos-arm64 原生编译内核并上传产物
-# 3. notify-domains (linux-x64)：纯网络操作，按 topic 通知全部域仓库触发重建
+# 1. prepare：版本递增、打包三语言 SDK、创建 Tag 与草稿 Release
+# 2. build-runtime：编译四个平台的内核，上传运行时包到草稿
+# 3. publish：核对产物清单并公开 Release
+# 4. notify-domains：按 topic 通知域仓库重建
 
 on:
   push:
@@ -93,8 +94,6 @@ jobs:
           if tag:
               if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
                   raise SystemExit(f"Invalid resume_tag: {tag}")
-              if tag in tags:
-                  raise SystemExit(f"{tag} already has a tag")
               subject = f"release: {tag} [skip ci]"
               candidates = git("log", "--first-parent", "--format=%H", "--fixed-strings", f"--grep={subject}")
               for sha in candidates.splitlines():
@@ -108,6 +107,8 @@ jobs:
               if commit_version != ver:
                   raise SystemExit(f"{resume_commit} has version {commit_version}, expected {ver}")
               notes_head = f"{resume_commit}^"
+              tags = git("tag", "--merged", notes_head, "--list", "v*", "--sort=-v:refname").splitlines()
+              latest = tags[0] if tags else "v0.0.0"
           else:
               major, minor, patch = (int(x) for x in latest.lstrip("v").split(".")[:3])
               if bump == "major":
@@ -142,7 +143,9 @@ jobs:
         shell: bash
         env:
           RESUME_COMMIT: ${{ steps.ver.outputs.resume_commit }}
-        run: git checkout --detach "$RESUME_COMMIT"
+        run: |
+          cp ci/kernel_release.py "$RUNNER_TEMP/kernel_release.py"
+          git checkout --detach "$RESUME_COMMIT"
 
       - name: Bump package versions
         if: steps.ver.outputs.resume_commit == ''
@@ -210,70 +213,20 @@ jobs:
           fi
           echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Create tag, release, and upload SDK assets
+      - name: Create draft and upload SDK assets
         id: rel
         shell: bash
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          COMMIT_SHA: ${{ steps.source.outputs.commit_sha }}
+          RESUME_COMMIT: ${{ steps.ver.outputs.resume_commit }}
         run: |
           set -euo pipefail
-          TAG="${{ steps.ver.outputs.tag }}" COMMIT_SHA="${{ steps.source.outputs.commit_sha }}" python3 - <<'PY'
-          import json, os, pathlib, urllib.parse, urllib.request, uuid
-
-          base = os.environ["GITEA_URL"].rstrip("/")
-          repo = os.environ["GITHUB_REPOSITORY"]
-          api = f"{base}/api/v1/repos/{repo}"
-          tok = os.environ["GITEA_TOKEN"]
-          tag = os.environ["TAG"]
-          sha = os.environ["COMMIT_SHA"]
-
-          def req_json(method, path, payload=None):
-              data = json.dumps(payload).encode("utf-8") if payload is not None else None
-              hdrs = {"Authorization": f"token {tok}", "Accept": "application/json"}
-              if data is not None:
-                  hdrs["Content-Type"] = "application/json; charset=utf-8"
-              r = urllib.request.Request(api + path, data=data, headers=hdrs, method=method)
-              with urllib.request.urlopen(r, timeout=60) as resp:
-                  raw = resp.read().decode("utf-8", "replace").strip()
-                  return json.loads(raw) if raw else {}
-
-          req_json("POST", "/tags", {"tag_name": tag, "target": sha, "message": f"release {tag}"})
-          print(f"tag {tag} created")
-
-          notes = pathlib.Path("release-notes.md").read_text(encoding="utf-8")
-          rel = req_json("POST", "/releases", {
-              "tag_name": tag,
-              "name": f"Atelier Kernel {tag}",
-              "body": notes,
-              "draft": False,
-              "prerelease": False,
-          })
-          rel_id = rel["id"]
-          print(f"release id={rel_id} tag={tag}")
-
-          for p in sorted(pathlib.Path("dist/sdk").iterdir()):
-              if not p.is_file():
-                  continue
-              boundary = uuid.uuid4().hex
-              body = (
-                  f"--{boundary}\r\n"
-                  f'Content-Disposition: form-data; name="attachment"; filename="{p.name}"\r\n'
-                  f"Content-Type: application/octet-stream\r\n\r\n"
-              ).encode("utf-8") + p.read_bytes() + f"\r\n--{boundary}--\r\n".encode("utf-8")
-              q = urllib.parse.urlencode({"name": p.name})
-              r = urllib.request.Request(
-                  f"{api}/releases/{rel_id}/assets?{q}",
-                  data=body,
-                  headers={
-                      "Authorization": f"token {tok}",
-                      "Content-Type": f"multipart/form-data; boundary={boundary}",
-                  },
-                  method="POST",
-              )
-              with urllib.request.urlopen(r, timeout=900):
-                  print(f"  ↑ {p.name}")
-
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              out.write(f"release_id={rel_id}\n")
-          PY
+          helper=ci/kernel_release.py
+          if [ -n "$RESUME_COMMIT" ]; then
+            helper="$RUNNER_TEMP/kernel_release.py"
+          fi
+          python3 "$helper" prepare
 
   build-runtime:
     needs: prepare
@@ -283,15 +236,19 @@ jobs:
         include:
           - runner: linux-x64
             platform: linux-x86_64
+            python_shell: "python3 {0}"
             ext: tar.gz
           - runner: linux-arm64
             platform: linux-aarch64
+            python_shell: "python3 {0}"
             ext: tar.gz
           - runner: windows-x64
             platform: windows-x86_64
+            python_shell: "python {0}"
             ext: zip
           - runner: macos-arm64
             platform: darwin-arm64
+            python_shell: "python {0}"
             ext: tar.gz
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -309,26 +266,62 @@ jobs:
         with:
           token: ${{ secrets.ATELIER_PAT }}
           ref: ${{ needs.prepare.outputs.commit_sha }}
+          fetch-depth: 0
 
-      - name: Build kernel binary
+      - name: Build Linux kernel
+        if: startsWith(matrix.platform, 'linux-')
         run: cargo build --release --locked
 
-      - name: Assemble and upload runtime bundle
-        shell: python
+      - name: Build Windows kernel
+        if: matrix.platform == 'windows-x86_64'
+        shell: pwsh
         run: |
-          import hashlib, json, os, pathlib, shutil, tarfile, urllib.parse, urllib.request, uuid, zipfile
+          function Invoke-Checked {
+            $command = $args[0]
+            $arguments = $args[1..($args.Length - 1)]
+            & $command @arguments
+            if ($LASTEXITCODE -ne 0) { throw "$command exited with code $LASTEXITCODE" }
+          }
+          $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+          $toolchain = 'stable-x86_64-pc-windows-msvc'
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            $installer = Join-Path $env:RUNNER_TEMP 'rustup-init.exe'
+            Invoke-WebRequest 'https://win.rustup.rs/x86_64' -OutFile $installer
+            Invoke-Checked $installer -y --profile minimal --default-host x86_64-pc-windows-msvc --default-toolchain stable
+          }
+          Invoke-Checked rustup toolchain install $toolchain --profile minimal
+          $env:RUSTUP_TOOLCHAIN = $toolchain
+          Invoke-Checked cargo build --release --locked
+
+      - name: Build macOS ARM64 kernel
+        if: matrix.platform == 'darwin-arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup target add --toolchain stable aarch64-apple-darwin
+          cargo +stable build --release --locked --target aarch64-apple-darwin
+          file target/aarch64-apple-darwin/release/atelier-kernel | grep -Eq 'Mach-O.*arm64'
+
+      - name: Assemble and upload runtime bundle
+        shell: ${{ matrix.python_shell }}
+        run: |
+          import hashlib, os, pathlib, runpy, shutil, subprocess, tarfile, urllib.request, zipfile
+
+          helper = pathlib.Path(os.environ["RUNNER_TEMP"]) / "kernel_release.py"
+          helper.write_bytes(subprocess.check_output(
+              ["git", "show", f"{os.environ['GITHUB_SHA']}:ci/kernel_release.py"]
+          ))
+          release_api = runpy.run_path(str(helper))
 
           platform = os.environ["PLATFORM"]
           ext = os.environ["ARCHIVE_EXT"]
           tag = os.environ["TAG"]
           rel_id = os.environ["RELEASE_ID"]
-          base = os.environ["GITEA_URL"].rstrip("/")
-          repo = os.environ["GITHUB_REPOSITORY"]
-          api = f"{base}/api/v1/repos/{repo}"
           tok = os.environ["GITEA_TOKEN"]
 
           exe = "atelier-kernel.exe" if platform.startswith("windows") else "atelier-kernel"
-          bin_path = pathlib.Path("target/release") / exe
+          target = "target/aarch64-apple-darwin" if platform == "darwin-arm64" else "target"
+          bin_path = pathlib.Path(target) / "release" / exe
           if not bin_path.exists():
               raise RuntimeError(f"kernel binary missing: {bin_path}")
 
@@ -348,9 +341,8 @@ jobs:
                   shutil.copy2(readme, rt / "sdk" / lang / "README.md")
 
           # Download already-packaged SDK artifacts from this release so runtime bundle stays self-contained
-          rel_req = urllib.request.Request(f"{api}/releases/{rel_id}", headers={"Authorization": f"token {tok}", "Accept": "application/json"})
-          rel_data = json.loads(urllib.request.urlopen(rel_req, timeout=60).read().decode("utf-8"))
-          for asset in rel_data.get("assets", []):
+          release = release_api["request"]("GET", f"/releases/{rel_id}")
+          for asset in release["assets"]:
               name = asset.get("name", "")
               if name.endswith((".whl", ".tgz", ".crate")):
                   dl = urllib.request.Request(asset["browser_download_url"], headers={"Authorization": f"token {tok}"})
@@ -372,29 +364,29 @@ jobs:
           sha_path = archive_path.with_name(archive_name + ".sha256")
           sha_path.write_text(f"{sha_hex}  {archive_name}\n", encoding="ascii")
 
-          for p in (archive_path, sha_path):
-              boundary = uuid.uuid4().hex
-              body = (
-                  f"--{boundary}\r\n"
-                  f'Content-Disposition: form-data; name="attachment"; filename="{p.name}"\r\n'
-                  f"Content-Type: application/octet-stream\r\n\r\n"
-              ).encode("utf-8") + p.read_bytes() + f"\r\n--{boundary}--\r\n".encode("utf-8")
-              q = urllib.parse.urlencode({"name": p.name})
-              r = urllib.request.Request(
-                  f"{api}/releases/{rel_id}/assets?{q}",
-                  data=body,
-                  headers={
-                      "Authorization": f"token {tok}",
-                      "Content-Type": f"multipart/form-data; boundary={boundary}",
-                  },
-                  method="POST",
-              )
-              with urllib.request.urlopen(r, timeout=900):
-                  print(f"  ↑ {p.name} ({p.stat().st_size} bytes)")
+          release_api["upload"](release, [archive_path, sha_path])
+
+  publish:
+    needs: [prepare, build-runtime]
+    runs-on: linux-x64
+    timeout-minutes: 10
+    env:
+      GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
+      GITEA_URL: ${{ github.server_url }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+    steps:
+      - name: Checkout release workflow
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.ATELIER_PAT }}
+
+      - name: Publish complete release
+        shell: bash
+        run: python3 ci/kernel_release.py publish
 
   notify-domains:
-    needs: [prepare, build-runtime]
-    if: always() && needs.prepare.result == 'success'
+    needs: [prepare, publish]
     runs-on: linux-x64
     timeout-minutes: 15
     env:
