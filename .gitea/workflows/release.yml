@@ -17,6 +17,10 @@ on:
       - '**/*.md'
   workflow_dispatch:
     inputs:
+      notify_tag:
+        description: 仅重新通知域仓库使用已发布的版本（例如 v0.0.5）
+        type: string
+        required: false
       bump:
         description: 版本递增类型
         type: choice
@@ -33,7 +37,7 @@ concurrency:
 
 jobs:
   prepare:
-    if: github.ref_name == 'master' && (github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'release:'))
+    if: github.ref_name == 'master' && !inputs.notify_tag && (github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'release:'))
     runs-on: linux-x64
     timeout-minutes: 30
     outputs:
@@ -387,22 +391,25 @@ jobs:
 
   notify-domains:
     needs: [prepare, publish]
+    if: always() && !cancelled() && github.ref_name == 'master' && (inputs.notify_tag || needs.publish.result == 'success')
     runs-on: linux-x64
     timeout-minutes: 15
     env:
       GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
       GITEA_URL: ${{ github.server_url }}
-      VERSION: ${{ needs.prepare.outputs.version }}
+      VERSION: ${{ inputs.notify_tag || needs.prepare.outputs.version }}
     steps:
       - name: Notify all domain repos
         shell: bash
         run: |
           python3 - <<'PY'
-          import base64, datetime, json, os, urllib.error, urllib.request
+          import base64, datetime, json, os, re, urllib.error, urllib.request
 
           base = os.environ["GITEA_URL"].rstrip("/")
           tok = os.environ["GITEA_TOKEN"]
-          kv = os.environ["VERSION"]
+          kv = os.environ["VERSION"].removeprefix("v")
+          if not re.fullmatch(r"\d+\.\d+\.\d+", kv):
+              raise SystemExit("expected a published kernel version")
           stamp = f"-k{kv}-s{kv}-"
           hdrs = {"Authorization": f"token {tok}", "Accept": "application/json"}
 
@@ -416,6 +423,9 @@ jobs:
                   raw = resp.read().decode("utf-8", "replace").strip()
                   return json.loads(raw) if raw else {}
 
+          release = req("GET", f"{base}/api/v1/repos/Atelier/core-kernel/releases/tags/v{kv}")
+          if release.get("draft"):
+              raise SystemExit(f"kernel v{kv} is still a draft")
           found = req("GET", f"{base}/api/v1/repos/search?q=atelier-domain&topic=true&limit=50")
           bumped = skip = fail = 0
           for repo in found.get("data", []):
@@ -436,24 +446,35 @@ jobs:
 
               path = ".atelier/kernel-train"
               now_z = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-              content_b64 = base64.b64encode(f"{kv} {now_z}\n".encode("utf-8")).decode("ascii")
-              sha = None
+              content_b64 = base64.b64encode(f"{kv} {now_z}\n".encode()).decode("ascii")
+              message = f"chore: rebuild for kernel {kv}"
+              branch = f"automation/kernel-train-v{kv}-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
+              api = f"{base}/api/v1/repos/{full}"
               try:
-                  cur = req("GET", f"{base}/api/v1/repos/{full}/contents/{path}")
-                  sha = cur.get("sha")
-              except Exception:
-                  pass
-              body = {"message": f"chore: rebuild for kernel {kv}", "content": content_b64, "branch": "master"}
-              method = "POST"
-              if sha:
-                  body["sha"] = sha
-                  method = "PUT"
-              try:
-                  req(method, f"{base}/api/v1/repos/{full}/contents/{path}", body)
-                  print(f"  bumped {repo['name']} -> {path}")
+                  req("POST", f"{api}/branches", {"new_branch_name": branch, "old_branch_name": "master"})
+                  try:
+                      sha = req("GET", f"{api}/contents/{path}?ref={branch}")["sha"]
+                  except urllib.error.HTTPError as exc:
+                      if exc.code != 404:
+                          raise
+                      sha = None
+                  body = {"message": message, "content": content_b64, "branch": branch}
+                  method = "POST"
+                  if sha:
+                      body["sha"] = sha
+                      method = "PUT"
+                  req(method, f"{api}/contents/{path}", body)
+                  pull = req("POST", f"{api}/pulls", {"base": "master", "head": branch, "title": message})
+                  req("POST", f"{api}/pulls/{pull['number']}/merge", {
+                      "do": "merge", "head_commit_id": pull["head"]["sha"],
+                      "delete_branch_after_merge": True,
+                  })
+                  print(f"  bumped {repo['name']} via PR #{pull['number']}")
                   bumped += 1
               except Exception as exc:
                   print(f"  FAILED {repo['name']}: {exc}")
                   fail += 1
           print(f"domains: bumped={bumped} skipped={skip} failed={fail} (train {stamp})")
+          if fail:
+              raise SystemExit(1)
           PY
