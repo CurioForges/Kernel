@@ -1,10 +1,10 @@
 # Gitea release helpers for Actions runners.
 # Usage: . ci/gitea-release.ps1 -Repo 'atelier-engines'
 # Every function accepts -Repo 'Owner/name' to act on another repository.
-# Env: GITEA_TOKEN (auto-injected), GITEA_URL (optional)
+# Env: GITEA_TOKEN, GITEA_URL or GITHUB_SERVER_URL (defaults to CurioForge)
 param(
   [string]$Repo = $(if ($env:GITHUB_REPOSITORY) { $env:GITHUB_REPOSITORY } else { 'Atelier/atelier-engines' }),
-  [string]$BaseUrl = $(if ($env:GITEA_URL) { $env:GITEA_URL } else { 'https://atelier.hurcaguari.top' }),
+  [string]$BaseUrl = $(if ($env:GITEA_URL) { $env:GITEA_URL } elseif ($env:GITHUB_SERVER_URL) { $env:GITHUB_SERVER_URL } else { 'https://git.curioforge.top' }),
   [string]$Token = $(if ($env:GITEA_TOKEN) { $env:GITEA_TOKEN } else { $env:GITHUB_TOKEN })
 )
 
