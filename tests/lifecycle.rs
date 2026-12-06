@@ -12,6 +12,8 @@ mod ports;
 mod diagnostics;
 #[path = "cases/lifecycle/process_tree.rs"]
 mod process_tree;
+#[path = "cases/lifecycle/control_detach.rs"]
+mod control_detach;
 #[path = "cases/lifecycle/registration.rs"]
 mod registration;
 #[cfg(windows)]

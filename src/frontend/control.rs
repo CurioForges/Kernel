@@ -386,7 +386,7 @@ fn detach(kernel: &AtelierKernel, id: Value, request: &Value) -> (Value, Next) {
             Next::Continue,
         );
     }
-    let was_running = supervisor.stop_process_domain(domain);
+    let was_running = supervisor.detach_process_domain(domain);
     (
         ok_response(id, json!({ "domain": domain, "was_running": was_running })),
         Next::Continue,
