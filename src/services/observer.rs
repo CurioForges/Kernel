@@ -99,6 +99,18 @@ impl KernelObserver {
             Some(change),
         );
     }
+    pub(crate) fn remove_domain_state(&self, domain: &str) -> bool {
+        let mut s = self.state.lock();
+        if s.domain_states.remove(domain).is_none() {
+            return false;
+        }
+        s.state_revision += 1;
+        s.state_subscribers.retain(|tx| match tx.try_send(()) {
+            Ok(()) | Err(TrySendError::Full(_)) => true,
+            Err(TrySendError::Disconnected(_)) => false,
+        });
+        true
+    }
     pub fn domain_state_snapshot(&self) -> ObservationEvent {
         let s = self.state.lock();
         ObservationEvent {

@@ -2790,6 +2790,47 @@ impl KernelRouter {
         let _guard = gate.lock();
         self.mark_domain_disconnected_locked(domain_id, generation, reason, DomainStatus::Stopped)
     }
+    /// Unloads a detached domain from runtime registries (`domains`, `routes`, subscriptions,
+    /// and observer state snapshots). `next_instance_id` remains globally monotonic so any
+    /// future re-attach receives a strictly newer generation.
+    pub(crate) fn remove_domain(&self, domain_id: &str) -> bool {
+        let gate = self.domain_gate(domain_id);
+        let _guard = gate.lock();
+        let removed_entry = {
+            let mut domains = self.domains.write();
+            let mut routes = self.routes.write();
+            if let Some(entry) = domains.remove(domain_id) {
+                for h in entry.handlers.keys() {
+                    routes.remove(&format!("{domain_id}.{h}"));
+                }
+                if let Some(candidate) = &entry.candidate {
+                    for h in candidate.handlers.keys() {
+                        routes.remove(&format!("{domain_id}.{h}"));
+                    }
+                }
+                Some(entry)
+            } else {
+                None
+            }
+        };
+        let observer_removed = self.observer.remove_domain_state(domain_id);
+        let Some(entry) = removed_entry else {
+            return observer_removed;
+        };
+        self.remove_subscriptions(domain_id, entry.instance_id);
+        if let Some(tx) = entry.pipe_tx {
+            tx.close();
+        }
+        if let Some(candidate) = entry.candidate {
+            self.remove_subscriptions(domain_id, candidate.instance_id);
+            candidate.pipe_tx.close();
+        }
+        for draining in entry.draining {
+            self.remove_subscriptions(domain_id, draining.instance_id);
+            draining.pipe_tx.close();
+        }
+        true
+    }
     fn mark_domain_faulted_locked(
         &self,
         domain_id: &str,

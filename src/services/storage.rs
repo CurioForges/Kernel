@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use parking_lot::Mutex;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value as SqlValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -10,6 +10,8 @@ use crate::core::protocol::{
     KernelMessage, MSG_STORAGE_DELETE, MSG_STORAGE_INSERT, MSG_STORAGE_QUERY, MSG_STORAGE_UPDATE,
     now_millis,
 };
+
+mod indexes;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -135,9 +137,17 @@ impl DomainStorageEngine {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
         )?;
+        conn.execute_batch(indexes::SCHEMA)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    /// Backfills field discovery and builds outstanding expression indexes during maintenance.
+    pub fn rebuild_file_indexes(db_path: impl AsRef<Path>) -> Result<usize, StorageError> {
+        let (path, _owner) = super::ledger::acquire_database_owner(db_path.as_ref())?;
+        let engine = Self::open_file(path)?;
+        indexes::rebuild(&mut engine.conn.into_inner())
     }
 
     /// Ensures the dedicated storage table `store_<domain>` exists for `domain` and verifies M7 schema integrity.
@@ -239,7 +249,7 @@ impl DomainStorageEngine {
         let data_str = serde_json::to_string(&msg.data)?;
         let now = now_millis();
 
-        let conn = self.conn.lock();
+        let mut conn = self.conn.lock();
 
         // Check existing record for idempotency on `message_id` or `record_id`.
         let existing_msg_id: Option<String> = conn
@@ -265,7 +275,8 @@ impl DomainStorageEngine {
                     domain.to_string(),
                 ));
             }
-            conn.execute(
+            let tx = conn.transaction()?;
+            tx.execute(
                 &format!(
                     "UPDATE {table}
                      SET message_id = ?1, category = ?2, message_type = ?3, params = ?4, data = ?5, updated_at = ?6
@@ -281,6 +292,8 @@ impl DomainStorageEngine {
                     record_id
                 ],
             )?;
+            indexes::discover_write(&tx, table, &msg.data, Some(&msg.params))?;
+            tx.commit()?;
             return Ok(json!({
                 "domain": domain,
                 "record_id": record_id,
@@ -289,7 +302,8 @@ impl DomainStorageEngine {
             }));
         }
 
-        conn.execute(
+        let tx = conn.transaction()?;
+        tx.execute(
             &format!(
                 "INSERT INTO {table} (record_id, message_id, category, message_type, params, data, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
@@ -305,6 +319,8 @@ impl DomainStorageEngine {
                 now
             ],
         )?;
+        indexes::discover_write(&tx, table, &msg.data, Some(&msg.params))?;
+        tx.commit()?;
 
         Ok(json!({
             "domain": domain,
@@ -329,14 +345,35 @@ impl DomainStorageEngine {
             .and_then(Value::as_u64)
             .unwrap_or(500) as usize;
 
+        let mut conditions = Vec::new();
+        let mut bindings = Vec::new();
+        for (column, value) in [("record_id", record_id), ("category", category)] {
+            if let Some(value) = value {
+                conditions.push(format!("{column} = ?"));
+                bindings.push(SqlValue::Text(value.to_owned()));
+            }
+        }
         let conn = self.conn.lock();
+        if record_id.is_none()
+            && let Some(filter) = filter
+            && let Some((candidate, binding)) =
+                indexes::candidate(&conn, table, filter, bindings.len() + 1)?
+        {
+            conditions.push(candidate);
+            bindings.push(binding);
+        }
+        let condition = if conditions.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", conditions.join(" AND "))
+        };
         let mut stmt = conn.prepare(&format!(
             "SELECT record_id, message_id, category, message_type, params, data, created_at, updated_at
-             FROM {table}
+             FROM {table} {condition}
              ORDER BY created_at ASC, record_id ASC"
         ))?;
 
-        let rows = stmt.query_map([], |row| {
+        let rows = stmt.query_map(params_from_iter(bindings), |row| {
             let params_raw: String = row.get(4)?;
             let data_raw: String = row.get(5)?;
             let record_id: String = row.get(0)?;
@@ -355,16 +392,6 @@ impl DomainStorageEngine {
         let mut matched = Vec::new();
         for item in rows {
             let record = item?;
-            if let Some(rid) = record_id
-                && record.record_id != rid
-            {
-                continue;
-            }
-            if let Some(cat) = category
-                && record.category != cat
-            {
-                continue;
-            }
             if let Some(filter_map) = filter
                 && !matches_json_filter(&record, filter_map)
             {
@@ -397,7 +424,7 @@ impl DomainStorageEngine {
             .and_then(Value::as_bool)
             .unwrap_or(true);
 
-        let conn = self.conn.lock();
+        let mut conn = self.conn.lock();
         let existing_data: Option<String> = conn
             .query_row(
                 &format!("SELECT data FROM {table} WHERE record_id = ?1"),
@@ -424,7 +451,8 @@ impl DomainStorageEngine {
         let new_data_str = serde_json::to_string(&final_data)?;
         let now = now_millis();
 
-        let updated = conn.execute(
+        let tx = conn.transaction()?;
+        let updated = tx.execute(
             &format!(
                 "UPDATE {table}
                  SET message_id = ?1, data = ?2, updated_at = ?3
@@ -432,6 +460,10 @@ impl DomainStorageEngine {
             ),
             params![msg.message_id, new_data_str, now, record_id],
         )?;
+        if updated != 0 {
+            indexes::discover_write(&tx, table, &final_data, None)?;
+        }
+        tx.commit()?;
 
         Ok(json!({
             "record_id": record_id,

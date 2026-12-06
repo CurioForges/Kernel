@@ -120,6 +120,112 @@ fn terminal(frames: Vec<F>) -> atelier_kernel::MessageReceipt {
         .unwrap()
 }
 #[test]
+fn storage_outer_conditions_preserve_filter_order_limit_and_domain() {
+    let path = dir().join("kernel.db");
+    let kernel = AtelierKernel::open_with_db(&path).unwrap();
+    let owner = kernel.attach_domain("storage_owner");
+    let reader = kernel.attach_domain("storage_reader");
+    for (id, category, status) in [
+        ("z", "work", "ready"),
+        ("early", "work", "waiting"),
+        ("wrong-category", "archive", "ready"),
+        ("b'", "work", "ready"),
+        ("a", "work", "ready"),
+    ] {
+        owner.storage_insert(
+            json!({"record_id": id, "category": category}),
+            json!({"status": status}),
+        );
+        assert_eq!(terminal(owner.drain_frames()).status, S::Completed);
+    }
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "UPDATE store_storage_owner SET created_at = CASE record_id
+             WHEN 'early' THEN 0 WHEN 'wrong-category' THEN 1 WHEN 'z' THEN 3 ELSE 2 END;",
+    )
+    .unwrap();
+
+    let query = |params| {
+        reader.storage_query(params);
+        let receipt = terminal(reader.drain_frames());
+        assert_eq!(receipt.status, S::Completed);
+        let result = receipt.data.unwrap();
+        let ids = result["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["record_id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(result["count"], ids.len());
+        ids
+    };
+    assert!(query(json!({"record_id":"b'"})).is_empty());
+    assert_eq!(
+        query(json!({"domain":"storage_owner","record_id":"b'"})),
+        ["b'"]
+    );
+    assert!(
+        query(json!({"domain":"storage_owner","record_id":"b'","category":"archive"})).is_empty()
+    );
+    assert_eq!(
+        query(json!({"domain":"storage_owner","record_id":"b'","category":"work"})),
+        ["b'"]
+    );
+    assert_eq!(
+        query(
+            json!({"domain":"storage_owner","category":"work","filter":{"status":"ready"},"limit":2})
+        ),
+        ["a", "b'"]
+    );
+    assert_eq!(
+        query(
+            json!({"domain":"storage_owner","category":"work","filter":{"status":"ready"},"limit":0})
+        ),
+        ["a"]
+    );
+    assert_eq!(
+        query(json!({"domain":"storage_owner"})),
+        ["early", "wrong-category", "a", "b'", "z"]
+    );
+}
+
+#[test]
+fn storage_outer_conditions_decode_only_candidates_after_reopen() {
+    let path = dir().join("kernel.db");
+    {
+        let kernel = AtelierKernel::open_with_db(&path).unwrap();
+        let owner = kernel.attach_domain("storage_owner");
+        for (id, category) in [("bad", "broken"), ("good", "live")] {
+            owner.storage_insert(
+                json!({"record_id":id,"category":category}),
+                json!({"ok":true}),
+            );
+            assert_eq!(terminal(owner.drain_frames()).status, S::Completed);
+        }
+    }
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "UPDATE store_storage_owner SET created_at=0, data='{' WHERE record_id='bad';
+         UPDATE store_storage_owner SET created_at=1 WHERE record_id='good';",
+    )
+    .unwrap();
+    drop(db);
+
+    let kernel = AtelierKernel::open_with_db(&path).unwrap();
+    let owner = kernel.attach_domain("storage_owner");
+    for params in [json!({"record_id":"good"}), json!({"category":"live"})] {
+        owner.storage_query(params);
+        let receipt = terminal(owner.drain_frames());
+        assert_eq!(receipt.status, S::Completed);
+        assert_eq!(receipt.data.unwrap()["items"][0]["record_id"], "good");
+    }
+    owner.storage_query(json!({"record_id":"bad"}));
+    assert_eq!(terminal(owner.drain_frames()).status, S::ExecutionFailed);
+    owner.storage_query(json!({}));
+    assert_eq!(terminal(owner.drain_frames()).status, S::ExecutionFailed);
+}
+
+#[test]
 fn corrupt_storage_fails_without_patch_overwrite_but_explicit_replace_remains_valid() {
     let path = dir().join("kernel.db");
     let k = AtelierKernel::open_with_db(&path).unwrap();

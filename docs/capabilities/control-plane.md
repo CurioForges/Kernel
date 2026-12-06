@@ -64,7 +64,7 @@ UTF-8、一行一个 JSON、`\n` 分隔（`\r\n` 也接受）。
 | :--- | :--- | :--- | :--- |
 | `hello` | `token?` | `{protocol, kernel_version, pid, started_at, uptime_ms}` | 握手（配了令牌时的唯一一次校验点） |
 | `attach` | `spec` | `{domain, pid}` | `supervisor.spawn_process_domain` |
-| `detach` | `domain` | `{domain, was_running}` | `supervisor.stop_process_domain` |
+| `detach` | `domain` | `{domain, was_running}` | `supervisor.detach_process_domain`（停进程树、释放端口转发器并从运行态/观察快照中彻底卸载） |
 | `update` | `domain`, `spec?`, `probe_handler?`, `timeout_ms?` | `{domain, status, new_pid, old_pid, instance_id}` | `supervisor.update_process_domain` |
 | `list` | — | `{domains:[{domain_id, pid, status, restarts}]}` | `list_specs` + router 状态 |
 | `snapshot` | — | `{domains, routes, messages, uptime_ms}` | `list_specs` + `all_domains` + observer 计数 |

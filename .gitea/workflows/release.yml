@@ -1,9 +1,10 @@
 name: Kernel release
 
 # master 有提交就自动发版：
-# 1. prepare (linux-x64)：版本递增、打包三语言 SDK（Python/Node/Rust）、创建 Tag 与 Release 并上传 SDK
-# 2. build-runtime (多平台矩阵)：分别在 linux-x64 / linux-arm64 / windows-x64 / macos-arm64 原生编译内核并上传产物
-# 3. notify-domains (linux-x64)：纯网络操作，按 topic 通知全部域仓库触发重建
+# 1. prepare：版本递增、打包三语言 SDK、创建 Tag 与草稿 Release
+# 2. build-runtime：编译四个平台的内核，上传运行时包到草稿
+# 3. publish：核对产物清单并公开 Release
+# 4. notify-domains：按 topic 通知域仓库重建
 
 on:
   push:
@@ -16,11 +17,19 @@ on:
       - '**/*.md'
   workflow_dispatch:
     inputs:
+      notify_tag:
+        description: 仅重新通知域仓库使用已发布的版本（例如 v0.0.5）
+        type: string
+        required: false
       bump:
         description: 版本递增类型
         type: choice
         options: [patch, minor, major]
         default: patch
+      resume_tag:
+        description: 续发已提交版本（例如 v0.0.5，留空则递增版本）
+        type: string
+        required: false
 
 concurrency:
   group: release-${{ github.repository }}
@@ -28,23 +37,46 @@ concurrency:
 
 jobs:
   prepare:
-    if: "!startsWith(github.event.head_commit.message, 'release:')"
+    if: github.ref_name == 'master' && !inputs.notify_tag && (github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'release:'))
     runs-on: linux-x64
     timeout-minutes: 30
     outputs:
       version: ${{ steps.ver.outputs.version }}
       tag: ${{ steps.ver.outputs.tag }}
       release_id: ${{ steps.rel.outputs.release_id }}
-      commit_sha: ${{ steps.bump.outputs.commit_sha }}
+      commit_sha: ${{ steps.source.outputs.commit_sha }}
     env:
       GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
       GITEA_URL: ${{ github.server_url }}
     steps:
+      - name: Make Node.js and npm available on the runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v node >/dev/null && command -v npm >/dev/null; then
+            exit 0
+          fi
+          version=22.23.5
+          distribution="node-v${version}-linux-x64"
+          archive="${distribution}.tar.gz"
+          node_dir=$(mktemp -d)
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://nodejs.org/dist/v${version}/${archive}" -o "${node_dir}/${archive}"
+          printf '%s  %s\n' \
+            c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1 \
+            "${node_dir}/${archive}" | sha256sum --check
+          tar -xzf "${node_dir}/${archive}" -C "$node_dir"
+          rm -- "${node_dir}/${archive}"
+          printf '%s\n' "${node_dir}/${distribution}/bin" >> "$GITHUB_PATH"
+
       - name: Checkout
         uses: actions/checkout@v4
         with:
           token: ${{ secrets.ATELIER_PAT }}
           fetch-depth: 0
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Resolve next version and notes
         id: ver
@@ -52,24 +84,49 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import os, subprocess
+          import os, re, subprocess, tomllib
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], text=True).strip()
 
           bump = (os.environ.get("INPUT_BUMP") or "patch").strip() or "patch"
-          tags = [t.strip() for t in subprocess.check_output(["git", "tag", "--list", "v*", "--sort=-v:refname"], text=True).splitlines() if t.strip()]
+          tags = git("tag", "--list", "v*", "--sort=-v:refname").splitlines()
           latest = tags[0] if tags else "v0.0.0"
-          major, minor, patch = (int(x) for x in latest.lstrip("v").split(".")[:3])
-          if bump == "major":
-              major += 1; minor = 0; patch = 0
-          elif bump == "minor":
-              minor += 1; patch = 0
+          tag = os.environ.get("RESUME_TAG", "").strip()
+          resume_commit = ""
+          notes_head = "HEAD"
+          if tag:
+              if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+                  raise SystemExit(f"Invalid resume_tag: {tag}")
+              subject = f"release: {tag} [skip ci]"
+              candidates = git("log", "--first-parent", "--format=%H", "--fixed-strings", f"--grep={subject}")
+              for sha in candidates.splitlines():
+                  if git("show", "-s", "--format=%s", sha) == subject:
+                      resume_commit = sha
+                      break
+              if not resume_commit:
+                  raise SystemExit(f"No version commit for {tag} on master")
+              ver = tag[1:]
+              commit_version = tomllib.loads(git("show", f"{resume_commit}:Cargo.toml"))["package"]["version"]
+              if commit_version != ver:
+                  raise SystemExit(f"{resume_commit} has version {commit_version}, expected {ver}")
+              notes_head = f"{resume_commit}^"
+              tags = git("tag", "--merged", notes_head, "--list", "v*", "--sort=-v:refname").splitlines()
+              latest = tags[0] if tags else "v0.0.0"
           else:
-              patch += 1
-          ver = f"{major}.{minor}.{patch}"
-          tag = f"v{ver}"
+              major, minor, patch = (int(x) for x in latest.lstrip("v").split(".")[:3])
+              if bump == "major":
+                  major, minor, patch = major + 1, 0, 0
+              elif bump == "minor":
+                  minor, patch = minor + 1, 0
+              else:
+                  patch += 1
+              ver = f"{major}.{minor}.{patch}"
+              tag = f"v{ver}"
 
-          subject = subprocess.check_output(["git", "log", "-1", "--pretty=%s"], text=True).strip()
-          body = subprocess.check_output(["git", "log", "-1", "--pretty=%b"], text=True).strip()
-          changes = subprocess.check_output(["git", "log", "--pretty=- %s (%h)", f"{latest}..HEAD"], text=True).strip() if tags else ""
+          subject = git("log", "-1", "--pretty=%s", notes_head)
+          body = git("log", "-1", "--pretty=%b", notes_head)
+          changes = git("log", "--pretty=- %s (%h)", f"{latest}..{notes_head}") if tags else ""
           notes = "\n".join([subject, "", body, "", f"### Changes since {latest}", changes]).strip()
           with open("release-notes.md", "w", encoding="utf-8") as f:
               f.write(notes + "\n")
@@ -78,13 +135,24 @@ jobs:
               out.write(f"prev={latest}\n")
               out.write(f"tag={tag}\n")
               out.write(f"version={ver}\n")
-          print(f"release: {latest} -> {tag} (bump={bump})")
+              out.write(f"resume_commit={resume_commit}\n")
+          print(f"release: {latest} -> {tag}" + (f" (resume {resume_commit})" if resume_commit else f" (bump={bump})"))
           PY
         env:
           INPUT_BUMP: ${{ inputs.bump }}
+          RESUME_TAG: ${{ inputs.resume_tag }}
+
+      - name: Check out existing version commit
+        if: steps.ver.outputs.resume_commit != ''
+        shell: bash
+        env:
+          RESUME_COMMIT: ${{ steps.ver.outputs.resume_commit }}
+        run: |
+          cp ci/kernel_release.py "$RUNNER_TEMP/kernel_release.py"
+          git checkout --detach "$RESUME_COMMIT"
 
       - name: Bump package versions
-        id: bump
+        if: steps.ver.outputs.resume_commit == ''
         shell: bash
         run: |
           set -euo pipefail
@@ -118,8 +186,6 @@ jobs:
           git config user.email 'release@atelier.local'
           git add -A Cargo.toml Cargo.lock sdk
           git commit -q -m "release: v${{ steps.ver.outputs.version }} [skip ci]"
-          git push origin HEAD:master
-          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Package three-language SDKs
         shell: bash
@@ -139,73 +205,32 @@ jobs:
                   print(f"  {p.name} ({p.stat().st_size} bytes)")
           PY
 
-      - name: Create tag, release, and upload SDK assets
-        id: rel
+      - name: Record release commit
+        id: source
         shell: bash
+        env:
+          RESUME_COMMIT: ${{ steps.ver.outputs.resume_commit }}
         run: |
           set -euo pipefail
-          TAG="${{ steps.ver.outputs.tag }}" COMMIT_SHA="${{ steps.bump.outputs.commit_sha }}" python3 - <<'PY'
-          import json, os, pathlib, urllib.error, urllib.parse, urllib.request, uuid
+          if [ -z "$RESUME_COMMIT" ]; then
+            git push origin HEAD:master
+          fi
+          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-          base = os.environ["GITEA_URL"].rstrip("/")
-          repo = os.environ["GITHUB_REPOSITORY"]
-          api = f"{base}/api/v1/repos/{repo}"
-          tok = os.environ["GITEA_TOKEN"]
-          tag = os.environ["TAG"]
-          sha = os.environ["COMMIT_SHA"]
-
-          def req_json(method, path, payload=None):
-              data = json.dumps(payload).encode("utf-8") if payload is not None else None
-              hdrs = {"Authorization": f"token {tok}", "Accept": "application/json"}
-              if data is not None:
-                  hdrs["Content-Type"] = "application/json; charset=utf-8"
-              r = urllib.request.Request(api + path, data=data, headers=hdrs, method=method)
-              with urllib.request.urlopen(r, timeout=60) as resp:
-                  raw = resp.read().decode("utf-8", "replace").strip()
-                  return json.loads(raw) if raw else {}
-
-          try:
-              req_json("POST", "/tags", {"tag_name": tag, "target": sha, "message": f"release {tag}"})
-              print(f"tag {tag} created")
-          except urllib.error.HTTPError as e:
-              print(f"tag exists or skipped: HTTP {e.code}")
-
-          notes = pathlib.Path("release-notes.md").read_text(encoding="utf-8")
-          rel = req_json("POST", "/releases", {
-              "tag_name": tag,
-              "name": f"Atelier Kernel {tag}",
-              "body": notes,
-              "draft": False,
-              "prerelease": False,
-          })
-          rel_id = rel["id"]
-          print(f"release id={rel_id} tag={tag}")
-
-          for p in sorted(pathlib.Path("dist/sdk").iterdir()):
-              if not p.is_file():
-                  continue
-              boundary = uuid.uuid4().hex
-              body = (
-                  f"--{boundary}\r\n"
-                  f'Content-Disposition: form-data; name="attachment"; filename="{p.name}"\r\n'
-                  f"Content-Type: application/octet-stream\r\n\r\n"
-              ).encode("utf-8") + p.read_bytes() + f"\r\n--{boundary}--\r\n".encode("utf-8")
-              q = urllib.parse.urlencode({"name": p.name})
-              r = urllib.request.Request(
-                  f"{api}/releases/{rel_id}/assets?{q}",
-                  data=body,
-                  headers={
-                      "Authorization": f"token {tok}",
-                      "Content-Type": f"multipart/form-data; boundary={boundary}",
-                  },
-                  method="POST",
-              )
-              with urllib.request.urlopen(r, timeout=900):
-                  print(f"  ↑ {p.name}")
-
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              out.write(f"release_id={rel_id}\n")
-          PY
+      - name: Create draft and upload SDK assets
+        id: rel
+        shell: bash
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          COMMIT_SHA: ${{ steps.source.outputs.commit_sha }}
+          RESUME_COMMIT: ${{ steps.ver.outputs.resume_commit }}
+        run: |
+          set -euo pipefail
+          helper=ci/kernel_release.py
+          if [ -n "$RESUME_COMMIT" ]; then
+            helper="$RUNNER_TEMP/kernel_release.py"
+          fi
+          python3 "$helper" prepare
 
   build-runtime:
     needs: prepare
@@ -215,15 +240,19 @@ jobs:
         include:
           - runner: linux-x64
             platform: linux-x86_64
+            python_shell: "python3 {0}"
             ext: tar.gz
           - runner: linux-arm64
             platform: linux-aarch64
+            python_shell: "python3 {0}"
             ext: tar.gz
           - runner: windows-x64
             platform: windows-x86_64
+            python_shell: "python {0}"
             ext: zip
           - runner: macos-arm64
             platform: darwin-arm64
+            python_shell: "python {0}"
             ext: tar.gz
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -241,26 +270,62 @@ jobs:
         with:
           token: ${{ secrets.ATELIER_PAT }}
           ref: ${{ needs.prepare.outputs.commit_sha }}
+          fetch-depth: 0
 
-      - name: Build kernel binary
+      - name: Build Linux kernel
+        if: startsWith(matrix.platform, 'linux-')
         run: cargo build --release --locked
 
-      - name: Assemble and upload runtime bundle
+      - name: Build Windows kernel
+        if: matrix.platform == 'windows-x86_64'
+        shell: pwsh
         run: |
-          python - <<'PY'
-          import hashlib, json, os, pathlib, shutil, tarfile, urllib.parse, urllib.request, uuid, zipfile
+          function Invoke-Checked {
+            $command = $args[0]
+            $arguments = $args[1..($args.Length - 1)]
+            & $command @arguments
+            if ($LASTEXITCODE -ne 0) { throw "$command exited with code $LASTEXITCODE" }
+          }
+          $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+          $toolchain = 'stable-x86_64-pc-windows-msvc'
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            $installer = Join-Path $env:RUNNER_TEMP 'rustup-init.exe'
+            Invoke-WebRequest 'https://win.rustup.rs/x86_64' -OutFile $installer
+            Invoke-Checked $installer -y --profile minimal --default-host x86_64-pc-windows-msvc --default-toolchain stable
+          }
+          Invoke-Checked rustup toolchain install $toolchain --profile minimal
+          $env:RUSTUP_TOOLCHAIN = $toolchain
+          Invoke-Checked cargo build --release --locked
+
+      - name: Build macOS ARM64 kernel
+        if: matrix.platform == 'darwin-arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup target add --toolchain stable aarch64-apple-darwin
+          cargo +stable build --release --locked --target aarch64-apple-darwin
+          file target/aarch64-apple-darwin/release/atelier-kernel | grep -Eq 'Mach-O.*arm64'
+
+      - name: Assemble and upload runtime bundle
+        shell: ${{ matrix.python_shell }}
+        run: |
+          import hashlib, os, pathlib, runpy, shutil, subprocess, tarfile, urllib.request, zipfile
+
+          helper = pathlib.Path(os.environ["RUNNER_TEMP"]) / "kernel_release.py"
+          helper.write_bytes(subprocess.check_output(
+              ["git", "show", f"{os.environ['GITHUB_SHA']}:ci/kernel_release.py"]
+          ))
+          release_api = runpy.run_path(str(helper))
 
           platform = os.environ["PLATFORM"]
           ext = os.environ["ARCHIVE_EXT"]
           tag = os.environ["TAG"]
           rel_id = os.environ["RELEASE_ID"]
-          base = os.environ["GITEA_URL"].rstrip("/")
-          repo = os.environ["GITHUB_REPOSITORY"]
-          api = f"{base}/api/v1/repos/{repo}"
           tok = os.environ["GITEA_TOKEN"]
 
           exe = "atelier-kernel.exe" if platform.startswith("windows") else "atelier-kernel"
-          bin_path = pathlib.Path("target/release") / exe
+          target = "target/aarch64-apple-darwin" if platform == "darwin-arm64" else "target"
+          bin_path = pathlib.Path(target) / "release" / exe
           if not bin_path.exists():
               raise RuntimeError(f"kernel binary missing: {bin_path}")
 
@@ -280,9 +345,8 @@ jobs:
                   shutil.copy2(readme, rt / "sdk" / lang / "README.md")
 
           # Download already-packaged SDK artifacts from this release so runtime bundle stays self-contained
-          rel_req = urllib.request.Request(f"{api}/releases/{rel_id}", headers={"Authorization": f"token {tok}", "Accept": "application/json"})
-          rel_data = json.loads(urllib.request.urlopen(rel_req, timeout=60).read().decode("utf-8"))
-          for asset in rel_data.get("assets", []):
+          release = release_api["request"]("GET", f"/releases/{rel_id}")
+          for asset in release["assets"]:
               name = asset.get("name", "")
               if name.endswith((".whl", ".tgz", ".crate")):
                   dl = urllib.request.Request(asset["browser_download_url"], headers={"Authorization": f"token {tok}"})
@@ -304,46 +368,48 @@ jobs:
           sha_path = archive_path.with_name(archive_name + ".sha256")
           sha_path.write_text(f"{sha_hex}  {archive_name}\n", encoding="ascii")
 
-          for p in (archive_path, sha_path):
-              boundary = uuid.uuid4().hex
-              body = (
-                  f"--{boundary}\r\n"
-                  f'Content-Disposition: form-data; name="attachment"; filename="{p.name}"\r\n'
-                  f"Content-Type: application/octet-stream\r\n\r\n"
-              ).encode("utf-8") + p.read_bytes() + f"\r\n--{boundary}--\r\n".encode("utf-8")
-              q = urllib.parse.urlencode({"name": p.name})
-              r = urllib.request.Request(
-                  f"{api}/releases/{rel_id}/assets?{q}",
-                  data=body,
-                  headers={
-                      "Authorization": f"token {tok}",
-                      "Content-Type": f"multipart/form-data; boundary={boundary}",
-                  },
-                  method="POST",
-              )
-              with urllib.request.urlopen(r, timeout=900):
-                  print(f"  ↑ {p.name} ({p.stat().st_size} bytes)")
-          PY
+          release_api["upload"](release, [archive_path, sha_path])
+
+  publish:
+    needs: [prepare, build-runtime]
+    runs-on: linux-x64
+    timeout-minutes: 10
+    env:
+      GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
+      GITEA_URL: ${{ github.server_url }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+    steps:
+      - name: Checkout release workflow
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.ATELIER_PAT }}
+
+      - name: Publish complete release
+        shell: bash
+        run: python3 ci/kernel_release.py publish
 
   notify-domains:
-    needs: [prepare, build-runtime]
-    if: always() && needs.prepare.result == 'success'
+    needs: [prepare, publish]
+    if: always() && !cancelled() && github.ref_name == 'master' && (inputs.notify_tag || needs.publish.result == 'success')
     runs-on: linux-x64
     timeout-minutes: 15
     env:
       GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
       GITEA_URL: ${{ github.server_url }}
-      VERSION: ${{ needs.prepare.outputs.version }}
+      VERSION: ${{ inputs.notify_tag || needs.prepare.outputs.version }}
     steps:
       - name: Notify all domain repos
         shell: bash
         run: |
           python3 - <<'PY'
-          import base64, datetime, json, os, urllib.error, urllib.request
+          import base64, datetime, json, os, re, urllib.error, urllib.request, uuid
 
           base = os.environ["GITEA_URL"].rstrip("/")
           tok = os.environ["GITEA_TOKEN"]
-          kv = os.environ["VERSION"]
+          kv = os.environ["VERSION"].removeprefix("v")
+          if not re.fullmatch(r"\d+\.\d+\.\d+", kv):
+              raise SystemExit("expected a published kernel version")
           stamp = f"-k{kv}-s{kv}-"
           hdrs = {"Authorization": f"token {tok}", "Accept": "application/json"}
 
@@ -357,6 +423,9 @@ jobs:
                   raw = resp.read().decode("utf-8", "replace").strip()
                   return json.loads(raw) if raw else {}
 
+          release = req("GET", f"{base}/api/v1/repos/Atelier/core-kernel/releases/tags/v{kv}")
+          if release.get("draft"):
+              raise SystemExit(f"kernel v{kv} is still a draft")
           found = req("GET", f"{base}/api/v1/repos/search?q=atelier-domain&topic=true&limit=50")
           bumped = skip = fail = 0
           for repo in found.get("data", []):
@@ -377,24 +446,35 @@ jobs:
 
               path = ".atelier/kernel-train"
               now_z = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-              content_b64 = base64.b64encode(f"{kv} {now_z}\n".encode("utf-8")).decode("ascii")
-              sha = None
+              content_b64 = base64.b64encode(f"{kv} {now_z}\n".encode()).decode("ascii")
+              message = f"chore: rebuild for kernel {kv}"
+              branch = f"automation/kernel-train-v{kv}-{os.environ['GITHUB_RUN_ID']}-{uuid.uuid4().hex[:8]}"
+              api = f"{base}/api/v1/repos/{full}"
               try:
-                  cur = req("GET", f"{base}/api/v1/repos/{full}/contents/{path}")
-                  sha = cur.get("sha")
-              except Exception:
-                  pass
-              body = {"message": f"chore: rebuild for kernel {kv}", "content": content_b64, "branch": "master"}
-              method = "POST"
-              if sha:
-                  body["sha"] = sha
-                  method = "PUT"
-              try:
-                  req(method, f"{base}/api/v1/repos/{full}/contents/{path}", body)
-                  print(f"  bumped {repo['name']} -> {path}")
+                  req("POST", f"{api}/branches", {"new_branch_name": branch, "old_branch_name": "master"})
+                  try:
+                      sha = req("GET", f"{api}/contents/{path}?ref={branch}")["sha"]
+                  except urllib.error.HTTPError as exc:
+                      if exc.code != 404:
+                          raise
+                      sha = None
+                  body = {"message": message, "content": content_b64, "branch": branch}
+                  method = "POST"
+                  if sha:
+                      body["sha"] = sha
+                      method = "PUT"
+                  req(method, f"{api}/contents/{path}", body)
+                  pull = req("POST", f"{api}/pulls", {"base": "master", "head": branch, "title": message})
+                  req("POST", f"{api}/pulls/{pull['number']}/merge", {
+                      "do": "merge", "head_commit_id": pull["head"]["sha"],
+                      "delete_branch_after_merge": True,
+                  })
+                  print(f"  bumped {repo['name']} via PR #{pull['number']}")
                   bumped += 1
               except Exception as exc:
                   print(f"  FAILED {repo['name']}: {exc}")
                   fail += 1
           print(f"domains: bumped={bumped} skipped={skip} failed={fail} (train {stamp})")
+          if fail:
+              raise SystemExit(1)
           PY

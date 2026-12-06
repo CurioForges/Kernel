@@ -1171,6 +1171,66 @@ impl DomainSupervisor {
             false
         }
     }
+    /// Fully unloads a process domain: stops its process tree and any retiring generations,
+    /// releases its public port forwarders, and removes its spec and runtime registry entries
+    /// from both supervisor and router/observer.
+    pub fn detach_process_domain(&self, id: &str) -> bool {
+        let Some(control) = self.inner.control(id) else {
+            return false;
+        };
+        let _operation = control.operation.lock();
+        let process = {
+            let mut state = control.state.lock();
+            state.stopped = true;
+            state.restart_at = None;
+            state.take_for_cleanup()
+        };
+        let was_running = if let Some(process) = process {
+            self.inner
+                .stop_owned(id, &control, process, "domain detached by kernel supervisor")
+        } else {
+            self.inner.router.mark_domain_stopped_for_instance(
+                id,
+                None,
+                "domain detached by kernel supervisor",
+            );
+            self.inner.router.logger().clear_domain_progress(id);
+            false
+        };
+        let retiring_for_domain = {
+            let mut retiring = self.inner.retiring.lock();
+            let mut removed = Vec::new();
+            let mut kept = Vec::new();
+            for item in retiring.drain(..) {
+                if item.domain == id {
+                    removed.push(item);
+                } else {
+                    kept.push(item);
+                }
+            }
+            *retiring = kept;
+            removed
+        };
+        for mut old in retiring_for_domain {
+            self.inner
+                .router
+                .cleanup_draining_instance(&old.domain, old.process.instance_id);
+            let old_instance = old.process.instance_id;
+            old.process.terminate();
+            self.inner
+                .router
+                .logger()
+                .clear_instance_progress(&old.domain, old_instance);
+        }
+        {
+            let mut forwarders = self.inner.forwarders.lock();
+            forwarders.retain(|(domain_id, _), _| domain_id != id);
+        }
+        self.inner.domains.write().remove(id);
+        self.inner.boot_domains.write().remove(id);
+        self.inner.router.remove_domain(id);
+        was_running
+    }
     pub fn attach_in_process_domain(&self, id: &str) -> DomainPipeClient {
         let (tx, rx) =
             outbox::channel(self.inner.router.ledger().db_conn.as_ref().unwrap().clone());
