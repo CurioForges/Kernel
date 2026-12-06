@@ -1,0 +1,306 @@
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+const BIN: &str = env!("CARGO_BIN_EXE_atelier-kernel");
+const ENVELOPE: &str = "application/vnd.atelier.invoke+json";
+const TIMEOUT: Duration = Duration::from_secs(15);
+const FIXTURE: &str = r#"
+import asyncio, json, pathlib, sys
+from atelier_sdk import AtelierDomain, DomainExecutionFailed
+
+domain = AtelierDomain("probe")
+
+@domain.handler("echo")
+async def echo(msg):
+    if isinstance(msg.data, dict):
+        if msg.data.get("fail"):
+            raise DomainExecutionFailed({"error": "probe_failed"})
+        await asyncio.sleep(msg.data.get("delay", 0))
+    return {"type": msg.message_type, "params": msg.params, "data": msg.data}
+
+@domain.handler("回显")
+def echo_unicode(msg):
+    return {"type": msg.message_type, "params": msg.params, "data": msg.data}
+
+async def ready():
+    receipts = {}
+    domain.on_receipt(lambda frame: receipts.update({frame["message_id"]: frame}))
+    results = []
+    for target, data in (
+        ("probe.echo", {"key": "值"}),
+        ("probe.echo", {"fail": True}),
+        ("probe.missing", {}),
+    ):
+        message_id = await domain.send(target, "Probe", {"origin": 42}, data, timeout=5)
+        try:
+            await domain.wait_result(message_id, timeout=5)
+        except Exception:
+            if message_id not in receipts:
+                raise
+        results.append(receipts[message_id])
+    result = pathlib.Path(sys.argv[1])
+    temporary = result.with_suffix(".tmp")
+    temporary.write_text(json.dumps(results), encoding="utf-8")
+    temporary.replace(result)
+
+asyncio.run(domain.run_async(on_start=ready))
+"#;
+
+struct Host {
+    child: Child,
+    dir: PathBuf,
+}
+
+impl Host {
+    fn start(http: bool) -> Self {
+        let dir = std::env::temp_dir().join(format!("atelier-invoke-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("probe.py"), FIXTURE).unwrap();
+        let config = json!({
+            "db_path": "./kernel.db",
+            "project_root": "./data",
+            "domains": [{
+                "domain_id": "probe",
+                "command": if cfg!(windows) { "python" } else { "python3" },
+                "args": ["-u", "probe.py", "ipc.json"],
+                "auto_restart": false,
+                "env": {
+                    "PYTHONPATH": Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python")
+                }
+            }]
+        });
+        fs::write(dir.join("kernel_boot.json"), config.to_string()).unwrap();
+        let mut command = Command::new(BIN);
+        command
+            .current_dir(&dir)
+            .stdin(Stdio::null())
+            .stdout(fs::File::create(dir.join("stdout.log")).unwrap())
+            .stderr(fs::File::create(dir.join("stderr.log")).unwrap());
+        if http {
+            command.args(["--http-listen", "127.0.0.1:0"]);
+        }
+        let child = command.spawn().unwrap();
+        let mut host = Self { child, dir };
+        host.wait_for_ipc_fixture();
+        host
+    }
+
+    fn wait_for_ipc_fixture(&mut self) {
+        let deadline = Instant::now() + TIMEOUT;
+        while !self.dir.join("ipc.json").exists() {
+            assert!(
+                self.child.try_wait().unwrap().is_none() && Instant::now() < deadline,
+                "IPC fixture failed to start\n{}\n{}",
+                self.stdout(),
+                fs::read_to_string(self.dir.join("stderr.log")).unwrap_or_default()
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn stdout(&self) -> String {
+        fs::read_to_string(self.dir.join("stdout.log")).unwrap()
+    }
+
+    fn address(&self) -> SocketAddr {
+        self.stdout()
+            .lines()
+            .find_map(|line| line.strip_prefix("[AtelierKernel] HTTP invocation listening on "))
+            .expect("expected an HTTP listener")
+            .parse()
+            .unwrap()
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn envelope(data: Value) -> Value {
+    json!({"message_type": "Probe", "params": {"origin": 42}, "data": data})
+}
+
+fn cli(dir: &Path, args: &[&str]) -> (bool, Value) {
+    let mut child = Command::new(BIN)
+        .current_dir(dir)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("CLI invocation timed out: {args:?}");
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let output = child.wait_with_output().unwrap();
+    let body = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
+        panic!(
+            "CLI receipt: {e}\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    (output.status.success(), body)
+}
+
+fn http(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    content_type: &str,
+    body: &str,
+) -> (u16, Value) {
+    let mut socket = TcpStream::connect_timeout(&addr, TIMEOUT).unwrap();
+    socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+    write!(
+        socket,
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut response = String::new();
+    socket.read_to_string(&mut response).unwrap();
+    let (head, body) = response.split_once("\r\n\r\n").unwrap();
+    let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+    (status, serde_json::from_str(body).unwrap())
+}
+
+#[test]
+fn all_entry_points_return_the_same_kernel_receipts() {
+    let host = Host::start(true);
+    let ipc: Vec<Value> =
+        serde_json::from_slice(&fs::read(host.dir.join("ipc.json")).unwrap()).unwrap();
+    let cases = [
+        ("echo", json!({"key": "值"}), "completed"),
+        ("echo", json!({"fail": true}), "execution_failed"),
+        ("missing", json!({}), "target_invalid"),
+    ];
+    for ((handler, payload, terminal), ipc) in cases.into_iter().zip(ipc) {
+        let body = envelope(payload).to_string();
+        let (status, http) = http(
+            host.address(),
+            "POST",
+            &format!("/atelier/probe/{handler}"),
+            ENVELOPE,
+            &body,
+        );
+        let (success, cli) = cli(
+            &host.dir,
+            &[&format!("probe.{handler}"), &body, "--envelope"],
+        );
+        assert_eq!(status, 200);
+        assert_eq!(success, terminal == "completed");
+        assert_eq!(ipc["status"], terminal);
+        for field in ["target", "message_type", "policy", "status", "data"] {
+            assert_eq!(http[field], ipc[field], "HTTP {handler} {field}");
+            assert_eq!(cli[field], ipc[field], "CLI {handler} {field}");
+        }
+        for receipt in [&http, &cli] {
+            assert!(receipt["message_id"].as_str().unwrap().starts_with("msg_"));
+            assert!(receipt["logical_id"].is_string());
+            assert!(receipt["seq"].is_u64());
+            assert!(receipt["timestamp"].is_i64());
+            assert_ne!(receipt["message_id"], ipc["message_id"]);
+        }
+        assert_ne!(http["message_id"], cli["message_id"]);
+    }
+    let addr = host.address();
+    let (status, receipt) = http(
+        addr,
+        "POST",
+        "/atelier/probe/%E5%9B%9E%E6%98%BE",
+        "application/json",
+        "[7,8]",
+    );
+    assert_eq!(status, 200);
+    assert_eq!(
+        receipt["data"],
+        json!({"type":"回显","params":{},"data":[7,8]})
+    );
+    assert_eq!(
+        http(addr, "POST", "/atelier/probe/echo", "application/json", "{").0,
+        400
+    );
+    assert_eq!(
+        http(addr, "GET", "/atelier/probe/echo", "application/json", "").0,
+        405
+    );
+    assert_eq!(
+        http(addr, "POST", "/atelier/probe", "application/json", "{}").0,
+        404
+    );
+    assert_eq!(
+        http(
+            addr,
+            "POST",
+            "/atelier/kernel/supervisor",
+            ENVELOPE,
+            r#"{"message_type":"StartDomain"}"#
+        )
+        .0,
+        403
+    );
+}
+
+#[test]
+fn concurrent_http_and_cli_calls_keep_receipts_associated_with_each_request() {
+    let host = Host::start(true);
+    let addr = host.address();
+    thread::scope(|scope| {
+        for request_id in 0..16 {
+            let dir = &host.dir;
+            scope.spawn(move || {
+                let data = json!({"id": request_id, "delay": f64::from(15 - request_id) / 100.0});
+                let body = data.to_string();
+                let receipt = if request_id % 2 == 0 {
+                    let (status, receipt) = http(
+                        addr,
+                        "POST",
+                        "/atelier/probe/echo",
+                        "application/json",
+                        &body,
+                    );
+                    assert_eq!(status, 200);
+                    receipt
+                } else {
+                    let (success, receipt) = cli(dir, &["probe.echo", &body, "--db", "kernel.db"]);
+                    assert!(success);
+                    receipt
+                };
+                assert_eq!(receipt["status"], "completed");
+                assert_eq!(
+                    receipt["data"],
+                    json!({"type":"echo","params":{},"data":data})
+                );
+            });
+        }
+    });
+}
+
+#[test]
+fn cli_works_when_http_is_disabled_by_default() {
+    let host = Host::start(false);
+    assert!(!host.stdout().contains("HTTP invocation listening"));
+    let (success, receipt) = cli(&host.dir, &["probe.echo", "{}"]);
+    assert!(success);
+    assert_eq!(
+        receipt["data"],
+        json!({"type":"echo","params":{},"data":{}})
+    );
+}

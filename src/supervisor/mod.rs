@@ -31,7 +31,7 @@ unsafe extern "C" {
     fn fcntl(fd: std::os::raw::c_int, cmd: std::os::raw::c_int, ...) -> std::os::raw::c_int;
 }
 
-const MAX_IPC_FRAME: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_IPC_FRAME: usize = 16 * 1024 * 1024;
 #[cfg(unix)]
 fn nonblocking<T: std::os::fd::AsRawFd>(io: &T) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
