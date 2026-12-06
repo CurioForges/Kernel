@@ -31,6 +31,7 @@ pub fn bind(path: &str) -> io::Result<EndpointListener> {
 }
 
 pub use imp::{EndpointListener, EndpointReader, EndpointStream, EndpointWriter};
+pub(crate) use imp::{bind_local, connect};
 
 #[cfg(unix)]
 mod imp {
@@ -65,6 +66,14 @@ mod imp {
         Ok(EndpointListener { listener, path: path.to_string() })
     }
 
+    pub fn bind_local(path: &str) -> io::Result<EndpointListener> {
+        bind(path)
+    }
+
+    pub fn connect(path: &str) -> io::Result<UnixStream> {
+        UnixStream::connect(path)
+    }
+
     impl EndpointListener {
         /// Unix 上 accept 必须可轮询：域在连接前退出时，阻塞 accept 会卡死终止流程。
         pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
@@ -76,6 +85,10 @@ mod imp {
     }
 
     impl EndpointStream {
+        pub(crate) fn flush_response(&mut self) -> io::Result<()> {
+            io::Write::flush(self)
+        }
+
         pub fn into_split(self) -> (EndpointReader, EndpointWriter) {
             let writer = self.0.try_clone().expect("clone unix stream");
             (EndpointReader(self.0), EndpointWriter(writer))
@@ -128,14 +141,19 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use std::ffi::c_void;
+    use std::fs::{File, OpenOptions};
     use std::io::{self, Read, Write};
     use std::os::windows::io::AsRawHandle;
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     const PIPE_ACCESS_DUPLEX: u32 = 0x0000_0003;
     const PIPE_TYPE_BYTE: u32 = 0x0000_0000;
     const PIPE_READMODE_BYTE: u32 = 0x0000_0000;
     const PIPE_WAIT: u32 = 0x0000_0000;
+    const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x0000_0008;
+    const PIPE_UNLIMITED_INSTANCES: u32 = 255;
+    const ERROR_PIPE_BUSY: i32 = 231;
     const ERROR_PIPE_CONNECTED: u32 = 535;
     const BUFFER_SIZE: u32 = 65_536;
 
@@ -152,6 +170,8 @@ mod imp {
             security: *const c_void,
         ) -> *mut c_void;
         fn ConnectNamedPipe(handle: *mut c_void, overlapped: *mut c_void) -> i32;
+        fn WaitNamedPipeW(name: *const u16, timeout: u32) -> i32;
+        fn FlushFileBuffers(handle: *mut c_void) -> i32;
         fn ReadFile(handle: *mut c_void, buf: *mut u8, len: u32, read: *mut u32, overlapped: *mut c_void) -> i32;
         fn WriteFile(handle: *mut c_void, buf: *const u8, len: u32, written: *mut u32, overlapped: *mut c_void) -> i32;
         fn PeekNamedPipe(
@@ -197,23 +217,55 @@ mod imp {
     }
 
     pub fn bind(path: &str) -> io::Result<EndpointListener> {
+        bind_pipe(path, PIPE_WAIT, 1)
+    }
+
+    pub fn bind_local(path: &str) -> io::Result<EndpointListener> {
+        bind_pipe(path, PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES)
+    }
+
+    fn bind_pipe(path: &str, mode: u32, instances: u32) -> io::Result<EndpointListener> {
         let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
         let handle = unsafe {
             CreateNamedPipeW(
                 wide.as_ptr(),
                 PIPE_ACCESS_DUPLEX,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                1,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | mode,
+                instances,
                 BUFFER_SIZE,
                 BUFFER_SIZE,
                 0,
                 std::ptr::null(),
             )
         };
-        if handle.is_null() {
+        if handle == (-1_isize) as *mut c_void {
             return Err(io::Error::last_os_error());
         }
         Ok(EndpointListener { handle })
+    }
+
+    pub fn connect(path: &str) -> io::Result<File> {
+        let mut options = OpenOptions::new();
+        options.read(true).write(true);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut wide = Vec::new();
+        loop {
+            match options.open(path) {
+                Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(err);
+                    }
+                    if wide.is_empty() {
+                        wide.extend(path.encode_utf16().chain(Some(0)));
+                    }
+                    if unsafe { WaitNamedPipeW(wide.as_ptr(), remaining.as_millis().max(1) as u32) } == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                result => return result,
+            }
+        }
     }
 
     impl EndpointListener {
@@ -234,6 +286,13 @@ mod imp {
     }
 
     impl EndpointStream {
+        pub(crate) fn flush_response(&mut self) -> io::Result<()> {
+            if unsafe { FlushFileBuffers(self.shared.0) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
         pub fn into_split(self) -> (EndpointReader, EndpointWriter) {
             (EndpointReader(self.shared.clone()), EndpointWriter(self.shared))
         }

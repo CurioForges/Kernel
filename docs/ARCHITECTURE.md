@@ -50,6 +50,7 @@
 | **域宿主与代际生命周期** | `src/supervisor/mod.rs` | 创建端点并拉起子进程、物理绑定 `domain_id` 身份、代际隔离、崩溃自动恢复，以及候选注册就绪、路由切换与失败回滚。 |
 | **域的进程树边界** | `src/supervisor/job.rs` | 每个域一个进程树边界：Windows 用 Job Object（`KILL_ON_JOB_CLOSE`，挂不上时退回快照遍历），Unix 用 `setsid` + `kill(-pgid)`。停域必须整棵树一起走——孙进程会继承域的 stdout/stderr 写端，只杀直系子进程会让读管道的 worker 等不到 EOF，`stop` / `detach` 永久挂住。 |
 | **控制通道（运行期装配）** | `src/frontend/control.rs` | 命名管道上的行分隔 JSON 控制平面：`hello` / `attach` / `detach` / `update` / `list` / `snapshot` / `ping`。不属于域、不进账本、不产生回执；让内核能以**零域**启动并在运行期接入业务域。见 [control-plane.md](capabilities/control-plane.md)。 |
+| **业务调用入口** | `src/frontend/invocation.rs` | HTTP 和单次本机 CLI 共用一个内核域客户端，经现有路由、投递与回执机制访问已注册的业务处理器。见 [调用业务处理器](VARIANT_GUIDE.md#调用业务处理器)。 |
 | **机器宪法与契约检查器** | `src/diag/discipline.rs` | 实现机器宪法（M1–M7）静态与启动期执法（`atelier-kernel --check`），校验配置显式性、表结构防漂移、行级损坏与多语言域源码纪律。 |
 
 ---

@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::fs;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -11,6 +12,7 @@ use atelier_kernel::{
     AtelierKernel, ContractStatus, DomainStatus, InteractiveFrontendDomain, KernelBootConfig,
     KernelToDomainFrame, check_constitution,
 };
+use atelier_kernel::frontend::invocation::{self, InvocationHost};
 use serde_json::json;
 
 const DEFAULT_TEMPLATE_JSON: &str = r#"{
@@ -248,6 +250,7 @@ fn print_help() {
     println!();
     println!("USAGE:");
     println!("  atelier-kernel [OPTIONS]");
+    println!("  atelier-kernel <domain>.<handler> '<JSON>' [--config <path> | --db <path>] [--envelope]");
     println!();
     println!("OPTIONS:");
     println!("  --config <path>   Path to boot configuration JSON (default: ./kernel_boot.json)");
@@ -259,11 +262,13 @@ fn print_help() {
     );
     println!("                    When given, --config is ignored.");
     println!("  --control-token <token>  Handshake token compared by the `hello` control op");
-    println!("  --db <path>       Ledger path (required with --control-pipe)");
+    println!("  --db <path>       Ledger path (required with --control-pipe; selects the host for a CLI call)");
     println!("  --root <path>     C4 file root / project root (required with --control-pipe)");
     println!(
-        "  --headless        Run without any HTTP listener (always the case; kept for CLI compatibility)"
+        "  --http-listen <IP:PORT>  Enable the HTTP invocation endpoint (off by default)"
     );
+    println!("  --headless        Run without an HTTP listener");
+    println!("  --envelope        Send explicit message_type, params and data in a CLI call");
     println!(
         "  --smoke-test      Boot variant, verify domain registration & 4-stage messaging, and exit"
     );
@@ -282,6 +287,16 @@ fn flag_value(args: &[String], name: &str) -> Option<String> {
     args.windows(2)
         .find(|window| window[0] == name)
         .map(|window| window[1].clone())
+}
+
+fn http_listen(args: &[String]) -> Result<Option<SocketAddr>, Box<dyn std::error::Error>> {
+    if args.iter().any(|arg| arg == "--headless") {
+        return Ok(None);
+    }
+    match args.iter().position(|arg| arg == "--http-listen") {
+        Some(index) => Ok(Some(args.get(index + 1).ok_or("--http-listen requires IP:PORT")?.parse()?)),
+        None => Ok(None),
+    }
 }
 
 /// 相对路径一律解析到内核自己的 cwd：控制通道模式下 `--db` / `--root` 由启动器传入，
@@ -320,6 +335,8 @@ fn run_control_host(
         &boot_config.db_path,
         &boot_config.project_root,
     )?);
+    let _invocation = InvocationHost::start(&kernel, &boot_config.db_path, http_listen(args)?)
+        .map_err(std::io::Error::other)?;
 
     // 空 `domains` 也必须调用：`boot_from_config` 是 `files_root` 的唯一写入点，
     // 而 `files_root` 决定 `ATELIER_FILES_ROOT` 的注入。少了这一步，
@@ -352,6 +369,25 @@ fn run_control_host(
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
+
+    if let Some(target) = args.get(1).filter(|arg| !arg.starts_with('-')) {
+        let body = args.get(2).ok_or("expected a JSON argument after the handler address")?;
+        let options = &args[3..];
+        let db_path = match flag_value(options, "--db") {
+            Some(path) => path,
+            None => {
+                let path = flag_value(options, "--config").unwrap_or_else(|| "./kernel_boot.json".into());
+                KernelBootConfig::load_from_file(path)?.db_path
+            }
+        };
+        let envelope = options.iter().any(|arg| arg == "--envelope");
+        let receipt = invocation::cli(db_path, target, body, envelope)?;
+        println!("{}", serde_json::to_string(&receipt)?);
+        if receipt.status != ContractStatus::Completed {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
 
     if args.iter().any(|a| a == "--help" || a == "-h") {
         print_help();
@@ -437,17 +473,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    // `--headless` is accepted as a no-op: the kernel no longer embeds an HTTP
-    // observation console, so every boot mode is headless by definition.
-    let _headless = args.iter().any(|a| a == "--headless");
-
-    // Default: Headless microkernel runtime without HTTP server port overhead
+    let listen = http_listen(&args)?;
     #[cfg(windows)]
     let shutdown_event = shutdown::ShutdownEvent::new()?;
     let kernel = AtelierKernel::open_with_db_and_root(&boot_config.db_path, &boot_config.project_root)?;
+    let _invocation = InvocationHost::start(&kernel, &boot_config.db_path, listen)
+        .map_err(std::io::Error::other)?;
     let spawned = kernel.supervisor().boot_from_config(&boot_config);
     println!(
-        "[AtelierKernel] Microkernel headless runtime active ({} domain(s) supervised from {})",
+        "[AtelierKernel] Microkernel runtime active ({} domain(s) supervised from {})",
         spawned.len(),
         config_path
     );

@@ -2,6 +2,8 @@
 
 #[path = "cases/lifecycle/integration.rs"]
 mod integration;
+#[path = "cases/lifecycle/invocation.rs"]
+mod invocation;
 #[path = "cases/lifecycle/environment.rs"]
 mod environment;
 #[path = "cases/lifecycle/state_observation.rs"]

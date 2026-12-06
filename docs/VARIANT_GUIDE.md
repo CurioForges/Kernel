@@ -160,7 +160,7 @@ my-product-variant/
 然后启动内核：
 
 ```bash
-# 无头微内核（不监听任何 HTTP 端口，仅托管域、路由、存储与日志）
+# 启动微内核（HTTP 默认关闭）
 ./atelier-kernel --config ./my-product-variant/kernel_boot.json
 ```
 
@@ -175,13 +175,16 @@ my-product-variant/
 | `--config <path>` | 指定变体启动配置文件路径（默认：`./kernel_boot.json`） |
 | `--control-pipe <name>` | **运行期装配模式**：以零域启动，在命名管道上等启动方逐条 `attach` 业务域。给出该参数时 `--config` 被忽略 |
 | `--control-token <token>` | 控制通道握手令牌（在 `hello` 里比对）；省略则不校验 |
-| `--db <path>` | 控制通道模式下的账本路径（**必填**）；相对路径按内核 cwd 解析成绝对路径 |
+| `--db <path>` | 控制通道模式下的账本路径（**必填**），也可用于单次 CLI 调用选择账本对应的内核。相对路径按当前进程的工作目录解析 |
 | `--root <path>` | 控制通道模式下的 C4 项目根（**必填**）；同上 |
 | `--init <dir>` | 在目标目录一键生成新变体配置模板与示例域脚手架 |
 | `--check <path>` | 机器宪法静态检查（M1–M7）+ 账本行级完整性；退出码非 0 表示有违规 |
 | `--smoke-test` | 端到端自检：等所有域注册、向每个域的首个路由发探针、校验四阶段与 `hub_logs` |
 | `--web-ui` / `--dashboard` | 已移除：内核不再内置网页观察台，传入这两个参数没有任何效果 |
-| `--headless` | 兼容保留的 no-op：内核已不监听任何 HTTP 端口，所有启动方式都是无头 |
+| `--http-listen <IP:PORT>` | 为常驻内核启用 HTTP 业务调用入口，默认关闭。支持配置启动和运行期装配两种方式 |
+| `--headless` | 禁用 HTTP 监听 |
+| `<domain>.<handler> '<JSON>'` | 向正在运行的内核发起一次本机调用，输出终态回执 |
+| `--envelope` | 单次 CLI 调用使用消息信封，显式填写 `message_type`、`params` 和 `data` |
 | `--cli` | 启动终端交互式 REPL 测试前端域 |
 | `--auto` / `-a` | 运行内置 7 项内核契约与幂等自动化自检套件并退出 |
 | `--version` / `-v` | 查看内核版本号 |
@@ -195,6 +198,25 @@ my-product-variant/
 | `--control-pipe <name>` | **没有清单**。内核零域启动，启动方在运行期逐条 `attach` | 产品装机：安装树是唯一真相，更新不再重写配置 |
 
 控制通道的协议、错误码与连接语义见 [capabilities/control-plane.md](capabilities/control-plane.md)。
+
+### 调用业务处理器
+
+域在内核中注册处理器一次，IPC、HTTP 和 CLI 都按同一个 `<domain>.<handler>` 地址投递。单次 CLI 使用本机命名端点，默认通过当前目录的 `kernel_boot.json` 选择运行中的内核，也可在 JSON 参数之后指定 `--config <path>` 或 `--db <path>`。
+
+```bash
+./atelier-kernel sample_py.ping '{"text":"hello"}' --config ./my-product-variant/kernel_boot.json
+
+# 启动内核并启用 HTTP，随后在另一个终端调用
+./atelier-kernel --config ./my-product-variant/kernel_boot.json --http-listen 127.0.0.1:8788
+curl -H 'Content-Type: application/json' -d '{"text":"hello"}' \
+  http://127.0.0.1:8788/atelier/sample_py/ping
+```
+
+普通 JSON 作为消息的 `data`，处理器名作为默认 `message_type`，`params` 默认为 `{}`。需要显式填写消息类型或参数时，CLI 加 `--envelope`，HTTP 设置 `Content-Type: application/vnd.atelier.invoke+json`。两种方式使用同一 JSON 结构，例如 `{"message_type":"Echo","params":{"trace":true},"data":{"text":"hello"}}`。
+
+调用等待并返回内核的原始终态回执。HTTP 对内核终态统一返回 `200`，调用结果由回执的 `status` 表示。CLI 将回执以 JSON 写入标准输出，`completed` 退出码为 0，其他终态退出码为 1。HTTP 请求格式错误会在入口返回 HTTP 错误。合法地址对应的域或处理器不存在时，内核返回 `target_invalid`。
+
+HTTP 调用入口面向业务处理器。HTTP 监听端口没有内置认证，示例将其绑定到回环地址，访问权限由部署环境控制。
 
 `--port-relay` 是内核托管端口转发时自用的内部子进程模式，不要手工调用。
 

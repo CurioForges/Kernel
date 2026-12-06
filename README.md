@@ -27,6 +27,7 @@
 | 能力 | 一句话 | 文档 |
 | :--- | :--- | :--- |
 | 传输 | 每代际一对命名端点，域连接后收发 JSON-Lines | [transport](docs/capabilities/transport.md) |
+| 业务调用 | 域 IPC、本机单次 CLI 和可选 HTTP 共用处理器寻址与回执 | [调用入口](docs/VARIANT_GUIDE.md#调用业务处理器) |
 | 消息身份 | 一次提交一个 `logical_id`，每个目标一个 `message_id`，按 seq 去重 | [identity](docs/MESSAGE_IDENTITY.md) |
 | 投递账本 | `Durable` / `Volatile` / `Ephemeral` 三级策略 + 四阶段回执 | [constitution](docs/CONSTITUTION.md) |
 | 按域存储 | `store_<domain>` 写隔离、读可跨表；C4 `vfs://` 对象枢纽 | [SDK contract](docs/SDK_CONTRACT.md) |
