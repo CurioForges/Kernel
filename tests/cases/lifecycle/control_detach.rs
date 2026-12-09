@@ -217,6 +217,31 @@ fn control_cli_help_requires_no_runtime_or_token() {
 }
 
 #[test]
+fn control_cli_help_prints_valid_process_spec_and_current_defaults() {
+    for op in ["attach", "update"] {
+        let output = run_binary(&["control", op, "--help"], None);
+        assert!(output.status.success());
+        let help = String::from_utf8(output.stdout).unwrap().replace("\r\n", "\n");
+        let example = help.split("\n{\n").nth(1).unwrap().split("\n}").next().unwrap();
+        let spec: atelier_kernel::DomainProcessSpec =
+            serde_json::from_str(&format!("{{{example}}}")).unwrap();
+        assert_eq!(spec.domain_id, "worker");
+        assert_eq!(spec.command, "python3");
+        let max = spec.max_restarts.map_or_else(|| "null".into(), |n| n.to_string());
+        assert!(help.contains(&format!("(default: {}).", spec.auto_restart)));
+        assert!(help.contains(&format!("(default: {max};")));
+        assert!(help.contains(&format!("(default: {}).", spec.restart_delay_ms)));
+        let ports = help.lines().map(str::trim).find(|line| line.starts_with("[{")).unwrap();
+        let with_ports: atelier_kernel::DomainProcessSpec = serde_json::from_value(json!({
+            "domain_id": spec.domain_id, "command":spec.command,
+            "ports": serde_json::from_str::<Value>(ports).unwrap()
+        })).unwrap();
+        assert_eq!(with_ports.ports[0].name, "http");
+        assert_eq!(with_ports.ports[0].listen, "127.0.0.1:8080".parse().unwrap());
+    }
+}
+
+#[test]
 fn control_cli_translates_authenticated_domain_lifecycle() {
     let kernel = Arc::new(AtelierKernel::new_in_memory().unwrap());
     kernel.logger().set_console_enabled(false);

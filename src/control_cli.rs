@@ -2,6 +2,9 @@
 use std::io::{self, Read};
 
 use atelier_kernel::frontend::control::client;
+use atelier_kernel::supervisor::config::{
+    default_auto_restart, default_max_restarts, default_restart_delay_ms,
+};
 use serde_json::{Value, json};
 
 const TOKEN_ENV: &str = "ATELIER_CONTROL_TOKEN";
@@ -150,12 +153,57 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
 
+fn print_spec_help() {
+    let auto_restart = default_auto_restart();
+    let max_restarts = default_max_restarts().map_or_else(|| "null".into(), |max| max.to_string());
+    let restart_delay_ms = default_restart_delay_ms();
+    println!(
+        r#"
+Process spec (--spec <FILE>)
+Save this single JSON object as worker.json (not a boot config):
+
+{{
+  "domain_id": "worker",
+  "command": "python3",
+  "args": ["-u", "worker.py"]
+}}
+
+Required:
+  domain_id         Nonempty ASCII letters, digits, or underscores. For update,
+                    use the target domain's ID.
+  command           Nonempty executable name or path. On Windows, python3
+                    is mapped to python; the interpreter must be installed.
+
+Optional:
+  args              Array of strings, default [].
+  env               String-to-string overrides, default {{}}. Kernel-managed
+                    ATELIER_IPC_*, ATELIER_PORT_BINDINGS and ATELIER_MANAGED_READY
+                    are reserved (case-insensitive).
+  working_dir       Existing directory or null (default: kernel's working
+                    directory). Set the absolute directory of worker.py if
+                    the script is not in the kernel's working directory.
+  ports             Array of public TCP bindings, default []. For example:
+                    [{{"name":"http","listen":"127.0.0.1:8080"}}]
+                    Names must be nonempty and unique; use a numeric IP address
+                    and a nonzero port.
+  auto_restart      Restart on unexpected exit (default: {auto_restart}).
+  max_restarts      Consecutive restart limit (default: {max_restarts}; null
+                    means no limit).
+  restart_delay_ms  Delay before restart in milliseconds (default: {restart_delay_ms}).
+
+Unknown fields are rejected."#
+    );
+}
+
 fn print_help(command: Option<&Command>) {
     if let Some(cmd) = command {
         println!(
             "{}\n\nUsage: atelier-kernel control {}{} --pipe <NAME>\n\n{}",
             cmd.summary, cmd.op, cmd.operands, cmd.detail
         );
+        if matches!(cmd.op, "attach" | "update") {
+            print_spec_help();
+        }
         let example = match cmd.op {
             "attach" => " --spec ./worker.json",
             "detach" | "update" => " worker",
