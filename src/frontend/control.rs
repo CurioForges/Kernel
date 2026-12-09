@@ -9,6 +9,8 @@
 //! 它存在的理由：内核以**零域**启动后，这是任何时刻都可用（不需要 web 域先起来）
 //! 的装配与观测入口；域清单不再由启动配置决定，而由外部逐条 `attach`。
 
+pub mod client;
+
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};

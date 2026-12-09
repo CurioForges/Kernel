@@ -5,6 +5,7 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod control_cli;
 #[cfg(windows)]
 mod shutdown;
 
@@ -250,7 +251,11 @@ fn print_help() {
     println!();
     println!("USAGE:");
     println!("  atelier-kernel [OPTIONS]");
+    println!("  atelier-kernel control <OP> [ARGS] --pipe <NAME>");
+    println!("  atelier-kernel call <domain>.<handler> '<JSON>' [--config <path> | --db <path>] [--envelope]");
     println!("  atelier-kernel <domain>.<handler> '<JSON>' [--config <path> | --db <path>] [--envelope]");
+    println!();
+    println!("Run control --help or call --help for command-specific help.");
     println!();
     println!("OPTIONS:");
     println!("  --config <path>   Path to boot configuration JSON (default: ./kernel_boot.json)");
@@ -370,29 +375,60 @@ fn run_control_host(
     }
 }
 
+fn run_invocation(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    if args.first().is_some_and(|arg| control_cli::is_help(arg))
+        || args.get(1).is_some_and(|arg| control_cli::is_help(arg))
+        || args.get(2..).is_some_and(|opts| opts.iter().any(|arg| control_cli::is_help(arg)))
+    {
+        println!("Send one business message to a running kernel over local IPC.\n\n\
+            Usage: atelier-kernel call <domain>.<handler> '<JSON>' [OPTIONS]\n\n\
+            Legacy form: omit 'call'.\n\n\
+            Options:\n\
+            \x20 --db <PATH>      Select the running kernel by its ledger path.\n\
+            \x20 --config <PATH>  Read the ledger path from a boot config (default: ./kernel_boot.json).\n\
+            \x20 --envelope       Use JSON with explicit message_type, params and data.\n\
+            \x20 -h, --help      Print this help without connecting.\n\n\
+            Without --envelope, JSON becomes data and the handler name becomes message_type.\n\
+            Example: atelier-kernel call worker.ping '{{}}' --db ./data/atelier_kernel.db\n\
+            Prints the terminal receipt. Exit 0 means completed; other results are nonzero.\n\
+            This entry point is for business handlers, not kernel control operations.");
+        return Ok(());
+    }
+    let target = args.first().ok_or("expected a <domain>.<handler> address; see 'atelier-kernel call --help'")?;
+    let body = args.get(1).ok_or("expected a JSON argument after the handler address")?;
+    let options = &args[2..];
+    let db_path = match flag_value(options, "--db") {
+        Some(path) => path,
+        None => {
+            let path = flag_value(options, "--config").unwrap_or_else(|| "./kernel_boot.json".into());
+            KernelBootConfig::load_from_file(path)?.db_path
+        }
+    };
+    let envelope = options.iter().any(|arg| arg == "--envelope");
+    let receipt = invocation::cli(db_path, target, body, envelope)?;
+    println!("{}", serde_json::to_string(&receipt)?);
+    if receipt.status != ContractStatus::Completed {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
 
-    if let Some(target) = args.get(1).filter(|arg| !arg.starts_with('-')) {
-        let body = args.get(2).ok_or("expected a JSON argument after the handler address")?;
-        let options = &args[3..];
-        let db_path = match flag_value(options, "--db") {
-            Some(path) => path,
-            None => {
-                let path = flag_value(options, "--config").unwrap_or_else(|| "./kernel_boot.json".into());
-                KernelBootConfig::load_from_file(path)?.db_path
+    match args.get(1).map(String::as_str) {
+        Some("control") => {
+            if !control_cli::run(&args[2..])? {
+                std::process::exit(1);
             }
-        };
-        let envelope = options.iter().any(|arg| arg == "--envelope");
-        let receipt = invocation::cli(db_path, target, body, envelope)?;
-        println!("{}", serde_json::to_string(&receipt)?);
-        if receipt.status != ContractStatus::Completed {
-            std::process::exit(1);
+            return Ok(());
         }
-        return Ok(());
+        Some("call") => return run_invocation(&args[2..]),
+        Some(arg) if !arg.starts_with('-') => return run_invocation(&args[1..]),
+        _ => {}
     }
 
-    if args.iter().any(|a| a == "--help" || a == "-h") {
+    if args.iter().any(|arg| control_cli::is_help(arg)) {
         print_help();
         return Ok(());
     }

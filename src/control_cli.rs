@@ -1,0 +1,187 @@
+//! CLI argument translation only; the Control Pipe owns all lifecycle behavior.
+use std::io::{self, Read};
+
+use atelier_kernel::frontend::control::client;
+use serde_json::{Value, json};
+
+const TOKEN_ENV: &str = "ATELIER_CONTROL_TOKEN";
+
+struct Command {
+    op: &'static str,
+    operands: &'static str,
+    summary: &'static str,
+    detail: &'static str,
+}
+
+const COMMANDS: &[Command] = &[
+    Command {
+        op: "hello",
+        operands: "",
+        summary: "Identify and authenticate to the kernel.",
+        detail: "Returns protocol, kernel_version, pid, started_at and uptime_ms.",
+    },
+    Command {
+        op: "ping",
+        operands: "",
+        summary: "Check control-channel liveness.",
+        detail: "Returns pong and uptime_ms. This is not a business health check.",
+    },
+    Command {
+        op: "attach",
+        operands: " --spec <FILE>",
+        summary: "Start a domain from a JSON process spec.",
+        detail: "--spec <FILE> is one domain object (domain_id, command, optional args, env,\nworking_dir, ports and restart policy), not an entire boot configuration.\nUse absolute paths for working_dir and file arguments in the spec. Returns\ndomain and pid, not application readiness. A running domain is not replaced\n(already_attached); use update instead. Bad specs or failed launches are errors.",
+    },
+    Command {
+        op: "detach",
+        operands: " <DOMAIN>",
+        summary: "Stop and unload a managed domain.",
+        detail: "Removes the runtime spec and routes and releases managed ports. Does not\ndelete business data. Returns domain and was_running; an unknown domain fails.",
+    },
+    Command {
+        op: "update",
+        operands: " <DOMAIN> [--spec <FILE>] [--timeout-ms <MS>]",
+        summary: "Roll a managed domain to a new process generation.",
+        detail: "--spec <FILE> replaces the saved process spec; omit it to reuse the current\nspec for a dynamically attached domain. Use absolute paths in the spec.\n--timeout-ms <MS> sets the candidate readiness deadline (default: 5000).\nThe kernel retains the old generation if the candidate fails to become ready.\nReadiness is not a business probe and the old generation is not kept indefinitely.\nPublic port bindings cannot be changed by this operation. Returns domain,\nstatus, new_pid, old_pid and instance_id, or an error such as update_failed.",
+    },
+    Command {
+        op: "list",
+        operands: "",
+        summary: "List managed domains.",
+        detail: "Returns domains with domain_id, pid, status and restarts.",
+    },
+    Command {
+        op: "snapshot",
+        operands: "",
+        summary: "Read the runtime snapshot.",
+        detail: "Returns managed domains and their routes, active routes, uptime_ms and\nobserver emitted/dropped counts (not business task counts).",
+    },
+];
+
+pub fn is_help(arg: &str) -> bool {
+    matches!(arg, "--help" | "-h" | "-help")
+}
+
+pub fn run(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
+    let Some(op) = args.first().filter(|arg| !is_help(arg)) else {
+        print_help(None);
+        return Ok(true);
+    };
+    let cmd = COMMANDS.iter().find(|cmd| cmd.op == op).ok_or_else(|| {
+        invalid(format!(
+            "unknown control operation {op:?}; see 'atelier-kernel control --help'"
+        ))
+    })?;
+    let mut request = json!({"op": cmd.op});
+    let (mut pipe, mut domain, mut spec, mut timeout) = (None, None, None, None);
+    let mut args = args[1..].iter();
+    while let Some(arg) = args.next() {
+        // Match flags at argument boundaries only, not a consumed flag value.
+        if is_help(arg) {
+            print_help(Some(cmd));
+            return Ok(true);
+        }
+        match arg.as_str() {
+            "--pipe" if pipe.is_none() => pipe = Some(value(&mut args, arg)?),
+            "--spec" if matches!(cmd.op, "attach" | "update") && spec.is_none() => {
+                spec = Some(value(&mut args, arg)?);
+            }
+            "--timeout-ms" if cmd.op == "update" && timeout.is_none() => {
+                timeout = Some(value(&mut args, arg)?);
+            }
+            _ if matches!(cmd.op, "detach" | "update")
+                && domain.is_none()
+                && !arg.starts_with('-') =>
+            {
+                domain = Some(arg);
+            }
+            _ => {
+                return Err(invalid(format!(
+                    "unexpected argument {arg:?}; see '{} --help'",
+                    format_args!("atelier-kernel control {}", cmd.op)
+                ))
+                .into());
+            }
+        }
+    }
+    let pipe = pipe.ok_or_else(|| invalid("--pipe <NAME> is required"))?;
+    if matches!(cmd.op, "detach" | "update") {
+        request["domain"] = json!(domain.ok_or_else(|| invalid("<DOMAIN> is required"))?);
+    }
+    if cmd.op == "attach" && spec.is_none() {
+        return Err(invalid("attach requires --spec <FILE>").into());
+    }
+    if let Some(file) = spec {
+        // The wire limit is 4 MiB; whitespace in a formatted spec need not be sent.
+        const MAX_SPEC: u64 = 4 * 1024 * 1024;
+        let mut contents = Vec::new();
+        std::fs::File::open(file)?
+            .take(MAX_SPEC + 1)
+            .read_to_end(&mut contents)?;
+        if contents.len() as u64 > MAX_SPEC {
+            return Err(invalid("spec file exceeds 4 MiB").into());
+        }
+        let value: Value = serde_json::from_slice(&contents)?;
+        if !value.is_object() {
+            return Err(invalid("--spec must contain a JSON object").into());
+        }
+        request["spec"] = value;
+    }
+    if let Some(timeout) = timeout {
+        request["timeout_ms"] = json!(timeout.parse::<u64>()?);
+    }
+    let token = match std::env::var(TOKEN_ENV) {
+        Ok(token) => Some(token),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(err) => return Err(err.into()),
+    };
+    let reply = client::request(pipe, token.as_deref(), request)?;
+    println!("{}", serde_json::to_string(&reply)?);
+    Ok(reply["ok"] == true)
+}
+
+fn value<'a>(args: &mut std::slice::Iter<'a, String>, flag: &str) -> io::Result<&'a String> {
+    args.next()
+        .filter(|arg| !arg.starts_with('-'))
+        .ok_or_else(|| invalid(format!("{flag} requires a value")))
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}
+
+fn print_help(command: Option<&Command>) {
+    if let Some(cmd) = command {
+        println!(
+            "{}\n\nUsage: atelier-kernel control {}{} --pipe <NAME>\n\n{}",
+            cmd.summary, cmd.op, cmd.operands, cmd.detail
+        );
+        let example = match cmd.op {
+            "attach" => " --spec ./worker.json",
+            "detach" | "update" => " worker",
+            _ => "",
+        };
+        println!(
+            "\nExample: atelier-kernel control {}{} --pipe atelier-control-dev",
+            cmd.op, example
+        );
+    } else {
+        println!(
+            "Send a command to the local kernel Control Pipe.\n\n\
+            Usage: atelier-kernel control <OP> [ARGS] --pipe <NAME>\n\nOperations:"
+        );
+        for cmd in COMMANDS {
+            println!("  {:<10} {}", cmd.op, cmd.summary);
+        }
+        println!("\nRun 'atelier-kernel control <OP> --help' for operation-specific help.");
+    }
+    println!(
+        "\nOptions:\n\
+        \x20 --pipe <NAME>  Bare local pipe name; the kernel must have started with --control-pipe.\n\
+        \x20 -h, --help    Print this help without connecting.\n\n\
+        Authentication: set {TOKEN_ENV} if the kernel was started with a control token.\n\
+        The CLI performs hello before the operation on the same connection.\n\
+        The kernel's JSON reply is printed unchanged in content. Exit 0 means ok=true;\n\
+        server errors (including unauthorized) and local failures exit nonzero."
+    );
+}

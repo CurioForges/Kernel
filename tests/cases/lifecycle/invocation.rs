@@ -304,3 +304,14 @@ fn cli_works_when_http_is_disabled_by_default() {
         json!({"type":"echo","params":{},"data":{}})
     );
 }
+
+#[test]
+fn explicit_call_and_legacy_cli_return_equivalent_receipts() {
+    let host = Host::start(false);
+    let (legacy_ok, legacy) = cli(&host.dir, &["probe.echo", r#"{"n":17}"#]);
+    let (call_ok, call) = cli(&host.dir, &["call", "probe.echo", r#"{"n":17}"#]);
+    assert!(legacy_ok && call_ok);
+    for field in ["status", "target", "data"] {
+        assert_eq!(call[field], legacy[field]);
+    }
+}

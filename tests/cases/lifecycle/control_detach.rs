@@ -169,3 +169,170 @@ fn control_detach_unloads_domain_from_supervisor_router_and_observer() {
 
     channel.stop();
 }
+
+fn run_binary(args: &[&str], token: Option<&str>) -> std::process::Output {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(env!("CARGO_BIN_EXE_atelier-kernel"));
+    child.env_remove("ATELIER_CONTROL_TOKEN");
+    if let Some(token) = token {
+        child.env("ATELIER_CONTROL_TOKEN", token);
+    }
+    let mut child = child
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("CLI timed out: {args:?}");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn control_cli_help_requires_no_runtime_or_token() {
+    for (path, expected) in [
+        (vec!["--help"], "control <OP>"),
+        (vec!["control", "--help"], "snapshot"),
+        (vec!["control", "hello", "--help"], "kernel_version"),
+        (vec!["control", "ping", "--help"], "uptime_ms"),
+        (vec!["control", "attach", "--help"], "--spec"),
+        (vec!["control", "detach", "--help"], "was_running"),
+        (vec!["control", "update", "worker", "-help"], "--timeout-ms"),
+        (vec!["control", "list", "--help"], "domain_id"),
+        (vec!["control", "snapshot", "--help"], "emitted/dropped"),
+        (vec!["call", "--help"], "terminal receipt"),
+    ] {
+        let output = run_binary(&path, None);
+        assert!(output.status.success(), "{path:?}: {output:?}");
+        let help = String::from_utf8(output.stdout).unwrap();
+        assert!(help.contains(expected) && !help.contains(r"\n"), "{help}");
+    }
+}
+
+#[test]
+fn control_cli_translates_authenticated_domain_lifecycle() {
+    let kernel = Arc::new(AtelierKernel::new_in_memory().unwrap());
+    kernel.logger().set_console_enabled(false);
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let name = format!("atelier-control-cli-{id}");
+    let token = format!("test-{id}");
+    let channel = control::spawn(&kernel, &name, Some(token.clone())).unwrap();
+
+    let cli = |args: &[&str], token: Option<&str>| {
+        let prefix = ["control"];
+        let suffix = ["--pipe", name.as_str()];
+        let args = [prefix.as_slice(), args, suffix.as_slice()].concat();
+        let output = run_binary(&args, token);
+        let reply: Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|err| panic!("{args:?}: {err}: {output:?}"));
+        assert_eq!(reply["ok"], json!(output.status.success()), "{reply}");
+        reply
+    };
+
+    assert_eq!(cli(&["hello"], Some(&token))["data"]["protocol"], 1);
+    assert_eq!(cli(&["ping"], Some(&token))["data"]["pong"], true);
+    assert_eq!(cli(&["list"], None)["error"], "unauthorized");
+    assert_eq!(
+        cli(&["detach", "worker"], Some("incorrect"))["error"],
+        "unauthorized"
+    );
+    assert_eq!(
+        cli(&["detach", "worker"], Some(&token))["error"],
+        "unknown_domain"
+    );
+
+    let dir = std::env::temp_dir().join(format!("atelier-control-spec-{id}"));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = Cleanup(dir);
+    std::fs::write(
+        dir.0.join("worker.py"),
+        r#"
+import asyncio
+from atelier_sdk import AtelierDomain
+domain = AtelierDomain("worker")
+@domain.handler("ping")
+async def ping(msg):
+    return {"pong": True}
+asyncio.run(domain.run_async())
+"#,
+    )
+    .unwrap();
+    let spec = dir.0.join("worker.json");
+    std::fs::write(&spec, json!({
+        "domain_id":"worker", "command": if cfg!(windows) { "python" } else { "python3" },
+        "args":["-u", "worker.py"], "working_dir": &dir.0, "auto_restart":false,
+        "env":{"PYTHONPATH": std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python")}
+    }).to_string()).unwrap();
+    let attach = ["attach", "--spec", spec.to_str().unwrap()];
+    let attached = cli(&attach, Some(&token));
+    assert_eq!(attached["ok"], true, "{attached}");
+    let old_pid = attached["data"]["pid"].as_u64().unwrap();
+    // A wrong token must not run the requested mutation against a live domain.
+    assert_eq!(
+        cli(&["detach", "worker"], Some("incorrect"))["error"],
+        "unauthorized"
+    );
+    assert_eq!(
+        cli(&["list"], Some(&token))["data"]["domains"][0]["pid"],
+        old_pid
+    );
+    assert_eq!(cli(&attach, Some(&token))["error"], "already_attached");
+
+    let updated = cli(&["update", "worker", "--timeout-ms", "10000"], Some(&token));
+    assert_eq!(updated["data"]["status"], "updated", "{updated}");
+    assert_eq!(updated["data"]["old_pid"], old_pid);
+    assert_ne!(updated["data"]["new_pid"], old_pid);
+    let snapshot = cli(&["snapshot"], Some(&token));
+    assert_eq!(
+        snapshot["data"]["domains"][0]["pid"],
+        updated["data"]["new_pid"]
+    );
+    assert_eq!(snapshot["data"]["routes"], json!(["worker.ping"]));
+
+    // Invalid spec returns the real protocol error and doesn't replace the candidate.
+    std::fs::write(&spec, r#"{"domain_id":"other","command":"unused"}"#).unwrap();
+    let invalid = cli(
+        &["update", "worker", "--spec", spec.to_str().unwrap()],
+        Some(&token),
+    );
+    assert_eq!(invalid["error"], "invalid_spec");
+    std::fs::write(
+        &spec,
+        json!({
+            "domain_id": "worker",
+            "command": dir.0.join("nonexistent-candidate"),
+            "working_dir": &dir.0
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let failed = cli(
+        &["update", "worker", "--spec", spec.to_str().unwrap()],
+        Some(&token),
+    );
+    assert_eq!(failed["error"], "update_failed");
+
+    assert_eq!(
+        cli(&["list"], Some(&token))["data"]["domains"][0]["pid"],
+        updated["data"]["new_pid"]
+    );
+    assert_eq!(
+        cli(&["detach", "worker"], Some(&token))["data"]["was_running"],
+        true
+    );
+    assert_eq!(cli(&["list"], Some(&token))["data"]["domains"], json!([]));
+    channel.stop();
+}
