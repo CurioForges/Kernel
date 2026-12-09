@@ -389,7 +389,11 @@ fn run_invocation(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             \x20 --envelope       Use JSON with explicit message_type, params and data.\n\
             \x20 -h, --help      Print this help without connecting.\n\n\
             Without --envelope, JSON becomes data and the handler name becomes message_type.\n\
-            Example: atelier-kernel call worker.ping '{{}}' --db ./data/atelier_kernel.db\n\
+            With --envelope, message_type is a required string. Omitted params and data\n\
+            each default to an empty JSON object ({{}}).\n\n\
+            Examples (probe.echo must be registered on the selected kernel):\n\
+            \x20 atelier-kernel call probe.echo '{{}}' --db ./data/atelier_kernel.db\n\
+            \x20 atelier-kernel call probe.echo '{{\"message_type\":\"Probe\",\"params\":{{\"origin\":42}},\"data\":{{\"value\":17}}}}' --envelope --db ./data/atelier_kernel.db\n\n\
             Prints the terminal receipt. Exit 0 means completed; other results are nonzero.\n\
             This entry point is for business handlers, not kernel control operations.");
         return Ok(());

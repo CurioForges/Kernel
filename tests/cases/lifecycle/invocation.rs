@@ -315,3 +315,30 @@ fn explicit_call_and_legacy_cli_return_equivalent_receipts() {
         assert_eq!(call[field], legacy[field]);
     }
 }
+
+#[test]
+fn documented_envelope_example_and_defaults_match_the_running_kernel() {
+    let host = Host::start(false);
+    let help = Command::new(BIN).args(["call", "--help"]).output().unwrap();
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(help.contains("message_type is a required string"));
+    assert!(help.contains("each default to an empty JSON object ({})"));
+    let example = help.lines().find_map(|line| {
+        line.trim().strip_prefix("atelier-kernel call probe.echo '")
+            .and_then(|args| args.split_once("' --envelope --db "))
+            .map(|(body, _)| body)
+    }).expect("call help shows an envelope example");
+    let (ok, reply) = cli(&host.dir, &["call", "probe.echo", example, "--envelope"]);
+    assert!(ok);
+    assert_eq!(reply["data"], json!({"type":"Probe","params":{"origin":42},"data":{"value":17}}));
+
+    let (ok, reply) = cli(&host.dir, &["call", "probe.echo", r#"{"message_type":"Probe"}"#, "--envelope"]);
+    assert!(ok);
+    assert_eq!(reply["data"], json!({"type":"Probe","params":{},"data":{}}));
+
+    let missing_type = Command::new(BIN).current_dir(&host.dir)
+        .args(["call", "probe.echo", "{}", "--envelope"]).output().unwrap();
+    assert!(!missing_type.status.success());
+    assert!(String::from_utf8_lossy(&missing_type.stderr).contains("missing field"));
+}

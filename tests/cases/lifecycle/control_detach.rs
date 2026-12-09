@@ -261,6 +261,20 @@ fn control_cli_translates_authenticated_domain_lifecycle() {
         reply
     };
 
+    let help = run_binary(&["control", "--help"], None);
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(help.contains("$env:ATELIER_CONTROL_TOKEN = '<your-control-token>'"));
+    assert!(help.contains("export ATELIER_CONTROL_TOKEN='<your-control-token>'"));
+    let documented: Vec<Value> = help.lines()
+        .filter(|line| line.trim_start().starts_with('{'))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(documented, vec![
+        cli(&["list"], Some(&token)),
+        cli(&["list"], Some("incorrect")),
+    ]);
+
     assert_eq!(cli(&["hello"], Some(&token))["data"]["protocol"], 1);
     assert_eq!(cli(&["ping"], Some(&token))["data"]["pong"], true);
     assert_eq!(cli(&["list"], None)["error"], "unauthorized");

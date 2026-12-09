@@ -228,8 +228,22 @@ fn print_help(command: Option<&Command>) {
         \x20 --pipe <NAME>  Bare local pipe name; the kernel must have started with --control-pipe.\n\
         \x20 -h, --help    Print this help without connecting.\n\n\
         Authentication: set {TOKEN_ENV} if the kernel was started with a control token.\n\
-        The CLI performs hello before the operation on the same connection.\n\
-        The kernel's JSON reply is printed unchanged in content. Exit 0 means ok=true;\n\
-        server errors (including unauthorized) and local failures exit nonzero."
+        The CLI performs hello before the operation on the same connection."
+    );
+    println!(
+        r#"
+Set the token for the current shell (replace the placeholder):
+  Windows PowerShell: $env:ATELIER_CONTROL_TOKEN = '<your-control-token>'
+  Linux shell:        export ATELIER_CONTROL_TOKEN='<your-control-token>'
+
+Control replies (JSON on stdout):
+  Success (list with no managed domains):
+    {{"id":2,"ok":true,"data":{{"domains":[]}}}}
+  Failure (hello rejected the token; the operation was not sent):
+    {{"id":1,"ok":false,"error":"unauthorized","message":"control token mismatch"}}
+
+Check ok, not id: true means success (exit 0); false means a kernel error
+(nonzero exit; read error and message). A local failure can also exit nonzero
+without a JSON reply; check stderr in that case."#
     );
 }
