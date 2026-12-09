@@ -40,6 +40,8 @@
 
 ## SDK
 
+GitHub 构建产物与三语言 SDK：[下载与校验说明](docs/GITHUB_DISTRIBUTION.md)。
+
 两套官方 SDK 能力完全对齐（15 项），语义由 [SDK_CONTRACT.md](docs/SDK_CONTRACT.md) 统一。
 
 | 语言 | 包 | 能力文档 |
