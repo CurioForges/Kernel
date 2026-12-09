@@ -342,3 +342,42 @@ fn documented_envelope_example_and_defaults_match_the_running_kernel() {
     assert!(!missing_type.status.success());
     assert!(String::from_utf8_lossy(&missing_type.stderr).contains("missing field"));
 }
+
+
+#[test]
+fn builtin_handler_catalog_is_offline_and_does_not_enable_invocation() {
+    let catalog = Command::new(BIN)
+        .args(["handlers", "--builtin"])
+        .env_remove("ATELIER_CONTROL_TOKEN")
+        .output()
+        .unwrap();
+    assert!(catalog.status.success());
+    let catalog = String::from_utf8(catalog.stdout).unwrap();
+    for (target, message) in [
+        ("kernel.registry", "QueryHandlers"),
+        ("kernel.storage", "StorageObjectList"),
+        ("kernel.logger", "QueryProgress"),
+        ("kernel.telemetry", "SubscribeTelemetry"),
+        ("kernel.notify", "SubscribeNotify"),
+        ("kernel.runtime", "QueryDomainAssembly"),
+        ("kernel.observer", "SubscribeObserver"),
+        ("kernel.supervisor", "UpdateDomain"),
+    ] {
+        let (_, rest) = catalog.split_once(&format!("{target}:")).unwrap();
+        let section = rest.split("\nkernel.").next().unwrap();
+        assert!(section.contains(message), "{section}");
+    }
+    assert!(!catalog.contains("StorageObjectCommit"));
+    let help = Command::new(BIN).args(["handlers", "--help"]).output().unwrap();
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("no kernel instance or token required"));
+
+    let host = Host::start(false);
+    let denied = Command::new(BIN)
+        .args(["call", "kernel.registry", r#"{"message_type":"QueryHandlers"}"#, "--envelope"])
+        .current_dir(&host.dir)
+        .output()
+        .unwrap();
+    assert!(!denied.status.success());
+    assert!(denied.stdout.is_empty());
+}

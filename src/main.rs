@@ -5,6 +5,7 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod builtin_handlers;
 mod control_cli;
 #[cfg(windows)]
 mod shutdown;
@@ -252,10 +253,11 @@ fn print_help() {
     println!("USAGE:");
     println!("  atelier-kernel [OPTIONS]");
     println!("  atelier-kernel control <OP> [ARGS] --pipe <NAME>");
+    println!("  atelier-kernel handlers --builtin");
     println!("  atelier-kernel call <domain>.<handler> '<JSON>' [--config <path> | --db <path>] [--envelope]");
     println!("  atelier-kernel <domain>.<handler> '<JSON>' [--config <path> | --db <path>] [--envelope]");
     println!();
-    println!("Run control --help or call --help for command-specific help.");
+    println!("Run control --help, call --help or handlers --help for command-specific help.");
     println!();
     println!("OPTIONS:");
     println!("  --config <path>   Path to boot configuration JSON (default: ./kernel_boot.json)");
@@ -428,6 +430,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         Some("call") => return run_invocation(&args[2..]),
+        Some("handlers") => return Ok(builtin_handlers::run(&args[2..])?),
         Some(arg) if !arg.starts_with('-') => return run_invocation(&args[1..]),
         _ => {}
     }
