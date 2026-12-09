@@ -304,3 +304,80 @@ fn cli_works_when_http_is_disabled_by_default() {
         json!({"type":"echo","params":{},"data":{}})
     );
 }
+
+#[test]
+fn explicit_call_and_legacy_cli_return_equivalent_receipts() {
+    let host = Host::start(false);
+    let (legacy_ok, legacy) = cli(&host.dir, &["probe.echo", r#"{"n":17}"#]);
+    let (call_ok, call) = cli(&host.dir, &["call", "probe.echo", r#"{"n":17}"#]);
+    assert!(legacy_ok && call_ok);
+    for field in ["status", "target", "data"] {
+        assert_eq!(call[field], legacy[field]);
+    }
+}
+
+#[test]
+fn documented_envelope_example_and_defaults_match_the_running_kernel() {
+    let host = Host::start(false);
+    let help = Command::new(BIN).args(["call", "--help"]).output().unwrap();
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(help.contains("message_type is a required string"));
+    assert!(help.contains("each default to an empty JSON object ({})"));
+    let example = help.lines().find_map(|line| {
+        line.trim().strip_prefix("atelier-kernel call probe.echo '")
+            .and_then(|args| args.split_once("' --envelope --db "))
+            .map(|(body, _)| body)
+    }).expect("call help shows an envelope example");
+    let (ok, reply) = cli(&host.dir, &["call", "probe.echo", example, "--envelope"]);
+    assert!(ok);
+    assert_eq!(reply["data"], json!({"type":"Probe","params":{"origin":42},"data":{"value":17}}));
+
+    let (ok, reply) = cli(&host.dir, &["call", "probe.echo", r#"{"message_type":"Probe"}"#, "--envelope"]);
+    assert!(ok);
+    assert_eq!(reply["data"], json!({"type":"Probe","params":{},"data":{}}));
+
+    let missing_type = Command::new(BIN).current_dir(&host.dir)
+        .args(["call", "probe.echo", "{}", "--envelope"]).output().unwrap();
+    assert!(!missing_type.status.success());
+    assert!(String::from_utf8_lossy(&missing_type.stderr).contains("missing field"));
+}
+
+
+#[test]
+fn builtin_handler_catalog_is_offline_and_does_not_enable_invocation() {
+    let catalog = Command::new(BIN)
+        .args(["handlers", "--builtin"])
+        .env_remove("ATELIER_CONTROL_TOKEN")
+        .output()
+        .unwrap();
+    assert!(catalog.status.success());
+    let catalog = String::from_utf8(catalog.stdout).unwrap();
+    for (target, message) in [
+        ("kernel.registry", "QueryHandlers"),
+        ("kernel.storage", "StorageObjectList"),
+        ("kernel.logger", "QueryProgress"),
+        ("kernel.telemetry", "SubscribeTelemetry"),
+        ("kernel.notify", "SubscribeNotify"),
+        ("kernel.runtime", "QueryDomainAssembly"),
+        ("kernel.observer", "SubscribeObserver"),
+        ("kernel.supervisor", "UpdateDomain"),
+    ] {
+        let (_, rest) = catalog.split_once(&format!("{target}:")).unwrap();
+        let section = rest.split("\nkernel.").next().unwrap();
+        assert!(section.contains(message), "{section}");
+    }
+    assert!(!catalog.contains("StorageObjectCommit"));
+    let help = Command::new(BIN).args(["handlers", "--help"]).output().unwrap();
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("no kernel instance or token required"));
+
+    let host = Host::start(false);
+    let denied = Command::new(BIN)
+        .args(["call", "kernel.registry", r#"{"message_type":"QueryHandlers"}"#, "--envelope"])
+        .current_dir(&host.dir)
+        .output()
+        .unwrap();
+    assert!(!denied.status.success());
+    assert!(denied.stdout.is_empty());
+}
