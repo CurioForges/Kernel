@@ -381,7 +381,7 @@ jobs:
 
   publish:
     needs: [prepare, build-runtime]
-    runs-on: linux-x64
+    runs-on: [local, linux-x64]
     timeout-minutes: 10
     env:
       GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
@@ -401,7 +401,7 @@ jobs:
   notify-domains:
     needs: [prepare, publish]
     if: always() && !cancelled() && github.ref_name == 'master' && (inputs.notify_tag || needs.publish.result == 'success')
-    runs-on: linux-x64
+    runs-on: [local, linux-x64]
     timeout-minutes: 15
     env:
       GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
