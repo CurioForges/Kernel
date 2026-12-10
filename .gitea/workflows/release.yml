@@ -435,10 +435,26 @@ jobs:
           release = req("GET", f"{base}/api/v1/repos/Atelier/core-kernel/releases/tags/v{kv}")
           if release.get("draft"):
               raise SystemExit(f"kernel v{kv} is still a draft")
-          found = req("GET", f"{base}/api/v1/repos/search?q=atelier-domain&topic=true&limit=50")
+          # Match the scoped build workflow: standalone domains and pipeline plugins.
+          # Keep the notification within the organization that owns this kernel.
+          owner = os.environ["GITHUB_REPOSITORY"].split("/", 1)[0].casefold()
+          repositories = {}
+          for topic in ("atelier-domain", "atelier-plugin"):
+              for page in range(1, 101):
+                  found = req("GET", f"{base}/api/v1/repos/search?q={topic}&topic=true&limit=50&page={page}")
+                  rows = found["data"]
+                  if not rows:
+                      break
+                  for repo in rows:
+                      full = repo["full_name"]
+                      if full.split("/", 1)[0].casefold() == owner:
+                          repositories[full.casefold()] = full
+              else:
+                  raise SystemExit(f"repository search pagination limit exceeded for {topic}")
+          if not repositories:
+              raise SystemExit("no Atelier artifact repositories found")
           bumped = skip = fail = 0
-          for repo in found.get("data", []):
-              full = repo["full_name"]
+          for full in sorted(repositories.values(), key=str.casefold):
               has_train = False
               try:
                   rels = req("GET", f"{base}/api/v1/repos/{full}/releases?limit=5")
