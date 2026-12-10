@@ -1,0 +1,35 @@
+# Changelog
+
+The entries below refer to repository tags, not to the historical architecture documents' own version numbers. Gitea remains the tag authority.
+
+## Unreleased
+
+- Document source and binary setup, SDK usage and community contribution.
+- Record the MIT licensing decision and package the license notices with future builds.
+
+## [0.0.6](https://github.com/CurioForges/Kernel/releases/tag/v0.0.6)
+
+- Add the business invocation CLI and optional HTTP ingress, and expose existing control operations through the CLI with built-in handler discovery.
+- Align the kernel and three SDK versions and add GitHub distribution support.
+- Publish four runtime archives and three SDK artifacts with checksums. The macOS ARM64 archive was mirrored from the same tagged Gitea revision; this GitHub release did not publish an OCI package.
+
+## [0.0.5](https://github.com/CurioForges/Kernel/compare/v0.0.4...v0.0.5)
+
+- Integrate the Rust SDK and four-platform release/CI configuration.
+- Add partial expression indexes for declared storage fields and offline index backfill.
+
+## [0.0.4](https://github.com/CurioForges/Kernel/compare/v0.0.3...v0.0.4)
+
+- Fix supervision so stopping a domain also reaps its descendant processes.
+
+## [0.0.3](https://github.com/CurioForges/Kernel/compare/v0.0.2...v0.0.3)
+
+- Add dynamic domain attachment via the control channel.
+
+## [0.0.2](https://github.com/CurioForges/Kernel/compare/v0.0.1...v0.0.2)
+
+- Make child-process log decoding tolerate invalid UTF-8.
+
+## [0.0.1](https://github.com/CurioForges/Kernel/tree/v0.0.1)
+
+- First tag in the current version series.

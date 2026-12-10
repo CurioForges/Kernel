@@ -2,7 +2,7 @@
 
 Atelier Kernel 的官方 Python 域 SDK：**单层 `AtelierDomain`**、全异步、15 项能力，无门面类、无 `_async` 别名、无同步版。
 
-> 完整能力表、传输模型与 C4 用法见 [docs/sdk/python.md](https://github.com/NomadAnget/Atelier-Kernel/blob/main/docs/sdk/python.md)。
+> 完整能力表、传输模型与 C4 用法见 [docs/sdk/python.md](https://github.com/CurioForges/Kernel/blob/master/docs/sdk/python.md)。
 
 15 项能力：生命周期 · 注册处理器 · 发消息 · 请求-响应 · 等待/遗忘 · 上报回执 · 事件回调 · 本域存储 · 查询 · 监督 · 订阅 · 通知 · C4 文件对象 · 日志 · 端口。
 
@@ -34,3 +34,5 @@ asyncio.run(domain.run_async())
 ## 传输
 
 内核通过 `ATELIER_IPC_IN`（内核 → 域）与 `ATELIER_IPC_OUT`（域 → 内核）两条单向端点通信，SDK 构造时自动连接，域代码不需要关心传输细节。
+
+Released packages: [GitHub Releases](https://github.com/CurioForges/Kernel/releases). Check the SHA-256 sidecar before installing. The SDK is provided under the [MIT license](https://github.com/CurioForges/Kernel/blob/master/LICENSE).

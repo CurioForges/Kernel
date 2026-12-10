@@ -2,6 +2,12 @@
 
 内核只有**一份**根文档：[README.md](../README.md)。它给出内核定位、最高准则与最高宪法入口；具体契约、能力与 SDK 用法都在这份索引里往下展开。
 
+## 开始使用
+
+- [快速开始](QUICKSTART.md)：发行包、源码构建与真实消息自检。
+- [GitHub 分发](GITHUB_DISTRIBUTION.md)：平台、公开下载与校验。
+- [变更记录](../CHANGELOG.md) · [贡献指南](../CONTRIBUTING.md) · [安全报告](../SECURITY.md)
+
 ## 最高契约
 
 | 文档 | 内容 |

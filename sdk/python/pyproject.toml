@@ -10,9 +10,12 @@ readme = "README.md"
 requires-python = ">=3.8"
 license = { text = "MIT" }
 authors = [
-  { name = "Atelier Kernel Team" }
+  { name = "CurioForges" }
 ]
 dependencies = []
+
+[tool.setuptools]
+license-files = ["LICENSE"]
 
 [tool.setuptools.dynamic]
 version = { attr = "atelier_sdk.__version__" }

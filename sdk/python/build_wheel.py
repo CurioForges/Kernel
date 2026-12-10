@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Zero-dependency PEP 427 Wheel Builder for `atelier-sdk`.
-Builds a standard `atelier_sdk-0.1.15-py3-none-any.whl` package using only the
+Builds a standard `atelier_sdk-<version>-py3-none-any.whl` package using only the
 Python standard library (`zipfile`, `hashlib`, `base64`), so automated builds
 succeed in both offline/sandboxed environments and CI/CD runners.
 """
@@ -39,11 +39,13 @@ def build_wheel(out_dir: Path) -> Path:
     wheel_path = out_dir / wheel_filename
 
     metadata_content = (
-        "Metadata-Version: 2.1\n"
+        "Metadata-Version: 2.4\n"
         f"Name: {DIST_NAME}\n"
         f"Version: {VERSION}\n"
         "Summary: Official Python Domain SDK for Atelier Kernel\n"
-        "License: MIT\n"
+        "License-Expression: MIT\n"
+        "License-File: LICENSE\n"
+        "Author: CurioForges\n"
         "Requires-Python: >=3.8\n"
         "Description-Content-Type: text/markdown\n\n"
         f"{readme_md}"
@@ -62,6 +64,7 @@ def build_wheel(out_dir: Path) -> Path:
         *((f"{PKG_NAME}/{path.relative_to(here / PKG_NAME).as_posix()}", path.read_bytes())
           for path in sorted((here / PKG_NAME).rglob("*.py"))),
         (f"{dist_info}/METADATA", metadata_content),
+        (f"{dist_info}/licenses/LICENSE", (here / "LICENSE").read_bytes()),
         (f"{dist_info}/WHEEL", wheel_content),
         (f"{dist_info}/top_level.txt", top_level_content),
     ]

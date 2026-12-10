@@ -1,0 +1,48 @@
+# Quickstart
+
+[中文](#中文) · [Distribution and checksums](GITHUB_DISTRIBUTION.md)
+
+Download the runtime archive for your OS/architecture from [v0.0.6](https://github.com/CurioForges/Kernel/releases/tag/v0.0.6). Save its `.sha256` file next to it. Compare `Get-FileHash <archive> -Algorithm SHA256` (PowerShell) or `shasum -a 256 <archive>` (macOS/Linux) against the checksum before extracting. Open a terminal in the extracted runtime directory. The `sdk/` directory contains all three SDKs.
+
+**Windows PowerShell** (with Python on PATH):
+
+```powershell
+python -m venv .venv
+$env:PATH = "$PWD\.venv\Scripts;$env:PATH"
+python -m pip install .\sdk\atelier_sdk-0.0.6-py3-none-any.whl
+.\atelier-kernel.exe --version
+.\atelier-kernel.exe --init .\demo
+$kernel = (Resolve-Path .\atelier-kernel.exe).Path
+Push-Location .\demo
+& $kernel --check .\kernel_boot.json
+& $kernel --config .\kernel_boot.json --smoke-test
+Pop-Location
+```
+
+**Linux/macOS** (with Python 3 and venv):
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install ./sdk/atelier_sdk-0.0.6-py3-none-any.whl
+./atelier-kernel --version
+./atelier-kernel --init ./demo
+(cd demo && ../atelier-kernel --check kernel_boot.json && ../atelier-kernel --config kernel_boot.json --smoke-test)
+```
+
+Expect `atelier-kernel 0.0.6`, zero constitution violations and `[SmokeTest] Variant smoke test PASSED`. The last command boots the generated Python domain, sends a real probe and checks its Completed receipt and structured log. It exits when done. Run the same config without `--smoke-test` to keep the kernel running. The example does not start an HTTP listener.
+
+To build from source, use a Rust toolchain that supports edition 2024 and a native C toolchain for bundled SQLite:
+
+```sh
+cargo build --locked --release
+cargo test --locked
+```
+
+Use `target/release/atelier-kernel` (or `atelier-kernel.exe` on Windows) instead of the extracted binary. Install the SDK from the checkout with `python -m pip install ./sdk/python`; then use the same init, check and smoke steps. Use the [Python](sdk/python.md), [Node.js](sdk/nodejs.md) and [Rust](sdk/rust.md) guides to write your own domain.
+
+## 中文
+
+从 [v0.0.6](https://github.com/CurioForges/Kernel/releases/tag/v0.0.6) 取对应系统和架构的运行包与 `.sha256` 文件，用上方命令核对 SHA-256 后解压。在解压目录执行相应平台的命令：先建 Python 虚拟环境并安装包内 SDK，再生成示例、检查配置、运行自检。自检会启动真实 Python 域并验证终态回执与结构化日志，完成后退出，不启动 HTTP 服务。
+
+从源码构建时使用支持 Rust 2024 edition 的工具链和本机 C 编译器，运行 `cargo build --locked --release`；并从 `sdk/python` 安装 SDK，再按上方步骤验证。写自己的域请查看 [Python](sdk/python.md)、[Node.js](sdk/nodejs.md) 和 [Rust](sdk/rust.md) 指南。

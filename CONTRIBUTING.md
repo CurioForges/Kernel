@@ -1,0 +1,10 @@
+# Contributing / 贡献指南
+
+1. Open a [GitHub issue](https://github.com/CurioForges/Kernel/issues) for a reproducible defect or a proposed contract change. Report security issues privately using [SECURITY.md](SECURITY.md).
+2. Read [the Constitution](docs/CONSTITUTION.md), [architecture](docs/ARCHITECTURE.md) and [agent guide](AGENTS.md) before changing the kernel or SDKs. Keep domain boundaries and wire contracts explicit. Discuss breaking changes before implementing them.
+3. Branch from `master` and keep the patch focused. Add regression cases to the appropriate existing test suite. When changing an SDK or protocol, update the relevant contract and check all affected languages.
+4. Open a PR with what changed, why, compatibility impact and commands/results you actually ran. Mark any platform not tested. Do not include credentials, private project data or database dumps.
+
+For core changes run `cargo fmt --check`, `cargo test --locked`, and `cargo build --locked --release`. For packaging changes, build and inspect the affected packages; for documentation, check links and run changed examples. [Quickstart](docs/QUICKSTART.md) shows the live smoke test. Use public GitHub runners for this public mirror; Gitea remains the version/tag authority. Contributors do not need private Gitea credentials to build or test the public repository.
+
+欢迎中英文 Issue 与 PR。请说明版本、系统和架构、复现步骤、预期与实际结果。契约变更先讨论，提交时附上实际测试证据。
