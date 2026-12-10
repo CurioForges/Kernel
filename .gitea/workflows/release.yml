@@ -252,7 +252,7 @@ jobs:
             ext: zip
           - runner: macos-arm64
             platform: darwin-arm64
-            python_shell: "python {0}"
+            python_shell: "python3 {0}"
             ext: tar.gz
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
