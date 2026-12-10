@@ -92,18 +92,62 @@ function Gitea-UploadAsset {
 }
 
 function Gitea-DownloadAsset {
-  param([string]$Tag, [string]$Name, [string]$OutDir = '.', [string]$Repo)
+  param(
+    [string]$Tag, [string]$Name, [string]$OutDir = '.', [string]$Repo,
+    [ValidateRange(1, 600)][int]$StallSeconds = 45,
+    [ValidateRange(1, 1800)][int]$MaxSeconds = 600
+  )
+  if (-not $Repo) { $Repo = $script:DefaultRepo }
+  if ($Name -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]*$') { throw 'Invalid release asset filename' }
+  Write-Host "Resolving release asset: $Repo@$Tag / $Name"
   $rel = Gitea-GetRelease -Tag $Tag -Repo $Repo
   if (-not $rel) { throw "release $Tag not found in $Repo" }
-  $asset = $rel.assets | Where-Object { $_.name -eq $Name }
-  if (-not $asset) { throw "asset $Name not found in $Tag of $Repo" }
+  $assets = @($rel.assets | Where-Object { $_.name -ceq $Name })
+  if ($assets.Count -ne 1) { throw "asset $Name not uniquely identified in $Tag of $Repo" }
+  $asset = $assets[0]
+  $source = [uri]$script:BaseUrl
+  $url = [uri]$(if ($asset.browser_download_url) {
+    $asset.browser_download_url
+  } else {
+    "$(Get-GiteaApi $Repo)/releases/$($rel.id)/assets/$($asset.id)"
+  })
+  if (-not $url.IsAbsoluteUri -or $url.UserInfo -or $url.Scheme -notin 'http', 'https' -or
+      $url.GetLeftPart([UriPartial]::Authority) -ne $source.GetLeftPart([UriPartial]::Authority)) {
+    throw 'Asset download must begin on the configured Gitea origin'
+  }
+  $authorization = $script:Headers.Authorization
+  if ($authorization -match '[\r\n]') { throw 'Invalid Gitea authorization header' }
+  $curlName = if ([Environment]::OSVersion.Platform -eq 'Win32NT') { 'curl.exe' } else { 'curl' }
+  $curl = (Get-Command $curlName -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
   New-Item -ItemType Directory -Force $OutDir | Out-Null
   $out = Join-Path $OutDir $Name
-  $url = if ($asset.browser_download_url) { $asset.browser_download_url } else { "$(Get-GiteaApi $Repo)/releases/$($rel.id)/assets/$($asset.id)" }
+  $part = "$out.$([guid]::NewGuid().ToString('N')).part"
+  $protocols = if ($source.Scheme -eq 'https') { '=https' } else { '=http,https' }
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  Write-Host "Downloading $Name (expected=$($asset.size) bytes, stall=${StallSeconds}s, max=${MaxSeconds}s)"
   try {
-    Invoke-WebRequest -Uri $url -Headers $script:Headers -OutFile $out -TimeoutSec 1800
-  } catch {
-    Invoke-WebRequest -Uri "$url`?token=$Token" -OutFile $out -TimeoutSec 1800
+    # Do not pass the credential in the process arguments or use a query-token fallback.
+    # curl strips Authorization on cross-origin redirects unless --location-trusted is used.
+    $PSNativeCommandUseErrorActionPreference = $false
+    $stats = "Authorization: $authorization" |
+      & $curl --disable --silent --fail --location --max-redirs 4 --globoff `
+        --proto $protocols --proto-redir $protocols --connect-timeout 20 `
+        --speed-limit 1 --speed-time $StallSeconds --max-time $MaxSeconds `
+        --header '@-' --output $part --write-out '%{http_code} %{size_download}' --url $url.AbsoluteUri
+    $code = $LASTEXITCODE
+    $elapsed = $timer.ElapsedMilliseconds
+    if ($code -ne 0 -or $stats -notmatch '^2\d{2} \d+$') {
+      if ($stats -notmatch '^\d{3} \d+$') { $stats = 'unavailable' }
+      throw "Download failed: $Name (curl=$code, HTTP/bytes=$stats, elapsed=${elapsed}ms)"
+    }
+    $size = (Get-Item -LiteralPath $part -ErrorAction Stop).Length
+    if ($null -ne $asset.size -and $size -ne [long]$asset.size) {
+      throw "Download length mismatch: $Name (expected=$($asset.size), received=$size)"
+    }
+    Move-Item -LiteralPath $part -Destination $out -Force -ErrorAction Stop
+    Write-Host "Downloaded $Name (bytes=$size, elapsed=${elapsed}ms)"
+  } finally {
+    if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force }
   }
   return $out
 }
