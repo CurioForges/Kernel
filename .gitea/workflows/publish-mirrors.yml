@@ -12,7 +12,7 @@ on:
 
 jobs:
   publish:
-    runs-on: linux-x64
+    runs-on: [local, linux-x64]
     timeout-minutes: 60
     env:
       GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
