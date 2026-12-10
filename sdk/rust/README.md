@@ -1,4 +1,4 @@
-# Atelier Rust SDK — candidate implementation
+# Atelier Rust SDK
 
 Independent crate, no dependency on kernel internals. Single cloneable AtelierDomain, snake_case, Tokio async IPC on Unix domain sockets and Windows named pipes. No default timeout or business retry.
 
@@ -31,6 +31,19 @@ send(target, ..., Option<Duration>) and send_many(targets, ...) are the Rust sin
 
 Managed port listeners must be bound inside run_with(on_start, on_close); ready and startup-error frames are flushed before returning. Event callbacks must return promptly.
 
-Current status: candidate; the preceding cross-language CI passed. This revision adds dedicated transport, C4 and managed-port tests. Release packaging and complete three-language parity are not yet claimed.
+## Install from a release
 
-The .crate distribution is version-aligned with the kernel. Four-platform CI and source-level Rust checks are now configured. See ../../docs/sdk/rust.md; no official release until acceptance.
+Download `atelier-sdk-<version>.crate` from the [same release as your kernel](https://github.com/CurioForges/Kernel/releases) and check its SHA-256 sidecar. From your Cargo project:
+
+```sh
+tar -xzf atelier-sdk-0.0.6.crate
+```
+
+Then add to `Cargo.toml`:
+
+```toml
+[dependencies]
+atelier-sdk = { path = "atelier-sdk-0.0.6" }
+```
+
+See the [Rust SDK guide](https://github.com/CurioForges/Kernel/blob/master/docs/sdk/rust.md) and the packaged `examples/domain.rs`. The Rust SDK is offered under the [MIT license](https://github.com/CurioForges/Kernel/blob/master/LICENSE).

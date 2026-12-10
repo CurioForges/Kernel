@@ -15,9 +15,9 @@ wheel, Node.js tarball and Rust crate are also available separately next to
 the runtime archives. Each file has a SHA-256 sidecar, plus a combined
 `SHA256SUMS.txt`.
 
-GitHub Releases makes each file available separately. The same versioned
-release contents are registered as one versioned OCI package in GitHub
-Packages, at `ghcr.io/curioforges/atelier-kernel:vX.Y.Z`:
+[GitHub Release v0.0.6](https://github.com/CurioForges/Kernel/releases/tag/v0.0.6) has all four runtime archives, the three SDK packages and the checksum files. It is anonymously downloadable. Windows and Linux builds came from GitHub Actions; macOS ARM64 was mirrored from Gitea after verifying the same tagged commit and package checksum. No GHCR package was published for v0.0.6. The license payloads added by the open-source readiness change apply to future builds from this source; existing v0.0.6 artifacts were not rewritten.
+
+The publish workflow also supports distributing a full build as a versioned OCI package in GitHub Packages. Only run the following when the selected version is published there:
 
 ```sh
 oras pull ghcr.io/curioforges/atelier-kernel:vX.Y.Z --output atelier-kernel

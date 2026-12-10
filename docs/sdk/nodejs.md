@@ -6,8 +6,10 @@ Atelier Kernel 的官方 Node.js 域 SDK：**单层 `AtelierDomain`**、全异�
 
 ## 安装
 
+从 [同版本发行页](https://github.com/CurioForges/Kernel/releases/tag/v0.0.6) 下载 tgz 并核对 SHA-256，再从业务项目目录安装。
+
 ```bash
-npm install ./atelier-sdk-<version>.tgz
+npm install ./atelier-sdk-0.0.6.tgz
 ```
 
 ## 最小示例

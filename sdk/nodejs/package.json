@@ -8,6 +8,7 @@
     "index.js",
     "index.d.ts",
     "README.md",
+    "LICENSE",
     "vfs-loader.mjs",
     "vfs-hooks.mjs",
     "vfs-shim.mjs"
@@ -18,7 +19,7 @@
     "domain-sdk",
     "ipc"
   ],
-  "author": "Atelier Kernel Team",
+  "author": "CurioForges",
   "license": "MIT",
   "engines": {
     "node": ">=18.0.0"
