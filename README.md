@@ -30,9 +30,11 @@ Use it when one host runs multiple independently evolving business domains, espe
 
 Use the SDK released with your kernel. The [SDK contract](docs/SDK_CONTRACT.md) is the shared reference; language-specific differences, such as Rust's explicit virtual-file APIs, are documented in the SDK guides.
 
-## A real application
+## Built with Atelier Kernel
 
 [RunnerMeld](https://github.com/CurioForges/RunnerMeld) aggregates free CI compute for Gitea Actions. Its Cluster, Web and cloud-provider processes run as separate domains. The kernel supplies hosting, messages and persistence; RunnerMeld owns capacity and runner lifecycle decisions, and Gitea assigns jobs to runners.
+
+[Atelier](https://github.com/CurioForges/App) uses the same kernel to coordinate long-running media production and publishing domains. See the [showcase and project submission guide](SHOWCASE.md) to list your own project by PR.
 
 ## Design and contribution
 

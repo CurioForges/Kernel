@@ -30,9 +30,11 @@
 
 使用和内核同版的 SDK。[SDK 契约](docs/SDK_CONTRACT.md)是共同参考；Rust 的显式虚拟文件 API 等语言差异见各自指南。
 
-## 真实应用
+## 使用 Atelier Kernel 构建
 
 [RunnerMeld](https://github.com/CurioForges/RunnerMeld) 聚合多家厂商的免费算力供 Gitea Actions 使用。Cluster、Web 与厂商进程作为独立业务域运行。内核负责托管、通讯和持久化；RunnerMeld 决定容量和运行器生命周期，具体任务由 Gitea 分配。
+
+[Atelier](https://github.com/CurioForges/App) 用同一个内核协调长时间运行的媒体生产与发布域。更多信息见[应用案例与登记指南](SHOWCASE.md)，开源与闭源项目都可通过 PR 自愿登记。
 
 ## 设计与贡献
 

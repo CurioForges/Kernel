@@ -6,6 +6,7 @@
 
 - [快速开始](QUICKSTART.md)：发行包、源码构建与真实消息自检。
 - [GitHub 分发](GITHUB_DISTRIBUTION.md)：平台、公开下载与校验。
+- [应用案例](../SHOWCASE.md)：真实应用如何使用内核，以及如何通过 PR 登记。
 - [变更记录](../CHANGELOG.md) · [贡献指南](../CONTRIBUTING.md) · [安全报告](../SECURITY.md)
 
 ## 最高契约
