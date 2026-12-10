@@ -6,9 +6,15 @@ on:
     branches: [master]
     paths:
       - '.github/workflows/build-kernel.yml'
-      - 'sdk/rust/**'
-      - 'tests/rust_sdk_e2e.rs'
-      - 'src/diag/rust_discipline.rs'
+      - 'ci/github_distribution.py'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'src/**'
+      - 'sdk/**'
+      - 'tests/**'
+      - 'docs/**'
+      - 'README.md'
+      - 'kernel_boot.json'
   push:
     tags:
       - 'v*'
@@ -18,12 +24,15 @@ permissions:
 
 concurrency:
   group: kernel-build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   sdk:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      revision: ${{ steps.package.outputs.revision }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,6 +45,7 @@ jobs:
           node-version: '22'
       - uses: dtolnay/rust-toolchain@stable
       - name: Verify version alignment and package SDKs
+        id: package
         shell: bash
         run: |
           set -euo pipefail
@@ -51,6 +61,8 @@ jobs:
           cp "sdk/rust/target/package/atelier-sdk-${version}.crate" dist/sdk/
           test -f "dist/sdk/atelier-sdk-${version}.crate"
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           python -m pip install --no-deps dist/sdk/*.whl
           python -c 'import atelier_sdk; print(atelier_sdk.__version__)'
           mkdir -p /tmp/atelier-sdk-check
@@ -73,8 +85,8 @@ jobs:
             platform: windows-x86_64
           - runner: ubuntu-22.04
             platform: linux-x86_64
-          - runner: macos-15-intel
-            platform: darwin-x86_64
+          - runner: ubuntu-22.04-arm
+            platform: linux-aarch64
           - runner: macos-15
             platform: darwin-arm64
     runs-on: ${{ matrix.runner }}
@@ -110,24 +122,13 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
         run: |
           set -euo pipefail
+          python ci/github_distribution.py bundle "$PLATFORM"
           python - <<'PY'
-          import json, os, pathlib, shutil, subprocess, tarfile, tomllib
+          import json, os, pathlib, subprocess
           p = pathlib.Path
-          version = tomllib.load(open("Cargo.toml","rb"))["package"]["version"]
           platform = os.environ["PLATFORM"]
           exe = "atelier-kernel.exe" if platform.startswith("windows") else "atelier-kernel"
-          bundle = p("dist/kernel-runtime")
-          bundle.mkdir(parents=True)
-          shutil.copy2(p("target/release") / exe, bundle / exe)
-          shutil.copy2("kernel_boot.json", bundle / "kernel_boot.template.json")
-          shutil.copytree("docs", bundle / "docs")
-          shutil.copytree("dist/sdk", bundle / "sdk")
-          for lang in ("python", "nodejs", "rust"):
-              dest = bundle / "sdk" / lang
-              dest.mkdir()
-              shutil.copy2(p("sdk") / lang / "README.md", dest / "README.md")
-          (bundle / "README.md").write_text(f"# Atelier Kernel {version}\nSee docs/INDEX.md for contracts and SDK documentation.\n", encoding="utf-8")
-          binary = str((bundle / exe).resolve())
+          binary = str((p("dist") / f"kernel-runtime-{platform}" / exe).resolve())
           smoke = p("dist/smoke").resolve()
           subprocess.run([binary, "--init", str(smoke)], check=True, timeout=60)
           config = smoke / "kernel_boot.json"
@@ -138,16 +139,8 @@ jobs:
                       domain["command"] = "python"
               config.write_text(json.dumps(data, indent=2), encoding="utf-8")
           env = dict(os.environ, PYTHONPATH=str(next(p("dist/sdk").glob("*.whl")).resolve()))
-          subprocess.run([binary, "--config", str(smoke / "kernel_boot.json"), "--check"], check=True, env=env, timeout=60)
-          subprocess.run([binary, "--config", str(smoke / "kernel_boot.json"), "--smoke-test"], check=True, env=env, timeout=120)
-          out = p("dist/packages")
-          out.mkdir()
-          name = f"atelier-kernel-runtime-{platform}"
-          if platform.startswith("windows"):
-              shutil.make_archive(str(out / name), "zip", root_dir="dist", base_dir="kernel-runtime")
-          else:
-              with tarfile.open(out / (name + ".tar.gz"), "w:gz") as archive:
-                  archive.add(bundle, arcname="kernel-runtime")
+          subprocess.run([binary, "--config", str(config), "--check"], check=True, env=env, timeout=60)
+          subprocess.run([binary, "--config", str(config), "--smoke-test"], check=True, env=env, timeout=120)
           PY
       - uses: actions/upload-artifact@v4
         with:
@@ -160,23 +153,124 @@ jobs:
     needs: [sdk, runtime]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.sdk.outputs.version }}
+      REVISION: ${{ needs.sdk.outputs.revision }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6 # v1.2.4
+        with:
+          version: '1.3.0'
       - uses: actions/download-artifact@v4
         with:
+          pattern: '{sdk,runtime-*}'
           path: packages
           merge-multiple: true
-      - name: Generate checksums
-        working-directory: packages
+      - name: Verify distribution and round trip through an OCI layout
+        shell: bash
         run: |
           set -euo pipefail
-          for f in *.zip *.tar.gz *.whl *.tgz *.crate; do
-            sha256sum "$f" > "$f.sha256"
-          done
-          sha256sum *.zip *.tar.gz *.whl *.tgz *.crate > SHA256SUMS.txt
-          sha256sum -c SHA256SUMS.txt
+          python ci/github_distribution.py --version "$VERSION" checksums packages
+          (
+            cd packages
+            oras push --oci-layout "../oci:v$VERSION" \
+              --artifact-type application/vnd.atelier.kernel.distribution.v1 \
+              --annotation "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --annotation "org.opencontainers.image.revision=$REVISION" \
+              --annotation "org.opencontainers.image.version=$VERSION" \
+              ./*
+          )
+          oras pull --oci-layout "oci:v$VERSION" --output roundtrip
+          python ci/github_distribution.py --version "$VERSION" verify roundtrip
       - uses: actions/upload-artifact@v4
         with:
           name: atelier-kernel-distribution
           path: packages/*
           if-no-files-found: error
           retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
+        with:
+          name: atelier-kernel-oci
+          path: oci/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [sdk, distribution]
+    if: github.repository == 'CurioForges/Kernel' && github.ref_type == 'tag' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.sdk.outputs.version }}
+      REVISION: ${{ needs.sdk.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6 # v1.2.4
+        with:
+          version: '1.3.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: atelier-kernel-oci
+          path: oci
+      - name: Register version in GitHub Packages and verify downloaded files
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          test "$tag" = "v$VERSION"
+          repository="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/atelier-kernel"
+          ref="$repository:$tag"
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          if ! oras resolve "$ref" >/dev/null 2>registry-error; then
+            if ! grep -Fq ': not found' registry-error; then cat registry-error >&2; exit 1; fi
+            oras cp --from-oci-layout "oci:$tag" "$ref"
+          fi
+          digest=$(oras resolve "$ref")
+          oras manifest fetch "$repository@$digest" > manifest.json
+          jq -e --arg revision "$REVISION" --arg version "$VERSION" --arg source "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" '
+            .artifactType == "application/vnd.atelier.kernel.distribution.v1"
+            and .annotations["org.opencontainers.image.revision"] == $revision
+            and .annotations["org.opencontainers.image.version"] == $version
+            and .annotations["org.opencontainers.image.source"] == $source
+          ' manifest.json >/dev/null
+          oras pull "$repository@$digest" --output published
+          python ci/github_distribution.py --version "$VERSION" verify published
+          printf 'GitHub Packages: %s@%s\n' "$repository" "$digest" >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish matching assets in GitHub Releases
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          if ! release=$(gh release view "$tag" --json isDraft,assets 2>release-error); then
+            if ! grep -Fq 'release not found' release-error; then cat release-error >&2; exit 1; fi
+            gh release create "$tag" --verify-tag --draft --title "Atelier Kernel $tag" --generate-notes
+            release=$(gh release view "$tag" --json isDraft,assets)
+          fi
+          if [[ $(jq -r .isDraft <<<"$release") == true ]]; then
+            for file in published/*; do
+              if ! jq -e --arg name "${file##*/}" '.assets | any(.name == $name)' <<<"$release" >/dev/null; then
+                gh release upload "$tag" "$file"
+              fi
+            done
+          fi
+          mkdir release-check
+          gh release download "$tag" --pattern '*' --dir release-check
+          diff -qr published release-check
+          if [[ $(jq -r .isDraft <<<"$release") == true ]]; then
+            gh release edit "$tag" --draft=false
+          fi
