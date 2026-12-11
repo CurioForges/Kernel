@@ -3,7 +3,7 @@ license = "MIT"
 repository = "https://github.com/CurioForges/Kernel"
 readme = "README.md"
 name = "atelier_kernel"
-version = "0.0.6"
+version = "0.0.7"
 edition = "2024"
 description = "Atelier Kernel: single-machine multi-domain microkernel with named-endpoint supervision, two-layer contract routing, 4-stage receipts, a durable delivery ledger, per-domain storage and unified structured logs."
 
@@ -16,6 +16,9 @@ name = "atelier-kernel"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22.1"
+hmac = "0.12.1"
+sha2 = "0.10.9"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 chrono = { version = "0.4.45", features = ["serde"] }

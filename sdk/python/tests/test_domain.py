@@ -5,6 +5,9 @@
 
 import asyncio
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock
 
 from atelier_sdk import AtelierDomain
 
@@ -297,49 +300,40 @@ class TransportFailureTest(unittest.IsolatedAsyncioTestCase):
 
 
 class FileHandleLogicalPathTest(unittest.TestCase):
-    """C4：解码出来的原生文件句柄必须同时携带 object_id 与逻辑路径（物理名无扩展名）。"""
+    """C4 消息引用通过归属域和逻辑路径解析为原生文件句柄。"""
 
-    def test_decoded_handle_carries_object_id_and_virtual_path(self):
-        import os
-        import tempfile
-
-        descriptor, path = tempfile.mkstemp(suffix=".bin")
-        os.close(descriptor)
+    def test_decoded_handle_carries_owner_and_virtual_path(self):
         domain = FakeDomain()
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "flat-object"
+            path.write_bytes(b"cross-domain content")
+            virtual_path = "jobs/j/final.mp4"
+            domain.get_object = AsyncMock(return_value={
+                "owner": "producer",
+                "virtual_path": virtual_path,
+                "physical_path": str(path),
+            })
+            reference = {"__atelier_file__": {"owner": "producer", "virtual_path": virtual_path}}
+            with asyncio.run(domain._decode_files(reference)) as handle:
+                self.assertEqual(handle.owner, "producer")
+                self.assertEqual(handle.virtual_path, virtual_path)
+                self.assertEqual(handle.name, str(path))
+                self.assertEqual(handle.read(), b"cross-domain content")
+            domain.get_object.assert_awaited_once_with(virtual_path, "producer")
 
-        async def fake_get(object_id):
-            return {
-                "object_id": object_id,
-                "physical_path": path,
-                "virtual_path": "vfs://jobs/j/final.mp4",
-                "size": os.path.getsize(path),
-            }
-
-        domain.get_object = fake_get
-        handle = asyncio.run(domain._decode_files({"__atelier_file__": "obj_1"}))
-        try:
-            self.assertEqual(handle.object_id, "obj_1")
-            self.assertEqual(handle.virtual_path, "vfs://jobs/j/final.mp4")
-            self.assertEqual(handle.name, path)
-        finally:
-            handle.close()
-            os.unlink(path)
-
-    def test_handle_without_virtual_path_stays_readable(self):
-        import os
-        import tempfile
-
-        descriptor, path = tempfile.mkstemp(suffix=".bin")
-        os.close(descriptor)
+    def test_reference_without_owner_reads_from_current_domain(self):
         domain = FakeDomain()
-
-        async def fake_get(object_id):
-            return {"object_id": object_id, "physical_path": path}
-
-        domain.get_object = fake_get
-        handle = asyncio.run(domain._decode_files({"__atelier_file__": "obj_2"}))
-        try:
-            self.assertIsNone(handle.virtual_path)
-        finally:
-            handle.close()
-            os.unlink(path)
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "flat-object"
+            path.write_bytes(b"local content")
+            virtual_path = "out/local.bin"
+            domain.get_object = AsyncMock(return_value={
+                "owner": domain.domain,
+                "virtual_path": virtual_path,
+                "physical_path": str(path),
+            })
+            reference = {"__atelier_file__": {"virtual_path": virtual_path}}
+            with asyncio.run(domain._decode_files(reference)) as handle:
+                self.assertEqual(handle.owner, domain.domain)
+                self.assertEqual(handle.read(), b"local content")
+            domain.get_object.assert_awaited_once_with(virtual_path, None)

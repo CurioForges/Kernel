@@ -4,6 +4,9 @@ The entries below refer to repository tags, not to the historical architecture d
 
 ## Unreleased
 
+- Add opt-in StorageQuery ordering and keyset pagination, with signed cursors and offline sorting indexes.
+- Expose paging through the existing Python, Node.js, and Rust SDK methods.
+
 - Document source and binary setup, SDK usage and community contribution.
 - Record the MIT licensing decision and package the license notices with future builds.
 

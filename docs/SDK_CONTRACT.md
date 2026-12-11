@@ -23,7 +23,7 @@ payload through; there is no required application error schema.
 | 内核目标 | 能力 | Python | Node.js |
 | :--- | :--- | :--- | :--- |
 | `kernel.registry` | 处理器发现（结果严格排除 `kernel.*`） | `query_handlers()` | `queryHandlers()` |
-| `kernel.storage` | 按域持久化（写严格限本域） | `storage_insert` / `storage_update` / `storage_delete` / `storage_query` | `storageInsert` / `storageUpdate` / `storageDelete` / `storageQuery` |
+| `kernel.storage` | 按域持久化（写严格限本域），支持[可选分页](capabilities/storage-query-pagination.md) | `storage_insert` / `storage_update` / `storage_delete` / `storage_query` | `storageInsert` / `storageUpdate` / `storageDelete` / `storageQuery` |
 | `kernel.logger` | 结构化日志、进度、查询与订阅 | `logger.debug/info/warn/error`、`query_logs`、`query_progress`、`subscribe_logs` / `unsubscribe_logs` | `logger.debug/info/warn/error`、`queryLogs`、`queryProgress`、`subscribeLogs` / `unsubscribeLogs` |
 | `kernel.telemetry` | 高频遥测（仅订阅，内核侧发出） | `subscribe_telemetry` / `unsubscribe_telemetry`、`on_telemetry` | `subscribeTelemetry` / `unsubscribeTelemetry`、`onTelemetry` |
 | `kernel.notify` | 告警广播 | `notify(level, message, title, details)`、`subscribe_notify` / `unsubscribe_notify` | `notify(...)`、`subscribeNotify` / `unsubscribeNotify` |

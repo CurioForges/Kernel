@@ -3,7 +3,7 @@ license = "MIT"
 repository = "https://github.com/CurioForges/Kernel"
 readme = "README.md"
 name = "atelier-sdk"
-version = "0.0.6"
+version = "0.0.7"
 edition = "2021"
 description = "Atelier Kernel domain SDK for Rust"
 [dependencies]
