@@ -1,0 +1,44 @@
+name: Kernel v0.0.7 exact CNB tag copy
+on: workflow_dispatch
+jobs:
+  tag:
+    runs-on: local
+    timeout-minutes: 6
+    env:
+      CNB_TOKEN: ${{ secrets.ATELIER_CNB_TOKEN }}
+    steps:
+      - name: Copy missing public tag only and verify master is unchanged
+        shell: ${{ runner.os == 'Windows' && 'python {0}' || 'python3 {0}' }}
+        run: |
+          import base64, os, subprocess as S, tempfile
+          G='https://github.com/CurioForges/Kernel.git'
+          C='https://cnb.cool/Atelier-2026/Kernel.git'
+          ref='refs/tags/v0.0.7'; branch='refs/heads/master'
+          tag='0f95f4f6c1b24d7ca234588ed8ddeb51dbaf81f4'; commit='df903c96391521f4496d94cbe5ce8f3c69191bb2'
+          def git(*args,cwd=None,auth=False):
+              env=dict(os.environ,GIT_TERMINAL_PROMPT='0')
+              args0=['git','-c','credential.helper=']
+              if auth:
+                  encoded=base64.b64encode(('cnb:'+env['CNB_TOKEN']).encode()).decode()
+                  env.update(GIT_CONFIG_COUNT='1',GIT_CONFIG_KEY_0='http.https://cnb.cool/.extraHeader',GIT_CONFIG_VALUE_0='Authorization: Basic '+encoded)
+              p=S.run([*args0,*args],cwd=cwd,env=env,stdout=S.PIPE,stderr=S.PIPE,text=True,timeout=120)
+              if p.returncode:
+                  safe='; '.join(x for x in p.stderr.splitlines() if not any(q in x.lower() for q in ('http','auth','token','credential','password')))
+                  raise RuntimeError(f'git {args[0]} failed ({p.returncode}): '+safe[:220])
+              return p.stdout
+          def refs(url,*names):
+              return dict((r,s) for s,r in (line.split() for line in git('ls-remote',url,*names).splitlines()))
+          assert refs(G,ref,ref+'^{}')=={ref:tag,ref+'^{}':commit},'public GitHub tag changed'
+          before=refs(C,branch,ref,ref+'^{}')
+          assert branch in before,'CNB master absent'
+          if ref not in before:
+              with tempfile.TemporaryDirectory() as work:
+                  git('init','-q',cwd=work)
+                  git('fetch','--quiet','--no-tags',G,ref+':'+ref,cwd=work)
+                  assert git('rev-parse',ref,cwd=work).strip()==tag
+                  assert git('rev-parse',ref+'^{}',cwd=work).strip()==commit
+                  assert '.cnb.yml' not in git('ls-tree','--name-only',commit,cwd=work).splitlines()
+                  git('push',C,'--force-with-lease='+ref+':',ref+':'+ref,cwd=work,auth=True)
+          after=refs(C,branch,ref,ref+'^{}')
+          assert after=={branch:before[branch],ref:tag,ref+'^{}':commit},'CNB tag or branch mismatch'
+          print('CNB v0.0.7 matches public annotated tag and peeled commit; master unchanged',flush=True)
