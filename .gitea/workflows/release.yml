@@ -381,7 +381,7 @@ jobs:
 
   publish:
     needs: [prepare, build-runtime]
-    runs-on: linux-x64
+    runs-on: local
     timeout-minutes: 10
     env:
       GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
@@ -395,13 +395,16 @@ jobs:
           token: ${{ secrets.ATELIER_PAT }}
 
       - name: Publish complete release
-        shell: bash
-        run: python3 ci/kernel_release.py publish
+        shell: ${{ runner.os == 'Windows' && 'python {0}' || 'python3 {0}' }}
+        run: |
+          import runpy, sys
+          sys.argv = ['ci/kernel_release.py', 'publish']
+          runpy.run_path('ci/kernel_release.py', run_name='__main__')
 
   notify-domains:
     needs: [prepare, publish]
     if: always() && !cancelled() && github.ref_name == 'master' && (inputs.notify_tag || needs.publish.result == 'success')
-    runs-on: linux-x64
+    runs-on: local
     timeout-minutes: 15
     env:
       GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
@@ -409,9 +412,8 @@ jobs:
       VERSION: ${{ inputs.notify_tag || needs.prepare.outputs.version }}
     steps:
       - name: Notify all domain repos
-        shell: bash
+        shell: ${{ runner.os == 'Windows' && 'python {0}' || 'python3 {0}' }}
         run: |
-          python3 - <<'PY'
           import base64, datetime, json, os, re, urllib.error, urllib.request, uuid
 
           base = os.environ["GITEA_URL"].rstrip("/")
@@ -486,4 +488,3 @@ jobs:
           print(f"domains: bumped={bumped} skipped={skip} failed={fail} (train {stamp})")
           if fail:
               raise SystemExit(1)
-          PY

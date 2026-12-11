@@ -12,7 +12,7 @@ on:
 
 jobs:
   publish:
-    runs-on: linux-x64
+    runs-on: local
     timeout-minutes: 60
     env:
       GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -25,10 +25,8 @@ jobs:
       GITLAB_PACKAGE: "atelier-kernel"
     steps:
       - name: Mirror latest release to CNB & GitLab and verify
-        shell: bash
+        shell: ${{ runner.os == 'Windows' && 'python {0}' || 'python3 {0}' }}
         run: |
-          set -euo pipefail
-          python3 - <<'PY'
           import hashlib, json, os, pathlib, tempfile, urllib.parse, urllib.request
 
           gitea_url = os.environ["GITEA_URL"].rstrip("/")
@@ -148,4 +146,3 @@ jobs:
               print("no gitlab token/project, skip")
 
           print(f"mirrors aligned with release {tag}")
-          PY
