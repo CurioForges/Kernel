@@ -1,0 +1,132 @@
+name: Kernel v0.0.7 mirror backfill
+on: workflow_dispatch
+concurrency:
+  group: kernel-v007-mirror-backfill
+  cancel-in-progress: false
+jobs:
+  backfill:
+    runs-on: local
+    timeout-minutes: 12
+    env:
+      GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      CNB_TOKEN: ${{ secrets.ATELIER_CNB_TOKEN }}
+      GITLAB_TOKEN: ${{ secrets.ATELIER_GITLAB_TOKEN }}
+    steps:
+      - name: Backfill missing v0.0.7 files and verify SHA-256
+        shell: ${{ runner.os == 'Windows' && 'python {0}' || 'python3 {0}' }}
+        run: |
+          import hashlib as H, json, os, re, time, urllib.request as U, urllib.error as E, urllib.parse as P
+          TAG='v0.0.7'; VER='0.0.7'; SHA='df903c96391521f4496d94cbe5ce8f3c69191bb2'
+          G='https://git.curioforge.top/api/v1/repos/Atelier/core-kernel'
+          C='https://api.cnb.cool/Atelier-2026/Kernel/-'
+          L='https://gitlab.com/api/v4/projects/88933579'
+          g={'Authorization':'token '+os.environ['GITEA_TOKEN']}
+          c={'Authorization':'Bearer '+os.environ['CNB_TOKEN'],'Accept':'application/vnd.cnb.api+json'}
+          l={'PRIVATE-TOKEN':os.environ['GITLAB_TOKEN']}
+          assert all(os.environ[k] for k in ('GITEA_TOKEN','CNB_TOKEN','GITLAB_TOKEN'))
+          class Redirect(U.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  if P.urlsplit(newurl).scheme != 'https' or req.get_method() != 'GET':
+                      raise RuntimeError('unexpected redirect')
+                  if P.urlsplit(req.full_url).netloc != P.urlsplit(newurl).netloc:
+                      return U.Request(newurl,method='GET')
+                  return super().redirect_request(req,fp,code,msg,headers,newurl)
+          op=U.build_opener(Redirect())
+          def get(url,h=None,method='GET',data=None,missing=False):
+              try:
+                  with op.open(U.Request(url,headers=h or {},method=method,data=data),timeout=90) as f: return f.read()
+              except E.HTTPError as e:
+                  if missing and e.code==404: return None
+                  if url==C+'/releases' and method=='POST':
+                      try:
+                          value=json.loads(e.read(8192)); msg=value.get('message') or value.get('msg') or value.get('error')
+                          if isinstance(msg,str) and not re.search(r'https?://|token|secret|authorization',msg,re.I): print('CNB response: '+msg[:240],flush=True)
+                      except Exception: pass
+                  raise RuntimeError(f'{method} {P.urlsplit(url).hostname} HTTP {e.code}') from None
+              except E.URLError:
+                  raise RuntimeError(f'{method} {P.urlsplit(url).hostname} network failure') from None
+          def api(url,h,method='GET',body=None,missing=False):
+              hh=dict(h); data=None
+              if body is not None: hh['Content-Type']='application/json';data=json.dumps(body).encode()
+              v=get(url,hh,method,data,missing)
+              return json.loads(v) if v else v
+          def sha(raw):return H.sha256(raw).hexdigest()
+          assert api(G+'/tags/'+TAG,g)['commit']['sha']==SHA
+          source=api(G+'/releases/tags/'+TAG,g)
+          assert source['id']==10711 and source['tag_name']==TAG and not source['draft']
+          names={'atelier_sdk-0.0.7-py3-none-any.whl','atelier-sdk-0.0.7.tgz','atelier-sdk-0.0.7.crate'} | {f'Atelier-Kernel-runtime-{p}-{TAG}.{e}' for p,e in [('linux-x86_64','tar.gz'),('linux-aarch64','tar.gz'),('windows-x86_64','zip'),('darwin-arm64','tar.gz')]}
+          expected=names|{n+'.sha256' for n in names};data={}
+          assert {a['name'] for a in source['assets']}==expected and len(source['assets'])==14
+          for a in source['assets']:
+              url=a['browser_download_url']; assert P.urlsplit(url).netloc=='git.curioforge.top'
+              raw=get(url,g); assert len(raw)==a['size'], a['name'];data[a['name']]=raw
+          for n in names:
+              digest=data[n+'.sha256'].decode('ascii').split()[0].lower()
+              assert re.fullmatch(r'[a-f0-9]{64}',digest) and sha(data[n])==digest,n
+          print('Gitea 7 payloads and 7 sidecars verified at pinned tag',flush=True)
+          ctag=api(C+'/git/tags/'+TAG,c,missing=True)
+          if ctag:
+              current=(ctag.get('commit') or {}).get('sha') or ctag.get('sha')
+              assert current in (SHA,'0f95f4f6c1b24d7ca234588ed8ddeb51dbaf81f4'), 'CNB tag mismatch'
+          def cstate():return api(C+'/releases/tags/'+TAG,c,missing=True)
+          def glstate():
+              packages=api(L+'/packages?package_type=generic&package_name=atelier-kernel&package_version='+VER+'&per_page=100',l)
+              hits=[p for p in packages if p['name']=='atelier-kernel' and p['version']==VER]
+              assert len(hits)<=1,'GitLab duplicate package'
+              rows=api(L+f"/packages/{hits[0]['id']}/package_files?per_page=100",l) if hits else []
+              result={}
+              for a in rows:
+                  n=a['file_name']; assert n not in result and n in expected,'GitLab duplicate/unexpected file'
+                  assert a.get('file_sha256')==sha(data[n]),'GitLab collision '+n
+                  result[n]=a
+              return result
+          def cmap(r):
+              result={}
+              if r is None:return result
+              for a in r['assets']:
+                  n=a['name']; assert n not in result and n in expected,'CNB duplicate/unexpected file'
+                  assert int(a['size'])==len(data[n]),'CNB size mismatch '+n
+                  result[n]=a
+              return result
+          def cbytes(a,rid):
+              if str(a.get('hash_algo')).lower().replace('-','')=='sha256' and a.get('hash_value'):
+                  return a['hash_value'].lower()
+              url=a.get('browser_download_url') or a.get('brower_download_url')
+              if url and P.urlsplit(url).scheme=='https':
+                  raw=get(url,missing=True)
+                  if raw is not None and len(raw)==len(data[a['name']]):
+                      return sha(raw)
+              raw=get(C+f"/releases/{rid}/assets/{a['id']}",{'Authorization':c['Authorization'],'Accept':'application/octet-stream'})
+              return sha(raw)
+          def cverify(r):
+              rows=cmap(r)
+              for n,a in rows.items(): assert cbytes(a,r['id'])==sha(data[n]),'CNB SHA-256 mismatch '+n
+              return rows
+          # Compare both destinations before sending any write.
+          cr=cstate(); before_c=cverify(cr); before_l=glstate()
+          print(f'Existing assets: CNB {len(before_c)}, GitLab {len(before_l)}',flush=True)
+          sentc=sentl=0
+          for n in sorted(expected):
+              if n in glstate():continue
+              get(L+'/packages/generic/atelier-kernel/'+VER+'/'+P.quote(n,safe=''),l,'PUT',data[n])
+              sentl+=1;print('GitLab added '+n,flush=True)
+          if not cr:
+              cr=api(C+'/releases',c,'POST',{'tag_name':TAG,'name':'Atelier Kernel '+TAG,'body':'Mirror of the published Gitea release; no rebuild.','draft':False,'prerelease':False,'target_commitish':SHA})
+          rid=cr['id']
+          for n in sorted(expected):
+              if n in cmap(cstate()): continue
+              u=api(C+f'/releases/{rid}/asset-upload-url',c,'POST',{'asset_name':n,'size':len(data[n]),'overwrite':False,'ttl':0})
+              assert P.urlsplit(u['upload_url']).scheme=='https'
+              get(u['upload_url'],method='PUT',data=data[n])
+              if u.get('verify_url'):
+                  u=u['verify_url']; assert P.urlsplit(u).netloc=='api.cnb.cool' and P.urlsplit(u).scheme=='https'
+                  get(u,c,'POST')
+              sentc+=1;print('CNB added '+n,flush=True)
+          for i in range(5):
+              cr=cstate(); cm=cmap(cr); lm=glstate()
+              if set(cm)==set(lm)==expected: break
+              time.sleep(2)
+          assert set(cverify(cr))==set(lm)==expected
+          assert all(cm[n]['id']==x['id'] for n,x in before_c.items())
+          assert all(lm[n]['id']==x['id'] for n,x in before_l.items())
+          print(f'Verified SHA-256: CNB 14/14 (added {sentc}), GitLab 14/14 (added {sentl}); existing file IDs unchanged',flush=True)
