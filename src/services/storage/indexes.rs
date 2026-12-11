@@ -4,9 +4,12 @@ use std::fmt::Write;
 use rusqlite::{
     Connection, OptionalExtension, TransactionBehavior, params, types::Value as SqlValue,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::{DomainStorageEngine, StorageError};
+use super::{DomainStorageEngine, StorageError, pagination::SortIndex};
+
+const PAGE_ORDER: &str = "page_order";
 
 pub(super) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS kernel_storage_index_fields (
@@ -19,7 +22,7 @@ pub(super) const SCHEMA: &str = "
         table_name TEXT COLLATE NOCASE PRIMARY KEY
     ) WITHOUT ROWID;";
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub(super) enum JsonColumn {
     Data,
     Params,
@@ -40,9 +43,13 @@ impl JsonColumn {
         format!("json_extract({}, {path})", self.sql_name())
     }
 
-    pub(super) fn present(self, key: &str) -> String {
+    pub(super) fn json_type(self, key: &str) -> String {
         let path = path_literal(key);
-        format!("json_type({}, {path}) IS NOT NULL", self.sql_name())
+        format!("json_type({}, {path})", self.sql_name())
+    }
+
+    pub(super) fn present(self, key: &str) -> String {
+        format!("{} IS NOT NULL", self.json_type(key))
     }
 
     pub(super) fn index_name(self, table: &str, key: &str) -> String {
@@ -150,8 +157,46 @@ pub(super) fn rebuild(conn: &mut Connection) -> Result<usize, StorageError> {
                 }
             }
         }
+        let requested = conn
+            .prepare("SELECT field_key FROM kernel_storage_index_fields
+                      WHERE table_name = ?1 AND field_column = ?2 ORDER BY field_key")?
+            .query_map(params![table, PAGE_ORDER], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for key in requested {
+            let order: SortIndex = serde_json::from_str(&key)?;
+            let name = order.name(&table)?;
+            if !existing.contains(&name) {
+                let (expression, predicate) = order.expression();
+                let predicate = predicate.map(|p| format!(" WHERE {p}")).unwrap_or_default();
+                let columns = order.columns(&expression);
+                let tx = conn.transaction()?;
+                tx.execute_batch(&format!(
+                    "CREATE INDEX {name} ON {table} ({columns}){predicate}; ANALYZE {name}"
+                ))?;
+                tx.commit()?;
+                created += 1;
+            }
+        }
     }
     Ok(created)
+}
+
+pub(super) fn exists(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
+    conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?)")?
+        .query_row([name], |row| row.get(0))
+}
+
+pub(super) fn has_order(conn: &Connection, table: &str, key: &str) -> rusqlite::Result<bool> {
+    conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM kernel_storage_index_fields
+         WHERE table_name = ?1 AND field_key = ?2 AND field_column = ?3)",
+    )?.query_row(params![table, key, PAGE_ORDER], |row| row.get(0))
+}
+
+pub(super) fn register_order(conn: &Connection, table: &str, key: &str) -> rusqlite::Result<bool> {
+    Ok(conn.prepare_cached(
+        "INSERT INTO kernel_storage_index_fields VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
+    )?.execute(params![table, key, PAGE_ORDER])? != 0)
 }
 
 fn backfill(conn: &mut Connection, table: &str) -> Result<(), StorageError> {

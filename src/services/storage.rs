@@ -1,7 +1,9 @@
 use std::path::Path;
 
 use parking_lot::Mutex;
-use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value as SqlValue};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, params, params_from_iter, types::Value as SqlValue,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -12,9 +14,12 @@ use crate::core::protocol::{
 };
 
 mod indexes;
+mod pagination;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
+    #[error("invalid storage query: {0}")]
+    InvalidStorageQuery(String),
     #[error("invalid log query: {0}")]
     InvalidLogQuery(String),
     #[error("kernel resource exhausted: {0}")]
@@ -113,13 +118,15 @@ pub struct StoredRecord {
 ///   another domain's table by specifying `params.domain` or `params.target_domain`.
 pub struct DomainStorageEngine {
     conn: Mutex<Connection>,
+    page_reader: Option<Mutex<Connection>>,
+    cursor_signing_key: String,
 }
 
 impl DomainStorageEngine {
     /// Opens an in-memory SQLite storage engine.
     pub fn new_in_memory() -> Result<Self, StorageError> {
         let conn = Connection::open_in_memory()?;
-        Self::init_connection(conn)
+        Self::init_connection(conn, None)
     }
 
     /// Opens a file-backed SQLite storage engine at `db_path`.
@@ -129,17 +136,27 @@ impl DomainStorageEngine {
         {
             let _ = std::fs::create_dir_all(parent);
         }
-        let conn = Connection::open(db_path)?;
-        Self::init_connection(conn)
+        let conn = Connection::open(db_path.as_ref())?;
+        Self::init_connection(conn, Some(db_path.as_ref()))
     }
 
-    fn init_connection(conn: Connection) -> Result<Self, StorageError> {
+    fn init_connection(mut conn: Connection, path: Option<&Path>) -> Result<Self, StorageError> {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
         )?;
         conn.execute_batch(indexes::SCHEMA)?;
+        let cursor_signing_key = pagination::signing_key(&mut conn)?;
+        let page_reader = path
+            .map(|path| {
+                let reader = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+                reader.busy_timeout(std::time::Duration::from_secs(5))?;
+                Ok::<_, rusqlite::Error>(Mutex::new(reader))
+            })
+            .transpose()?;
         Ok(Self {
             conn: Mutex::new(conn),
+            page_reader,
+            cursor_signing_key,
         })
     }
 
@@ -186,8 +203,7 @@ impl DomainStorageEngine {
         match msg.message_type.as_str() {
             MSG_STORAGE_QUERY => {
                 let query_domain = requested_domain.unwrap_or(source_domain);
-                let table = self.ensure_domain_table(query_domain)?;
-                self.handle_query(query_domain, &table, msg)
+                self.handle_query(query_domain, msg)
             }
             MSG_STORAGE_INSERT | MSG_STORAGE_UPDATE | MSG_STORAGE_DELETE => {
                 if let Some(target_domain) = requested_domain
@@ -330,16 +346,28 @@ impl DomainStorageEngine {
         }))
     }
 
-    fn handle_query(
-        &self,
-        domain: &str,
-        table: &str,
-        msg: &KernelMessage,
-    ) -> Result<Value, StorageError> {
+    fn handle_query(&self, domain: &str, msg: &KernelMessage) -> Result<Value, StorageError> {
         let record_id = msg.params.get("record_id").and_then(Value::as_str);
         let category = msg.params.get("category").and_then(Value::as_str);
         let filter = msg.params.get("filter").and_then(Value::as_object);
-        let limit = msg
+        let mut page = pagination::Page::from_params(
+            &msg.params,
+            domain,
+            record_id,
+            category,
+            filter,
+            &self.cursor_signing_key,
+        )?;
+        let table = self
+            .ensure_domain_table(domain)
+            .map_err(|error| match error {
+                StorageError::InvalidDomainName(_) if page.is_some() => {
+                    StorageError::InvalidStorageQuery(error.to_string())
+                }
+                _ => error,
+            })?;
+        let table = table.as_str();
+        let legacy_limit = msg
             .params
             .get("limit")
             .and_then(Value::as_u64)
@@ -353,61 +381,138 @@ impl DomainStorageEngine {
                 bindings.push(SqlValue::Text(value.to_owned()));
             }
         }
-        let conn = self.conn.lock();
-        if record_id.is_none()
+        let reader = if page.is_some() {
+            self.page_reader.as_ref().unwrap_or(&self.conn)
+        } else {
+            &self.conn
+        };
+        let conn = reader.lock();
+        // Keep index selection and the page SELECT in a single SQLite read view.
+        let tx = page
+            .as_ref()
+            .map(|_| conn.unchecked_transaction())
+            .transpose()?;
+        let db = tx.as_deref().unwrap_or(&conn);
+        let mut sort_column = String::new();
+        let mut index_hint = String::new();
+        let mut pending_order = None;
+        let ranges = if let Some(page) = &mut page {
+            let (expression, predicate) = page.index.expression();
+            if let Some(predicate) = predicate {
+                conditions.push(predicate);
+            }
+            sort_column = format!(", {expression}");
+            if record_id.is_none() {
+                let name = page.index.name(table)?;
+                if indexes::exists(db, &name)? {
+                    index_hint = format!(" INDEXED BY {name}");
+                } else {
+                    let key = page.index.registry_key()?;
+                    if !indexes::has_order(db, table, &key)? {
+                        pending_order = Some(key);
+                    }
+                }
+            }
+            page.take_ranges(&expression, !index_hint.is_empty())
+        } else {
+            vec![pagination::ScanRange {
+                order_by: "created_at ASC, record_id ASC".into(),
+                ..Default::default()
+            }]
+        };
+        // An ordered index can stop at the first lookahead match. Without it the
+        // existing JSON candidate selection can narrow the rows SQLite must sort.
+        if index_hint.is_empty()
+            && record_id.is_none()
             && let Some(filter) = filter
             && let Some((candidate, binding)) =
-                indexes::candidate(&conn, table, filter, bindings.len() + 1)?
+                indexes::candidate(db, table, filter, bindings.len() + 1)?
         {
             conditions.push(candidate);
             bindings.push(binding);
         }
-        let condition = if conditions.is_empty() {
-            String::new()
-        } else {
-            format!("WHERE {}", conditions.join(" AND "))
-        };
-        let mut stmt = conn.prepare(&format!(
-            "SELECT record_id, message_id, category, message_type, params, data, created_at, updated_at
-             FROM {table} {condition}
-             ORDER BY created_at ASC, record_id ASC"
-        ))?;
-
-        let rows = stmt.query_map(params_from_iter(bindings), |row| {
-            let params_raw: String = row.get(4)?;
-            let data_raw: String = row.get(5)?;
-            let record_id: String = row.get(0)?;
-            Ok(StoredRecord {
-                record_id: record_id.clone(),
-                message_id: row.get(1)?,
-                category: row.get(2)?,
-                message_type: row.get(3)?,
-                params: Self::decode_record_json(table, &record_id, "params", 4, &params_raw)?,
-                data: Self::decode_record_json(table, &record_id, "data", 5, &data_raw)?,
-                created_at: row.get(6)?,
-                updated_at: row.get(7)?,
-            })
-        })?;
-
         let mut matched = Vec::new();
-        for item in rows {
-            let record = item?;
-            if let Some(filter_map) = filter
-                && !matches_json_filter(&record, filter_map)
-            {
-                continue;
-            }
-            matched.push(record);
-            if matched.len() >= limit {
-                break;
+        let mut result = page
+            .as_ref()
+            .map(|page| pagination::PageResult::new(domain, page))
+            .transpose()?;
+        let mut has_more = false;
+        'ranges: for pagination::ScanRange {
+            boundary,
+            bindings: values,
+            order_by,
+        } in ranges
+        {
+            let conditions = conditions
+                .iter()
+                .map(String::as_str)
+                .chain(Some(boundary.as_str()).filter(|boundary| !boundary.is_empty()));
+            let predicates = conditions.collect::<Vec<_>>().join(" AND ");
+            let where_sql = if predicates.is_empty() {
+                String::new()
+            } else {
+                format!("WHERE {predicates}")
+            };
+            let mut stmt = db.prepare(&format!(
+                "SELECT record_id, message_id, category, message_type, params, data, created_at, updated_at{sort_column}
+                 FROM {table}{index_hint} {where_sql}
+                 ORDER BY {order_by}"
+            ))?;
+            let mut rows = stmt.query(params_from_iter(bindings.iter().chain(&values)))?;
+            while let Some(row) = rows.next()? {
+                let record = Self::decode_record(table, row)?;
+                if let Some(filter_map) = filter
+                    && !matches_json_filter(&record, filter_map)
+                {
+                    continue;
+                }
+                if let Some(result) = &mut result {
+                    if !result.push(record, row.get(8)?)? {
+                        has_more = true;
+                        break 'ranges;
+                    }
+                } else {
+                    matched.push(record);
+                    if matched.len() >= legacy_limit {
+                        break 'ranges;
+                    }
+                }
             }
         }
+        let payload = match result {
+            Some(result) => result.finish(has_more)?,
+            None => json!({"domain": domain, "count": matched.len(), "items": matched}),
+        };
+        drop(tx);
+        drop(conn);
+        if let Some(key) = pending_order {
+            match indexes::register_order(&self.conn.lock(), table, &key) {
+                Ok(true) => eprintln!(
+                    "StorageQuery on {table} requested an unbuilt ordering index; run --rebuild-storage-indexes during maintenance"
+                ),
+                Ok(false) => {}
+                Err(error) => {
+                    eprintln!("Could not register StorageQuery ordering index on {table}: {error}")
+                }
+            }
+        }
+        Ok(payload)
+    }
 
-        Ok(json!({
-            "domain": domain,
-            "count": matched.len(),
-            "items": matched,
-        }))
+    fn decode_record(table: &str, row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredRecord> {
+        let params_raw: String = row.get(4)?;
+        let data_raw: String = row.get(5)?;
+        let record_id: String = row.get(0)?;
+        Ok(StoredRecord {
+            message_id: row.get(1)?,
+            category: row.get(2)?,
+            message_type: row.get(3)?,
+            params: Self::decode_record_json(table, &record_id, "params", 4, &params_raw)?,
+            data: Self::decode_record_json(table, &record_id, "data", 5, &data_raw)?,
+            record_id,
+            created_at: row.get(6)?,
+            updated_at: row.get(7)?,
+        })
     }
 
     fn handle_update(&self, table: &str, msg: &KernelMessage) -> Result<Value, StorageError> {

@@ -18,6 +18,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+
+## 存储查询分页
+
+查询返回本页 items 和 next_cursor。续页沿用相同查询参数，并将 next_cursor 原样传入 cursor。完整参数与错误语义见[排序与游标分页](../capabilities/storage-query-pagination.md)。
+
+~~~rust
+let page = domain.storage_query(serde_json::json!({
+    "category": "jobs", "limit": 20, "page": true, "cursor": null,
+    "order_by": {"column": "data", "key": "finished_at", "type": "integer", "direction": "desc"}
+})).await?;
+~~~
+
 ## API
 run/run_with/shutdown/bindings；handler；send/send_many/request；wait_result/wait_results/forget_result/report_receipt；on_*；storage_*；query_*；supervisor_*；subscribe_*/unsubscribe_*；notify/log；stats。request 返回完整 Receipt；基础设施方法返回 data；Option<Duration> 的 None 不设置默认超时；DomainExecutionFailed(Value) 原样传递业务失败。
 

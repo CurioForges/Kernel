@@ -12,6 +12,18 @@ Atelier Kernel 的官方 Node.js 域 SDK：**单层 `AtelierDomain`**、全异�
 npm install ./atelier-sdk-0.0.6.tgz
 ```
 
+
+## 存储查询分页
+
+查询返回本页 items 和 next_cursor。续页沿用相同查询参数，并将 next_cursor 原样传入 cursor。完整参数与错误语义见[排序与游标分页](../capabilities/storage-query-pagination.md)。
+
+~~~js
+const page = await domain.storageQuery({
+  category: "jobs", limit: 20, page: true, cursor: null,
+  order_by: { column: "data", key: "finished_at", type: "integer", direction: "desc" },
+});
+~~~
+
 ## 最小示例
 
 ```js

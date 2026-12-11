@@ -48,6 +48,9 @@ async function main(): Promise<void> {
   await domain.storageInsert("r1", "sales_order", { v: 1 });
   await domain.storageUpdate("r1", { v: 2 });
   await domain.storageQuery({ record_id: "r1", limit: 10 });
+  await domain.storageQuery({
+    page: true, cursor: null, order_by: { column: "data", key: "rank", type: "integer", direction: "desc" },
+  });
   await domain.storageDelete("r1");
 
   // 9. 查询（参数用内核字段名 snake_case）

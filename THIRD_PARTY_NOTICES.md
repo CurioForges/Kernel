@@ -28,7 +28,9 @@ each crate's notices and separately bundled native code before the next release.
 | attribute-derive | 0.11.0 | MIT OR Apache-2.0 | 1aafbb76ce1d, 68708793d1ff |
 | attribute-derive-macro | 0.11.0 | MIT | c3a6f1c4421d |
 | autocfg | 1.5.1 | Apache-2.0 OR MIT | 954f335b8baf, 99afaa30c178 |
+| base64 | 0.22.1 | MIT OR Apache-2.0 | 954f335b8baf, 6a8da4c78c72 |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 | 954f335b8baf, 14435fbcd271 |
+| block-buffer | 0.10.4 | MIT OR Apache-2.0 | e8541ea93f02, 5ff5253f2cb9 |
 | bstr | 1.13.1 | MIT OR Apache-2.0 | 8649bf6c5eca, 954f335b8baf, ffea24dba8d2 |
 | castaway | 0.2.4 | MIT | 936b4d7e9de4 |
 | cc | 1.6.0 | MIT OR Apache-2.0 | 954f335b8baf, 84e1bbfebd74 |
@@ -39,6 +41,9 @@ each crate's notices and separately bundled native code before the next release.
 | collection_literals | 1.0.3 | MIT | e0c0fbf3aa50 |
 | compact_str | 0.10.0 | MIT | 66316831909c |
 | core-foundation-sys | 0.8.7 | MIT OR Apache-2.0 | 954f335b8baf, 3bfacc197ff2 |
+| cpufeatures | 0.2.17 | MIT OR Apache-2.0 | e8541ea93f02, 6334e52844d6 |
+| crypto-common | 0.1.7 | MIT OR Apache-2.0 | e8541ea93f02, 692b1604961d |
+| digest | 0.10.7 | MIT OR Apache-2.0 | e8541ea93f02, 9c5127ab88e8 |
 | drop_bomb | 0.1.5 | MIT OR Apache-2.0 | 954f335b8baf, 30fefc3a7d6a |
 | either | 1.19.0 | MIT OR Apache-2.0 | 954f335b8baf, fdd1c2117bcf |
 | equivalent | 1.0.3 | Apache-2.0 OR MIT | 954f335b8baf, 4428cd87371a |
@@ -46,6 +51,7 @@ each crate's notices and separately bundled native code before the next release.
 | fallible-streaming-iterator | 0.1.9 | MIT/Apache-2.0 | 6dc0e068dcf3, dfc632cd74cc |
 | find-msvc-tools | 0.1.14 | MIT OR Apache-2.0 | 954f335b8baf, 84e1bbfebd74 |
 | foldhash | 0.2.0 | Zlib | b1181a40b2a7 |
+| generic-array | 0.14.7 | MIT | ad4fcfaf8d5b |
 | get-size-derive2 | 0.11.1 | MIT OR Apache-2.0 | f009f34c5994 |
 | get-size2 | 0.11.1 | MIT OR Apache-2.0 | a237f970db51 |
 | getopts | 0.2.24 | MIT OR Apache-2.0 | 954f335b8baf, 14435fbcd271 |
@@ -54,6 +60,7 @@ each crate's notices and separately bundled native code before the next release.
 | hashbrown | 0.17.1 | MIT OR Apache-2.0 | 954f335b8baf, ae9791f02f2b |
 | hashlink | 0.12.2 | MIT OR Apache-2.0 | 7e1b38c60796, e915669a595b |
 | heck | 0.5.0 | MIT OR Apache-2.0 | 954f335b8baf, 033a9383ff21 |
+| hmac | 0.12.1 | MIT OR Apache-2.0 | e8541ea93f02, 9c5127ab88e8 |
 | httpdate | 1.0.3 | MIT OR Apache-2.0 | 793b7448f5be, 8ee77b53f701 |
 | iana-time-zone | 0.1.65 | MIT OR Apache-2.0 | 793420c92f3c, 3444712f3370 |
 | indexmap | 2.14.2 | Apache-2.0 OR MIT | 954f335b8baf, 4f2ac128e429 |
@@ -103,11 +110,13 @@ each crate's notices and separately bundled native code before the next release.
 | serde_core | 1.0.229 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a |
 | serde_derive | 1.0.229 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a |
 | serde_json | 1.0.151 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a |
+| sha2 | 0.10.9 | MIT OR Apache-2.0 | e8541ea93f02, 4031faf6212e |
 | shlex | 2.0.1 | MIT OR Apache-2.0 | a759ce38c686, cc5ba5589dfb |
 | siphasher | 1.0.4 | MIT OR Apache-2.0 | 24e26e8fb783, 283ea6cc2997, 21a2121221d2 |
 | smallvec | 1.16.2 | MIT OR Apache-2.0 | 954f335b8baf, 7f194ae45c25 |
 | stacker | 0.1.25 | MIT OR Apache-2.0 | 954f335b8baf, 84e1bbfebd74 |
 | static_assertions | 1.1.0 | MIT OR Apache-2.0 | 283ea6cc2997, 95a6a71a30f3 |
+| subtle | 2.6.1 | BSD-3-Clause | 24fa06d8eae3 |
 | syn | 2.0.119 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a |
 | syn | 3.0.6 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a |
 | thin-vec | 0.2.21 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a |
@@ -115,6 +124,7 @@ each crate's notices and separately bundled native code before the next release.
 | thiserror-impl | 2.0.21 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a |
 | tiny_http | 0.12.0 | MIT OR Apache-2.0 | 954f335b8baf, 4f6ec25394d4 |
 | tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT | 283ea6cc2997, bccaa8b6c09f, 943f36fd309f |
+| typenum | 1.20.1 | MIT OR Apache-2.0 | db11fec99467, 65dc2a869ff7, 87ebb37988ef |
 | unicode-ident | 1.0.26 | (MIT OR Apache-2.0) AND Unicode-3.0 | 85ad950cce87, 30fefc3a7d6a, 361d79129578 |
 | unicode-normalization | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 | 20cec30ad778, 954f335b8baf, 033a9383ff21, 361d79129578 |
 | unicode-width | 0.2.2 | MIT OR Apache-2.0 | 20cec30ad778, 954f335b8baf, 033a9383ff21 |
@@ -122,6 +132,7 @@ each crate's notices and separately bundled native code before the next release.
 | unicode_names2_generator | 1.3.0 | MIT OR Apache-2.0 | 954f335b8baf, 6d3a9431e65e |
 | uuid | 1.27.0 | Apache-2.0 OR MIT | 954f335b8baf, 11cd7e6caed4 |
 | vcpkg | 0.2.15 | MIT/Apache-2.0 | 954f335b8baf, 6196143cbaf5 |
+| version_check | 0.9.5 | MIT/Apache-2.0 | 954f335b8baf, ed2fda479dac |
 | windows-link | 0.2.1 | MIT OR Apache-2.0 | 783829b43aac, ff82c90f8494 |
 | windows-sys | 0.61.2 | MIT OR Apache-2.0 | 783829b43aac, ff82c90f8494 |
 | zerocopy | 0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT | 98ed0ad9db8a, 47248d1ec833, a03d4daa4f46 |

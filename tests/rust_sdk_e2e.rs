@@ -31,7 +31,7 @@ fn rust_python_node_roundtrip(){
     let script=tmp.join("peer.py");
     std::fs::write(&script,r#"
 import asyncio
-from atelier_sdk import AtelierDomain
+from atelier_sdk import AtelierDomain, DomainRequestError
 d=AtelierDomain("py_peer")
 @d.handler("echo")
 async def echo(msg):
@@ -39,6 +39,12 @@ async def echo(msg):
 @d.handler("call_rust")
 async def call_rust(msg):
     return (await d.request("rust_sdk_test.echo","Echo",{},msg.data))["data"]
+@d.handler("storage_page")
+async def storage_page(msg):
+    try:
+        return await d.storage_query(**msg.data)
+    except DomainRequestError as error:
+        return {"status": error.status, "data": error.data}
 @d.handler("file_read")
 async def file_read(msg):
     with msg.data["file"] as f:
@@ -58,6 +64,13 @@ asyncio.run(d.run_async())
 const {{ AtelierDomain }} = require({});
 const d = new AtelierDomain("node_peer");
 d.handler("echo", msg => msg.data);
+d.handler("storage_page", async msg => {{
+    try {{
+        return await d.storageQuery(msg.data);
+    }} catch (error) {{
+        return {{status: error.status, data: error.data}};
+    }}
+}});
 d.handler("call_rust", async msg => (await d.request("rust_sdk_test.echo","Echo",{{}},msg.data)).data);
 d.handler("file_read",async msg=>{{const f=msg.data.file;try{{return {{text:(await f.readFile()).toString("utf8")}};}}finally{{await f.close();}}}});
 d.handler("file_write",async ()=>{{d.enableFileInterception();await require("fs/promises").writeFile("vfs://out/node.bin","from node");return {{file:{{__atelier_file__:{{owner:"node_peer",virtual_path:"out/node.bin"}}}}}};}});
@@ -88,6 +101,33 @@ d.run();
     let r=call(&client,"rust_sdk_test.storage",json!({}));
     assert_eq!(r.status,ContractStatus::Completed,"{:?}",r.data);
     assert_eq!(r.data.unwrap()["items"][0]["data"]["value"],2);
+    for (id, rank) in [("a", -2), ("b", 10), ("c", 10)] {
+        client.storage_insert(json!({"record_id": id, "category": "page"}), json!({"rank": rank}));
+        assert_eq!(terminal(&client).status, ContractStatus::Completed);
+    }
+    for target in ["py_peer.storage_page", "node_peer.storage_page", "rust_sdk_test.storage_page"] {
+        let mut query = json!({
+            "domain": "verifier", "category": "page", "page": true, "limit": 1, "cursor": null,
+            "order_by": {"column": "data", "key": "rank", "type": "integer", "direction": "desc"},
+        });
+        let first = call(&client, target, query.clone()).data.unwrap();
+        assert_eq!(first["items"][0]["record_id"], "c", "{target}: {first}");
+        assert_eq!(first["has_more"], true);
+        query["cursor"] = first["next_cursor"].clone();
+        query["limit"] = json!(2);
+        let second = call(&client, target, query.clone()).data.unwrap();
+        assert_eq!(second["items"][0]["record_id"], "b", "{target}: {second}");
+        assert_eq!(second["items"][1]["record_id"], "a");
+        assert_eq!(second["has_more"], false);
+        assert_eq!(second["next_cursor"], Value::Null);
+        query["cursor"] = json!("changed");
+        let error = call(&client, target, query).data.unwrap();
+        assert_eq!(error["status"], "contract_invalid", "{target}: {error}");
+        assert_eq!(error["data"]["error"], "invalid_storage_query");
+        let legacy = call(&client, target, json!({"domain":"verifier","record_id":"a"})).data.unwrap();
+        assert_eq!(legacy["count"], 1, "{target}: {legacy}");
+        assert!(legacy.get("has_more").is_none());
+    }
     let r=call(&client,"rust_sdk_test.fail",json!({}));
     assert_eq!(r.status,ContractStatus::ExecutionFailed);
     assert_eq!(r.data.unwrap()["error"]["code"],"demo");

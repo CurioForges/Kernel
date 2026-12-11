@@ -456,3 +456,373 @@ fn storage_index_candidates_fall_back_when_a_column_is_pending_or_an_index_is_mi
     assert_eq!(query_ids(&path, &[query]), [vec!["second"]]);
     assert_built(&config, 1);
 }
+
+fn insert(domain: &atelier_kernel::DomainPipeClient, id: &str, category: &str, value: Value) {
+    domain.storage_insert(json!({"record_id": id, "category": category, "tag": "in_params"}), value);
+    completed(domain.drain_frames());
+}
+
+fn query(
+    domain: &atelier_kernel::DomainPipeClient,
+    params: &Value,
+) -> Value {
+    domain.storage_query(params.clone());
+    completed(domain.drain_frames())
+}
+
+fn ids(page: &Value) -> Vec<&str> {
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(page["count"], items.len());
+    items.iter().map(|record| record["record_id"].as_str().unwrap()).collect()
+}
+
+fn all_ids(domain: &atelier_kernel::DomainPipeClient, mut params: Value) -> Vec<String> {
+    let mut result = Vec::new();
+    loop {
+        let page = query(domain, &params);
+        result.extend(ids(&page).into_iter().map(str::to_owned));
+        if page["has_more"] == false {
+            assert_eq!(page["next_cursor"], Value::Null);
+            return result;
+        }
+        assert!(page["next_cursor"].is_string() && page["count"].as_u64().unwrap() > 0);
+        params["cursor"] = page["next_cursor"].clone();
+    }
+}
+
+#[test]
+fn storage_pages_keep_exact_json_matches_and_ties_before_and_after_maintenance() {
+    let (path, config) = fixture();
+    let key = "a.\u{0}['\"\\中文'] ; DROP TABLE store_pages --";
+    let order = json!({"column":"data","key":key,"type":"integer","direction":"desc"});
+    let options = json!({"page":true,"limit":2,"domain":"pages","category":"work","order_by":order,"filter":{"flag":1}});
+    let string_options = json!({"page":true,"limit":1,"domain":"pages",
+        "order_by":{"column":"data","key":key,"type":"string"}});
+    let params_options = json!({"page":true,"limit":3,"domain":"pages","category":"work",
+        "order_by":{"column":"params","key":"tag","type":"string","direction":"desc"}});
+    let expected = ["max", "tie_f", "tie_e", "tie_c", "tie_b", "tie_a", "min"];
+    {
+        let kernel = AtelierKernel::open_with_db(&path).unwrap();
+        let writer = kernel.attach_domain("pages");
+        for (id, rank, flag) in [
+            ("max", json!(i64::MAX), json!(1)),
+            ("min", json!(i64::MIN), json!(1)),
+            ("tie_a", json!(-2), json!(1)),
+            ("tie_b", json!(-2), json!(1)),
+            ("tie_c", json!(-2), json!(1)),
+            ("tie_d", json!(-2), json!(true)),
+            ("tie_e", json!(-2), json!(1)),
+            ("tie_f", json!(-2), json!(1)),
+            ("float", json!(1.0), json!(1)),
+            ("boolean", json!(true), json!(1)),
+            ("null", Value::Null, json!(1)),
+            ("big", json!(9223372036854775808_u64), json!(1)),
+            ("empty_str", json!(""), json!(1)),
+            ("nul_a", json!("A\u{0}a"), json!(1)),
+            ("nul_b", json!("A\u{0}b"), json!(1)),
+            ("lower_a", json!("a"), json!(1)),
+        ] {
+            insert(&writer, id, "work", json!({(key):rank,"flag":flag}));
+        }
+        insert(&writer, "missing", "work", json!({"flag":1}));
+        writer.storage_insert(json!({"record_id":"params_match","category":"work","flag":1}), json!({(key):"中文"}));
+        completed(writer.drain_frames());
+        let reader = kernel.attach_domain("reader");
+        let mut legacy = query(&reader, &json!({"domain":"pages","record_id":"max","limit":0}));
+        assert_eq!(ids(&legacy), ["max"]);
+        assert!(legacy.as_object_mut().unwrap().remove("has_more").is_none());
+        reader.storage_delete(json!({"domain":"pages","record_id":"max"}));
+        assert_eq!(terminal(reader.drain_frames()).status, ContractStatus::ExecutionFailed);
+
+        assert_eq!(all_ids(&reader, options.clone()), expected);
+        assert_eq!(all_ids(&reader, string_options.clone()), ["empty_str","nul_a","nul_b","lower_a","params_match"]);
+        assert_eq!(all_ids(&reader, params_options.clone()).len(), 17);
+        let fallback = json!({"page":true,"limit":1, "domain":"pages","category":"work","filter":{"flag":1}});
+        assert_eq!(all_ids(&reader, fallback).len(), 17);
+    }
+    assert!(rebuild(&config).status.success());
+    assert_built(&config, 0);
+    {
+        let kernel = AtelierKernel::open_with_db(&path).unwrap();
+        let reader = kernel.attach_domain("reader");
+        assert_eq!(all_ids(&reader, options.clone()), expected);
+        let mut asc = options.clone();
+        asc["order_by"]["direction"] = json!("asc");
+        assert_eq!(all_ids(&reader, asc), expected.into_iter().rev().collect::<Vec<_>>());
+        assert_eq!(all_ids(&reader, string_options), ["empty_str","nul_a","nul_b","lower_a","params_match"]);
+        assert_eq!(all_ids(&reader, params_options).len(), 17);
+        let empty = query(&reader, &json!({"page":true,"record_id":"absent","domain":"pages"}));
+        assert_eq!(empty, json!({"domain":"pages","count":0,"items":[],"has_more":false,"next_cursor":null}));
+        let fallback = json!({"page":true,"limit":1, "domain":"pages","category":"work","filter":{"flag":1}});
+        // Missing ordered index restores existing filter-index candidate selection (integer 1 also finds true).
+        let db = Connection::open(&path).unwrap();
+        let dropped: String = db.query_row(
+            "SELECT name FROM sqlite_schema WHERE name GLOB 'idx_storage_order_*' AND sql LIKE '%(category, created_at,%'",
+            [], |row| row.get(0),
+        ).unwrap();
+        db.execute_batch(&format!("DROP INDEX {dropped}")).unwrap();
+        assert_eq!(all_ids(&reader, fallback).len(), 17);
+        let new_key = json!({"page":true,"domain":"pages", "order_by":{"column":"data","key":"new","type":"integer"}});
+        assert!(ids(&query(&reader, &new_key)).is_empty());
+        let writer = kernel.attach_domain("pages");
+        insert(&writer, "newly-typed", "work", json!({"new":1}));
+        assert_eq!(ids(&query(&reader,&new_key)), ["newly-typed"]);
+    }
+    assert_built(&config, 3);
+    assert_built(&config, 0);
+}
+
+#[test]
+fn storage_cursor_is_scoped_and_continues_after_restart_and_record_changes() {
+    let (path, _) = fixture();
+    let mut options = json!({"page":true,"limit":2,"category":"work","filter":{"keep":true,"tag":"in_params"},
+        "order_by":{"column":"data","key":"rank","type":"integer","direction":"desc"}});
+    {
+        let kernel = AtelierKernel::open_with_db(&path).unwrap();
+        let domain = kernel.attach_domain("pages");
+        for (id, rank) in [("a", 5), ("b", 4), ("c", 3), ("d", 2), ("e", 1)] {
+            insert(&domain, id, "work", json!({"rank":rank,"keep":true}));
+        }
+        let first = query(&domain, &options);
+        assert_eq!(ids(&first), ["a", "b"]);
+        options["cursor"] = first["next_cursor"].clone();
+        insert(&domain, "new_head", "work", json!({"rank":6,"keep":true}));
+        domain.storage_delete(json!({"record_id":"c"}));
+        completed(domain.drain_frames());
+        domain.storage_update(json!({"record_id":"a"}), json!({"rank":0}));
+        completed(domain.drain_frames());
+        domain.storage_update(json!({"record_id":"d"}), json!({"keep":false}));
+        completed(domain.drain_frames());
+    }
+    options["limit"] = json!(10);
+    options["filter"] = json!({"tag":"in_params","keep":true});
+    let kernel = AtelierKernel::open_with_db(&path).unwrap();
+    let domain = kernel.attach_domain("pages");
+    let last = query(&domain, &options);
+    assert_eq!(ids(&last), ["e", "a"]);
+    assert_eq!(last["has_more"], false);
+
+    let mut token = options["cursor"].as_str().unwrap().to_owned();
+    token.replace_range(..1, if token.starts_with('A') { "B" } else { "A" });
+    for (key, value) in [
+        ("cursor", json!(token)),
+        ("domain", json!("other")),
+        ("record_id", json!("a")),
+        ("category", json!("other")),
+        ("filter", json!({"keep":false})),
+        ("order_by", json!({"column":"updated_at"})),
+        ("limit", json!(0)),
+        ("limit", json!(2001)),
+        ("limit", json!(1.0)),
+        ("page", json!(false)),
+        ("cursor", json!("x".repeat(2 * 1024 * 1024 + 1))),
+    ] {
+        let mut invalid = options.clone();
+        invalid[key] = value;
+        domain.storage_query(invalid);
+        let error = terminal(domain.drain_frames());
+        assert_eq!(error.status, ContractStatus::ContractInvalid, "{key}: {error:?}");
+        assert_eq!(error.data.unwrap()["error"], "invalid_storage_query");
+    }
+    let other = AtelierKernel::new_in_memory().unwrap();
+    let other_domain = other.attach_domain("pages");
+    other_domain.storage_query(options);
+    assert_eq!(terminal(other_domain.drain_frames()).status, ContractStatus::ContractInvalid);
+}
+
+#[test]
+fn storage_page_continuation_and_new_queries_can_run_with_writes() {
+    let (path, _) = fixture();
+    let kernel = AtelierKernel::open_with_db(&path).unwrap();
+    let writer = kernel.attach_domain("pages");
+    let reader = kernel.attach_domain("reader");
+    for n in 0..24 {
+        insert(&writer, &format!("old{n:02}"), "work", json!({"rank": n}));
+    }
+    let mut options = json!({"domain":"pages","page":true,"limit":4,
+        "order_by":{"column":"data","key":"rank","type":"integer","direction":"desc"}});
+    let first = query(&reader, &options);
+    assert_eq!(ids(&first), ["old23", "old22", "old21", "old20"]);
+    let head = options.clone();
+    options["cursor"] = first["next_cursor"].clone();
+    let other_reader = kernel.attach_domain("other_reader");
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for n in 24..48 {
+                insert(&writer, &format!("new{n:02}"), "work", json!({"rank": n}));
+            }
+        });
+        scope.spawn(|| {
+            for _ in 0..5 {
+                let page = query(&other_reader, &head);
+                assert_eq!(ids(&page).len(), 4);
+                let items = page["items"].as_array().unwrap();
+                assert!(items.windows(2).all(|pair|
+                    pair[0]["data"]["rank"].as_i64().unwrap() > pair[1]["data"]["rank"].as_i64().unwrap()));
+            }
+        });
+        assert_eq!(all_ids(&reader, options),
+            (0..20).rev().map(|n| format!("old{n:02}")).collect::<Vec<_>>());
+    });
+    assert_eq!(ids(&query(&reader, &head)), ["new47", "new46", "new45", "new44"]);
+}
+
+#[test]
+fn storage_page_budget_keeps_the_unreturned_record_at_the_next_boundary() {
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let domain = kernel.attach_domain("pages");
+    for (id, rank, bytes) in [("a",1,1_100_000),("b",2,1_100_000),("c",3,2_200_000)] {
+        insert(&domain, id, "work", json!({"rank":rank,"text":"x".repeat(bytes)}));
+    }
+    let mut options = json!({"page":true,"limit":20,"order_by":{"column":"data","key":"rank","type":"integer"}});
+    for id in ["a","b"] {
+        let page = query(&domain, &options);
+        assert_eq!(ids(&page), [id]);
+        assert!(serde_json::to_vec(&page).unwrap().len() <= 2 * 1024 * 1024);
+        assert_eq!(page["has_more"], true);
+        options["cursor"] = page["next_cursor"].clone();
+    }
+    domain.storage_query(options);
+    let failed = terminal(domain.drain_frames());
+    assert_eq!(failed.status, ContractStatus::ExecutionFailed);
+    assert_eq!(failed.data.unwrap()["error"], "resource_exhausted");
+}
+
+
+fn selection_plan(db: &Connection, query: &str, bindings: &[&dyn rusqlite::ToSql]) -> Vec<String> {
+    db.prepare(&format!("EXPLAIN QUERY PLAN {query}"))
+        .unwrap()
+        .query_map(bindings, |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn percentile(samples: &mut [f64], percent: usize) -> f64 {
+    samples.sort_by(f64::total_cmp);
+    samples[(samples.len() * percent).div_ceil(100) - 1]
+}
+
+#[test]
+#[ignore = "manual StorageQuery benchmark; run this test in release mode"]
+fn storage_page_benchmark() {
+    use std::time::Instant;
+    for n in [100, 1_000, 10_000, 100_000] {
+        let (path, config) = fixture();
+        let index_expr = r#"json_extract(data, '$."rank"')"#;
+        let predicate = format!(r#"json_type(data, '$."rank"') = 'integer' AND typeof({index_expr}) = 'integer'"#);
+        let base = json!({"category":"work","page":true,"limit":20,
+            "order_by":{"column":"data","key":"rank","type":"integer","direction":"desc"}});
+        let live_bytes = |db: &Connection| -> i64 {
+            db.query_row("SELECT (page_count-freelist_count)*page_size FROM pragma_page_count, pragma_freelist_count, pragma_page_size", [], |row| row.get(0)).unwrap()
+        };
+        {
+            let kernel = AtelierKernel::open_with_db(&path).unwrap();
+            let client = kernel.attach_domain("bench");
+            query(&client, &base);
+        }
+        let db = Connection::open(&path).unwrap();
+        db.execute(
+            "WITH RECURSIVE rows(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM rows WHERE i < ?1)
+             INSERT INTO store_bench SELECT printf('%06d',i),'m','work','StorageInsert','{}',
+             json_object('rank', i/8, 'dense', i%10<>0, 'sparse', i%50=0),i,i FROM rows",
+            [n],
+        ).unwrap();
+        let before = live_bytes(&db);
+        let start = Instant::now();
+        let output = rebuild(&config);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let maintenance_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let index: String = db.query_row(
+            "SELECT name FROM sqlite_schema WHERE name GLOB 'idx_storage_order_*'",
+            [], |row| row.get(0),
+        ).unwrap();
+        let index_bytes: i64 = live_bytes(&db) - before;
+        let index_order = format!("{index_expr} DESC, record_id DESC");
+        let indexed_sql = |condition: &str, order: &str| {
+            format!("SELECT record_id, data FROM store_bench INDEXED BY {index}
+                     WHERE category=? AND {predicate} {condition}
+                     ORDER BY {order}")
+        };
+        let first = selection_plan(&db, &indexed_sql("", &index_order), &[&"work"]);
+        let tied = selection_plan(&db, &indexed_sql(&format!("AND {index_expr}=? AND record_id<?"), "record_id DESC"),
+            &[&"work", &1_i64, &"000013"]);
+        let rest = selection_plan(&db, &indexed_sql(&format!("AND {index_expr}<?"), &index_order), &[&"work", &1_i64]);
+        assert!(tied[0].contains("record_id<?") && rest[0].contains("<expr><?"), "{tied:?} {rest:?}");
+        for plan in [&first, &tied, &rest] {
+            assert!(plan.iter().all(|line| !line.contains("TEMP B-TREE") && line.contains(&index)), "{plan:?}");
+        }
+        if n == 100_000 {
+            println!("EXPLAIN first: {first:?}; tied: {tied:?}; rest: {rest:?}");
+        }
+        println!("{n} rows: index build {maintenance_ms:.2} ms, database index/metadata growth {index_bytes} bytes");
+        {
+            let kernel = AtelierKernel::open_with_db(&path).unwrap();
+            let client = kernel.attach_domain("bench");
+            for (field, matches) in [
+                ("dense", (|i: i64| i % 10 != 0) as fn(i64) -> bool),
+                ("sparse", (|i: i64| i % 50 == 0) as fn(i64) -> bool),
+            ] {
+                let mut options = base.clone();
+                options["filter"] = json!({(field):1});
+                let legacy_opts = json!({"category":"work","filter":{(field):1},"limit":n});
+                let mut legacy_ms = Vec::new();
+                let mut expected = Vec::new();
+                let mut legacy_bytes = 0;
+                for _ in 0..7 {
+                    let start = Instant::now();
+                    let legacy = query(&client,&legacy_opts);
+                    legacy_bytes = serde_json::to_vec(&legacy).unwrap().len();
+                    let mut records = legacy["items"].as_array().unwrap().iter().collect::<Vec<_>>();
+                    records.sort_by_key(|row| {
+                        std::cmp::Reverse((row["data"]["rank"].as_i64().unwrap(), row["record_id"].as_str().unwrap()))
+                    });
+                    expected = records.iter().map(|row| row["record_id"].as_str().unwrap().parse::<i64>().unwrap()).collect();
+                    legacy_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+                }
+                assert_eq!(expected, (1..=n).rev().filter(|i| matches(*i)).collect::<Vec<_>>());
+                let legacy50 = percentile(&mut legacy_ms,50);
+                let legacy95 = percentile(&mut legacy_ms,95);
+                println!("legacy,{n},{field},{legacy50:.3},{legacy95:.3},{legacy_bytes},{}",expected.len());
+
+                let deep_offset = if expected.len() < 50 { expected.len()/2 } else {
+                    (expected.len()*9/10).min(expected.len()-50)
+                };
+                let mut deep_opts = options.clone();
+                let mut advanced = 0;
+                while advanced < deep_offset {
+                    deep_opts["limit"] = json!((deep_offset-advanced).min(2000));
+                    let page = query(&client,&deep_opts);
+                    advanced += page["count"].as_u64().unwrap() as usize;
+                    deep_opts["cursor"] = page["next_cursor"].clone();
+                    assert!(deep_opts["cursor"].is_string());
+                }
+                for (label, mut parameters, offset) in [("first", options, 0), ("deep",deep_opts,deep_offset)] {
+                    for size in [20, 50] {
+                        parameters["limit"] = json!(size);
+                        let mut samples = Vec::new();
+                        let mut bytes = 0;
+                        let end = (offset + size).min(expected.len());
+                        for _ in 0..20 {
+                            let start = Instant::now();
+                            let page = query(&client, &parameters);
+                            bytes = serde_json::to_vec(&page).unwrap().len();
+                            samples.push(start.elapsed().as_secs_f64() * 1000.0);
+                            assert_eq!(ids(&page).into_iter().map(|id| id.parse().unwrap()).collect::<Vec<i64>>(), expected[offset..end]);
+                            assert_eq!(page["has_more"], end < expected.len());
+                        }
+                        let first_candidate = if offset == 0 { n } else { expected[offset-1] - 1 };
+                        let last_candidate = *expected.get(end).unwrap_or(&1);
+                        let examined = (first_candidate - last_candidate + 1).max(0);
+                        let precise = end - offset + usize::from(end < expected.len());
+                        let p50 = percentile(&mut samples,50);
+                        let p95 = percentile(&mut samples,95);
+                        println!("page,{n},{field},{label},{size},{offset},{p50:.3},{p95:.3},{bytes},{examined},{precise}");
+                    }
+                }
+            }
+        }
+        drop(db);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}

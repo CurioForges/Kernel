@@ -237,8 +237,8 @@ class AtelierDomain {
     return this._storage("StorageDelete", params);
   }
   async storageQuery(options = {}) {
-    const params = { limit: options.limit ?? 500 };
-    for (const key of ["domain", "record_id", "category", "filter"]) {
+    const params = { limit: options.limit === undefined ? 500 : options.limit };
+    for (const key of ["domain", "record_id", "category", "filter", "page", "order_by", "cursor"]) {
       if (options[key] !== undefined) params[key] = options[key];
     }
     return this._storage("StorageQuery", params);
