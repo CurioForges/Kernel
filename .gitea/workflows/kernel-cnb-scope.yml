@@ -1,0 +1,32 @@
+name: Read-only Kernel CNB token scope check
+on: workflow_dispatch
+jobs:
+  scope:
+    runs-on: local
+    timeout-minutes: 3
+    env:
+      CNB_TOKEN: ${{ secrets.ATELIER_CNB_TOKEN }}
+    steps:
+      - name: Read current token scope and repo metadata without printing credentials
+        shell: ${{ runner.os == 'Windows' && 'python {0}' || 'python3 {0}' }}
+        run: |
+          import json, os, re, urllib.request, urllib.error
+          root = 'https://api.cnb.cool'
+          def get(path):
+              req = urllib.request.Request(root+path,headers={'Authorization':'Bearer '+os.environ['CNB_TOKEN'],'Accept':'application/vnd.cnb.api+json'},method='GET')
+              try:
+                  with urllib.request.urlopen(req,timeout=15) as f:
+                      return json.load(f)
+              except urllib.error.HTTPError as e:
+                  print(f'Scope probe HTTP {e.code} on {path}',flush=True)
+                  return {}
+          info = get('/user/token/introspect')
+          scopes = info.get('scopes') or []
+          print('Probe token type:',info.get('token_type'),flush=True)
+          print('Probe code scopes:',[s for s in scopes if re.fullmatch(r'repo-code:[rw]+',s)],flush=True)
+          print('Probe release scopes:',[s for s in scopes if re.fullmatch(r'repo-(?:release|content):[rw]+',s)],flush=True)
+          v = info.get('resource') or {}
+          print('Probe resource:',v.get('range'),v.get('type'),v.get('path',''),flush=True)
+          repo = get('/Atelier-2026/Kernel')
+          print('Probe repo flags:',{k:v for k,v in repo.items() if isinstance(v,bool) and any(s in k.lower() for s in ('mirror','fork','import'))},flush=True)
+          print('Probe repo permission:',{k:v for k,v in (repo.get('permissions') or {}).items() if isinstance(v,bool)},flush=True)
