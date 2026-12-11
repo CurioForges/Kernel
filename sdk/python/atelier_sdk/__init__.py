@@ -4,7 +4,7 @@
 本模块只负责协议与能力，不关心 Windows 命名管道 / Unix domain socket 的差异。
 """
 
-__version__ = "0.0.6"
+__version__ = "0.0.7"
 
 import asyncio
 import io
@@ -32,6 +32,7 @@ def _open_endpoint(path, mode):
 TERMINAL = {"completed", "execution_failed", "target_invalid", "contract_invalid"}
 # 已停止等待、但帧已写入内核的提交，其回执归属最多保留这么多条；超出按先进先出丢弃并计数。
 _ORPHAN_LIMIT = 4096
+_UNSET = object()
 
 
 class DomainRequestError(Exception):
@@ -301,7 +302,10 @@ class AtelierDomain:
             params["category"] = category
         return await self._storage("StorageDelete", params)
 
-    async def storage_query(self, domain=None, record_id=None, category=None, filter=None, limit=500):
+    async def storage_query(
+        self, domain=None, record_id=None, category=None, filter=None, limit=500,
+        *, page=_UNSET, order_by=_UNSET, cursor=_UNSET,
+    ):
         params = {"limit": limit}
         if domain is not None:
             params["domain"] = domain
@@ -311,6 +315,9 @@ class AtelierDomain:
             params["category"] = category
         if filter is not None:
             params["filter"] = filter
+        for key, value in (("page", page), ("order_by", order_by), ("cursor", cursor)):
+            if value is not _UNSET:
+                params[key] = value
         return await self._storage("StorageQuery", params)
 
     # ── 能力 9：查询（唯一实现 `_query`，其余只转发）────────────────────

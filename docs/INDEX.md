@@ -37,6 +37,7 @@
 | [domain-state-observation.md](capabilities/domain-state-observation.md) | 域状态镜像：真实状态写入驱动、初始快照与最新状态合并、无轮询 |
 | [progress.md](capabilities/progress.md) | 进度终态：`running` / `completed` / `failed` / `cancelled` 与活动键回收 |
 | [log-query-pagination.md](capabilities/log-query-pagination.md) | `QueryLogs` 游标分页：`before_id`、页预算、继续游标 |
+| [storage-query-pagination.md](capabilities/storage-query-pagination.md) | StorageQuery 可选排序与游标分页 |
 | [storage-indexes.md](capabilities/storage-indexes.md) | `kernel.storage` 顶层 JSON 字段发现与索引维护 |
 | [outbox-overflow.md](capabilities/outbox-overflow.md) | 出口溢出：超过内存窗口时临时磁盘暂存及其边界 |
 | [process-diagnostics.md](capabilities/process-diagnostics.md) | 每代际进程故障诊断事件的字段与用法 |
@@ -52,6 +53,7 @@
 
 | 文档 | 内容 |
 | :--- | :--- |
+| [releases/RELEASE_0.0.7.md](releases/RELEASE_0.0.7.md) | 发布候选：StorageQuery 排序与游标分页 |
 | [releases/RELEASE_0.5.2.md](releases/RELEASE_0.5.2.md) | 当前版本：域进程实例退出时回收 active progress |
 | [releases/RELEASE_0.5.1.md](releases/RELEASE_0.5.1.md) | 上一版：C4 对象 id 改为 UUID |
 | [releases/RELEASE_0.5.0.md](releases/RELEASE_0.5.0.md) | 上一版：C4 文件对象收敛为 4 个操作 |

@@ -4,6 +4,11 @@
 
 export type Json = Record<string, any>;
 
+export type StorageOrder = (
+  | { column: "created_at" | "updated_at" }
+  | { column: "data" | "params"; key: string; type: "integer" | "string" }
+) & { direction?: "asc" | "desc" };
+
 export interface MessageReceipt {
   message_id: string;
   target: string;
@@ -100,7 +105,10 @@ export declare class AtelierDomain {
   storageInsert(recordId: string, category: string, data: Json, upsert?: boolean): Promise<Json>;
   storageUpdate(recordId: string, data: Json, patch?: boolean): Promise<Json>;
   storageDelete(recordId?: string, category?: string): Promise<Json>;
-  storageQuery(options?: { domain?: string; record_id?: string; category?: string; filter?: Json; limit?: number }): Promise<Json>;
+  storageQuery(options?: {
+    domain?: string; record_id?: string; category?: string; filter?: Json; limit?: number;
+    page?: boolean; order_by?: StorageOrder; cursor?: string | null;
+  }): Promise<Json>;
 
   // 9. queries
   queryLogs(params?: Json): Promise<Json>;

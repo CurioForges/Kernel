@@ -28,7 +28,7 @@ use crate::core::protocol::{
     MSG_UNSUBSCRIBE_NOTIFY, MSG_UNSUBSCRIBE_OBSERVER, MSG_UNSUBSCRIBE_TELEMETRY, MSG_UPDATE_DOMAIN,
     MessageReceipt, ObservationEvent, OutboundMessage, now_millis, parse_target_address,
 };
-use crate::services::storage::DomainStorageEngine;
+use crate::services::storage::{DomainStorageEngine, StorageError};
 
 /// Hard ceiling for one `QueryObserver` reply. The observer history itself approaches the
 /// 16 MiB IPC frame limit, so an unbounded `limit` turns a read into a transport failure.
@@ -1635,14 +1635,16 @@ impl KernelRouter {
                     );
                 }
                 Err(err) => {
+                    let (status, code) = match err {
+                        StorageError::InvalidStorageQuery(_) => (ContractStatus::ContractInvalid, "invalid_storage_query"),
+                        StorageError::ResourceExhausted(_) => (ContractStatus::ExecutionFailed, "resource_exhausted"),
+                        _ => (ContractStatus::ExecutionFailed, "storage_execution_failed"),
+                    };
                     self.complete_kernel_internal_target(
                         source_domain,
                         msg,
-                        ContractStatus::ExecutionFailed,
-                        Some(json!({
-                            "error": "storage_execution_failed",
-                            "reason": err.to_string(),
-                        })),
+                        status,
+                        Some(json!({"error": code, "reason": err.to_string()})),
                     );
                 }
             },

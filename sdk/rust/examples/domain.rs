@@ -16,6 +16,16 @@ async fn main() -> Result<(),Box<dyn std::error::Error>>{
             Ok(rows)
         }
     });
+    let d = domain.clone();
+    domain.handler("storage_page", "StorageQuery page and receipt", move |msg| {
+        let d = d.clone();
+        async move {
+            Ok(match d.storage_query(msg.data).await {
+                Ok(page) => page,
+                Err(error) => json!({"status": error.status, "data": error.data}),
+            })
+        }
+    });
     let d=domain.clone();
     domain.handler("rpc","Nested SDK request",move|msg|{
         let d=d.clone();async move{
