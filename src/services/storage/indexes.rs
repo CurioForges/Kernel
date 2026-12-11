@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 use super::{DomainStorageEngine, StorageError, pagination::SortIndex};
 
 const PAGE_ORDER: &str = "page_order";
+const MAX_PENDING_ORDERS: i64 = 64;
 
 pub(super) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS kernel_storage_index_fields (
@@ -157,24 +158,43 @@ pub(super) fn rebuild(conn: &mut Connection) -> Result<usize, StorageError> {
                 }
             }
         }
+        let pending = pending_order_namespace(&table);
         let requested = conn
-            .prepare("SELECT field_key FROM kernel_storage_index_fields
-                      WHERE table_name = ?1 AND field_column = ?2 ORDER BY field_key")?
-            .query_map(params![table, PAGE_ORDER], |row| row.get::<_, String>(0))?
+            .prepare("SELECT field_key, max(table_name = ?2) FROM kernel_storage_index_fields
+                      WHERE table_name IN (?1, ?2) AND field_column = ?3
+                      GROUP BY field_key ORDER BY field_key")?
+            .query_map(params![table, pending, PAGE_ORDER], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+            })?
             .collect::<Result<Vec<_>, _>>()?;
-        for key in requested {
+        for (key, was_pending) in requested {
             let order: SortIndex = serde_json::from_str(&key)?;
+            if !order_field_discovered(conn, &table, &order)? {
+                continue;
+            }
+
             let name = order.name(&table)?;
-            if !existing.contains(&name) {
-                let (expression, predicate) = order.expression();
-                let predicate = predicate.map(|p| format!(" WHERE {p}")).unwrap_or_default();
-                let columns = order.columns(&expression);
+            let missing = !existing.contains(&name);
+            if missing || was_pending {
                 let tx = conn.transaction()?;
-                tx.execute_batch(&format!(
-                    "CREATE INDEX {name} ON {table} ({columns}){predicate}; ANALYZE {name}"
-                ))?;
+                if missing {
+                    let (expression, predicate) = order.expression();
+                    let predicate = predicate.map(|p| format!(" WHERE {p}")).unwrap_or_default();
+                    let columns = order.columns(&expression);
+                    tx.execute_batch(&format!(
+                        "CREATE INDEX {name} ON {table} ({columns}){predicate}; ANALYZE {name}"
+                    ))?;
+                    created += 1;
+                }
+                if was_pending {
+                    register_order(&tx, &table, &key)?;
+                    tx.execute(
+                        "DELETE FROM kernel_storage_index_fields
+                         WHERE table_name = ?1 AND field_key = ?2 AND field_column = ?3",
+                        params![pending, key, PAGE_ORDER],
+                    )?;
+                }
                 tx.commit()?;
-                created += 1;
             }
         }
     }
@@ -186,17 +206,61 @@ pub(super) fn exists(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
         .query_row([name], |row| row.get(0))
 }
 
+pub(super) fn order_field_discovered(
+    conn: &Connection,
+    table: &str,
+    order: &SortIndex,
+) -> rusqlite::Result<bool> {
+    match order.json_field() {
+        Some((column, key)) => field_registered(conn, table, key, column.sql_name()),
+        None => Ok(true),
+    }
+}
+
 pub(super) fn has_order(conn: &Connection, table: &str, key: &str) -> rusqlite::Result<bool> {
+    field_registered(conn, table, key, PAGE_ORDER)
+}
+
+fn field_registered(
+    conn: &Connection,
+    table: &str,
+    key: &str,
+    column: &str,
+) -> rusqlite::Result<bool> {
     conn.prepare_cached(
         "SELECT EXISTS(SELECT 1 FROM kernel_storage_index_fields
          WHERE table_name = ?1 AND field_key = ?2 AND field_column = ?3)",
-    )?.query_row(params![table, key, PAGE_ORDER], |row| row.get(0))
+    )?.query_row(params![table, key, column], |row| row.get(0))
 }
 
 pub(super) fn register_order(conn: &Connection, table: &str, key: &str) -> rusqlite::Result<bool> {
     Ok(conn.prepare_cached(
         "INSERT INTO kernel_storage_index_fields VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
     )?.execute(params![table, key, PAGE_ORDER])? != 0)
+}
+
+fn pending_order_namespace(table: &str) -> String {
+    // A suffix outside the domain identifier alphabet keeps pending requests in
+    // a separate primary-key range of the existing registry.
+    format!("{table}:pending_order")
+}
+
+pub(super) fn can_queue_order(conn: &Connection, table: &str, key: &str) -> rusqlite::Result<bool> {
+    conn.prepare_cached(
+        "SELECT NOT EXISTS(SELECT 1 FROM kernel_storage_index_fields
+                           WHERE table_name = ?1 AND field_key = ?2 AND field_column = ?3)
+                AND (SELECT count(*) FROM kernel_storage_index_fields WHERE table_name = ?1) < ?4",
+    )?.query_row(params![pending_order_namespace(table), key, PAGE_ORDER, MAX_PENDING_ORDERS], |row| row.get(0))
+}
+
+pub(super) fn queue_order(conn: &Connection, table: &str, key: &str) -> rusqlite::Result<()> {
+    // Concurrent reads can both see capacity, so enforce the same budget on insert.
+    conn.prepare_cached(
+        "INSERT INTO kernel_storage_index_fields
+         SELECT ?1, ?2, ?3 WHERE (SELECT count(*) FROM kernel_storage_index_fields WHERE table_name = ?1) < ?4
+         ON CONFLICT DO NOTHING",
+    )?.execute(params![pending_order_namespace(table), key, PAGE_ORDER, MAX_PENDING_ORDERS])?;
+    Ok(())
 }
 
 fn backfill(conn: &mut Connection, table: &str) -> Result<(), StorageError> {

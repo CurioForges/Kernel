@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 use parking_lot::Mutex;
 use rusqlite::{
@@ -120,6 +120,7 @@ pub struct DomainStorageEngine {
     conn: Mutex<Connection>,
     page_reader: Option<Mutex<Connection>>,
     cursor_signing_key: String,
+    warned_missing_orders: Mutex<HashSet<String>>,
 }
 
 impl DomainStorageEngine {
@@ -157,6 +158,7 @@ impl DomainStorageEngine {
             conn: Mutex::new(conn),
             page_reader,
             cursor_signing_key,
+            warned_missing_orders: Mutex::new(HashSet::new()),
         })
     }
 
@@ -395,6 +397,7 @@ impl DomainStorageEngine {
         let db = tx.as_deref().unwrap_or(&conn);
         let mut sort_column = String::new();
         let mut index_hint = String::new();
+        let mut missing_order = None;
         let mut pending_order = None;
         let ranges = if let Some(page) = &mut page {
             let (expression, predicate) = page.index.expression();
@@ -408,8 +411,11 @@ impl DomainStorageEngine {
                     index_hint = format!(" INDEXED BY {name}");
                 } else {
                     let key = page.index.registry_key()?;
-                    if !indexes::has_order(db, table, &key)? {
-                        pending_order = Some(key);
+                    if indexes::order_field_discovered(db, table, &page.index)? {
+                        let registered = indexes::has_order(db, table, &key)?;
+                        missing_order = Some((name, (!registered).then_some(key)));
+                    } else if indexes::can_queue_order(db, table, &key)? {
+                        pending_order = Some((name, key));
                     }
                 }
             }
@@ -485,14 +491,27 @@ impl DomainStorageEngine {
         };
         drop(tx);
         drop(conn);
-        if let Some(key) = pending_order {
-            match indexes::register_order(&self.conn.lock(), table, &key) {
-                Ok(true) => eprintln!(
-                    "StorageQuery on {table} requested an unbuilt ordering index; run --rebuild-storage-indexes during maintenance"
-                ),
-                Ok(false) => {}
-                Err(error) => {
-                    eprintln!("Could not register StorageQuery ordering index on {table}: {error}")
+        if let Some((name, key)) = pending_order {
+            let registration = indexes::queue_order(&self.conn.lock(), table, &key);
+            if let Err(error) = registration
+                && self
+                    .warned_missing_orders
+                    .lock()
+                    .insert(format!("{table}:pending_order"))
+            {
+                eprintln!("Could not register pending StorageQuery ordering index {name}: {error}");
+            }
+        }
+        if let Some((name, key)) = missing_order {
+            let registration =
+                key.map(|key| indexes::register_order(&self.conn.lock(), table, &key));
+            if self.warned_missing_orders.lock().insert(name.clone()) {
+                if let Some(Err(error)) = registration {
+                    eprintln!("Could not register StorageQuery ordering index {name}: {error}");
+                } else {
+                    eprintln!(
+                        "StorageQuery on {table} is missing ordering index {name}; run --rebuild-storage-indexes during maintenance"
+                    );
                 }
             }
         }

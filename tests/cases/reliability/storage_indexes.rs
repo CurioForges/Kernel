@@ -573,6 +573,128 @@ fn storage_pages_keep_exact_json_matches_and_ties_before_and_after_maintenance()
 }
 
 #[test]
+fn storage_order_registry_tracks_only_discovered_fields_and_sort_shapes() {
+    let (path, config) = fixture();
+    let mut options = json!({"page":true,"order_by":{"column":"data","key":"new","type":"integer"}});
+    {
+        let kernel = AtelierKernel::open_with_db(&path).unwrap();
+        let writer = kernel.attach_domain("pages");
+        assert!(ids(&query(&writer, &options)).is_empty());
+        for key in 0..64 {
+            let mut nonexistent = options.clone();
+            nonexistent["order_by"]["key"] = json!(format!("absent_{key}"));
+            assert!(ids(&query(&writer, &nonexistent)).is_empty());
+        }
+        let db = Connection::open(&path).unwrap();
+        let count_orders = || db.query_row(
+            "SELECT count(*) FROM kernel_storage_index_fields WHERE table_name='store_pages' AND field_column='page_order'",
+            [], |row| row.get::<_, i64>(0),
+        ).unwrap();
+        assert_eq!(count_orders(), 0);
+        let pending_orders: i64 = db.query_row(
+            "SELECT count(*) FROM kernel_storage_index_fields WHERE table_name='store_pages:pending_order'",
+            [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(pending_orders, 64, "undiscovered keys have a fixed per-table budget");
+
+        writer.storage_insert(json!({"record_id":"params","category":"work","new":7}), json!({}));
+        completed(writer.drain_frames());
+        assert!(ids(&query(&writer, &options)).is_empty());
+        assert_eq!(count_orders(), 0, "params discovery must not register data ordering");
+
+        insert(&writer, "data", "work", json!({"new":1}));
+    }
+    // The first request is sufficient: discovery on write makes it buildable.
+    assert_built(&config, 6);
+    assert_built(&config, 0);
+    {
+        let kernel = AtelierKernel::open_with_db(&path).unwrap();
+        let writer = kernel.attach_domain("pages");
+        let db = Connection::open(&path).unwrap();
+        assert_eq!(ids(&query(&writer, &options)), ["data"]);
+        options["order_by"]["direction"] = json!("desc");
+        assert_eq!(ids(&query(&writer, &options)), ["data"]);
+        options["category"] = json!("work");
+        assert_eq!(ids(&query(&writer, &options)), ["data"]);
+        options["category"] = json!("other");
+        assert!(ids(&query(&writer, &options)).is_empty());
+        let order_count: i64 = db.query_row(
+            "SELECT count(*) FROM kernel_storage_index_fields WHERE table_name='store_pages' AND field_column='page_order'",
+            [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(order_count, 2);
+
+        // A registration from an older implementation may predate field discovery.
+        db.execute(
+            "INSERT INTO kernel_storage_index_fields
+             SELECT 'store_pages', field_key, field_column FROM kernel_storage_index_fields
+             WHERE table_name = 'store_pages:pending_order' AND field_key LIKE '%absent_0%'",
+            [],
+        ).unwrap();
+    }
+    assert_built(&config, 1);
+    assert_built(&config, 0);
+    let db = Connection::open(&path).unwrap();
+    let order_indexes: i64 = db.query_row(
+        "SELECT count(*) FROM sqlite_schema WHERE name GLOB 'idx_storage_order_*'",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(order_indexes, 2, "maintenance must skip the historical absent-field registration");
+}
+
+#[test]
+fn storage_order_index_loss_warns_once_and_offline_rebuild_restores_it() {
+    let (path, config) = fixture();
+    {
+        let kernel = AtelierKernel::open_with_db(&path).unwrap();
+        let writer = kernel.attach_domain("pages");
+        insert(&writer, "a", "work", json!({"rank":1}));
+        insert(&writer, "b", "work", json!({"rank":2}));
+        assert_eq!(all_ids(&writer, diagnostic_page()), ["b", "a"]);
+    }
+    assert_built(&config, 5);
+    let db = Connection::open(&path).unwrap();
+    let index: String = db.query_row(
+        "SELECT name FROM sqlite_schema WHERE name GLOB 'idx_storage_order_*'",
+        [], |row| row.get(0),
+    ).unwrap();
+    db.execute_batch(&format!("DROP INDEX {index}")).unwrap();
+    drop(db);
+
+    let run = || {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "storage_indexes::storage_missing_order_diagnostic_child", "--ignored", "--nocapture"])
+            .env("ATELIER_TEST_MISSING_ORDER_DB", &path)
+            .output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let warning = format!("StorageQuery on store_pages is missing ordering index {index}");
+    let stderr = run();
+    assert_eq!(stderr.matches(&warning).count(), 1, "{stderr}");
+    assert!(stderr.contains("--rebuild-storage-indexes"));
+    assert_built(&config, 1);
+    assert_built(&config, 0);
+    assert!(!run().contains(&warning));
+}
+
+fn diagnostic_page() -> Value {
+    json!({"page":true,"domain":"pages","limit":1,
+        "order_by":{"column":"data","key":"rank","type":"integer","direction":"desc"}})
+}
+
+#[test]
+#[ignore = "child process of storage_order_index_loss_warns_once_and_offline_rebuild_restores_it"]
+fn storage_missing_order_diagnostic_child() {
+    let path = std::env::var_os("ATELIER_TEST_MISSING_ORDER_DB").unwrap();
+    let kernel = AtelierKernel::open_with_db(path).unwrap();
+    let reader = kernel.attach_domain("reader");
+    for _ in 0..3 {
+        assert_eq!(all_ids(&reader, diagnostic_page()), ["b", "a"]);
+    }
+}
+
+#[test]
 fn storage_cursor_is_scoped_and_continues_after_restart_and_record_changes() {
     let (path, _) = fixture();
     let mut options = json!({"page":true,"limit":2,"category":"work","filter":{"keep":true,"tag":"in_params"},
@@ -824,5 +946,120 @@ fn storage_page_benchmark() {
         }
         drop(db);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}
+#[test]
+#[ignore = "manual release-mode stress probe on an isolated multi-domain kernel"]
+fn storage_unindexed_concurrency_probe() {
+    use std::sync::{Barrier, mpsc};
+    use std::time::{Duration, Instant};
+
+    let (path, _) = fixture();
+    let kernel = AtelierKernel::open_with_db(&path).unwrap();
+    let writer = kernel.attach_domain("stress");
+    let long_reader = kernel.attach_domain("long_reader");
+    let fast_reader = kernel.attach_domain("fast_reader");
+    let unrelated = kernel.attach_domain("unrelated");
+    insert(&writer, "point", "control", json!({"rank":-1}));
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(
+        "WITH RECURSIVE rows(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM rows WHERE i < 500000)
+         INSERT INTO store_stress SELECT 'stress' || i,'seed','stress','StorageInsert','{}',
+         json_object('rank', i, 'hit', CASE WHEN i <= 2 THEN 'rare' ELSE 'no' END,
+                     'details', 'fixed payload for exact-filter decoding'),i,i FROM rows;"
+    ).unwrap();
+    let sql = r#"SELECT record_id, data FROM store_stress WHERE category = ?
+        AND json_type(data, '$."rank"') = 'integer'
+        AND typeof(json_extract(data, '$."rank"')) = 'integer'
+        ORDER BY json_extract(data, '$."rank"') DESC, record_id DESC"#;
+    let plan = selection_plan(&db, sql, &[&"stress"]);
+    assert!(plan.iter().any(|line| line.contains("TEMP B-TREE")), "{plan:?}");
+    drop(db);
+    println!("500000 candidates per long request, no ordering/filter index: {plan:?}");
+
+    let fast_query = json!({"page":true,"limit":1,"domain":"stress","record_id":"point"});
+    let runtime = |client: &atelier_kernel::DomainPipeClient| {
+        client.send_one(vec!["kernel.runtime".into()], "QueryRuntime", json!({}), json!({}))
+    };
+    let elapsed_ms = |start: Instant| start.elapsed().as_secs_f64() * 1000.0;
+    let sample = |hit: &str, expected_count: usize, ordinal: usize| {
+        let (begun, ready) = mpsc::channel();
+        let barrier = Barrier::new(5);
+        std::thread::scope(|scope| {
+            let long = scope.spawn(|| {
+                let start = Instant::now();
+                begun.send(()).unwrap();
+                let id = long_reader.storage_query(json!({
+                    "page":true,"limit":20,"domain":"stress","category":"stress","filter":{"hit":hit},
+                    "order_by":{"column":"data","key":"rank","type":"integer","direction":"desc"},
+                }));
+                (id, elapsed_ms(start))
+            });
+            ready.recv().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !long_reader.drain_frames().iter().any(|frame| matches!(frame,
+                KernelToDomainFrame::Receipt(receipt) if receipt.status == ContractStatus::Started))
+            {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            // Start the probes after the slow query has entered its SQLite work.
+            std::thread::sleep(Duration::from_millis(35));
+            assert!(!long.is_finished());
+            let fast = scope.spawn(|| {
+                barrier.wait();
+                let start = Instant::now();
+                assert_eq!(ids(&query(&fast_reader, &fast_query)), ["point"]);
+                elapsed_ms(start)
+            });
+            let write = scope.spawn(|| {
+                barrier.wait();
+                let start = Instant::now();
+                insert(&writer, &format!("write_{hit}_{ordinal}"), "control", json!({"rank": 0}));
+                elapsed_ms(start)
+            });
+            let separate = scope.spawn(|| {
+                barrier.wait();
+                let start = Instant::now();
+                runtime(&unrelated);
+                let ms = elapsed_ms(start);
+                completed(unrelated.drain_frames());
+                ms
+            });
+            let same = scope.spawn(|| {
+                barrier.wait();
+                let start = Instant::now();
+                (runtime(&long_reader), elapsed_ms(start))
+            });
+            barrier.wait();
+            let (long_id, long_ms) = long.join().unwrap();
+            let (same_id, same_ms) = same.join().unwrap();
+            let mut terminals = long_reader.drain_frames().into_iter().filter_map(|frame| match frame {
+                KernelToDomainFrame::Receipt(receipt) if receipt.status.is_terminal() => Some(receipt),
+                _ => None,
+            });
+            let page = terminals.find(|r| r.message_id == long_id).unwrap();
+            assert_eq!(page.status, ContractStatus::Completed);
+            let page = page.data.unwrap();
+            assert_eq!(ids(&page).len(), expected_count);
+            assert_eq!(page["has_more"], false);
+            assert_eq!(terminals.find(|r| r.message_id == same_id).unwrap().status, ContractStatus::Completed);
+            [long_ms, fast.join().unwrap(), write.join().unwrap(), separate.join().unwrap(), same_ms]
+        })
+    };
+    let fast_base = (0..7).map(|_| {
+        let start = Instant::now();
+        query(&fast_reader, &fast_query);
+        elapsed_ms(start)
+    }).collect::<Vec<_>>();
+    println!("uncontended point page: {:?}", fast_base);
+    for (hit, count) in [("rare", 2), ("none", 0)] {
+        let samples = (0..7).map(|i| sample(hit, count, i)).collect::<Vec<_>>();
+        for (i, operation) in ["scan", "other_domain_page", "same_table_write", "other_domain_runtime", "same_domain_runtime"].iter().enumerate() {
+            let mut times = samples.iter().map(|sample| sample[i]).collect::<Vec<_>>();
+            let p50 = percentile(&mut times, 50);
+            let p95 = percentile(&mut times, 95);
+            println!("{hit},{operation},{p50:.3},{p95:.3}");
+        }
     }
 }

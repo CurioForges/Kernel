@@ -83,6 +83,13 @@ pub(super) struct SortIndex {
 }
 
 impl SortIndex {
+    pub(super) fn json_field(&self) -> Option<(JsonColumn, &str)> {
+        match &self.key {
+            SortKey::Json(column, key, _) => Some((*column, key)),
+            SortKey::CreatedAt | SortKey::UpdatedAt => None,
+        }
+    }
+
     pub(super) fn registry_key(&self) -> Result<String, StorageError> {
         Ok(serde_json::to_string(self)?)
     }
