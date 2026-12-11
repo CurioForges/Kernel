@@ -1,0 +1,274 @@
+name: Local read-only workflow acceptance
+'on':
+  workflow_dispatch:
+    inputs:
+      tag:
+        required: false
+        default: model-artifacts
+jobs:
+  mirror:
+    runs-on: local
+    timeout-minutes: 60
+    env:
+      GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GITEA_URL: ${{ github.server_url }}
+      CNB_TOKEN: ${{ secrets.ATELIER_CNB_TOKEN }}
+      CNB_API: https://api.cnb.cool
+      CNB_REPO: Atelier-2026/Kernel
+      GITLAB_TOKEN: ${{ secrets.ATELIER_GITLAB_TOKEN }}
+      GITLAB_PROJECT: '88933579'
+      GITLAB_PACKAGE: atelier-kernel
+    steps:
+    - name: Mirror latest release to CNB & GitLab and verify
+      shell: ${{ runner.os == 'Windows' && 'python {0}' || 'python3 {0}' }}
+      run: |
+        import urllib.request
+        _original = urllib.request.urlopen
+        def _readonly(req,*args,**kwargs):
+            if hasattr(req,'get_method') and req.get_method() != 'GET':
+                raise RuntimeError('Read-only replay blocked '+req.get_method())
+            return _original(req,*args,**kwargs)
+        urllib.request.urlopen = _readonly
+        import hashlib, json, os, pathlib, tempfile, urllib.parse, urllib.request
+
+        gitea_url = os.environ["GITEA_URL"].rstrip("/")
+        gitea_tok = os.environ["GITEA_TOKEN"]
+        repo = os.environ["GITHUB_REPOSITORY"]
+        cnb_tok = os.environ.get("CNB_TOKEN", "").strip()
+        cnb_api = os.environ.get("CNB_API", "https://api.cnb.cool").rstrip("/")
+        cnb_repo = os.environ.get("CNB_REPO", "").strip()
+        gl_tok = os.environ.get("GITLAB_TOKEN", "").strip()
+        gl_proj = os.environ.get("GITLAB_PROJECT", "").strip()
+        gl_pkg = os.environ.get("GITLAB_PACKAGE", "atelier-kernel").strip()
+
+        def http_json(method, url, headers, body=None, timeout=60):
+            data = json.dumps(body).encode("utf-8") if body is not None else None
+            h = dict(headers)
+            if data is not None:
+                h["Content-Type"] = "application/json"
+            req = urllib.request.Request(url, data=data, headers=h, method=method)
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                raw = r.read().decode("utf-8", "replace").strip()
+                return json.loads(raw) if raw else {}
+
+        g_hdr = {"Authorization": f"token {gitea_tok}", "Accept": "application/json"}
+        rels = http_json("GET", f"{gitea_url}/api/v1/repos/{repo}/releases?limit=1", g_hdr)
+        if not rels:
+            raise RuntimeError("no release in this repo yet")
+        first = rels[0]
+        tag = first["tag_name"]
+        ver = tag.lstrip("v")
+        assets = first.get("assets", [])
+        print(f"release {tag}: {len(assets)} asset(s)")
+
+        work = pathlib.Path(tempfile.mkdtemp(prefix="mirror-rel-"))
+        local_assets = []
+        for a in assets:
+            p = work / a["name"]
+            req = urllib.request.Request(a["browser_download_url"], headers=g_hdr)
+            p.write_bytes(urllib.request.urlopen(req, timeout=1800).read())
+            local_assets.append({
+                "name": a["name"],
+                "path": p,
+                "size": p.stat().st_size,
+                "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+            })
+        want = sorted(x["name"] for x in local_assets)
+
+        # 1. Mirror to CNB
+        if cnb_repo and cnb_tok:
+            c_hdr = {"Authorization": f"Bearer {cnb_tok}", "Accept": "application/vnd.cnb.api+json"}
+            c_rels = http_json("GET", f"{cnb_api}/{cnb_repo}/-/releases", c_hdr)
+            hit = next((x for x in c_rels if x.get("tag_name") == tag), None)
+            if hit:
+                rel_id = hit["id"]
+            else:
+                created = http_json("POST", f"{cnb_api}/{cnb_repo}/-/releases", c_hdr, {
+                    "tag_name": tag,
+                    "name": f"{repo.split('/')[-1]} {tag}",
+                    "description": "mirror of the Gitea release",
+                    "draft": False,
+                    "prerelease": False,
+                    "target_commitish": "master",
+                })
+                rel_id = created["id"]
+            detail = http_json("GET", f"{cnb_api}/{cnb_repo}/-/releases/{rel_id}", c_hdr)
+            existing = {x["name"]: x.get("size") for x in detail.get("assets", [])}
+            ok = skipped = 0
+            for a in local_assets:
+                if existing.get(a["name"]) == a["size"]:
+                    print(f"  = cnb {a['name']}")
+                    skipped += 1
+                    continue
+                u = http_json("POST", f"{cnb_api}/{cnb_repo}/-/releases/{rel_id}/asset-upload-url", c_hdr, {
+                    "asset_name": a["name"], "size": a["size"], "overwrite": True, "ttl": 0
+                })
+                put_req = urllib.request.Request(u["upload_url"], data=a["path"].read_bytes(), method="PUT")
+                with urllib.request.urlopen(put_req, timeout=1800):
+                    pass
+                if u.get("verify_url"):
+                    try:
+                        http_json("POST", u["verify_url"], c_hdr)
+                    except Exception:
+                        pass
+                print(f"  + cnb {a['name']}")
+                ok += 1
+            print(f"cnb: pushed {ok}, skipped {skipped}")
+            detail2 = http_json("GET", f"{cnb_api}/{cnb_repo}/-/releases/{rel_id}", c_hdr)
+            got = sorted(x["name"] for x in detail2.get("assets", []))
+            if got != want:
+                raise RuntimeError(f"cnb mismatch: want={want} got={got}")
+        else:
+            print("no cnb token/repo, skip")
+
+        # 2. Mirror to GitLab Generic Packages
+        if gl_proj and gl_tok:
+            gl_api = f"https://gitlab.com/api/v4/projects/{gl_proj}"
+            gl_hdr = {"PRIVATE-TOKEN": gl_tok}
+            pkgs = http_json("GET", f"{gl_api}/packages?package_name={urllib.parse.quote(gl_pkg)}&per_page=100", gl_hdr)
+            pkg = next((x for x in pkgs if x.get("version") == ver), None)
+            rows = http_json("GET", f"{gl_api}/packages/{pkg['id']}/package_files?per_page=100", gl_hdr) if pkg else []
+            pushed = skipped = 0
+            for a in local_assets:
+                mine = [r for r in rows if r.get("file_name") == a["name"]]
+                if len(mine) == 1 and mine[0].get("file_sha256") == a["sha256"]:
+                    print(f"  = gitlab {a['name']}")
+                    skipped += 1
+                    continue
+                for r in mine:
+                    http_json("DELETE", f"{gl_api}/packages/{pkg['id']}/package_files/{r['id']}", gl_hdr)
+                url = f"{gl_api}/packages/generic/{urllib.parse.quote(gl_pkg)}/{urllib.parse.quote(ver)}/{urllib.parse.quote(a['name'])}"
+                put_req = urllib.request.Request(url, data=a["path"].read_bytes(), headers=gl_hdr, method="PUT")
+                with urllib.request.urlopen(put_req, timeout=1800):
+                    pass
+                print(f"  + gitlab {a['name']}")
+                pushed += 1
+            print(f"gitlab: pushed {pushed}, skipped {skipped}")
+        else:
+            print("no gitlab token/project, skip")
+
+        print(f"mirrors aligned with release {tag}")
+  publish-existing:
+    runs-on: local
+    timeout-minutes: 10
+    env:
+      GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
+      GITEA_URL: ${{ github.server_url }}
+      TAG: v0.0.7
+      RELEASE_ID: '10711'
+    steps:
+    - name: Checkout release workflow
+      uses: actions/checkout@v4
+      with:
+        token: ${{ secrets.ATELIER_PAT }}
+    - name: Publish complete release
+      shell: ${{ runner.os == 'Windows' && 'python {0}' || 'python3 {0}' }}
+      run: |
+        import json, os, urllib.request
+        _original = urllib.request.urlopen
+        def _read_only(req,*a,**k):
+            method = req.get_method()
+            if method == 'GET':
+                return _original(req,*a,**k)
+            if method == 'PATCH' and req.full_url.endswith('/releases/'+os.environ['RELEASE_ID']):
+                assert json.loads(req.data) == {'draft': False}
+                value = json.dumps({'html_url':'read-only replay; final PATCH not sent'}).encode()
+                import io
+                return io.BytesIO(value)
+            raise RuntimeError('Read-only replay blocked '+method)
+        urllib.request.urlopen = _read_only
+        import runpy, sys
+        sys.argv = ['ci/kernel_release.py', 'publish']
+        runpy.run_path('ci/kernel_release.py', run_name='__main__')
+  notify-existing:
+    runs-on: local
+    timeout-minutes: 15
+    env:
+      GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
+      GITEA_URL: ${{ github.server_url }}
+      VERSION: v0.0.7
+    steps:
+    - name: Notify all domain repos
+      shell: ${{ runner.os == 'Windows' && 'python {0}' || 'python3 {0}' }}
+      run: |
+        import urllib.request
+        _original = urllib.request.urlopen
+        def _readonly(req,*args,**kwargs):
+            if hasattr(req,'get_method') and req.get_method() != 'GET':
+                raise RuntimeError('Read-only replay blocked '+req.get_method())
+            return _original(req,*args,**kwargs)
+        urllib.request.urlopen = _readonly
+        import base64, datetime, json, os, re, urllib.error, urllib.request, uuid
+
+        base = os.environ["GITEA_URL"].rstrip("/")
+        tok = os.environ["GITEA_TOKEN"]
+        kv = os.environ["VERSION"].removeprefix("v")
+        if not re.fullmatch(r"\d+\.\d+\.\d+", kv):
+            raise SystemExit("expected a published kernel version")
+        stamp = f"-k{kv}-s{kv}-"
+        hdrs = {"Authorization": f"token {tok}", "Accept": "application/json"}
+
+        def req(method, url, payload=None):
+            data = json.dumps(payload).encode("utf-8") if payload is not None else None
+            h = dict(hdrs)
+            if data is not None:
+                h["Content-Type"] = "application/json; charset=utf-8"
+            r = urllib.request.Request(url, data=data, headers=h, method=method)
+            with urllib.request.urlopen(r, timeout=60) as resp:
+                raw = resp.read().decode("utf-8", "replace").strip()
+                return json.loads(raw) if raw else {}
+
+        release = req("GET", f"{base}/api/v1/repos/Atelier/core-kernel/releases/tags/v{kv}")
+        if release.get("draft"):
+            raise SystemExit(f"kernel v{kv} is still a draft")
+        found = req("GET", f"{base}/api/v1/repos/search?q=atelier-domain&topic=true&limit=50")
+        bumped = skip = fail = 0
+        for repo in found.get("data", []):
+            full = repo["full_name"]
+            has_train = False
+            try:
+                rels = req("GET", f"{base}/api/v1/repos/{full}/releases?limit=5")
+                for rel in rels:
+                    for a in rel.get("assets", []):
+                        if stamp in a.get("name", "") and a.get("name", "").endswith(".zip"):
+                            has_train = True
+            except Exception:
+                pass
+            if has_train:
+                print(f"  skip {repo['name']}: already has {stamp}")
+                skip += 1
+                continue
+
+            path = ".atelier/kernel-train"
+            now_z = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            content_b64 = base64.b64encode(f"{kv} {now_z}\n".encode()).decode("ascii")
+            message = f"chore: rebuild for kernel {kv}"
+            branch = f"automation/kernel-train-v{kv}-{os.environ['GITHUB_RUN_ID']}-{uuid.uuid4().hex[:8]}"
+            api = f"{base}/api/v1/repos/{full}"
+            try:
+                req("POST", f"{api}/branches", {"new_branch_name": branch, "old_branch_name": "master"})
+                try:
+                    sha = req("GET", f"{api}/contents/{path}?ref={branch}")["sha"]
+                except urllib.error.HTTPError as exc:
+                    if exc.code != 404:
+                        raise
+                    sha = None
+                body = {"message": message, "content": content_b64, "branch": branch}
+                method = "POST"
+                if sha:
+                    body["sha"] = sha
+                    method = "PUT"
+                req(method, f"{api}/contents/{path}", body)
+                pull = req("POST", f"{api}/pulls", {"base": "master", "head": branch, "title": message})
+                req("POST", f"{api}/pulls/{pull['number']}/merge", {
+                    "do": "merge", "head_commit_id": pull["head"]["sha"],
+                    "delete_branch_after_merge": True,
+                })
+                print(f"  bumped {repo['name']} via PR #{pull['number']}")
+                bumped += 1
+            except Exception as exc:
+                print(f"  FAILED {repo['name']}: {exc}")
+                fail += 1
+        print(f"domains: bumped={bumped} skipped={skip} failed={fail} (train {stamp})")
+        if fail:
+            raise SystemExit(1)
