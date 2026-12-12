@@ -1,0 +1,1 @@
+{"name":"atelier-kernel-site","private":true,"type":"module","scripts":{"build":"node build.mjs"},"dependencies":{"markdown-it":"14.2.0"}}

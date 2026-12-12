@@ -1,0 +1,32 @@
+name: Kernel website preview
+on:
+  pull_request:
+    paths:
+      - 'site/**'
+      - '.github/workflows/kernel-site.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  static-site:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: node verify.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-site-preview
+          path: site/dist/
+          include-hidden-files: true
