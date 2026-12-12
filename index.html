@@ -1,35 +1,82 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Unified runtime for independently developed software domains."><link rel="icon" href="/Kernel/assets/kernel.svg" type="image/svg+xml"><title>Atelier Kernel · Modular Application Infrastructure</title><link rel="stylesheet" href="/Kernel/assets/theme.css"><script type="module" src="/Kernel/assets/ui.mjs"></script><body><a class="skip" href="#main">Skip to content</a><header class="nav"><a class="brand" href="/Kernel/"><img src="/Kernel/assets/kernel.svg" alt="" width="32" height="32"> Atelier <b>Kernel</b></a><div class="navlinks"><a href="/Kernel/docs/getting-started/">Docs</a><a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">Release</a><a href="https://github.com/CurioForges/Kernel">GitHub ↗</a></div></header><main id="main">
-<section class="hero section">
-<div class="hero-copy"><div class="eyebrow"><span class="signal"></span> APPLICATION KERNEL / V0.0.7</div>
-<h1>Build business logic,<br><em>not infrastructure.</em></h1>
-<p>One kernel. Independent domains. A unified runtime for modular software.</p>
-<div class="actions"><a class="btn primary" href="/Kernel/docs/getting-started/">Get started <span>↗</span></a><a class="btn" href="/Kernel/docs/">Explore docs</a></div>
-<div class="hero-foot">Independent processes · Rust runtime · MIT licensed</div></div>
-<div class="schematic" aria-label="Domain architecture diagram"><div class="plate-head"><span>01 / RUNTIME TOPOLOGY</span><span>IPC / PROCESS BOUNDARY</span></div>
-<div class="nodes"><span>01 <b>Scheduler</b></span><span>02 <b>Workers</b></span><span>03 <b>Web</b></span></div>
-<div class="wire" aria-hidden="true"></div><div class="kernel"><img src="/Kernel/assets/kernel.svg" alt="" width="52" height="52"><div><strong>Atelier Kernel</strong><small>Named endpoints · Scoped storage</small></div></div><div class="wire short" aria-hidden="true"></div>
-<div class="ledger"><b>Durable ledger</b><span>Message and submission records</span></div><div class="plate-foot">Domains communicate through messages, not shared memory.</div></div>
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="A single-machine application kernel that helps developers and AI coding agents work within one domain and its public contracts."><link rel="icon" href="/Kernel/assets/kernel.svg" type="image/svg+xml"><title>Atelier Kernel · Build business logic, not infrastructure</title><link rel="stylesheet" href="/Kernel/assets/theme.css"><link rel="stylesheet" href="/Kernel/assets/home.css"><script type="module" src="/Kernel/assets/ui.mjs"></script><body><a class="skip" href="#main">Skip to content</a><header class="nav"><a class="brand" href="/Kernel/"><img src="/Kernel/assets/kernel.svg" alt="" width="32" height="32"> Atelier <b>Kernel</b></a><div class="navlinks"><a href="/Kernel/docs/getting-started/">Docs</a><a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">Release</a><a href="https://github.com/CurioForges/Kernel">GitHub ↗</a></div></header><main id="main" class="kernel-home">
+<section class="hero section" aria-labelledby="home-title">
+  <div class="hero-copy">
+    <div class="eyebrow"><span class="signal"></span> ATELIER KERNEL / V0.0.7</div>
+    <h1 id="home-title">Build business logic,<br><em>not infrastructure.</em></h1>
+    <p class="home-intro">A single-machine application kernel for modular software. Give developers and AI coding agents one domain to work on, not an entire system to untangle.</p>
+    <div class="actions"><a class="btn primary" href="/Kernel/docs/getting-started/">Get started <span aria-hidden="true">↗</span></a><a class="btn" href="#workflow">See the development loop <span aria-hidden="true">↓</span></a></div>
+    <div class="hero-foot">Rust runtime · Python, Node.js &amp; Rust SDKs · MIT</div>
+  </div>
+  <figure class="scope-plate" aria-labelledby="scope-title">
+    <figcaption class="scope-title" id="scope-title"><span>THE TASK BOUNDARY</span><span>01 / SINGLE HOST</span></figcaption>
+    <div class="scope-active">
+      <small>THE CODE YOU CHANGE</small>
+      <strong>Worker domain</strong>
+      <span>Local source + public message contracts</span>
+    </div>
+    <div class="scope-route"><code>worker.echo</code><span>Named handler</span></div>
+    <div class="scope-kernel"><img src="/Kernel/assets/kernel.svg" alt="" width="38" height="38"><div><strong>Atelier Kernel</strong><span>Routes messages · Owns shared infrastructure</span></div></div>
+    <div class="scope-neighbors"><div><strong>Client domain</strong><small>Separate process</small></div><div><strong>Web domain</strong><small>Separate process</small></div></div>
+    <p>Other domains collaborate across public contracts. Their private implementations stay outside this task.</p>
+  </figure>
 </section>
-<section class="section divided"><div class="eyebrow">01 / WHY A KERNEL</div><h2>Different domains. One runtime contract.</h2>
-<div class="pair"><div class="panel muted"><small>BUILD IT IN EVERY DOMAIN</small><h3>Repeated infrastructure</h3><p>Each module has to design its IPC, decide what to persist, supervise processes and coordinate deployments.</p></div><div class="panel accent"><small>SHARE IT THROUGH ATELIER</small><h3>Independent business logic</h3><p>The kernel provides common IPC, routing, storage and supervision. Domains own their own state, handlers and business-level recovery.</p></div></div></section>
-<section class="section divided"><div class="eyebrow">02 / CAPABILITIES</div><h2>Common infrastructure, explicit boundaries.</h2>
-<div class="cards">
-<a class="panel" href="/Kernel/docs/contract/"><small>01 / MESSAGES</small><h3>IPC and routing</h3><p>Named endpoints connect independently running domains. Receipts track kernel message execution.</p></a>
-<a class="panel" href="/Kernel/docs/storage/"><small>02 / STATE</small><h3>Persistent storage</h3><p>Use domain-scoped storage, native queries and cursor pagination through the SDK.</p></a>
-<a class="panel" href="/Kernel/docs/lifecycle/"><small>03 / OPERATIONS</small><h3>Process supervision</h3><p>Attach, detach and roll a domain using the control plane. Read the lifecycle contract for failure and platform caveats.</p></a>
-<a class="panel" href="/Kernel/docs/python/"><small>04 / SDK</small><h3>Three languages</h3><p>Python, Node.js and Rust share the kernel protocol through separate SDKs.</p></a>
-</div></section>
-<section class="section divided" id="demo"><div class="eyebrow">03 / INTERACTIVE MODEL</div><h2>Follow a message through the runtime.</h2><p class="lede">This browser simulation illustrates the flow. It does not execute Atelier Kernel or promise delivery, replay or zero-downtime updates.</p>
-<div class="demo panel"><div class="demo-state"><span>Worker process</span><strong id="worker-state">Detached</strong></div><div class="demo-actions"><button data-action="attach">Attach worker</button><button data-action="send">Send a message</button><button data-action="persist">Write a record</button><button data-action="roll">Roll worker</button><button data-action="detach">Detach worker</button><button data-action="reset">Reset demo</button></div><ol id="events" aria-live="polite" aria-label="Simulation events"><li>Ready. Attach a worker to begin.</li></ol></div></section>
-<section class="section divided"><div class="eyebrow">04 / DEVELOPER EXPERIENCE</div><h2>Write a handler. Call it through the kernel.</h2><div class="pair"><div><p>Start from the released runtime and a small Python domain. Then try a second domain, the control CLI or a different SDK.</p><a class="btn" href="/Kernel/docs/getting-started/">Read the quick start ↗</a></div><pre><code>from atelier_sdk import AtelierDomain
 
-domain = AtelierDomain("worker")
+<section class="section divided" aria-labelledby="isolation-title">
+  <div class="eyebrow">01 / DESIGN GOAL</div>
+  <div class="home-split">
+    <h2 id="isolation-title">Keep local changes local.</h2>
+    <div><p class="home-intro">We call it <strong>process-level cognitive isolation</strong>: when a change stays within a domain’s contract, the starting point is its own source, its inputs and outputs, and the SDK. Not the internals of its neighbors.</p><p>The kernel provides the same infrastructure to every domain. A coding agent can work with the same bounded context as a developer. A change to a shared contract still needs coordination and end-to-end tests.</p><a href="/Kernel/docs/boundaries/">Read the architectural boundaries <span aria-hidden="true">↗</span></a></div>
+  </div>
+  <div class="home-mechanisms">
+    <a class="panel" href="/Kernel/docs/contract/"><small>01 / COMMUNICATION</small><h3>Call the contract</h3><p>Separate processes call named handlers through the SDK. The kernel routes messages and returns receipts; domains own the shape and meaning of their JSON.</p></a>
+    <a class="panel" href="/Kernel/docs/storage/"><small>02 / DATA</small><h3>Keep state with its owner</h3><p>Domains write their own records through the SDK. The kernel handles queries, indexes and paging, without making business decisions about the data.</p></a>
+    <a class="panel" href="/Kernel/docs/lifecycle/"><small>03 / OPERATIONS</small><h3>Verify and update one domain</h3><p>Call the registered handler, inspect its receipt and logs, then update the domain through the control plane, subject to its readiness contract.</p></a>
+  </div>
+</section>
 
-@domain.handler("echo")
-async def echo(msg):
-    return {"echo": msg.data}</code></pre></div></section>
-<section class="section divided"><div class="eyebrow">05 / BUILT ON ATELIER</div><h2>See it used outside the demo.</h2>
-<div class="pair"><a class="panel" href="https://github.com/CurioForges/RunnerMeld"><small>OPEN SOURCE / CI</small><h3>RunnerMeld ↗</h3><p>Free CI runner orchestration. Provider, cluster and web domains evolve independently.</p></a>
-<a class="panel" href="/Kernel/docs/architecture/"><small>ENGINEERING EVIDENCE</small><h3>Read the architecture ↗</h3><p>Inspect the versioned contract, including what is durable and what is not guaranteed after a crash.</p></a></div></section>
+<section class="section divided" id="workflow" aria-labelledby="workflow-title">
+  <div class="eyebrow">02 / FOR DEVELOPERS AND CODING AGENTS</div>
+  <h2 id="workflow-title">One domain. A complete feedback loop.</h2>
+  <p class="lede">Change an echo handler without touching the client. The same registered handler can be called directly over the CLI, then exercised through the client in the runnable two-domain example.</p>
+  <ol class="home-steps">
+    <li><span>01</span><h3>Scope</h3><p>Hand over the domain source, its message contract, the SDK guide and the acceptance criteria.</p></li>
+    <li><span>02</span><h3>Edit</h3><p>Implement the handler in its own domain. Run <code>--check</code> and the domain’s tests.</p></li>
+    <li><span>03</span><h3>Verify</h3><p>Invoke the registered handler. Read its terminal receipt and check the business result in <code>data</code>.</p></li>
+    <li><span>04</span><h3>Update</h3><p>Use the authenticated control plane to update that domain. Verify readiness and re-run the call.</p></li>
+  </ol>
+  <div class="home-terminal">
+    <div class="terminal-top"><span>TERMINAL / RUNNABLE EXAMPLE</span><a href="/Kernel/docs/examples/">Get the full example <span aria-hidden="true">↗</span></a></div>
+    <pre><code>atelier-kernel call worker.echo '{"text":"hello"}' --db ./data/atelier_kernel.db</code></pre>
+    <p>With the example running, look for <code>completed</code> and <code>{"echo":{"text":"hello"}}</code> inside <code>data</code>.</p>
+  </div>
+</section>
+
+<section class="section divided" aria-labelledby="case-title">
+  <div class="eyebrow">03 / BUILT ON ATELIER</div>
+  <div class="home-split">
+    <div><h2 id="case-title">RunnerMeld</h2><p class="home-intro">A real application, not a demo shell.</p><a class="btn" href="https://github.com/CurioForges/RunnerMeld">Explore the public source <span aria-hidden="true">↗</span></a></div>
+    <div>
+      <p>RunnerMeld is an open-source application that orchestrates CI runners. The kernel provides infrastructure; RunnerMeld decides which compute to use and how to show its status.</p>
+      <dl class="case-roles"><div><dt>Cluster</dt><dd>Matches queued work to available capacity.</dd></div><div><dt>Providers</dt><dd>Manage runner and compute lifecycles.</dd></div><div><dt>Web</dt><dd>Presents task and provider information.</dd></div></dl>
+    </div>
+  </div>
+</section>
+
+<section class="section divided home-limit" aria-labelledby="limit-title">
+  <div class="eyebrow">04 / THE BOUNDARY OF THE PROMISE</div>
+  <div class="home-split">
+    <h2 id="limit-title">An application kernel, not an AI runtime.</h2>
+    <div><p>No models or agent orchestration are built in. Process and contract boundaries can reduce the context a local task needs; they are not an OS security sandbox or a substitute for review.</p><p>Durable messages are persisted before delivery. The kernel does not blindly replay unfinished work after restart. Domains still own idempotency and recovery; neither exactly-once business effects nor uninterrupted updates are guaranteed.</p><a href="/Kernel/docs/message-identity/">Read the delivery and identity contract <span aria-hidden="true">↗</span></a></div>
+  </div>
+</section>
+
+<section class="section divided" id="demo" aria-labelledby="demo-title">
+  <div class="eyebrow">05 / OPTIONAL SIMULATION</div>
+  <details class="sim-disclosure">
+    <summary id="demo-title">Try the runtime lifecycle in your browser</summary>
+    <p>This illustration does not run Atelier Kernel. For real calls and receipts, use the <a href="/Kernel/docs/examples/">two-domain example</a>.</p>
+    <div class="demo panel"><div class="demo-state"><span>Worker process</span><strong id="worker-state">Detached</strong></div><div class="demo-actions"><button data-action="attach">Attach worker</button><button data-action="send">Send a message</button><button data-action="persist">Write a record</button><button data-action="roll">Roll worker</button><button data-action="detach">Detach worker</button><button data-action="reset">Reset demo</button></div><ol id="events" aria-live="polite" aria-label="Simulation events"><li>Ready. Attach a worker to begin.</li></ol></div>
+  </details>
+</section>
 </main>
 <footer><span>CurioForges / Atelier Kernel</span><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/LICENSE">MIT license</a><a href="https://github.com/CurioForges/Kernel/releases">Releases</a><a href="https://github.com/CurioForges/Kernel">Source ↗</a></footer></body></html>
