@@ -11,7 +11,8 @@
 //!   `TerminateJobObject` 一次带走整棵树；内核自己崩掉时句柄被系统回收，
 //!   子进程同样会被带走。域显式关闭 Job 或挂 Job 失败时退回
 //!   快照遍历：按父子关系把整棵子树一个个 TerminateProcess。
-//! - **Unix**：spawn 时 `setsid()` 建独立进程组，停域时 `kill(-pgid, SIGKILL)`。
+//! - **Unix**：spawn 时 `setsid()` 建独立进程组，停域时清理该组。
+//!   Linux 另由组内守护进程处理内核意外退出。
 //!
 //! 这个模块只负责"边界"和"拆掉边界"，不碰管道、不碰状态机。
 
@@ -146,7 +147,41 @@ mod imp {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
+mod imp {
+    use std::os::fd::OwnedFd;
+
+    pub struct DomainTree {
+        pid: u32,
+        lock: Option<OwnedFd>,
+    }
+
+    impl DomainTree {
+        pub fn attach(pid: u32, lock: OwnedFd) -> Self {
+            Self { pid, lock: Some(lock) }
+        }
+
+        #[cfg(test)]
+        pub fn detached(pid: u32) -> Self {
+            Self { pid, lock: None }
+        }
+
+        /// The leader has been reaped or can no longer be polled. Only the
+        /// guard can identify this exact group now, by its own membership.
+        pub fn release(&mut self) {
+            self.lock.take();
+        }
+
+        /// Called before reaping the Child, while its PID is still reserved.
+        pub fn terminate(&mut self) {
+            if let Some(_lock) = self.lock.take() {
+                unsafe { libc::kill(-(self.pid as libc::pid_t), libc::SIGKILL) };
+            }
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
 mod imp {
     use std::process::Child;
 
@@ -159,6 +194,7 @@ mod imp {
             Self { pid: child.id() }
         }
 
+        #[cfg(test)]
         pub fn detached(pid: u32) -> Self {
             Self { pid }
         }

@@ -59,7 +59,7 @@ fn wait_for_domain(host: &mut Host, path: &Path) -> DomainProbe {
 }
 
 #[test]
-fn sigkill_of_running_kernel_kills_direct_domain_without_sdk() {
+fn sigkill_of_running_kernel_reclaims_its_domain_group_without_sdk() {
     let root = std::env::temp_dir().join(format!("atelier-pdeath-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&root).unwrap();
     let config = root.join("boot.json");
@@ -70,8 +70,26 @@ fn sigkill_of_running_kernel_kills_direct_domain_without_sdk() {
             "web_ui_enabled": false,
             "domains": [{
                 "domain_id": "crash_probe",
-                "command": "/bin/sh",
-                "args": ["-c", "echo $$ > domain.pid; exec /bin/sleep 120"],
+                "command": "python3",
+                "args": ["-c", r#"
+import os, pathlib, subprocess
+
+def record(name, pid):
+    temporary = pathlib.Path(name + '.tmp')
+    temporary.write_text(str(pid))
+    temporary.replace(name + '.pid')
+
+if os.fork() == 0:
+    if os.fork() != 0:
+        os._exit(0)
+    record('reparented', os.getpid())
+    os.execl('/bin/sleep', 'sleep', '120')
+os.waitpid(-1, 0)
+record('same_group', subprocess.Popen(['/bin/sleep', '120']).pid)
+record('new_session', subprocess.Popen(['/bin/sleep', '120'], start_new_session=True).pid)
+record('domain', os.getpid())
+os.execl('/bin/sleep', 'sleep', '120')
+"#],
                 "working_dir": root,
                 "auto_restart": false
             }]
@@ -91,20 +109,50 @@ fn sigkill_of_running_kernel_kills_direct_domain_without_sdk() {
             .spawn()
             .unwrap(),
     );
-    let probe = wait_for_domain(&mut host, &root.join("domain.pid"));
+    let unrelated = Host(Command::new("/bin/sleep").arg("120").spawn().unwrap());
+    let probes = ["domain", "same_group", "reparented"]
+        .map(|name| wait_for_domain(&mut host, &root.join(format!("{name}.pid"))));
+    let escaped = wait_for_domain(&mut host, &root.join("new_session.pid"));
+    for probe in &probes {
+        assert_eq!(
+            unsafe { libc::getpgid(probe.0 as libc::pid_t) },
+            probes[0].0 as libc::pid_t
+        );
+    }
+    assert_eq!(
+        unsafe { libc::getsid(escaped.0 as libc::pid_t) },
+        escaped.0 as libc::pid_t
+    );
+    let unrelated_identity = live_identity(unrelated.0.id()).unwrap();
 
     host.0.kill().unwrap();
     assert_eq!(host.0.wait().unwrap().signal(), Some(libc::SIGKILL));
     let deadline = Instant::now() + Duration::from_secs(3);
-    while live_identity(probe.0) == Some(probe.1) && Instant::now() < deadline {
+    let survivors = || {
+        probes
+            .iter()
+            .filter(|p| live_identity(p.0) == Some(p.1))
+            .map(|p| p.0)
+            .collect::<Vec<_>>()
+    };
+    while !survivors().is_empty() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
     }
-    let still_live = live_identity(probe.0) == Some(probe.1);
-    drop(probe);
     let _ = fs::remove_dir_all(root);
+    let survivors = survivors();
     assert!(
-        !still_live,
-        "a direct domain survived a real kernel SIGKILL"
+        survivors.is_empty(),
+        "processes survived kernel SIGKILL: {survivors:?}"
+    );
+    assert_eq!(
+        live_identity(escaped.0),
+        Some(escaped.1),
+        "signalled an escaped session"
+    );
+    assert_eq!(
+        live_identity(unrelated.0.id()),
+        Some(unrelated_identity),
+        "signalled an unrelated process"
     );
 }
 

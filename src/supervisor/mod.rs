@@ -284,12 +284,16 @@ impl ManagedProcess {
         }
         match self.child.as_mut().map(|c| c.try_wait()) {
             Some(Ok(Some(status))) => {
+                #[cfg(target_os = "linux")]
+                self.tree.release();
                 self.exit_status = Some(status);
                 self.diagnostics.exit(status, false);
                 true
             }
             Some(Ok(None)) => false,
             Some(Err(error)) => {
+                #[cfg(target_os = "linux")]
+                self.tree.release();
                 self.diagnostics
                     .record("child_poll", io_error(&error), true);
                 true
@@ -325,6 +329,7 @@ impl ManagedProcess {
                 // 先拆整棵树：孙进程继承着 stdout/stderr 写端，只杀直系子进程的话
                 // 下面的 worker.join() 会永远等不到 EOF，停了域却停不下来。
                 self.tree.terminate();
+                #[cfg(not(target_os = "linux"))]
                 if let Err(error) = child.kill() {
                     self.diagnostics
                         .record("child_kill", io_error(&error), false);
@@ -466,6 +471,7 @@ impl DomainSupervisorInner {
     ) -> Result<
         (
             Child,
+            DomainTree,
             crate::edge::endpoint::EndpointListener,
             crate::edge::endpoint::EndpointListener,
         ),
@@ -534,15 +540,18 @@ impl DomainSupervisorInner {
         #[cfg(target_os = "linux")]
         let spawned = self.launcher.spawn(cmd);
         #[cfg(not(target_os = "linux"))]
-        let spawned = cmd.spawn();
-        let child = spawned.map_err(|source| SupervisorError::SpawnFailed {
+        let spawned = cmd.spawn().map(|child| {
+            let tree = DomainTree::attach(&child, spec.windows_job);
+            (child, tree)
+        });
+        let (child, tree) = spawned.map_err(|source| SupervisorError::SpawnFailed {
             domain: domain_id.to_string(),
             source,
         })?;
 
         // 端点接受下沉到工作线程：spawn 只做生命周期挂接，不等域连上来。
         // 这样「域启动慢」和「域根本不连」都不会阻塞 supervisor。
-        Ok((child, in_listener, out_listener))
+        Ok((child, tree, in_listener, out_listener))
     }
 
     fn launch(
@@ -607,10 +616,8 @@ impl DomainSupervisorInner {
                 .env
                 .insert("ATELIER_MANAGED_READY".into(), "1".into());
         }
-        let (mut child, in_listener, out_listener) = self.spawn_child_endpoint(id, &child_spec)?;
+        let (mut child, tree, in_listener, out_listener) = self.spawn_child_endpoint(id, &child_spec)?;
         let pid = child.id();
-        // 必须在域真正跑起来之前挂上边界：它一启动就可能 Popen 孙进程。
-        let tree = DomainTree::attach(&child, spec.windows_job);
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let (sender, inbox) =
