@@ -73,7 +73,7 @@ SDK 构造时连接内核为该代际准备的两条单向端点，域代码不�
 
 Windows 用命名管道（文件 API），Unix 必须 `socket.connect()`。细节见 [命名端点传输](../capabilities/transport.md)。
 
-`on_start` 完成后，若进程带 `ATELIER_MANAGED_READY=1`，SDK 会发 `{"frame_type":"ready"}` 帧，内核据此激活该域的端口转发。
+在滚动更新或托管端口场景下，SDK 等待 `on_start` 完成再报告应用就绪。详见 [启动握手](../SDK_CONTRACT.md#application-startup-handshake)。
 
 ## C4 虚拟文件
 

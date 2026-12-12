@@ -27,7 +27,7 @@
     - **域间通信严格禁止 Pub-Sub 强绑定**，只允许点对点精确路由；只有内核流（日志、遥测、告警、观察者）可通过 SDK 原生方法监听，且全部采用 `DeliveryPolicy::Ephemeral` 瞬态推流，不占用账本、零收据产生，域断开连接时内核自动清理订阅。
 11. **候选隔离就绪、路由切换与失败回滚**：
     - 针对运行中域的更新，内核支持两阶段平滑滚动：拉起携带独立 `instance_id` 的候选版本进程，接入隔离端点并不承接任何业务流量。
-    - 当前实现以候选处理器注册就绪作为基本切换条件，有ports绑定时还需SDK应用启动完成握手；保留 `probe_handler` 入参兼容性，但不把它声称为已实现的业务健康检查。
+    - 候选完成处理器注册及 SDK 应用启动握手后才可切换路由；`probe_handler` 仅为兼容保留。
     - 候选就绪：原子切换路由，旧实例进入 `Draining`；有限宽限后明确失败收敛剩余在途消息并回收旧进程。不保证业务请求全部无损完成。
     - 候选未就绪或连接失败：销毁候选实例并回收资源，原版本实例持续不受影响地对外服务，自动回滚。
 
@@ -48,7 +48,7 @@
 | **对外端口托管** | `src/services/ports.rs` | 独立薄 TCP 转发进程、代际后端切换、连接排空与故障恢复。 |
 | **契约校验与自动路由器** | `src/router.rs` | 维护 `<domain>.<handler>` 路由表、`TargetInvalid` 零盲发拦截、内置 8 大基础设施分发、系统流扇出与原子候选路由交接。 |
 | **域宿主与代际生命周期** | `src/supervisor/mod.rs` | 创建端点并拉起子进程、物理绑定 `domain_id` 身份、代际隔离、崩溃自动恢复，以及候选注册就绪、路由切换与失败回滚。 |
-| **域的进程树边界** | `src/supervisor/job.rs` | 每个域一个进程树边界：Windows 用 Job Object（`KILL_ON_JOB_CLOSE`，挂不上时退回快照遍历），Unix 用 `setsid` + `kill(-pgid)`。停域必须整棵树一起走——孙进程会继承域的 stdout/stderr 写端，只杀直系子进程会让读管道的 worker 等不到 EOF，`stop` / `detach` 永久挂住。 |
+| **域的进程回收边界** | `src/supervisor/job.rs` · `src/supervisor/linux_guard.rs` | Windows 用 Job Object（`KILL_ON_JOB_CLOSE`，挂接失败或域指定 `windows_job: false` 时退回快照遍历），Unix 按代际建立和清理进程组。Linux 另有同会话、独立进程组的守护进程处理内核意外退出。详见 [进程回收](capabilities/process-reaping.md)。 |
 | **控制通道（运行期装配）** | `src/frontend/control.rs` | 命名管道上的行分隔 JSON 控制平面：`hello` / `attach` / `detach` / `update` / `list` / `snapshot` / `ping`。不属于域、不进账本、不产生回执；让内核能以**零域**启动并在运行期接入业务域。见 [control-plane.md](capabilities/control-plane.md)。 |
 | **业务调用入口** | `src/frontend/invocation.rs` | HTTP 和单次本机 CLI 共用一个内核域客户端，经现有路由、投递与回执机制访问已注册的业务处理器。见 [调用业务处理器](VARIANT_GUIDE.md#调用业务处理器)。 |
 | **机器宪法与契约检查器** | `src/diag/discipline.rs` | 实现机器宪法（M1–M7）静态与启动期执法（`atelier-kernel --check`），校验配置显式性、表结构防漂移、行级损坏与多语言域源码纪律。 |
@@ -94,7 +94,7 @@
 
 ### 8. `kernel.supervisor`（域生命周期管理与平滑更新）
 - **接收消息类型**：`StartDomain`, `StopDomain`, `RestartDomain`, `UpdateDomain`
-- **说明**：提供对指定域的显式拉起、受控停止（显式停止不触发崩溃自动重启）和重启；`UpdateDomain` 无显式spec时重读来源启动文件；候选注册及（如有ports）应用启动握手后切换路由/后端，失败保留旧实例。
+- **说明**：提供对指定域的显式拉起、受控停止（显式停止不触发崩溃自动重启）和重启；`UpdateDomain` 无显式 spec 时重读来源启动文件；候选注册及应用启动握手后切换路由和已有端口后端，失败保留旧实例。
 
 ---
 

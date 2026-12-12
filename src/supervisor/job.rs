@@ -9,9 +9,10 @@
 //!
 //! - **Windows**：Job Object + `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`。停域时
 //!   `TerminateJobObject` 一次带走整棵树；内核自己崩掉时句柄被系统回收，
-//!   子进程同样会被带走。挂 Job 失败（例如 CI runner 的 Job 不允许嵌套）时退回
+//!   子进程同样会被带走。域显式关闭 Job 或挂 Job 失败时退回
 //!   快照遍历：按父子关系把整棵子树一个个 TerminateProcess。
-//! - **Unix**：spawn 时 `setsid()` 建独立进程组，停域时 `kill(-pgid, SIGKILL)`。
+//! - **Unix**：spawn 时 `setsid()` 建独立进程组，停域时清理该组。
+//!   Linux 另由同会话的独立守护进程处理内核意外退出。
 //!
 //! 这个模块只负责"边界"和"拆掉边界"，不碰管道、不碰状态机。
 
@@ -46,7 +47,10 @@ mod imp {
         ///
         /// 这里不返回错误：挂 Job 失败（受限的父 Job、老系统）不是启动失败，
         /// 退回按 pid 遍历子孙进程即可，行为从"强一致"降级为"尽力而为"。
-        pub fn attach(child: &Child) -> Self {
+        pub fn attach(child: &Child, windows_job: bool) -> Self {
+            if !windows_job {
+                return Self::detached(child.id());
+            }
             let pid = child.id();
             let job = unsafe { create_job() }
                 .ok()
@@ -54,8 +58,7 @@ mod imp {
             Self { pid, job }
         }
 
-        /// 没有可挂的进程（探针子进程自己就是边界）。
-        #[allow(dead_code)] // 仅测试里的探针构造需要它
+        /// 不附加 Job，正常停域时按进程快照回收。
         pub fn detached(pid: u32) -> Self {
             Self { pid, job: None }
         }
@@ -144,7 +147,52 @@ mod imp {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
+mod imp {
+    use super::super::linux_guard;
+    use serde_json::Value;
+    use std::os::fd::OwnedFd;
+
+    pub struct DomainTree {
+        pid: u32,
+        lock: Option<OwnedFd>,
+        status: Option<OwnedFd>,
+    }
+
+    impl DomainTree {
+        pub fn attach(pid: u32, lock: OwnedFd, status: OwnedFd) -> Self {
+            Self { pid, lock: Some(lock), status: Some(status) }
+        }
+
+        #[cfg(test)]
+        pub fn detached(pid: u32) -> Self {
+            Self { pid, lock: None, status: None }
+        }
+
+        pub fn guard_failure(&mut self) -> Option<Value> {
+            let failure = linux_guard::failure(self.status.as_ref()?)?;
+            self.status.take();
+            Some(failure)
+        }
+
+        /// The leader has been reaped or can no longer be polled. Only the
+        /// guard can still identify this exact group through its session.
+        pub fn release(&mut self) {
+            self.status.take();
+            self.lock.take();
+        }
+
+        /// Called before reaping the Child, while its PID is still reserved.
+        pub fn terminate(&mut self) {
+            if let Some(_lock) = self.lock.take() {
+                unsafe { libc::kill(-(self.pid as libc::pid_t), libc::SIGKILL) };
+                self.status.take();
+            }
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
 mod imp {
     use std::process::Child;
 
@@ -153,10 +201,11 @@ mod imp {
     }
 
     impl DomainTree {
-        pub fn attach(child: &Child) -> Self {
+        pub fn attach(child: &Child, _windows_job: bool) -> Self {
             Self { pid: child.id() }
         }
 
+        #[cfg(test)]
         pub fn detached(pid: u32) -> Self {
             Self { pid }
         }

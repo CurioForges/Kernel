@@ -803,6 +803,7 @@ for line in ipc_in:
             working_dir: None,
             env: Default::default(),
             ports: Vec::new(),
+            windows_job: true,
             auto_restart: true,
             max_restarts: Some(5),
             restart_delay_ms: 60,
@@ -935,6 +936,7 @@ for _ in ipc_in:
             working_dir: None,
             env: Default::default(),
             ports: Vec::new(),
+            windows_job: true,
             auto_restart: true,
             max_restarts: Some(5),
             restart_delay_ms: 50,
@@ -989,7 +991,8 @@ fn test_auto_restart_respects_max_restarts_limit() {
             starts.to_string_lossy().into_owned()],
         working_dir: None,
         env: Default::default(),
-            ports: Vec::new(),
+        ports: Vec::new(),
+        windows_job: true,
         auto_restart: true,
         max_restarts: Some(2),
         restart_delay_ms: 30,
@@ -2221,6 +2224,7 @@ for line in ipc_in:
         working_dir: None,
         env: Default::default(),
         ports: Vec::new(),
+        windows_job: true,
         auto_restart: true,
         max_restarts: Some(5),
         restart_delay_ms: 100,
@@ -2373,6 +2377,7 @@ for line in ipc_in:
         r#"
 {PY_IPC_PREAMBLE}
 ipc_out.write(json.dumps({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":["compute"]}},"data":{{}}}}) + "\n")
+ipc_out.write(json.dumps({{"frame_type":"ready"}}) + "\n")
 ipc_out.flush()
 for line in ipc_in:
     frame = json.loads(line)

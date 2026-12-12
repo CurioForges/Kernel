@@ -1,10 +1,9 @@
 # SDK responsibility boundary (Python / Node)
 
 The kernel owns domain lifecycle, registered routes, authenticated source identity,
-global receipt state, persistence, and process supervision. RegisterHandlers makes
-the domain Active according to the kernel protocol. For port-bound domains only, the SDK reports application startup completion after
-on_start/onStart has successfully opened its assigned endpoint. This is a transport
-readiness handshake, not a business health endpoint or engine capability check.
+global receipt state, persistence, and process supervision. `RegisterHandlers`
+advertises the domain's handlers. Rolling updates and managed ports also use the
+[startup handshake](#application-startup-handshake).
 
 The SDK is a protocol client: JSON-lines transport, handler invocation and protocol
 receipts, asynchronous receipt correlation, awaitable kernel storage messages, and
@@ -199,3 +198,16 @@ The Rust crate at [sdk/rust](../sdk/rust/README.md) uses the same wire protocol 
 The Rust SDK remains a candidate until platform-specific transport, C4 and real-kernel integration suites are accepted. See its README for commands and limitations.
 
 Rust static checking includes .rs domain source using syn AST: explicit database/kernel imports/paths, literal IPC names, source inclusion outside domain, recognised native file APIs with literal paths (even vfs://). Native exemptions never waive Rust M4/M5. Not whole-program analysis or Cargo dependency resolution. The release workflow packages the Rust crate alongside wheel/tgz, checks version alignment, and runs the same four-platform matrix as the kernel. Candidate until CI completes.
+## Application startup handshake
+
+The kernel sets `ATELIER_MANAGED_READY=1` for rolling-update candidates and
+processes with managed ports. After handler registration, the Python, Node.js
+and Rust SDKs run the startup hook, if supplied, then send
+`{"frame_type":"ready"}` on the domain's IPC output. If the hook fails, the SDK
+sends a `ready` frame with an `error` string and returns the startup failure.
+
+Rolling candidates must register handlers and finish the handshake. SDKs or
+custom clients that only register handlers can still start as ordinary domains
+without managed ports. As rolling candidates they time out and the previous
+generation continues serving. Custom clients can send the same frame after
+initialization completes.

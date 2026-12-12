@@ -38,6 +38,8 @@ if os.environ.get('ENV_PROBE_REGISTER','yes')=='yes':
 tmp=root/(str(os.getpid())+'.tmp');tmp.write_text(json.dumps(value));tmp.replace(root/(str(os.getpid())+'.json'))
 if os.environ.get('ENV_PROBE_EXIT_ONCE')=='yes' and not (root/'exited-once').exists():
  (root/'exited-once').write_text('yes');sys.exit(7)
+if os.environ.get('ATELIER_MANAGED_READY')=='1':
+ w.write(b'{"frame_type":"ready"}\n')
 while r.read(8192):pass
 "#;
 fn spec(root: &Path) -> DomainProcessSpec {
