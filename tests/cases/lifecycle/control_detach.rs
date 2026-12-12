@@ -299,13 +299,31 @@ fn control_cli_translates_authenticated_domain_lifecycle() {
     std::fs::write(
         dir.0.join("worker.py"),
         r#"
-import asyncio
+import asyncio, os, sys
+from pathlib import Path
 from atelier_sdk import AtelierDomain
 domain = AtelierDomain("worker")
 @domain.handler("ping")
 async def ping(msg):
-    return {"pong": True}
-asyncio.run(domain.run_async())
+    return {"pid": os.getpid()}
+
+async def start():
+    if len(sys.argv) == 1:
+        return
+    mode = sys.argv[1]
+    await domain.query_handlers()  # Its receipt follows candidate handler registration.
+    marker = Path(mode + ".pid")
+    temporary = marker.with_suffix(".tmp")
+    temporary.write_text(str(os.getpid()))
+    temporary.replace(marker)
+    if mode == "error":
+        raise RuntimeError("candidate startup rejected")
+    if mode == "exit":
+        os._exit(23)
+    while not Path(mode + ".release").exists():
+        await asyncio.sleep(0.01)
+
+asyncio.run(domain.run_async(on_start=start))
 "#,
     )
     .unwrap();
@@ -341,6 +359,65 @@ asyncio.run(domain.run_async())
     );
     assert_eq!(snapshot["data"]["routes"], json!(["worker.ping"]));
 
+    let db = dir.0.join("kernel.db");
+    std::fs::File::create(&db).unwrap();
+    let _invocation = atelier_kernel::frontend::invocation::InvocationHost::start(&kernel, &db, None)
+        .unwrap();
+    let call_pid = || {
+        let result = run_binary(&["worker.ping", "{}", "--db", db.to_str().unwrap()], None);
+        assert!(result.status.success(), "{result:?}");
+        let receipt: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(receipt["status"], "completed");
+        receipt["data"]["pid"].as_u64().unwrap() as u32
+    };
+    let start_candidate = |mode: &str| {
+        let mut candidate: Value = serde_json::from_slice(&std::fs::read(&spec).unwrap()).unwrap();
+        candidate["args"] = json!(["-u", "worker.py", mode]);
+        std::fs::write(&spec, candidate.to_string()).unwrap();
+    };
+    let candidate_pid = |mode: &str| {
+        let marker = dir.0.join(format!("{mode}.pid"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(contents) = std::fs::read_to_string(&marker) {
+                break contents.parse::<u32>().unwrap();
+            }
+            assert!(Instant::now() < deadline, "candidate {mode} never registered");
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let update = |timeout| {
+        cli(
+            &["update", "worker", "--spec", spec.to_str().unwrap(), "--timeout-ms", timeout],
+            Some(&token),
+        )
+    };
+    let old = call_pid();
+    start_candidate("gate");
+    let active_pid = thread::scope(|scope| {
+        let pending = scope.spawn(|| update("7000"));
+        let pid = candidate_pid("gate");
+        assert_ne!(pid, old);
+        assert_eq!(call_pid(), old, "registered candidate handled a call before startup completed");
+        std::fs::write(dir.0.join("gate.release"), "").unwrap();
+        let reply = pending.join().unwrap();
+        assert_eq!(reply["data"]["new_pid"], pid, "{reply}");
+        assert_eq!(call_pid(), pid);
+        assert!(!super::process_tree::alive(old), "old generation was not reaped");
+        pid
+    });
+    for mode in ["error", "exit", "timeout"] {
+        start_candidate(mode);
+        let reply = update(if mode == "timeout" { "1200" } else { "7000" });
+        assert_eq!(reply["error"], "update_failed", "{mode}: {reply}");
+        if mode == "error" {
+            assert!(reply.to_string().contains("candidate startup rejected"), "{reply}");
+        }
+        assert_eq!(call_pid(), active_pid, "{mode} replaced the serving generation");
+        let pid = candidate_pid(mode);
+        assert!(!super::process_tree::alive(pid), "failed candidate {pid} ({mode}) survived");
+    }
+
     // Invalid spec returns the real protocol error and doesn't replace the candidate.
     std::fs::write(&spec, r#"{"domain_id":"other","command":"unused"}"#).unwrap();
     let invalid = cli(
@@ -366,7 +443,7 @@ asyncio.run(domain.run_async())
 
     assert_eq!(
         cli(&["list"], Some(&token))["data"]["domains"][0]["pid"],
-        updated["data"]["new_pid"]
+        active_pid
     );
     assert_eq!(
         cli(&["detach", "worker"], Some(&token))["data"]["was_running"],

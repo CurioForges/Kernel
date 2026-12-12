@@ -34,7 +34,7 @@
      - `kernel.notify`：`SubscribeNotify`、`UnsubscribeNotify`（系统告警通知广播）；
      - `kernel.runtime`：`QueryRuntime`、`QueryDomainAssembly`（域运行态拓扑与装配查询）；
      - `kernel.observer`：`QueryObserver`、`SubscribeObserver`、`UnsubscribeObserver`（生命周期观察与快照检索）；
-     - `kernel.supervisor`：`StartDomain`、`StopDomain`、`RestartDomain`、`UpdateDomain`（域进程管控与候选注册/端口启动握手后的滚动更新）。
+     - `kernel.supervisor`：`StartDomain`、`StopDomain`、`RestartDomain`、`UpdateDomain`（域进程管控与滚动更新）。替换现有代际前，候选必须完成处理器注册和应用启动握手，即使没有托管端口。
   3. **系统事件推流与零发布订阅约束**：
      - 域与域之间**严禁发布订阅强绑定**，只允许精准单目标 RPC 通信；
      - 仅有内核流（`LogEvent`、`TelemetryEvent`、`NotifyEvent`、`ObservationEvent`）由 SDK 原生方法监听，并强制采用 `DeliveryPolicy::Ephemeral` 瞬态直推（**零 Receipt 确认帧产生**，域断开或崩溃时内核自动解绑注销）。

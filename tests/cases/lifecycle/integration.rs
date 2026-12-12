@@ -2377,6 +2377,7 @@ for line in ipc_in:
         r#"
 {PY_IPC_PREAMBLE}
 ipc_out.write(json.dumps({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":["compute"]}},"data":{{}}}}) + "\n")
+ipc_out.write(json.dumps({{"frame_type":"ready"}}) + "\n")
 ipc_out.flush()
 for line in ipc_in:
     frame = json.loads(line)

@@ -553,7 +553,7 @@ impl KernelRouter {
         candidate_instance_id
     }
 
-    /// Checks if a candidate instance has registered its handlers and is ready.
+    /// Checks candidate handler registration. The supervisor tracks application readiness.
     pub fn is_candidate_ready(&self, domain: &str, generation: u64) -> bool {
         let pipe = {
             let map = self.domains.read();

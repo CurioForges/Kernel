@@ -601,6 +601,8 @@ impl DomainSupervisorInner {
                 "ATELIER_PORT_BINDINGS".into(),
                 serde_json::Value::Object(endpoints).to_string(),
             );
+        }
+        if candidate || !bindings.is_empty() {
             child_spec
                 .env
                 .insert("ATELIER_MANAGED_READY".into(), "1".into());
@@ -1324,15 +1326,19 @@ impl DomainSupervisor {
         }
         let mut candidate = self.inner.launch(&spec, true)?;
         let generation = candidate.instance_id;
+        let ready = |process: &ManagedProcess| {
+            process.app_ready.load(Ordering::Acquire)
+                && self.inner.router.is_candidate_ready(id, generation)
+        };
         let deadline = Instant::now() + timeout;
+        let mut ready_before_deadline = false;
         while Instant::now() < deadline
             && !candidate.exited()
             && !candidate.drain.load(Ordering::Acquire)
             && !self.inner.shutdown.load(Ordering::Acquire)
         {
-            if self.inner.router.is_candidate_ready(id, generation)
-                && (candidate.bindings.is_empty() || candidate.app_ready.load(Ordering::Acquire))
-            {
+            if ready(&candidate) {
+                ready_before_deadline = Instant::now() < deadline;
                 break;
             }
             thread::sleep(Duration::from_millis(10));
@@ -1340,8 +1346,8 @@ impl DomainSupervisor {
         if self.is_shutting_down()
             || candidate.exited()
             || candidate.drain.load(Ordering::Acquire)
-            || !self.inner.router.is_candidate_ready(id, generation)
-            || (!candidate.bindings.is_empty() && !candidate.app_ready.load(Ordering::Acquire))
+            || !ready_before_deadline
+            || !ready(&candidate)
         {
             self.inner.router.abort_candidate(id, generation);
             // Process exit may be observed before the receive worker has consumed

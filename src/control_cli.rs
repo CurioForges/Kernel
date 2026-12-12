@@ -45,7 +45,7 @@ const COMMANDS: &[Command] = &[
         op: "update",
         operands: " <DOMAIN> [--spec <FILE>] [--timeout-ms <MS>]",
         summary: "Roll a managed domain to a new process generation.",
-        detail: "--spec <FILE> replaces the saved process spec; omit it to reuse the current\nspec for a dynamically attached domain. Use absolute paths in the spec.\n--timeout-ms <MS> sets the candidate readiness deadline (default: 5000).\nThe kernel retains the old generation if the candidate fails to become ready.\nReadiness is not a business probe and the old generation is not kept indefinitely.\nPublic port bindings cannot be changed by this operation. Returns domain,\nstatus, new_pid, old_pid and instance_id, or an error such as update_failed.",
+        detail: "--spec <FILE> replaces the saved process spec; omit it to reuse the current\nspec for a dynamically attached domain. Use absolute paths in the spec.\n--timeout-ms <MS> sets the candidate readiness deadline (default: 5000).\nThe old generation serves until the candidate registers and reports startup\ncomplete. Startup error, exit or timeout retains the old generation. Public\nport bindings cannot change. Returns domain, status, new_pid, old_pid and\ninstance_id, or an error such as update_failed.",
     },
     Command {
         op: "list",

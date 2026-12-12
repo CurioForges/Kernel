@@ -22,7 +22,7 @@ fn work_dir(tag: &str) -> PathBuf {
 
 /// 在 test 进程里判断某个 pid 是否还活着（不属于本进程树，不能靠信号 0）。
 #[cfg(windows)]
-fn alive(pid: u32) -> bool {
+pub(super) fn alive(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::{
         OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
@@ -39,7 +39,7 @@ fn alive(pid: u32) -> bool {
 }
 
 #[cfg(unix)]
-fn alive(pid: u32) -> bool {
+pub(super) fn alive(pid: u32) -> bool {
     unsafe { libc::kill(pid as i32, 0) == 0 }
 }
 
