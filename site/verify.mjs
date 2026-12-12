@@ -21,5 +21,6 @@ for(const file of html){
 }
 const docs=JSON.parse(fs.readFileSync(path.join(root,'search.json'),'utf8'));
 assert.equal(docs.length,html.length-2);
+assert(docs.some(d=>d.url.endsWith('/storage/')&&d.text.includes('cursor pagination')));
 assert(docs.some(d=>d.title==='Python SDK'&&d.text.includes('request')));
 console.log(html.length+' pages; '+count+' local URL checks and search index passed');

@@ -54,6 +54,7 @@ function read(source){
  return source.startsWith('@')?fs.readFileSync(path.join(root,'content',source.slice(1)),'utf8'):execFileSync('git',['show',release+':'+source],{cwd:root,encoding:'utf8',maxBuffer:8e6});
 }
 function save(name,value){const target=path.join(out,name);fs.mkdirSync(path.dirname(target),{recursive:true});fs.writeFileSync(target,value)}
+const keywords={storage:'cursor pagination keyset query storage sort',lifecycle:'attach detach rolling update restart control plane',contract:'envelope receipt status message IPC file objects SDK',architecture:'runtime supervision IPC recovery durability ledger',observation:'logs observe subscriptions tracing progress'};
 const search=[];
 for(const [i,[group,slug,title,source]] of manifest.entries()){
  const markdown=read(source).replace(/^\uFEFF/,'');
@@ -70,7 +71,7 @@ for(const [i,[group,slug,title,source]] of manifest.entries()){
  const origin=source.startsWith('@')?'': '<div class="source"><a href="'+repo+'/blob/'+release+'/'+source+'">View versioned source ↗</a></div>';
  const body='<div class="docs-layout"><aside class="sidebar"><details open data-doc-nav><summary>Documentation</summary><label for="doc-search">Search documentation</label><input id="doc-search" type="search" autocomplete="off" placeholder="Search this version…" data-search="'+base+'search.json"><div id="search-results" aria-live="polite"></div><nav aria-label="Documentation">'+groups+'</nav></details></aside><main id="main" class="doc"><div class="eyebrow">'+release+' / '+group+'</div><article>'+md.renderer.render(tokens,md.options,env)+'</article>'+origin+'<div class="pager">'+step(i-1,'Previous')+step(i+1,'Next')+'</div></main><aside class="toc" aria-label="On this page"><h3>On this page</h3>'+headings.map(({name,id})=>'<a href="#'+encodeURIComponent(id)+'">'+esc(name)+'</a>').join('')+'</aside></div>';
  save('docs/'+slug+'/index.html',frame(title+' · Atelier Kernel',body));
- search.push({title,group,url:dest(slug),text:tokens.filter(t=>t.type==='inline'||t.type==='fence').map(tokenText).join(' ').slice(0,90000),headings:headings.map(h=>h.name)});
+ search.push({title,group,url:dest(slug),text:(keywords[slug]||'')+' '+tokens.filter(t=>t.type==='inline'||t.type==='fence').map(tokenText).join(' ').slice(0,90000),headings:headings.map(h=>h.name)});
 }
 const docs='<main id="main" class="section"><div class="eyebrow">Atelier Kernel '+release+'</div><h1>Developer documentation</h1><div class="cards">'+manifest.map(([g,s,t])=>'<a class="panel" href="'+dest(s)+'"><small>'+g+'</small><h2>'+esc(t)+'</h2></a>').join('')+'</div></main>';
 const home=fs.readFileSync(path.join(root,'home.html'),'utf8').replaceAll('{{base}}',base).replaceAll('{{repo}}',repo).replaceAll(' hot-swapping ', ' updating ');
