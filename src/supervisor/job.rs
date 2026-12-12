@@ -12,7 +12,7 @@
 //!   子进程同样会被带走。域显式关闭 Job 或挂 Job 失败时退回
 //!   快照遍历：按父子关系把整棵子树一个个 TerminateProcess。
 //! - **Unix**：spawn 时 `setsid()` 建独立进程组，停域时清理该组。
-//!   Linux 另由组内守护进程处理内核意外退出。
+//!   Linux 另由同会话的独立守护进程处理内核意外退出。
 //!
 //! 这个模块只负责"边界"和"拆掉边界"，不碰管道、不碰状态机。
 
@@ -149,26 +149,36 @@ mod imp {
 
 #[cfg(target_os = "linux")]
 mod imp {
+    use super::super::linux_guard;
+    use serde_json::Value;
     use std::os::fd::OwnedFd;
 
     pub struct DomainTree {
         pid: u32,
         lock: Option<OwnedFd>,
+        status: Option<OwnedFd>,
     }
 
     impl DomainTree {
-        pub fn attach(pid: u32, lock: OwnedFd) -> Self {
-            Self { pid, lock: Some(lock) }
+        pub fn attach(pid: u32, lock: OwnedFd, status: OwnedFd) -> Self {
+            Self { pid, lock: Some(lock), status: Some(status) }
         }
 
         #[cfg(test)]
         pub fn detached(pid: u32) -> Self {
-            Self { pid, lock: None }
+            Self { pid, lock: None, status: None }
+        }
+
+        pub fn guard_failure(&mut self) -> Option<Value> {
+            let failure = linux_guard::failure(self.status.as_ref()?)?;
+            self.status.take();
+            Some(failure)
         }
 
         /// The leader has been reaped or can no longer be polled. Only the
-        /// guard can identify this exact group now, by its own membership.
+        /// guard can still identify this exact group through its session.
         pub fn release(&mut self) {
+            self.status.take();
             self.lock.take();
         }
 
@@ -176,6 +186,7 @@ mod imp {
         pub fn terminate(&mut self) {
             if let Some(_lock) = self.lock.take() {
                 unsafe { libc::kill(-(self.pid as libc::pid_t), libc::SIGKILL) };
+                self.status.take();
             }
         }
     }

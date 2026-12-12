@@ -20,13 +20,16 @@ impl Drop for Host {
 
 // A zombie is already dead, even if the system's init hasn't reaped its PID.
 fn live_identity(pid: u32) -> Option<u64> {
-    let contents = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let (_, fields) = contents.rsplit_once(") ")?;
+    let (state, identity) = process_state(pid)?;
+    (!matches!(state, 'Z' | 'X' | 'x')).then_some(identity)
+}
+
+fn process_state(pid: u32) -> Option<(char, u64)> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, fields) = stat.rsplit_once(") ")?;
     let mut fields = fields.split_whitespace();
-    if matches!(fields.next()?, "Z" | "X" | "x") {
-        return None;
-    }
-    fields.nth(18)?.parse().ok() // /proc stat field 22, process start time
+    let state = fields.next()?.chars().next()?;
+    Some((state, fields.nth(18)?.parse().ok()?)) // /proc stat field 22, process start time
 }
 
 struct DomainProbe(u32, u64);
@@ -60,6 +63,15 @@ fn wait_for_domain(host: &mut Host, path: &Path) -> DomainProbe {
 
 #[test]
 fn sigkill_of_running_kernel_reclaims_its_domain_group_without_sdk() {
+    assert_group_reclaimed(false);
+}
+
+#[test]
+fn sigkill_of_running_kernel_reclaims_a_stopped_domain_group() {
+    assert_group_reclaimed(true);
+}
+
+fn assert_group_reclaimed(stop_group_first: bool) {
     let root = std::env::temp_dir().join(format!("atelier-pdeath-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&root).unwrap();
     let config = root.join("boot.json");
@@ -124,6 +136,23 @@ os.execl('/bin/sleep', 'sleep', '120')
         escaped.0 as libc::pid_t
     );
     let unrelated_identity = live_identity(unrelated.0.id()).unwrap();
+
+    if stop_group_first {
+        // Only the new, independently launched domain owns this group.
+        assert_eq!(live_identity(probes[0].0), Some(probes[0].1));
+        assert_eq!(
+            unsafe { libc::kill(-(probes[0].0 as libc::pid_t), libc::SIGSTOP) },
+            0
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !probes
+            .iter()
+            .all(|p| process_state(p.0) == Some(('T', p.1)))
+        {
+            assert!(Instant::now() < deadline, "domain group never stopped");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
 
     host.0.kill().unwrap();
     assert_eq!(host.0.wait().unwrap().signal(), Some(libc::SIGKILL));

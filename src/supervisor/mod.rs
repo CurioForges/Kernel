@@ -21,6 +21,8 @@ pub mod client;
 pub mod config;
 mod job;
 #[cfg(target_os = "linux")]
+mod linux_guard;
+#[cfg(target_os = "linux")]
 mod linux_launcher;
 
 use crate::supervisor::client::DomainPipeClient;
@@ -281,6 +283,10 @@ impl ManagedProcess {
     fn observe_exit(&mut self) -> bool {
         if self.exit_status.is_some() {
             return true;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(failure) = self.tree.guard_failure() {
+            self.diagnostics.record("process_group_guard", failure, true);
         }
         match self.child.as_mut().map(|c| c.try_wait()) {
             Some(Ok(Some(status))) => {
