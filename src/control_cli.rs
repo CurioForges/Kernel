@@ -3,7 +3,7 @@ use std::io::{self, Read};
 
 use atelier_kernel::frontend::control::client;
 use atelier_kernel::supervisor::config::{
-    default_auto_restart, default_max_restarts, default_restart_delay_ms,
+    default_auto_restart, default_max_restarts, default_restart_delay_ms, default_windows_job,
 };
 use serde_json::{Value, json};
 
@@ -154,6 +154,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
 }
 
 fn print_spec_help() {
+    let windows_job = default_windows_job();
     let auto_restart = default_auto_restart();
     let max_restarts = default_max_restarts().map_or_else(|| "null".into(), |max| max.to_string());
     let restart_delay_ms = default_restart_delay_ms();
@@ -186,6 +187,8 @@ Optional:
                     [{{"name":"http","listen":"127.0.0.1:8080"}}]
                     Names must be nonempty and unique; use a numeric IP address
                     and a nonzero port.
+  windows_job       Use a Windows Job Object (default: {windows_job}). Set false for
+                    best-effort process tree cleanup on stop. Ignored on Unix.
   auto_restart      Restart on unexpected exit (default: {auto_restart}).
   max_restarts      Consecutive restart limit (default: {max_restarts}; null
                     means no limit).

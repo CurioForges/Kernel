@@ -6,6 +6,8 @@ Atelier Kernel 的官方 Python 域 SDK：**单层 `AtelierDomain`**、全异步
 
 15 项能力：生命周期 · 注册处理器 · 发消息 · 请求-响应 · 等待/遗忘 · 上报回执 · 事件回调 · 本域存储 · 查询 · 监督 · 订阅 · 通知 · C4 文件对象 · 日志 · 端口。
 
+监督接口的 `spec` 原样传给内核。支持 `windows_job` 的内核默认启用 Windows Job Object。单个域可在启动或更新规格顶层设置 `"windows_job": False`，主动停域时改为快照清理，异常退出不保证回收后代。
+
 ## 安装
 
 ```bash

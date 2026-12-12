@@ -600,7 +600,7 @@ impl DomainSupervisorInner {
         let (mut child, in_listener, out_listener) = self.spawn_child_endpoint(id, &child_spec)?;
         let pid = child.id();
         // 必须在域真正跑起来之前挂上边界：它一启动就可能 Popen 孙进程。
-        let tree = DomainTree::attach(&child);
+        let tree = DomainTree::attach(&child, spec.windows_job);
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let (sender, inbox) =

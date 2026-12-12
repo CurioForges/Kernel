@@ -2014,6 +2014,7 @@ impl KernelRouter {
                         "args": spec.args,
                         "working_dir": spec.working_dir,
                         "ports": spec.ports,
+                        "windows_job": spec.windows_job,
                         "auto_restart": spec.auto_restart,
                         "max_restarts": spec.max_restarts,
                         "restart_delay_ms": spec.restart_delay_ms,

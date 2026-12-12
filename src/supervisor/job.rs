@@ -9,7 +9,7 @@
 //!
 //! - **Windows**：Job Object + `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`。停域时
 //!   `TerminateJobObject` 一次带走整棵树；内核自己崩掉时句柄被系统回收，
-//!   子进程同样会被带走。挂 Job 失败（例如 CI runner 的 Job 不允许嵌套）时退回
+//!   子进程同样会被带走。域显式关闭 Job 或挂 Job 失败时退回
 //!   快照遍历：按父子关系把整棵子树一个个 TerminateProcess。
 //! - **Unix**：spawn 时 `setsid()` 建独立进程组，停域时 `kill(-pgid, SIGKILL)`。
 //!
@@ -46,7 +46,10 @@ mod imp {
         ///
         /// 这里不返回错误：挂 Job 失败（受限的父 Job、老系统）不是启动失败，
         /// 退回按 pid 遍历子孙进程即可，行为从"强一致"降级为"尽力而为"。
-        pub fn attach(child: &Child) -> Self {
+        pub fn attach(child: &Child, windows_job: bool) -> Self {
+            if !windows_job {
+                return Self::detached(child.id());
+            }
             let pid = child.id();
             let job = unsafe { create_job() }
                 .ok()
@@ -54,8 +57,7 @@ mod imp {
             Self { pid, job }
         }
 
-        /// 没有可挂的进程（探针子进程自己就是边界）。
-        #[allow(dead_code)] // 仅测试里的探针构造需要它
+        /// 不附加 Job，正常停域时按进程快照回收。
         pub fn detached(pid: u32) -> Self {
             Self { pid, job: None }
         }
@@ -153,7 +155,7 @@ mod imp {
     }
 
     impl DomainTree {
-        pub fn attach(child: &Child) -> Self {
+        pub fn attach(child: &Child, _windows_job: bool) -> Self {
             Self { pid: child.id() }
         }
 
