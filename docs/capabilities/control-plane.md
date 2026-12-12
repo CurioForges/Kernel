@@ -72,7 +72,9 @@ UTF-8、一行一个 JSON、`\n` 分隔（`\r\n` 也接受）。
 
 ### 3.1 `attach` 的 `spec`
 
-与配置文件里的域对象**完全同构**（`DomainProcessSpec`：`domain_id` / `command` / `args` / `env` / `ports` / `working_dir` / `auto_restart` / `max_restarts` / `restart_delay_ms`），并复用同一套校验：M1（`domain_id` 为 ASCII 字母数字下划线）、C1（`env` 不得含 `ATELIER_IPC_*` 等保留键）、M6（`ports` 名字唯一且端口非零、`working_dir` 必须真实存在）。
+与配置文件里的域对象**完全同构**（`DomainProcessSpec`：`domain_id` / `command` / `args` / `env` / `ports` / `working_dir` / `windows_job` / `auto_restart` / `max_restarts` / `restart_delay_ms`），并复用同一套校验：M1（`domain_id` 为 ASCII 字母数字下划线）、C1（`env` 不得含 `ATELIER_IPC_*` 等保留键）、M6（`ports` 名字唯一且端口非零、`working_dir` 必须真实存在）。
+
+Windows 默认尝试把域及其后代纳入独立 Job Object。需要退出该管理的域可在自己的启动或 attach/update 规格顶层设置 `"windows_job": false`。设置随新进程代际生效。主动停域时内核按快照尽力清理后代，已脱离父子链的进程可能遗漏，内核崩溃时也无法保证自动回收。该选项不修改外层 Job 或系统设置，Unix 忽略此字段。
 
 > **`working_dir` 不补默认值。** 配置文件里的域会被自动补成配置文件所在目录（`config.rs`），动态接入的 spec **不会**——写相对路径会按内核 cwd 解析。调用方必须写绝对路径。
 

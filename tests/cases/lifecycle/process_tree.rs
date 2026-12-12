@@ -60,7 +60,35 @@ fn wait_for_grandchild(dir: &PathBuf) -> u32 {
 
 #[test]
 fn stopping_a_domain_takes_the_whole_tree_and_does_not_hang() {
-    let dir = work_dir("tree");
+    check_tree_stop("tree", DomainProcessSpec::default());
+}
+
+#[test]
+fn windows_job_is_enabled_unless_the_domain_opts_out() {
+    let parse = |json: &str| serde_json::from_str::<DomainProcessSpec>(json).unwrap();
+    assert!(DomainProcessSpec::default().windows_job);
+    assert!(DomainProcessSpec::new("demo", "node", vec![]).windows_job);
+    assert!(parse(r#"{"domain_id":"demo","command":"node"}"#).windows_job);
+    assert!(parse(r#"{"domain_id":"demo","command":"node","windows_job":true}"#).windows_job);
+    let spec = parse(r#"{"domain_id":"demo","command":"node","windows_job":false}"#);
+    assert!(!spec.windows_job);
+    assert!(!parse(&serde_json::to_string(&spec).unwrap()).windows_job);
+}
+
+#[cfg(windows)]
+#[test]
+fn stopping_a_domain_without_a_job_reclaims_its_child_by_snapshot() {
+    check_tree_stop(
+        "snapshot",
+        DomainProcessSpec {
+            windows_job: false,
+            ..DomainProcessSpec::default()
+        },
+    );
+}
+
+fn check_tree_stop(tag: &str, spec: DomainProcessSpec) {
+    let dir = work_dir(tag);
     let dir_text = dir.to_string_lossy().to_string();
 
     #[cfg(windows)]
@@ -94,7 +122,7 @@ fn stopping_a_domain_takes_the_whole_tree_and_does_not_hang() {
             args,
             working_dir: Some(dir_text),
             auto_restart: false,
-            ..DomainProcessSpec::default()
+            ..spec
         })
         .expect("域应该能启动");
 
