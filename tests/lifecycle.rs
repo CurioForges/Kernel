@@ -21,3 +21,6 @@ mod registration;
 #[cfg(windows)]
 #[path = "cases/lifecycle/shutdown.rs"]
 mod shutdown;
+#[cfg(target_os = "linux")]
+#[path = "cases/lifecycle/parent_death.rs"]
+mod parent_death;

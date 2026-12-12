@@ -20,6 +20,8 @@ use crate::router::KernelRouter;
 pub mod client;
 pub mod config;
 mod job;
+#[cfg(target_os = "linux")]
+mod linux_launcher;
 
 use crate::supervisor::client::DomainPipeClient;
 pub use crate::supervisor::config::{
@@ -403,6 +405,8 @@ struct RetiringProcess {
     deadline: Instant,
 }
 struct DomainSupervisorInner {
+    #[cfg(target_os = "linux")]
+    launcher: linux_launcher::DomainLauncher,
     forwarders: Mutex<HashMap<(String, String), (PortBinding, Arc<Forwarder>)>>,
     retiring: Mutex<Vec<RetiringProcess>>,
     boot_config_path: RwLock<Option<std::path::PathBuf>>,
@@ -527,7 +531,11 @@ impl DomainSupervisorInner {
         };
         let mut cmd = Command::new(command_str);
         configure_cmd(&mut cmd);
-        let child = cmd.spawn().map_err(|source| SupervisorError::SpawnFailed {
+        #[cfg(target_os = "linux")]
+        let spawned = self.launcher.spawn(cmd);
+        #[cfg(not(target_os = "linux"))]
+        let spawned = cmd.spawn();
+        let child = spawned.map_err(|source| SupervisorError::SpawnFailed {
             domain: domain_id.to_string(),
             source,
         })?;
@@ -995,6 +1003,8 @@ pub struct DomainSupervisor {
 impl DomainSupervisor {
     pub fn new(router: Arc<KernelRouter>) -> Self {
         let inner = Arc::new(DomainSupervisorInner {
+            #[cfg(target_os = "linux")]
+            launcher: linux_launcher::DomainLauncher::default(),
             boot_config_path: RwLock::new(None),
             boot_domains: RwLock::new(std::collections::HashSet::new()),
             files_root: RwLock::new(None),
