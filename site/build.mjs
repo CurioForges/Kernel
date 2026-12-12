@@ -1,13 +1,11 @@
-import MarkdownIt from 'markdown-it';
+import {root,release,repo,md,tokenText,addHeadingIds,readPage} from './doc-source.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
-const root=fileURLToPath(new URL('.',import.meta.url)), out=path.join(root,'dist');
-const release='v0.0.7', repo='https://github.com/CurioForges/Kernel';
+
+const out=path.join(root,'dist');
 const base=process.env.SITE_BASE || '/Kernel/';
 if (!/^\/(?:[A-Za-z0-9_-]+\/)*$/.test(base)) throw Error('SITE_BASE must be an absolute directory URL');
-const md=MarkdownIt({html:false});
 const esc=md.utils.escapeHtml;
 const manifest=[
  ['Start','getting-started','Getting started','@getting-started.md'],
@@ -25,11 +23,18 @@ const manifest=[
  ['Internals','architecture','Architecture','docs/ARCHITECTURE.md'],
  ['Internals','boundaries','Architectural boundaries','docs/CONSTITUTION.md'],
  ['Examples','examples','Examples','@examples.md'],
+ ['Guides','transport','IPC transport','docs/capabilities/transport.md'],
+ ['Guides','ports','Managed port bindings','docs/capabilities/port-bindings.md'],
+ ['Guides','process-cleanup','Process-tree cleanup','docs/capabilities/process-reaping.md'],
+ ['Guides','process-diagnostics','Process diagnostics','docs/capabilities/process-diagnostics.md'],
+ ['Guides','backpressure','Outbox backpressure','docs/capabilities/outbox-overflow.md'],
+ ['Guides','progress','Task progress','docs/capabilities/progress.md'],
+ ['Guides','log-paging','Log queries and pagination','docs/capabilities/log-query-pagination.md'],
+ ['Guides','domain-state','Domain state observation','docs/capabilities/domain-state-observation.md'],
+ ['Reference','message-identity','Message identity','docs/MESSAGE_IDENTITY.md'],
  ['Versions','release-007','Release v0.0.7','docs/releases/RELEASE_0.0.7.md'],
 ];
 const dest=(slug)=>base+'docs/'+slug+'/';
-const slugify=(s)=>s.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu,'').trim().replace(/\s+/g,'-')||'section';
-const tokenText=(tok)=>tok.children?.map(t=>t.content).join('')||tok.content;
 const oldLink=md.renderer.rules.link_open ?? ((t,i,o,e,self)=>self.renderToken(t,i,o));
 const oldImage=md.renderer.rules.image;
 function href(href,source){
@@ -50,22 +55,13 @@ const nav='<a class="brand" href="'+base+'"><img src="'+base+'assets/kernel.svg"
 function frame(title,body,desc='Unified runtime for independently developed software domains.'){
  return '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="'+esc(desc)+'"><link rel="icon" href="'+base+'assets/kernel.svg" type="image/svg+xml"><title>'+esc(title)+'</title><link rel="stylesheet" href="'+base+'assets/theme.css"><script type="module" src="'+base+'assets/ui.mjs"></script><body><a class="skip" href="#main">Skip to content</a><header class="nav">'+nav+'</header>'+body+'<footer><span>CurioForges / Atelier Kernel</span><a href="'+repo+'/blob/'+release+'/LICENSE">MIT license</a><a href="'+repo+'/releases">Releases</a><a href="'+repo+'">Source ↗</a></footer></body></html>';
 }
-function read(source){
- return source.startsWith('@')?fs.readFileSync(path.join(root,'content',source.slice(1)),'utf8'):execFileSync('git',['show',release+':'+source],{cwd:root,encoding:'utf8',maxBuffer:8e6});
-}
 function save(name,value){const target=path.join(out,name);fs.mkdirSync(path.dirname(target),{recursive:true});fs.writeFileSync(target,value)}
-const keywords={storage:'cursor pagination keyset query storage sort',lifecycle:'attach detach rolling update restart control plane',contract:'envelope receipt status message IPC file objects SDK',architecture:'runtime supervision IPC recovery durability ledger',observation:'logs observe subscriptions tracing progress'};
+const keywords={storage:'cursor pagination keyset query storage sort',lifecycle:'attach detach rolling update restart control plane',contract:'envelope receipt status message IPC file objects SDK',architecture:'runtime supervision IPC recovery durability ledger',observation:'logs observe subscriptions tracing progress',transport:'ipc endpoints named pipes Unix sockets',ports:'tcp managed port socket bindings',progress:'progress event', 'log-paging':'logs cursor pagination', 'domain-state':'supervision observation lifecycle', 'message-identity':'idempotency message identity deduplication'};
 const search=[];
 for(const [i,[group,slug,title,source]] of manifest.entries()){
- const markdown=read(source).replace(/^\uFEFF/,'');
- const env={source};const tokens=md.parse(markdown,env);const headings=[];const taken=new Set();
- for(let k=0;k<tokens.length;k++){
-  if(tokens[k].type!=='heading_open')continue;
-  const name=tokenText(tokens[k+1]),key=slugify(name);let id=key;
-  for(let n=1;taken.has(id);n++)id=key+'-'+n;
-  taken.add(id);tokens[k].attrSet('id',id);
-  if(tokens[k].tag!=='h1')headings.push({name,id});
- }
+ const env={source};
+ const tokens=md.parse(readPage(source),env);
+ const headings=addHeadingIds(tokens).filter(h=>h.level!=='h1');
  const groups=[...new Set(manifest.map(([g])=>g))].map(g=>'<h3>'+g+'</h3>'+manifest.filter(([x])=>x===g).map(([,s,t])=>'<a '+(s===slug?'aria-current="page" ':'')+'href="'+dest(s)+'">'+esc(t)+'</a>').join('')).join('');
  const step=(j,label)=>manifest[j]?'<a href="'+dest(manifest[j][1])+'"><small>'+label+'</small>'+esc(manifest[j][2])+'</a>':'<span></span>';
  const origin=source.startsWith('@')?'': '<div class="source"><a href="'+repo+'/blob/'+release+'/'+source+'">View versioned source ↗</a></div>';

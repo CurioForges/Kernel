@@ -14,3 +14,11 @@ The build reads the public v0.0.7 tag directly and uses four short site-specific
 | Release platforms and changes | public GitHub Release v0.0.7, `docs/releases/RELEASE_0.0.7.md` |
 
 The separate GitHub workflow builds and uploads a static preview artifact only. It has no Pages write permission and does not publish or change repository settings. A future approved Pages deployment can publish that exact directory as a Pages artifact. No links to an unlaunched website were added to the repository homepage.
+
+## Versioned errata and verification
+
+The tag itself stays untouched. Explicit, file-scoped errata are recorded in doc-source.mjs. They correct the SDK installation artifacts, formal release wording and a renamed workflow link, while keeping a link to each original file at the tag. Each replacement must match its expected original text or the build fails.
+
+The offline verifier separately checks local paths, local and cross-page fragments, tagged Git trees/files, and tagged source fragments. It inventories other external URLs without treating them as verified. GitHub-compatible heading IDs are used for all rendered Markdown pages.
+
+The two-domain example was executed on Windows with the public v0.0.7 runtime and Python SDK: direct and forwarded echo returned completed and exit 0; an unregistered target returned target_invalid and exit 1. The Linux and macOS variants were not run for this PR.

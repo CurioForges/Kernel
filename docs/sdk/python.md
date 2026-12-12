@@ -6,10 +6,10 @@ Atelier Kernel 的官方 Python 域 SDK：**单层 `AtelierDomain`**、全异步
 
 ## 安装
 
-从 [同版本发行页](https://github.com/CurioForges/Kernel/releases/tag/v0.0.6) 下载 wheel 并核对 SHA-256。源码安装可在仓库根目录运行 `python -m pip install ./sdk/python`。
+从 [同版本发行页](https://github.com/CurioForges/Kernel/releases/tag/v0.0.7) 下载 wheel 并核对 SHA-256。源码安装可在仓库根目录运行 `python -m pip install ./sdk/python`。
 
 ```bash
-python -m pip install ./atelier_sdk-0.0.6-py3-none-any.whl
+python -m pip install ./atelier_sdk-0.0.7-py3-none-any.whl
 ```
 
 

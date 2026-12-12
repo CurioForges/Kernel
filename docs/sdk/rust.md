@@ -2,7 +2,7 @@
 独立 Cargo crate，单层 AtelierDomain、snake_case、Tokio 异步；不链接内核私有实现。
 
 ## 安装
-从 [v0.0.6 发行页](https://github.com/CurioForges/Kernel/releases/tag/v0.0.6) 下载 `atelier-sdk-0.0.6.crate` 并核对 SHA-256。在域的 Cargo 项目中执行 `tar -xzf atelier-sdk-0.0.6.crate`，再声明 `atelier-sdk = { path = "atelier-sdk-0.0.6" }`。路径相对于使用方的 Cargo.toml。这不是 crates.io 安装项。开发时需要 Rust/Cargo，运行编译后的业务域无需额外语言运行时；kernel_boot.json 的 command 指向可执行文件。
+从 [v0.0.7 发行页](https://github.com/CurioForges/Kernel/releases/tag/v0.0.7) 下载 `atelier-sdk-0.0.7.crate` 并核对 SHA-256。在域的 Cargo 项目中执行 `tar -xzf atelier-sdk-0.0.7.crate`，再声明 `atelier-sdk = { path = "atelier-sdk-0.0.7" }`。路径相对于使用方的 Cargo.toml。这不是 crates.io 安装项。开发时需要 Rust/Cargo，运行编译后的业务域无需额外语言运行时；kernel_boot.json 的 command 指向可执行文件。
 
 此示例另需 `serde_json = "1"` 和 `tokio = { version = "1", features = ["macros", "rt-multi-thread"] }`。
 
@@ -42,4 +42,4 @@ atelier-kernel --check <domain目录> 扫描 Rust AST（排除 SDK、测试、�
 限制：不做 Cargo 依赖解析、类型推导、宏展开、全程序数据流或 OS 沙箱；变量路径、间接调用、复杂作用域、依赖别名及路径依赖仍需审查。不是完整隔离证明。
 
 ## 验收
-[v0.0.6](https://github.com/CurioForges/Kernel/releases/tag/v0.0.6) 已公开发行 SDK crate 和校验文件。支持的运行包平台见[分发指南](../GITHUB_DISTRIBUTION.md)；实机测试范围以对应验收记录为准。
+[v0.0.7](https://github.com/CurioForges/Kernel/releases/tag/v0.0.7) 已公开发行 SDK crate 和校验文件。支持的运行包平台见[分发指南](../GITHUB_DISTRIBUTION.md)；实机测试范围以对应验收记录为准。
