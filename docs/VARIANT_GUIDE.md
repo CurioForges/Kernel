@@ -333,7 +333,7 @@ domain.logger.info(`库存 ${sku} 扣减完毕`, { phase: "finish" });
    ```
    构建产物自动输出至 `dist/sdk/` 与 `dist/kernel-runtime/`。
 
-2. **GitHub Actions 的构建与发布**（[`.github/workflows/build-and-release.yml`](../.github/workflows/build-and-release.yml)）：
+2. **GitHub Actions 的构建与发布**（[`.github/workflows/build-kernel.yml`](../.github/workflows/build-kernel.yml)）：
 
    | 触发 | 实际执行的 job | 产物 |
    | :--- | :--- | :--- |

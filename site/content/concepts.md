@@ -1,0 +1,15 @@
+# Core concepts
+
+## Process boundaries
+
+The kernel is a runtime for a modular application. Each domain is an independent process with its own business handlers. Domains register named handlers and exchange messages through kernel-managed IPC. They do not import each other, share memory or open the kernel database directly.
+
+## Messages and outcomes
+
+A request addresses one qualified handler and produces a receipt. Read the [SDK and message contract](../contract/) before treating receipt completion as business success. A handler that acknowledges asynchronous work can still fail later.
+
+Durable records are written before delivery. Do not assume exactly-once side effects or automatic replay after a restart; see [architecture](../architecture/) and the [message identity contract](https://github.com/CurioForges/Kernel/blob/v0.0.7/docs/MESSAGE_IDENTITY.md). Record idempotency at the application boundary when an external operation cannot safely be repeated.
+
+## Data and operations
+
+Stores are scoped to domains. Use [indexed queries and pagination](../storage/) and the SDK's [file API](../contract/) instead of opening internal SQLite files. The [control plane](../lifecycle/) supervises and updates domain processes; it is not a business handler API.
