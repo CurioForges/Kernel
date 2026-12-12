@@ -20,6 +20,10 @@ use crate::router::KernelRouter;
 pub mod client;
 pub mod config;
 mod job;
+#[cfg(target_os = "linux")]
+mod linux_guard;
+#[cfg(target_os = "linux")]
+mod linux_launcher;
 
 use crate::supervisor::client::DomainPipeClient;
 pub use crate::supervisor::config::{
@@ -280,14 +284,22 @@ impl ManagedProcess {
         if self.exit_status.is_some() {
             return true;
         }
+        #[cfg(target_os = "linux")]
+        if let Some(failure) = self.tree.guard_failure() {
+            self.diagnostics.record("process_group_guard", failure, true);
+        }
         match self.child.as_mut().map(|c| c.try_wait()) {
             Some(Ok(Some(status))) => {
+                #[cfg(target_os = "linux")]
+                self.tree.release();
                 self.exit_status = Some(status);
                 self.diagnostics.exit(status, false);
                 true
             }
             Some(Ok(None)) => false,
             Some(Err(error)) => {
+                #[cfg(target_os = "linux")]
+                self.tree.release();
                 self.diagnostics
                     .record("child_poll", io_error(&error), true);
                 true
@@ -323,6 +335,7 @@ impl ManagedProcess {
                 // 先拆整棵树：孙进程继承着 stdout/stderr 写端，只杀直系子进程的话
                 // 下面的 worker.join() 会永远等不到 EOF，停了域却停不下来。
                 self.tree.terminate();
+                #[cfg(not(target_os = "linux"))]
                 if let Err(error) = child.kill() {
                     self.diagnostics
                         .record("child_kill", io_error(&error), false);
@@ -403,6 +416,8 @@ struct RetiringProcess {
     deadline: Instant,
 }
 struct DomainSupervisorInner {
+    #[cfg(target_os = "linux")]
+    launcher: linux_launcher::DomainLauncher,
     forwarders: Mutex<HashMap<(String, String), (PortBinding, Arc<Forwarder>)>>,
     retiring: Mutex<Vec<RetiringProcess>>,
     boot_config_path: RwLock<Option<std::path::PathBuf>>,
@@ -462,6 +477,7 @@ impl DomainSupervisorInner {
     ) -> Result<
         (
             Child,
+            DomainTree,
             crate::edge::endpoint::EndpointListener,
             crate::edge::endpoint::EndpointListener,
         ),
@@ -527,14 +543,21 @@ impl DomainSupervisorInner {
         };
         let mut cmd = Command::new(command_str);
         configure_cmd(&mut cmd);
-        let child = cmd.spawn().map_err(|source| SupervisorError::SpawnFailed {
+        #[cfg(target_os = "linux")]
+        let spawned = self.launcher.spawn(cmd);
+        #[cfg(not(target_os = "linux"))]
+        let spawned = cmd.spawn().map(|child| {
+            let tree = DomainTree::attach(&child, spec.windows_job);
+            (child, tree)
+        });
+        let (child, tree) = spawned.map_err(|source| SupervisorError::SpawnFailed {
             domain: domain_id.to_string(),
             source,
         })?;
 
         // 端点接受下沉到工作线程：spawn 只做生命周期挂接，不等域连上来。
         // 这样「域启动慢」和「域根本不连」都不会阻塞 supervisor。
-        Ok((child, in_listener, out_listener))
+        Ok((child, tree, in_listener, out_listener))
     }
 
     fn launch(
@@ -593,14 +616,14 @@ impl DomainSupervisorInner {
                 "ATELIER_PORT_BINDINGS".into(),
                 serde_json::Value::Object(endpoints).to_string(),
             );
+        }
+        if candidate || !bindings.is_empty() {
             child_spec
                 .env
                 .insert("ATELIER_MANAGED_READY".into(), "1".into());
         }
-        let (mut child, in_listener, out_listener) = self.spawn_child_endpoint(id, &child_spec)?;
+        let (mut child, tree, in_listener, out_listener) = self.spawn_child_endpoint(id, &child_spec)?;
         let pid = child.id();
-        // 必须在域真正跑起来之前挂上边界：它一启动就可能 Popen 孙进程。
-        let tree = DomainTree::attach(&child);
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let (sender, inbox) =
@@ -995,6 +1018,8 @@ pub struct DomainSupervisor {
 impl DomainSupervisor {
     pub fn new(router: Arc<KernelRouter>) -> Self {
         let inner = Arc::new(DomainSupervisorInner {
+            #[cfg(target_os = "linux")]
+            launcher: linux_launcher::DomainLauncher::default(),
             boot_config_path: RwLock::new(None),
             boot_domains: RwLock::new(std::collections::HashSet::new()),
             files_root: RwLock::new(None),
@@ -1314,15 +1339,19 @@ impl DomainSupervisor {
         }
         let mut candidate = self.inner.launch(&spec, true)?;
         let generation = candidate.instance_id;
+        let ready = |process: &ManagedProcess| {
+            process.app_ready.load(Ordering::Acquire)
+                && self.inner.router.is_candidate_ready(id, generation)
+        };
         let deadline = Instant::now() + timeout;
+        let mut ready_before_deadline = false;
         while Instant::now() < deadline
             && !candidate.exited()
             && !candidate.drain.load(Ordering::Acquire)
             && !self.inner.shutdown.load(Ordering::Acquire)
         {
-            if self.inner.router.is_candidate_ready(id, generation)
-                && (candidate.bindings.is_empty() || candidate.app_ready.load(Ordering::Acquire))
-            {
+            if ready(&candidate) {
+                ready_before_deadline = Instant::now() < deadline;
                 break;
             }
             thread::sleep(Duration::from_millis(10));
@@ -1330,8 +1359,8 @@ impl DomainSupervisor {
         if self.is_shutting_down()
             || candidate.exited()
             || candidate.drain.load(Ordering::Acquire)
-            || !self.inner.router.is_candidate_ready(id, generation)
-            || (!candidate.bindings.is_empty() && !candidate.app_ready.load(Ordering::Acquire))
+            || !ready_before_deadline
+            || !ready(&candidate)
         {
             self.inner.router.abort_candidate(id, generation);
             // Process exit may be observed before the receive worker has consumed

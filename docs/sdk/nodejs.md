@@ -72,6 +72,8 @@ domain.run();
 
 SDK 用 `net.createConnection(pipePath)` 连接（Windows 命名管道 / Unix domain socket），**不需要任何桥接子进程**。细节见 [命名端点传输](../capabilities/transport.md)。
 
+在滚动更新或托管端口场景下，SDK 等待 `onStart` 完成再报告应用就绪。详见 [启动握手](../SDK_CONTRACT.md#application-startup-handshake)。
+
 ## C4 虚拟文件
 
 ```js

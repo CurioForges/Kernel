@@ -170,6 +170,10 @@ impl KernelBootConfig {
     }
 }
 
+pub fn default_windows_job() -> bool {
+    true
+}
+
 pub fn default_auto_restart() -> bool {
     true
 }
@@ -198,6 +202,9 @@ pub struct DomainProcessSpec {
     pub ports: Vec<PortBinding>,
     #[serde(default)]
     pub working_dir: Option<String>,
+    /// On Windows, attach the process tree to a kernel-owned Job Object.
+    #[serde(default = "default_windows_job")]
+    pub windows_job: bool,
     #[serde(default = "default_auto_restart")]
     pub auto_restart: bool,
     #[serde(default = "default_max_restarts")]
@@ -215,6 +222,7 @@ impl Default for DomainProcessSpec {
             env: BTreeMap::new(),
             ports: Vec::new(),
             working_dir: None,
+            windows_job: default_windows_job(),
             auto_restart: default_auto_restart(),
             max_restarts: default_max_restarts(),
             restart_delay_ms: default_restart_delay_ms(),
@@ -290,6 +298,7 @@ impl DomainProcessSpec {
             env: BTreeMap::new(),
             ports: Vec::new(),
             working_dir: None,
+            windows_job: default_windows_job(),
             auto_restart: default_auto_restart(),
             max_restarts: default_max_restarts(),
             restart_delay_ms: default_restart_delay_ms(),

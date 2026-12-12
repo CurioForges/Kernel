@@ -34,7 +34,7 @@
      - `kernel.notify`：`SubscribeNotify`、`UnsubscribeNotify`（系统告警通知广播）；
      - `kernel.runtime`：`QueryRuntime`、`QueryDomainAssembly`（域运行态拓扑与装配查询）；
      - `kernel.observer`：`QueryObserver`、`SubscribeObserver`、`UnsubscribeObserver`（生命周期观察与快照检索）；
-     - `kernel.supervisor`：`StartDomain`、`StopDomain`、`RestartDomain`、`UpdateDomain`（域进程管控与候选注册/端口启动握手后的滚动更新）。
+     - `kernel.supervisor`：`StartDomain`、`StopDomain`、`RestartDomain`、`UpdateDomain`（域进程管控与滚动更新）。替换现有代际前，候选必须完成处理器注册和应用启动握手，即使没有托管端口。
   3. **系统事件推流与零发布订阅约束**：
      - 域与域之间**严禁发布订阅强绑定**，只允许精准单目标 RPC 通信；
      - 仅有内核流（`LogEvent`、`TelemetryEvent`、`NotifyEvent`、`ObservationEvent`）由 SDK 原生方法监听，并强制采用 `DeliveryPolicy::Ephemeral` 瞬态直推（**零 Receipt 确认帧产生**，域断开或崩溃时内核自动解绑注销）。
@@ -138,6 +138,8 @@ atelier-kernel --check .
 非观察帧超过出口内存窗口时允许内核临时磁盘暂存；该规则明确取代先前对 Volatile/Ephemeral 传输的绝对零磁盘承诺，不改变其非持久业务语义。SDK 无需拆包或分页。观察事件仍为有界、允许丢失的内存副本。单帧编解码仍需要与该帧大小相应的内存，不能宣称任意大消息恒定内存。
 
 ### 启动配置与滚动更新
+
+域进程规格 `windows_job` 默认为 `true`。Windows 优先为该域附加独立 Job Object。设为 `false` 时跳过内核附加的 Job，与挂接失败时一样，在主动停域时按进程快照尽力清理后代。此模式不保证内核异常退出后自动回收后代，不改变外层宿主的 Job。Unix 仍使用独立进程组。
 
 文件装配的域执行无 spec 滚动更新时，必须由内核重新读取启动文件并采用目标域最新规格。读取或校验失败时保留旧代际，返回明确失败，不向业务域要求自行读取文件、拼装路径或处理回退。显式 spec 的更新继续使用调用者提供的规格。
 

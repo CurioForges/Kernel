@@ -14,13 +14,14 @@
 | `ts` | Unix 秒（浮点） |
 | `stage` | 见下表 |
 | `details` | I/O 错误保留 `kind`（`io::ErrorKind`）、原始 OS 错误码，以及**最多 1024 字符**的 `message`；超限出站帧另带序列化字节数（含换行）与 IPC 上限 |
-| `first_observed_fault` | 该代际最先捕获的传输故障，之后的事件都带着它；无故障时为 `null` |
+| `first_observed_fault` | 该代际最先捕获的进程或传输故障，之后的事件都带着它；无故障时为 `null` |
 
 ## stage 取值
 
-`tx_write`、`tx_acknowledge`、`outbox`、`rx_read`、`rx_drain`、`child_poll`、`child_exit`、`cleanup_requested`、`child_kill`、`child_wait`、`child_exit_after_cleanup`。
+`tx_write`、`tx_acknowledge`、`outbox`、`rx_read`、`rx_drain`、`child_poll`、`child_exit`、`cleanup_requested`、`child_kill`、`child_wait`、`child_exit_after_cleanup`、`process_group_guard`（Linux）。
 
 - 每个 stage **每代际只记一次**；记录随代际回收，不留无界内存历史。
+- `process_group_guard` 记录运行中代际的守护进程故障。`details.operation` 指明失败操作，有系统错误时 `details.error.raw_os_error` 保留原始错误码。
 - `rx_drain` 只表示"缓冲帧排空后合成的 EOF"，**永不替代主故障**；真实读错误仍然是 `rx_read`，即使排空已并发开始。
 - `child_exit` 是**清理请求之前**观测到的退出；`code` 与 Unix `signal` 分开记录（Windows 上 `signal` 为 `null`）。若清理前没拿到状态，则记 `cleanup_requested` 与随后的 `child_exit_after_cleanup`（`after_cleanup_request=true`）。
 
