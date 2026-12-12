@@ -1,5 +1,8 @@
 //! 域生命周期：拉起 / 注册 / 四阶段 / 停止 / 重启 / 滚动更新 / 环境隔离 / 端口 / 诊断。
 
+#[path = "cases/handler_fixture.rs"]
+mod handler_fixture;
+
 #[path = "cases/lifecycle/integration.rs"]
 mod integration;
 #[path = "cases/lifecycle/invocation.rs"]

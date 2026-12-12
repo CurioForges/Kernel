@@ -15,6 +15,13 @@ fn python_cmd() -> &'static str {
 const PY_IPC_PREAMBLE: &str = r#"
 import json, os, socket, sys, time
 
+def fixture_handler(name, *types):
+    return dict(name=name, purpose="Test process transport", version=1, messages=[
+        dict(message_type=kind, params_schema=dict(type="object"), data_schema=True, result_schema=True,
+             example=dict(params=dict(), data=dict(), result=dict()))
+        for kind in types
+    ])
+
 
 def _ipc_endpoint(name, mode):
     path = os.environ[name]
@@ -103,7 +110,7 @@ fn test_registration_routing_and_target_invalid_interception() {
     }
 
     // Now `billing` registers handlers `["charge", "refund"]`
-    worker.register_handlers(&["charge", "refund"]);
+    worker.register_handlers(&[crate::handler_fixture::handler("charge", &["ProcessPayment"]), crate::handler_fixture::handler("refund", &["ProcessPayment"])]);
     let _ = worker.drain_frames();
     assert_eq!(
         kernel.router().domain_status("billing"),
@@ -161,8 +168,8 @@ fn test_four_stage_receipts_and_kernel_idempotency() {
     let inventory = kernel.attach_domain("inventory");
     let rogue = kernel.attach_domain("rogue");
 
-    inventory.register_handlers(&["reserve"]);
-    rogue.register_handlers(&["noop"]);
+    inventory.register_handlers(&[crate::handler_fixture::handler("reserve", &["ReserveStock"])]);
+    rogue.register_handlers(&[crate::handler_fixture::handler("noop", &["Probe"])]);
     let _ = inventory.drain_frames();
     let _ = rogue.drain_frames();
 
@@ -439,7 +446,7 @@ fn test_os_process_stdio_supervision_and_observer() {
         r#"
 {PY_IPC_PREAMBLE}
 print("normal stdout noise from child process")
-ipc_out.write(json.dumps({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":["echo"]}},"data":{{}}}}) + "\n")
+ipc_out.write(json.dumps({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":[fixture_handler("echo", "EchoTest")]}},"data":{{}}}}) + "\n")
 ipc_out.flush()
 for line in ipc_in:
     frame = json.loads(line)
@@ -542,7 +549,7 @@ fn test_stale_instance_fault_does_not_revoke_new_domain_instance() {
         .router()
         .domain_instance_id("worker")
         .expect("Expected instance_id for worker v1");
-    worker_v1.register_handlers(&["job_v1"]);
+    worker_v1.register_handlers(&[crate::handler_fixture::handler("job_v1", &["Probe"])]);
     let _ = worker_v1.drain_frames();
     assert_eq!(
         kernel.router().domain_status("worker"),
@@ -556,7 +563,7 @@ fn test_stale_instance_fault_does_not_revoke_new_domain_instance() {
         .domain_instance_id("worker")
         .expect("Expected instance_id for worker v2");
     assert!(inst_2 > inst_1);
-    worker_v2.register_handlers(&["job_v2"]);
+    worker_v2.register_handlers(&[crate::handler_fixture::handler("job_v2", &["Probe"])]);
     let _ = worker_v2.drain_frames();
 
     // Now simulate delayed reader thread exit from Instance 1 calling `mark_domain_faulted_for_instance`
@@ -586,7 +593,7 @@ fn test_stale_instance_fault_does_not_revoke_new_domain_instance() {
         inst_1,
         r#"{"frame_type":"send","seq":99,"targets":["kernel.registry"],"message_type":"UnregisterHandlers","params":{},"data":{}}"#,
     );
-    let stale_msg_id = worker_v1.register_handlers(&["zombie_handler"]);
+    let stale_msg_id = worker_v1.register_handlers(&[crate::handler_fixture::handler("zombie_handler", &["Probe"])]);
     assert!(
         stale_msg_id.is_empty(),
         "Stale DomainPipeClient frame submission must be rejected"
@@ -779,7 +786,7 @@ fn test_domain_auto_restart_on_unexpected_exit() {
     let script = format!(
         r#"
 {PY_IPC_PREAMBLE}
-ipc_out.write(json.dumps({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":["ping"]}},"data":{{}}}}) + "\n")
+ipc_out.write(json.dumps({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":[fixture_handler("ping", "PingTest", "CrashTest", "PingTest2")]}},"data":{{}}}}) + "\n")
 ipc_out.flush()
 for line in ipc_in:
     frame = json.loads(line)
@@ -921,7 +928,7 @@ fn test_explicit_stop_does_not_auto_restart() {
     let script = format!(
         r#"
 {PY_IPC_PREAMBLE}
-ipc_out.write(json.dumps({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":["ping"]}},"data":{{}}}}) + "\n")
+ipc_out.write(json.dumps({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":[fixture_handler("ping", "PingTest", "CrashTest", "PingTest2")]}},"data":{{}}}}) + "\n")
 ipc_out.flush()
 for _ in ipc_in:
     pass
@@ -1048,7 +1055,7 @@ fn test_delivery_persistence_message_types_durable_volatile_ephemeral() {
         let kernel = AtelierKernel::open_with_db(&db_path).unwrap();
         let sender = kernel.attach_domain("sender");
         let worker = kernel.attach_domain("worker");
-        worker.register_handlers(&["run"]);
+        worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable", "Volatile", "Ephemeral"])]);
         let _ = worker.drain_frames();
 
         // 1. Durable message: persisted in SQLite `kernel_ledger` and retained in memory
@@ -1208,7 +1215,7 @@ fn test_concurrent_multidomain_stress() {
     for w_idx in 0..num_workers {
         let w_name = format!("worker_{w_idx}");
         let client = kernel.attach_domain(&w_name);
-        client.register_handlers(&["process"]);
+        client.register_handlers(&[crate::handler_fixture::handler("process", &["Durable", "Volatile", "Ephemeral"])]);
         let _ = client.drain_frames();
 
         let expected_deliveries = (num_senders * msgs_per_sender) / num_workers;
@@ -1293,7 +1300,7 @@ fn test_concurrent_multidomain_stress() {
         sender_handles.push(std::thread::spawn(move || {
             let s_name = format!("sender_{s_idx}");
             let client = k.attach_domain(&s_name);
-            client.register_handlers(&["noop"]);
+            client.register_handlers(&[crate::handler_fixture::handler("noop", &["Probe"])]);
             let _ = client.drain_frames();
 
             let mut durable_ids = Vec::new();
@@ -1618,12 +1625,9 @@ from .local import sibling
 }
 
 /// 15. Query Available Handlers & Automatic Comment Description Extraction Test:
-/// Verifies that:
-/// - Python SDK automatically extracts function docstrings (`"""..."""`) and `#` comments above `@domain.handler`
-/// - Node.js SDK automatically extracts leading `//` / `/** ... */` comments and function-body `//` comments
-/// - Any domain can query available handlers and their descriptions via `kernel.registry` (`QueryHandlers`)
+/// Python and Node publish explicitly declared purposes and schemas through the registry.
 #[test]
-fn test_query_available_handlers_and_auto_comment_descriptions() {
+fn test_query_available_handlers_and_declared_contracts() {
     use atelier_kernel::{KERNEL_REGISTRY_TARGET, MSG_QUERY_HANDLERS};
 
     let kernel = AtelierKernel::new_in_memory().unwrap();
@@ -1668,32 +1672,32 @@ fn test_query_available_handlers_and_auto_comment_descriptions() {
             .router()
             .handler_description("order.create")
             .as_deref(),
-        Some("创建销售订单并持久化到本域存储表 store_order")
+        Some("接收销售订单示例并确认受理")
     );
     assert_eq!(
         kernel.router().handler_description("order.echo").as_deref(),
-        Some("原样回显请求参数与载荷数据（连通性测试）")
+        Some("返回路由标识以验证连通性")
     );
     assert_eq!(
         kernel
             .router()
             .handler_description("inventory.deduct")
             .as_deref(),
-        Some("扣减指定 SKU 的库存并持久化最新库存快照")
+        Some("确认示例库存扣减请求")
     );
     assert_eq!(
         kernel
             .router()
             .handler_description("inventory.restock")
             .as_deref(),
-        Some("补充指定 SKU 的库存数量")
+        Some("确认示例补货请求")
     );
     assert_eq!(
         kernel
             .router()
             .handler_description("inventory.stock_info")
             .as_deref(),
-        Some("查询当前所有 SKU 的实时库存账本")
+        Some("确认示例库存查询请求")
     );
 
     // 2. Query available handlers and descriptions from another domain via `kernel.registry` (`QueryHandlers`)
@@ -1744,9 +1748,13 @@ fn test_query_available_handlers_and_auto_comment_descriptions() {
         .expect("Expected Completed receipt for single-target QueryHandlers");
 
     assert_eq!(one_completed["count"], json!(1));
+    let contract = &one_completed["handlers"][0]["contract"];
+    assert_eq!(contract["version"], 1);
+    assert_eq!(contract["messages"][0]["message_type"], "DeductStock");
+    assert_eq!(contract["messages"][0]["data_schema"]["required"], json!(["sku", "qty"]));
     assert_eq!(
         one_completed["description"],
-        json!("扣减指定 SKU 的库存并持久化最新库存快照")
+        json!("确认示例库存扣减请求")
     );
 
     kernel.supervisor().stop_process_domain("order");
@@ -2204,7 +2212,7 @@ fn test_kernel_runtime_observer_supervisor_smooth_update_and_rollback() {
     let script_v1 = format!(
         r#"
 {PY_IPC_PREAMBLE}
-ipc_out.write(json.dumps({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":["compute"]}},"data":{{}}}}) + "\n")
+ipc_out.write(json.dumps({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":[fixture_handler("compute", "ComputeTask")]}},"data":{{}}}}) + "\n")
 ipc_out.flush()
 for line in ipc_in:
     frame = json.loads(line)
@@ -2376,7 +2384,7 @@ for line in ipc_in:
     let script_v2 = format!(
         r#"
 {PY_IPC_PREAMBLE}
-ipc_out.write(json.dumps({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":["compute"]}},"data":{{}}}}) + "\n")
+ipc_out.write(json.dumps({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":[fixture_handler("compute", "ComputeTask")]}},"data":{{}}}}) + "\n")
 ipc_out.write(json.dumps({{"frame_type":"ready"}}) + "\n")
 ipc_out.flush()
 for line in ipc_in:

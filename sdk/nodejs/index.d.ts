@@ -3,6 +3,7 @@
 // storage / queries / supervisor / subscribe / notify / C4 objects / logger / ports.
 
 export type Json = Record<string, any>;
+export type JsonValue = null | boolean | number | string | JsonValue[] | Json;
 
 export type StorageOrder = (
   | { column: "created_at" | "updated_at" }
@@ -12,8 +13,8 @@ export type StorageOrder = (
 export interface MessageReceipt {
   message_id: string;
   target: string;
-  status: "sent" | "received" | "started" | "completed" | "execution_failed" | "target_invalid" | "contract_invalid";
-  data?: Json;
+  status: "sent" | "received" | "started" | "completed" | "execution_failed" | "target_invalid" | "contract_invalid" | "response_contract_invalid";
+  data?: JsonValue;
   seq?: number;
   [key: string]: any;
 }
@@ -24,10 +25,22 @@ export interface Message {
   message_type: string;
   source_domain: string;
   params: Json;
-  data: Json;
+  data: JsonValue;
 }
 
 export type Handler = (msg: Message) => unknown | Promise<unknown>;
+
+export interface HandlerContract {
+  purpose: string;
+  version: number;
+  messages: {
+    message_type: string;
+    params_schema: Json | boolean;
+    data_schema: Json | boolean;
+    result_schema: Json | boolean;
+    example: { params: Json; data: unknown; result: unknown };
+  }[];
+}
 
 /** SDK 不提供任何策略开关：超时与结果寿命由调用方显式决定。 */
 
@@ -76,13 +89,13 @@ export declare class AtelierDomain {
   domain: string;
 
   // 2. handlers
-  handler(name: string, fn: Handler, description?: string): this;
+  handler(name: string, fn: Handler, contract: HandlerContract): this;
 
   // 3/4/5. messages
   /** 字符串目标返回单个 id，数组目标返回有序 id 列表。 */
-  send(target: string, messageType: string, params?: Json, data?: Json, options?: { timeout?: number }): Promise<string>;
-  send(targets: string[], messageType: string, params?: Json, data?: Json, options?: { timeout?: number }): Promise<string[]>;
-  request(target: string, messageType: string, params?: Json, data?: Json, options?: { timeout?: number }): Promise<MessageReceipt>;
+  send(target: string, messageType: string, params?: Json, data?: JsonValue, options?: { timeout?: number }): Promise<string>;
+  send(targets: string[], messageType: string, params?: Json, data?: JsonValue, options?: { timeout?: number }): Promise<string[]>;
+  request(target: string, messageType: string, params?: Json, data?: JsonValue, options?: { timeout?: number }): Promise<MessageReceipt>;
   waitResult(messageId: string, options?: { timeout?: number }): Promise<MessageReceipt>;
   waitResults(messageIds: string[], options?: { timeout?: number }): Promise<MessageReceipt[]>;
   forgetResult(messageId: string): boolean;
@@ -90,7 +103,7 @@ export declare class AtelierDomain {
   stats(): TransportStats;
 
   // 6. receipts
-  reportReceipt(messageId: string, target: string, status: string, data?: Json): void;
+  reportReceipt(messageId: string, target: string, status: string, data?: JsonValue): void;
 
   // 7. events
   /** 通用事件登记；`onLog` / `onNotify` / `onObservation` / `onTelemetry` 都是它的特化。 */

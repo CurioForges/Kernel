@@ -923,6 +923,7 @@ impl DomainSupervisorInner {
                     if !process.ingress_active
                         && !process.bindings.is_empty()
                         && process.app_ready.load(Ordering::Acquire)
+                        && self.router.domain_status(&id) == Some(crate::core::protocol::DomainStatus::Active)
                     {
                         let switched = process
                             .bindings

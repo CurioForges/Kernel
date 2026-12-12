@@ -7,7 +7,7 @@ const net = require("net");
 const os = require("os");
 const path = require("path");
 
-const TERMINAL = new Set(["completed", "execution_failed", "target_invalid", "contract_invalid"]);
+const TERMINAL = new Set(["completed", "execution_failed", "target_invalid", "contract_invalid", "response_contract_invalid"]);
 // 已停止等待、但帧已写入内核的提交，其回执归属最多保留这么多条；超出按先进先出丢弃并计数。
 const ORPHAN_LIMIT = 4096;
 const SYSTEM_EVENTS = { LogEvent: "log", NotifyEvent: "notify", ObservationEvent: "observation", TelemetryEvent: "telemetry" };
@@ -74,7 +74,7 @@ class AtelierDomain {
   constructor(domain) {
     this.domain = domain;
     this._handlers = new Map();
-    this._descriptions = new Map();
+    this._contracts = [];
     this._pending = new Map();
     this._results = new Map();
     // 显式超时后帧已经写进管道：内核仍可能回执，归属必须保留，不能丢掉内核发出的回执。
@@ -104,11 +104,9 @@ class AtelierDomain {
   }
 
   // 能力 2：注册处理器
-  handler(name, fn, description) {
+  handler(name, fn, contract) {
     this._handlers.set(name, fn);
-    if (typeof description === "string" && description.trim()) {
-      this._descriptions.set(name, description.trim());
-    }
+    this._contracts.push({ ...contract, name });
     return this;
   }
 
@@ -573,9 +571,7 @@ class AtelierDomain {
     }
     if (Array.isArray(value)) return value.map((item) => this._encodeFiles(item));
     if (value && typeof value === "object" && value.constructor === Object) {
-      const out = {};
-      for (const [key, item] of Object.entries(value)) out[key] = this._encodeFiles(item);
-      return out;
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, this._encodeFiles(item)]));
     }
     return value;
   }
@@ -597,9 +593,11 @@ class AtelierDomain {
         handle.file_meta = meta;
         return handle;
       }
-      const out = {};
-      for (const [key, item] of Object.entries(value)) out[key] = await this._decodeFiles(item);
-      return out;
+      const entries = [];
+      for (const [key, item] of Object.entries(value)) {
+        entries.push([key, await this._decodeFiles(item)]);
+      }
+      return Object.fromEntries(entries);
     }
     return value;
   }
@@ -641,7 +639,19 @@ class AtelierDomain {
     this._input = this._streams.input;
     this._output = this._streams.output;
     this._readLoop();
-    this._write({ frame_type: "send", seq: this._seq++, targets: ["kernel.registry"], message_type: "RegisterHandlers", params: { handlers: [...this._handlers.keys()], descriptions: Object.fromEntries(this._descriptions) }, data: {} });
+    try {
+      await this.request("kernel.registry", "RegisterHandlers", { handlers: this._contracts });
+    } catch (error) {
+      const details = error instanceof DomainRequestError ? JSON.stringify(error.data) : String(error);
+      // Flush the negative startup report before closing the transport.
+      if (!this._transportClosed && !this._output.destroyed) {
+        await new Promise((resolve) => this._output.write(
+          JSON.stringify({ frame_type: "ready", error: `handler registration: ${details}` }) + "\n", resolve,
+        ));
+      }
+      this.shutdown();
+      throw error;
+    }
     if (onStart) {
       try {
         await onStart();
@@ -774,9 +784,9 @@ class AtelierDomain {
     this.reportReceipt(frame.message_id, frame.target, "received");
     this.reportReceipt(frame.message_id, frame.target, "started");
     try {
-      frame.data = await this._decodeFiles(frame.data || {});
+      frame.data = await this._decodeFiles(frame.data);
       const result = await fn(frame);
-      this.reportReceipt(frame.message_id, frame.target, "completed", result ?? {});
+      this.reportReceipt(frame.message_id, frame.target, "completed", result);
     } catch (error) {
       this.reportReceipt(frame.message_id, frame.target, "execution_failed", error instanceof DomainExecutionFailed ? error.payload : { error: "handler_exception", reason: String(error?.message || error) });
     }

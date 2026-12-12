@@ -4,6 +4,10 @@ pub mod edge;
 pub mod services;
 pub mod frontend;
 pub mod router;
+mod handler_contracts;
+#[cfg(test)]
+#[path = "../tests/cases/handler_fixture.rs"]
+mod handler_fixture;
 pub mod supervisor;
 
 use std::path::Path;

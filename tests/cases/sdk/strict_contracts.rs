@@ -1,0 +1,505 @@
+use atelier_kernel::{
+    AtelierKernel, ContractStatus as Status, DomainPipeClient, DomainProcessSpec,
+    KernelToDomainFrame, MessageReceipt,
+};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
+};
+
+const PYTHON: &str = r#"
+import asyncio, json, sys
+from pathlib import Path
+from atelier_sdk import AtelierDomain, DomainExecutionFailed, DomainRequestError
+
+config = json.loads(Path(sys.argv[1]).read_text())
+prefix = sys.argv[2]
+domain = AtelierDomain("fixture")
+calls = 0
+
+async def exercise(msg):
+    global calls
+    calls += 1
+    action = msg.data.get("action")
+    if action == "bad_result":
+        return {"secret_result": "fixture secret"}
+    if action == "fail":
+        raise DomainExecutionFailed({"code": "fixture_failed"})
+    if action == "hold":
+        while not Path(prefix + ".reply").exists():
+            await asyncio.sleep(0.005)
+    return {"value": msg.data["value"]} if "value" in msg.data else {"text": msg.data["text"]}
+
+async def bridge(msg):
+    query = await domain.query_handlers(target="fixture.exercise")
+    version = query["handlers"][0]["contract"]["version"]
+    try:
+        if "scalar" in msg.data:
+            receipt = await domain.request("fixture.scalar", "Scalar", {}, msg.data["scalar"])
+        else:
+            receipt = await domain.request("fixture.exercise", "Exercise", {}, msg.data)
+        return {"status": receipt["status"], "result": receipt["data"], "version": version}
+    except DomainRequestError as error:
+        return {"status": error.status, "result": error.data, "version": version}
+
+async def start():
+    Path(prefix + ".started").touch()
+    if config["gate_start"]:
+        while not Path(prefix + ".release").exists():
+            await asyncio.sleep(0.005)
+
+for definition in config["handlers"]:
+    name = definition["name"]
+    domain.handler(name, definition)({
+        "read": lambda msg: {"calls": calls}, "bridge": bridge, "scalar": lambda msg: msg.data,
+    }.get(name, exercise))
+asyncio.run(domain.run_async(on_start=start))
+"#;
+
+const NODE: &str = r#"
+const fs = require("node:fs");
+const { AtelierDomain, DomainExecutionFailed } = require(process.argv[1]);
+const config = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const prefix = process.argv[3];
+const domain = new AtelierDomain("fixture");
+const delay = () => new Promise(resolve => setTimeout(resolve, 5));
+let calls = 0;
+async function exercise(msg) {
+    calls++;
+    if (msg.data.action === "bad_result") return { secret_result: "fixture secret" };
+    if (msg.data.action === "fail") throw new DomainExecutionFailed({ code: "fixture_failed" });
+    if (msg.data.action === "hold") {
+        while (!fs.existsSync(prefix + ".reply")) await delay();
+    }
+    return "value" in msg.data ? { value: msg.data.value } : { text: msg.data.text };
+}
+async function bridge(msg) {
+    const query = await domain.queryHandlers({ target: "fixture.exercise" });
+    const version = query.handlers[0].contract.version;
+    try {
+        const receipt = "scalar" in msg.data
+            ? await domain.request("fixture.scalar", "Scalar", {}, msg.data.scalar)
+            : await domain.request("fixture.exercise", "Exercise", {}, msg.data);
+        return { status: receipt.status, result: receipt.data, version };
+    } catch (error) {
+        return { status: error.status, result: error.data, version };
+    }
+}
+const callbacks = { read: () => ({ calls }), bridge, scalar: msg => msg.data };
+for (const definition of config.handlers) {
+    domain.handler(definition.name, callbacks[definition.name] || exercise, definition);
+}
+domain.runAsync({onStart: async () => {
+    fs.writeFileSync(prefix + ".started", "");
+    if (config.gate_start) {
+        while (!fs.existsSync(prefix + ".release")) await delay();
+    }
+}}).catch(error => { console.error(error); process.exitCode = 1; });
+"#;
+
+fn object(field: &str, schema: Value) -> Value {
+    json!({"type": "object", "required": [field], "properties": {(field): schema}})
+}
+
+fn definitions(version: u64) -> Value {
+    let (field, value_type, example) = if version == 1 {
+        ("value", "integer", json!({"value": 4}))
+    } else {
+        ("text", "string", json!({"text": "updated"}))
+    };
+    let mut input = object(field, json!({"$ref": "#/$defs/value"}));
+    input["$defs"] = json!({"value": {"type": value_type}});
+    input["properties"]["action"] = json!({"enum": ["bad_result", "fail", "hold"]});
+    input["additionalProperties"] = json!(false);
+    let mut result = object(field, json!({"type": value_type}));
+    result["unevaluatedProperties"] = json!(false);
+    json!([
+        {"name": "exercise", "purpose": "Exercise the declared contract", "version": version, "messages": [{
+            "message_type": "Exercise", "params_schema": {"const": {}}, "data_schema": input,
+            "result_schema": result, "example": {"params": {}, "data": example, "result": example},
+        }]},
+        {"name": "read", "purpose": "Count actual executions", "version": 1, "messages": [{
+            "message_type": "Read", "params_schema": {"const": {}}, "data_schema": {"const": {}},
+            "result_schema": object("calls", json!({"type":"integer"})),
+            "example": {"params": {}, "data": {}, "result": {"calls": 0}},
+        }]},
+        {"name": "bridge", "purpose": "Call the fixture using the loaded SDK", "version": 1, "messages": [{
+            "message_type": "Bridge", "params_schema": {"const": {}}, "data_schema": {"type": "object"},
+            "result_schema": object("status", json!({"type":"string"})),
+            "example": {"params": {}, "data": example, "result": {"status": "completed"}},
+        }]},
+        {"name": "scalar", "purpose": "Echo a boolean or null", "version": 1, "messages": [{
+            "message_type": "Scalar", "params_schema": {"const": {}}, "data_schema": {"type": ["null", "boolean"]},
+            "result_schema": {"type": ["null", "boolean"]},
+            "example": {"params": {}, "data": false, "result": false},
+        }]},
+    ])
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Sdk {
+    Python,
+    Node,
+    Rust,
+}
+
+fn spec(sdk: Sdk, dir: &Path, tag: &str, handlers: Value, gate_start: bool) -> DomainProcessSpec {
+    let path = dir.join(format!("{tag}.json"));
+    std::fs::write(
+        &path,
+        json!({"handlers": handlers, "gate_start": gate_start}).to_string(),
+    )
+    .unwrap();
+    let sdk_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk");
+    let executable = sdk_path
+        .join("rust/target/debug/examples")
+        .join(if cfg!(windows) {
+            "domain.exe"
+        } else {
+            "domain"
+        });
+    let (command, mut args): (String, Vec<String>) = match sdk {
+        Sdk::Python => (
+            if cfg!(windows) { "python" } else { "python3" }.into(),
+            vec!["-c".into(), PYTHON.into()],
+        ),
+        Sdk::Node => (
+            "node".into(),
+            vec![
+                "-e".into(),
+                NODE.into(),
+                sdk_path.join("nodejs").to_string_lossy().into_owned(),
+            ],
+        ),
+        Sdk::Rust => (
+            executable.to_string_lossy().into_owned(),
+            vec!["--strict-contract-fixture".into()],
+        ),
+    };
+    args.push(path.to_string_lossy().into_owned());
+    args.push(dir.join(tag).to_string_lossy().into_owned());
+    let mut spec = DomainProcessSpec::new("fixture", command, args);
+    spec.env.insert(
+        "PYTHONPATH".into(),
+        sdk_path.join("python").to_string_lossy().into_owned(),
+    );
+    spec.auto_restart = false;
+    spec
+}
+
+fn wait(mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !condition() {
+        assert!(
+            Instant::now() < deadline,
+            "fixture did not reach the expected state"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn receipt(client: &DomainPipeClient, id: &str, status: Option<Status>) -> MessageReceipt {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let frame = client
+            .recv_frame_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        if let KernelToDomainFrame::Receipt(r) = frame
+            && r.message_id == id
+            && status.map_or_else(|| r.status.is_terminal(), |s| s == r.status)
+        {
+            return r;
+        }
+    }
+}
+
+fn call(client: &DomainPipeClient, target: &str, kind: &str, data: Value) -> MessageReceipt {
+    let id = client.send_one(vec![target.into()], kind, json!({}), data);
+    receipt(client, &id, None)
+}
+
+fn conformance(sdk: Sdk) {
+    let dir: PathBuf =
+        std::env::temp_dir().join(format!("strict-contract-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let k = AtelierKernel::open_with_db_and_root(dir.join("test.db"), dir.join("files")).unwrap();
+    let client = k.attach_domain("caller");
+    let legacy = k.attach_domain("legacy");
+    let legacy_receipt = k.attach_domain("legacy_raw");
+    for (sender, handlers) in [
+        (&legacy, json!(["run"])),
+        (
+            &legacy_receipt,
+            json!([{"name":"run","description":"legacy"}]),
+        ),
+    ] {
+        let id = sender.send_one(
+            vec!["kernel.registry".into()],
+            "RegisterHandlers",
+            json!({"handlers": handlers}),
+            json!({}),
+        );
+        let rejection = receipt(sender, &id, None);
+        assert_eq!(rejection.status, Status::ContractInvalid);
+        assert_eq!(
+            rejection.data.unwrap()["error"],
+            "handler_contract_required"
+        );
+        assert!(k.router().active_routes().is_empty());
+    }
+
+    let mut bad = definitions(1);
+    bad[1]["messages"][0]["data_schema"] = json!({"type": "broken"});
+    k.supervisor()
+        .spawn_process_domain(spec(sdk, &dir, "startup_rejected", bad.clone(), false))
+        .unwrap();
+    wait(|| k.supervisor().get_pid("fixture").is_none());
+    assert!(!dir.join("startup_rejected.started").exists());
+    assert!(k.router().active_routes().is_empty());
+    assert!(k.observer().snapshot().iter().any(|e| {
+        e.source_domain == "fixture"
+            && e.message_type == "RegisterHandlers"
+            && e.status == Status::ContractInvalid
+            && e.details.as_ref().unwrap()["error"] == "invalid_handler_schema"
+    }));
+
+    k.supervisor()
+        .spawn_process_domain(spec(sdk, &dir, "old", definitions(1), false))
+        .unwrap();
+    wait(|| dir.join("old.started").exists());
+    let get = || {
+        k.router()
+            .query_handlers(&json!({"target": "fixture.exercise"}))
+            .unwrap()["handlers"][0]
+            .clone()
+    };
+    let old = get();
+    assert_eq!(old["contract"], definitions(1)[0]);
+    assert_eq!(
+        call(&client, "fixture.read", "Read", json!({}))
+            .data
+            .unwrap(),
+        json!({"calls": 0})
+    );
+
+    let batch = client.send(
+        vec!["fixture.exercise".into(), "fixture.read".into()],
+        "Exercise",
+        json!({}),
+        json!({"value": 4}),
+    );
+    let mut outcomes = std::collections::HashMap::new();
+    while outcomes.len() < batch.len() {
+        let frame = client.recv_frame_timeout(Duration::from_secs(5)).unwrap();
+        if let KernelToDomainFrame::Receipt(r) = frame
+            && r.status.is_terminal()
+            && batch.contains(&r.message_id)
+        {
+            outcomes.insert(r.message_id.clone(), r);
+        }
+    }
+    let rejected = &outcomes[&batch[1]];
+    let accepted = &outcomes[&batch[0]];
+    assert_eq!(rejected.status, Status::ContractInvalid);
+    assert_eq!(accepted.status, Status::Completed);
+    assert_eq!(rejected.logical_id, accepted.logical_id);
+    assert_ne!(rejected.message_id, accepted.message_id);
+    assert_eq!(accepted.data.as_ref().unwrap(), &json!({"value": 4}));
+
+    let id = client.send_one(
+        vec!["fixture.exercise".into()],
+        "Exercise",
+        json!({"secret": "fixture secret"}),
+        json!({"value": 4}),
+    );
+    let bad_params = receipt(&client, &id, None);
+    assert_eq!(bad_params.status, Status::ContractInvalid);
+    assert_eq!(bad_params.data.as_ref().unwrap()["field"], "params");
+    assert!(
+        !bad_params
+            .data
+            .unwrap()
+            .to_string()
+            .contains("fixture secret")
+    );
+    let bad_input = call(
+        &client,
+        "fixture.exercise",
+        "Exercise",
+        json!({"value": "fixture secret"}),
+    );
+    assert_eq!(bad_input.status, Status::ContractInvalid);
+    assert_eq!(bad_input.data.as_ref().unwrap()["field"], "data");
+    assert!(
+        !bad_input
+            .data
+            .unwrap()
+            .to_string()
+            .contains("fixture secret")
+    );
+    let not_empty = call(&client, "fixture.read", "Read", json!({"extra": 1}));
+    assert_eq!(not_empty.status, Status::ContractInvalid);
+    assert_eq!(
+        call(&client, "fixture.read", "Read", json!({}))
+            .data
+            .unwrap(),
+        json!({"calls": 1})
+    );
+
+    let bad_result = call(
+        &client,
+        "fixture.bridge",
+        "Bridge",
+        json!({"value": 4, "action": "bad_result"}),
+    );
+    let result = bad_result.data.unwrap();
+    assert_eq!(result["status"], "response_contract_invalid");
+    assert_eq!(result["version"], 1);
+    assert_eq!(result["result"]["execution"], "handler_reported_success");
+    assert_eq!(result["result"]["field"], "result");
+    assert!(!result.to_string().contains("fixture secret"));
+    let failure = call(
+        &client,
+        "fixture.bridge",
+        "Bridge",
+        json!({"value": 4, "action": "fail"}),
+    )
+    .data
+    .unwrap();
+    assert_eq!(
+        failure,
+        json!({"status":"execution_failed","result":{"code":"fixture_failed"},"version":1})
+    );
+    assert_eq!(
+        call(&client, "fixture.read", "Read", json!({}))
+            .data
+            .unwrap(),
+        json!({"calls": 3})
+    );
+    for scalar in [Value::Null, json!(false)] {
+        let result = call(
+            &client,
+            "fixture.bridge",
+            "Bridge",
+            json!({"scalar": scalar}),
+        )
+        .data
+        .unwrap();
+        assert_eq!(
+            result,
+            json!({"status": "completed", "result": scalar, "version": 1})
+        );
+    }
+
+    for (tag, code) in [
+        ("bad_schema", "invalid_handler_schema"),
+        ("bad_example", "invalid_handler_example"),
+        ("duplicate", "duplicate_handler"),
+        ("duplicate_type", "duplicate_handler_message_type"),
+        ("invalid_name", "invalid_handler_name"),
+        ("batch_limit", "handler_contract_limit"),
+        ("remote", "unsupported_handler_schema"),
+        ("recursive", "unsupported_handler_schema"),
+    ] {
+        let mut definitions = if tag == "bad_schema" {
+            bad.clone()
+        } else {
+            definitions(2)
+        };
+        match tag {
+            "bad_example" => {
+                definitions[1]["messages"][0]["example"]["params"] = json!({"invalid": true})
+            }
+            "duplicate" => definitions[1]["name"] = json!("exercise"),
+            "invalid_name" => definitions[1]["name"] = json!("bad.name"),
+            "batch_limit" => definitions = json!(vec![definitions[1].clone(); 129]),
+            "duplicate_type" => {
+                let message = definitions[1]["messages"][0].clone();
+                definitions[1]["messages"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(message);
+            }
+            "remote" => {
+                definitions[1]["messages"][0]["data_schema"] =
+                    json!({"$ref": "https://schema.invalid/example"})
+            }
+            "recursive" => {
+                definitions[1]["messages"][0]["data_schema"] =
+                    json!({"$ref": "#/$defs/loop", "$defs": {"loop": {"$ref": "#/$defs/loop"}}})
+            }
+            _ => {}
+        }
+        let candidate = spec(sdk, &dir, tag, definitions, false);
+        let error = k
+            .supervisor()
+            .update_process_domain("fixture", Some(candidate), None, Duration::from_secs(3))
+            .unwrap_err();
+        assert!(error.to_string().contains(code), "{sdk:?} {tag}: {error}");
+        assert!(!dir.join(format!("{tag}.started")).exists());
+        assert_eq!(get(), old, "{sdk:?} {tag}");
+    }
+
+    let holding = client.send_one(
+        vec!["fixture.exercise".into()],
+        "Exercise",
+        json!({}),
+        json!({"value": 5, "action": "hold"}),
+    );
+    receipt(&client, &holding, Some(Status::Started));
+    thread::scope(|scope| {
+        let candidate = spec(sdk, &dir, "new", definitions(2), true);
+        let pending = scope.spawn(|| {
+            k.supervisor().update_process_domain(
+                "fixture",
+                Some(candidate),
+                None,
+                Duration::from_secs(5),
+            )
+        });
+        wait(|| dir.join("new.started").exists());
+        assert_eq!(get(), old);
+        assert_eq!(
+            call(&client, "fixture.exercise", "Exercise", json!({"value": 6})).status,
+            Status::Completed
+        );
+        std::fs::write(dir.join("new.release"), "").unwrap();
+        wait(|| get()["contract"]["version"] == 2);
+        std::fs::write(dir.join("old.reply"), "").unwrap();
+        let old_result = receipt(&client, &holding, None);
+        assert_eq!(old_result.status, Status::Completed, "{old_result:?}");
+        assert_eq!(old_result.data.unwrap(), json!({"value": 5}));
+        let updated = pending.join().unwrap().unwrap();
+        assert_eq!(get()["instance_id"], updated.instance_id);
+    });
+    assert_eq!(
+        call(&client, "fixture.exercise", "Exercise", json!({"value": 4})).status,
+        Status::ContractInvalid
+    );
+    assert_eq!(
+        call(
+            &client,
+            "fixture.bridge",
+            "Bridge",
+            json!({"text": "updated"})
+        )
+        .data
+        .unwrap(),
+        json!({"status": "completed", "result": {"text": "updated"}, "version": 2})
+    );
+    drop(legacy);
+    drop(legacy_receipt);
+    drop(client);
+    drop(k);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires built Rust SDK example and Python/Node runtimes; invoked by Rust SDK CI"]
+fn strict_contracts_across_three_sdk_processes() {
+    for sdk in [Sdk::Python, Sdk::Node, Sdk::Rust] {
+        conformance(sdk);
+    }
+}

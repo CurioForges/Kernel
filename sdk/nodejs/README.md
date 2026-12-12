@@ -16,6 +16,8 @@ npm install ./atelier-sdk-<version>.tgz
 
 ## 最小示例
 
+以下示例使用包含处理器契约的内核和 SDK。
+
 ```js
 const { AtelierDomain } = require("atelier-sdk");
 
@@ -27,7 +29,17 @@ domain.handler(
     await domain.storageInsert(msg.data.id, "sales_order", msg.data);
     return { ok: true };
   },
-  "创建订单并写入本域存储"
+  {
+    purpose: "创建订单并写入本域存储",
+    version: 1,
+    messages: [{
+      message_type: "CreateOrder",
+      params_schema: { const: {} },
+      data_schema: { type: "object", required: ["id"], properties: { id: { type: "string" } } },
+      result_schema: { const: { ok: true } },
+      example: { params: {}, data: { id: "demo-1" }, result: { ok: true } },
+    }],
+  }
 );
 
 domain.run();

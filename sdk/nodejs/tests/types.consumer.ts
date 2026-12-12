@@ -12,7 +12,12 @@ async function main(): Promise<void> {
   void closed;
 
   // 2. 注册处理器
-  domain.handler("create", async (msg) => ({ ok: true, got: msg.data }), "创建订单");
+  domain.handler("create", async (msg) => ({ ok: true, got: msg.data }), {
+    purpose: "创建订单", version: 1, messages: [{
+      message_type: "CreateOrder", params_schema: { const: {} }, data_schema: { type: "object" },
+      result_schema: { type: "object" }, example: { params: {}, data: {}, result: { ok: true, got: {} } },
+    }],
+  });
 
   // 3. 发消息：字符串 → 单 id；数组 → id 列表
   const one: string = await domain.send("billing.charge", "Charge", { a: 1 }, { b: 2 });

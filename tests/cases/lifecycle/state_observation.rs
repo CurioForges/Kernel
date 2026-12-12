@@ -47,7 +47,7 @@ fn exercise(node: bool) {
 from pathlib import Path
 from atelier_sdk import AtelierDomain
 d=AtelierDomain('watcher')
-@d.handler('ping')
+@d.handler('ping', dict(purpose="Read fixture health", version=1, messages=[dict(message_type="Ping", params_schema=dict(const=dict()), data_schema=dict(const=dict()), result_schema=dict(type="object"), example=dict(params=dict(), data=dict(), result=dict()))]))
 def ping(m):return {'ok':True}
 @d.on_observation
 async def observe(event):
@@ -58,7 +58,7 @@ async def start():
  await d.subscribe_observer()
 asyncio.run(d.run_async(on_start=start))
 "#;
-    let js = r#"const {AtelierDomain}=require(process.argv[1]);const fs=require('node:fs');const d=new AtelierDomain('watcher');d.handler('ping',()=>({ok:true}));d.onObservation(async event=>{if(event.message_type==='DomainStateSnapshot'){await new Promise(r=>setTimeout(r,30));fs.appendFileSync(process.argv[2],JSON.stringify(event.details)+'\n');}});d.run({onStart:async()=>{await d.subscribeObserver();}});"#;
+    let js = r#"const {AtelierDomain}=require(process.argv[1]);const fs=require('node:fs');const d=new AtelierDomain('watcher');d.handler('ping',()=>({ok:true}),{purpose:"Read fixture health", version:1, messages:[{message_type:"Ping", params_schema:{const:{}}, data_schema:{const:{}}, result_schema:{type:"object"}, example:{params:{},data:{},result:{ok:true}}}]});d.onObservation(async event=>{if(event.message_type==='DomainStateSnapshot'){await new Promise(r=>setTimeout(r,30));fs.appendFileSync(process.argv[2],JSON.stringify(event.details)+'\n');}});d.run({onStart:async()=>{await d.subscribeObserver();}});"#;
     let args: Vec<String> = if node {
         vec![
             "-e".into(),
@@ -79,7 +79,7 @@ asyncio.run(d.run_async(on_start=start))
     let worker_py = r#"import asyncio
 from atelier_sdk import AtelierDomain
 d=AtelierDomain('worker')
-@d.handler('ping')
+@d.handler('ping', dict(purpose="Read fixture health", version=1, messages=[dict(message_type="Ping", params_schema=dict(const=dict()), data_schema=dict(const=dict()), result_schema=dict(type="object"), example=dict(params=dict(), data=dict(), result=dict()))]))
 def ping(m):return {'ok':True}
 asyncio.run(d.run_async())
 "#;
@@ -134,7 +134,7 @@ asyncio.run(d.run_async())
     // Deliberately overrun ordinary observer buffers and keep the last state image.
     for i in 0..300 {
         let d = k.attach_domain(&format!("burst_{i}"));
-        d.register_handlers(&["ping"]);
+        d.register_handlers(&[crate::handler_fixture::handler("ping", &["Ping"])]);
     }
     let revision = k.observer().domain_state_snapshot().details.unwrap();
     let expected = revision["revision"].as_u64().unwrap();

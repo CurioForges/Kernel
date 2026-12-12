@@ -20,9 +20,11 @@
 
 ### C2 · 两层消息结构与 10 类标准 `message_type` 契约
 - **上层为内核契约元数据**：包含 `logical_id`、`message_id`、`source_domain`、`targets`、`message_type`、`params`、`timestamp`。
-- **内层为业务数据包（`data`）**：标准 JSON 格式。业务数据结构演进、字段校验、前端数据脱敏等均由对应业务域自治。业务字段演进不改变内核消息契约或域表列结构；[按域存储索引](capabilities/storage-indexes.md) 由内核按通用 JSON 规则维护。
+- **内层为业务数据包（`data`）**。业务域定义结构和版本，负责业务语义、授权和脱敏。内核按生产者声明的契约统一校验调用边界的 JSON 结构。[按域存储索引](capabilities/storage-indexes.md) 由内核按通用 JSON 规则维护。
 - **`message_type` 与内置基础设施契约**：
   1. **跨域业务消息投递策略（`target = "<domain>.<handler>"`，严格 4-stage 回执闭环）**：
+     - 业务处理器必须显式登记用途和版本，并为每个支持的 `message_type` 提供 JSON Schema 2020-12 的 `params`、`data`、成功结果定义和符合定义的示例。缺少契约或批次中的任意定义无效时，内核拒绝整个批次。候选契约随路由原子切换，切换前只公开原服务代际。
+     - 内核在逐目标投递前检查实际目标代际的调用契约，违约以 `ContractInvalid` 终结。成功回包按投递时绑定的同一契约校验。成功回包违约以 `ResponseContractInvalid` 终结，表示处理器已报告成功且业务可能已产生效果。业务失败继续用 `ExecutionFailed` 传递原失败载荷。内核和 SDK 不自动重试可能已执行的业务调用。完整定义见[处理器契约](SDK_CONTRACT.md#business-handler-contracts)。
      - `Durable`：写入 SQLite 持久投递账本（`messages` 活行 + `audit` 终态审计）；内存仅保留有界在途身份与故障反馈元信息，支持跨重启状态恢复与审计（未显式指定时默认按 `Durable` 处理）；
      - `Volatile`：仅进入内存账本与实时观察器（`KernelObserver`），**不写持久业务账本**；
      - `Ephemeral`：瞬态流式投递，不写持久业务账本，仅在途（In-Flight）驻留内存账本以完成四阶段回执，到达终态后立即自动从内存账本驱逐（不随已完成数量增长）。
@@ -59,7 +61,7 @@
 - **瞬态身份索引随在途生命周期回收**：Ephemeral 在途重复提交仍复用原 logical_id/message_id；每个子消息到达终态即清除该子消息的内存身份映射，全部子消息均为已结束的 Ephemeral 时，同时清除父提交与序号去重记录。完成后的 Ephemeral 不保证终态重放，同一序号再次提交是一次新瞬态投递；Durable/Volatile 及混合投递中的非瞬态子消息仍保留原去重与重放契约。已发出的回执/观察事件使用信封或回执自身的完整身份，不依赖已回收的内存索引。
 - `QueryRuntime` / `QueryDomainAssembly` 返回的 `ledger` 为内核驻留计数（各策略记录、在途瞬态、提交与身份索引数量和容量），不含业务载荷。计数是非原子诊断快照，包含查询自身等并发在途消息；集合容量不是 RSS，不把诊断计数作为业务校验门槛。**真速率只认累计计数**：`ledger.sent_total`（成功分配身份的目标数，不含过期重放）与 `ledger.terminal_total`（进入终态的消息数）为自启动以来的单调累计值，二者差值即真实投递速率；观察流事件数只能作为明细样本。
 - 运行态快照在域表读锁内复制必要字段后，应先释放该读锁，再发布回执或事件；不得持读锁进入会再次读取域表的发送路径，避免注册/注销等待写锁时产生递归读锁死锁。
-- **标准四阶段回执**：每条目标消息严格经历 `Sent`（已发出）$\rightarrow$ `Received`（已接收）$\rightarrow$ `Started`（开始执行）$\rightarrow$ `Completed`（执行完成），或进入异常终态 `TargetInvalid` / `ContractInvalid` / `ExecutionFailed`。
+- **标准四阶段回执**：每条目标消息严格经历 `Sent`（已发出）$\rightarrow$ `Received`（已接收）$\rightarrow$ `Started`（开始执行）$\rightarrow$ `Completed`（执行完成），或进入异常终态 `TargetInvalid` / `ContractInvalid` / `ResponseContractInvalid` / `ExecutionFailed`。
 - **发布顺序与账本一致**：独立双匿名管道的收发线程并行工作；初次投递、回执推进与故障终结在内核内串行完成状态推进和回执发布，保证发送端和观察器均不先看到后续阶段再看到 `Sent`。串行区不执行域业务，不等待子进程实际读写管道；SDK 不承担回执重排。
   观察流允许丢失时，订阅者可能只看到部分阶段；四阶段完整回执保证属于发送端的业务消息契约，不由观察流承担。保留下来的同一消息事件不因补偿逻辑重排，不为补齐观察事件增加持久投递。
 - **零盲发前置拦截**：当目标 `<domain>.<handler>` 不存在或目标域未处于 `Active` 就绪态时，内核**绝不向管道盲发消息**，立即前置拦截并向发送端返回 `TargetInvalid`。

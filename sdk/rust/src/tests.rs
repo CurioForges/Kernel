@@ -20,7 +20,7 @@ async fn push(w:&mut tokio::io::WriteHalf<DuplexStream>,v:Value){
 async fn request_and_nested_handler(){
     let d=AtelierDomain::new("a");
     let (mut r,mut w)=connect_mock(&d);
-    d.handler("echo","",|msg|async move{Ok(msg.data)});
+    d.handler("echo",json!({"purpose":"Echo JSON", "version":1, "messages":[{"message_type":"Echo", "params_schema":{"const":{}}, "data_schema":true, "result_schema":true, "example":{"params":{},"data":{},"result":{}}}]}),|msg|async move{Ok(msg.data)});
     let clone=d.clone();
     let job=tokio::spawn(async move{clone.request("b.echo","Echo",json!({}),json!({"n":7}),None).await.unwrap()});
     let f=next(&mut r).await;

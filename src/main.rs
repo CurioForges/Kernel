@@ -15,7 +15,6 @@ use atelier_kernel::{
     KernelBootConfig, KernelToDomainFrame, check_constitution,
 };
 use atelier_kernel::frontend::invocation::{self, InvocationHost};
-use serde_json::json;
 
 const DEFAULT_TEMPLATE_JSON: &str = r#"{
   "db_path": "./data/atelier_kernel.db",
@@ -38,7 +37,19 @@ from atelier_sdk import AtelierDomain
 domain = AtelierDomain("sample_py")
 
 
-@domain.handler("ping")
+@domain.handler("ping", {
+    "purpose": "Record a health probe and echo its payload",
+    "version": 1,
+    "messages": [{
+        "message_type": "ping",
+        "params_schema": {"const": {}},
+        "data_schema": {"type": "object"},
+        "result_schema": {"type": "object", "required": ["pong", "from", "received"],
+                          "properties": {"pong": {"const": True}, "from": {"const": "sample_py"},
+                                         "received": {"type": "object"}}},
+        "example": {"params": {}, "data": {}, "result": {"pong": True, "from": "sample_py", "received": {}}},
+    }],
+})
 async def on_ping(msg):
     domain.logger.info("Received ping", source=msg.source_domain)
     await domain.storage_insert("last_ping", "health", msg.data)
@@ -128,34 +139,25 @@ fn run_variant_smoke_test(
         active_routes
     );
 
-    // 2. Attach probe domain and send a message to the first registered route of each domain
+    // Run the first registered example for each configured domain.
     let probe = kernel.attach_domain("smoke_verifier");
     let mut target_routes = Vec::new();
+    let mut message_ids = HashSet::new();
     for spec in &boot_config.domains {
-        let prefix = format!("{}.", spec.domain_id);
-        if let Some(route) = active_routes.iter().find(|r| r.starts_with(&prefix)) {
-            target_routes.push(route.clone());
-        }
+        let handlers = kernel.router().available_handlers(Some(&spec.domain_id), None, None, false);
+        let handler = handlers.first().ok_or("domain lost its registered handlers")?;
+        let message = &handler.contract["messages"][0];
+        let id = probe.send_one(
+            vec![handler.target.clone()],
+            message["message_type"].as_str().unwrap(),
+            message["example"]["params"].clone(),
+            message["example"]["data"].clone(),
+        );
+        println!("[SmokeTest] Sent example to '{}': {}", handler.target, id);
+        target_routes.push(handler.target.clone());
+        message_ids.insert(id);
     }
-
-    let msg_id = probe.send(
-        target_routes.clone(),
-        "VariantSmokeProbe",
-        json!({ "smoke_test": true }),
-        json!({ "hello": "variant_verification" }),
-    );
-    println!(
-        "[SmokeTest] Dispatched probe messages '{:?}' to targets {:?}",
-        msg_id, target_routes
-    );
-
     let mut completed_targets = HashSet::new();
-    let mut logical_ids = HashSet::new();
-    if msg_id.len() != target_routes.len()
-        || msg_id.iter().collect::<HashSet<_>>().len() != target_routes.len()
-    {
-        return Err("Fan-out must allocate a distinct message ID per target".into());
-    }
     let mut seen_stages_per_target: std::collections::HashMap<String, Vec<ContractStatus>> =
         std::collections::HashMap::new();
 
@@ -170,14 +172,10 @@ fn run_variant_smoke_test(
         }
         for frame in probe.drain_frames() {
             if let KernelToDomainFrame::Receipt(r) = frame
-                && msg_id.contains(&r.message_id)
+                && message_ids.contains(&r.message_id)
             {
                 if r.logical_id.is_empty() || r.logical_id == r.message_id {
                     return Err("Receipt must carry distinct logical_id and message_id".into());
-                }
-                logical_ids.insert(r.logical_id.clone());
-                if logical_ids.len() != 1 {
-                    return Err("Fan-out receipts must share the submission logical_id".into());
                 }
                 seen_stages_per_target
                     .entry(r.target.clone())
@@ -190,10 +188,7 @@ fn run_variant_smoke_test(
                         r.data.unwrap_or_default()
                     );
                     completed_targets.insert(r.target);
-                } else if r.status == ContractStatus::ExecutionFailed
-                    || r.status == ContractStatus::TargetInvalid
-                    || r.status == ContractStatus::ContractInvalid
-                {
+                } else if r.status.is_terminal() {
                     return Err(format!(
                         "Probe failed for target '{}' with status {:?}: {:?}",
                         r.target, r.status, r.data

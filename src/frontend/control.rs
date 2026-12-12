@@ -306,11 +306,19 @@ fn dispatch(kernel: &AtelierKernel, session: &mut Session, request: &Value) -> (
         "update" => update(kernel, id, request),
         "list" => (ok_response(id, list_domains(kernel)), Next::Continue),
         "snapshot" => (ok_response(id, snapshot(kernel)), Next::Continue),
+        "handlers" => {
+            let result = kernel.router().query_handlers(request);
+            let response = match result {
+                Ok(data) => ok_response(id, data),
+                Err(code) => error_response(id, code, "filter handler discovery by domain or target"),
+            };
+            (response, Next::Continue)
+        }
         _ => (
             error_response(
                 id,
                 "unknown_op",
-                format!("unsupported control op {op:?}; expected hello|attach|detach|update|list|snapshot|ping"),
+                format!("unsupported control op {op:?}; expected hello|attach|detach|update|list|snapshot|handlers|ping"),
             ),
             Next::Continue,
         ),

@@ -29,15 +29,23 @@ from atelier_sdk import AtelierDomain
 
 domain = AtelierDomain("v2test")
 
-@domain.handler("echo")
+
+def contract(*types):
+    return dict(purpose="Exercise SDK integration", version=1, messages=[
+        dict(message_type=kind, params_schema=dict(type="object"), data_schema=True, result_schema=True,
+             example=dict(params=dict(), data=dict(), result=dict()))
+        for kind in types
+    ])
+
+@domain.handler("echo", contract("Echo"))
 async def echo(msg):
     return {"echo": msg.data.get("value")}
 
-@domain.handler("add")
+@domain.handler("add", contract("Add"))
 async def add(msg):
     return {"sum": int(msg.data["a"]) + int(msg.data["b"])}
 
-@domain.handler("file")
+@domain.handler("file", contract("File"))
 async def file_handler(msg):
     domain.enable_file_interception()
     listed = await domain.list_objects()
@@ -54,7 +62,7 @@ async def file_handler(msg):
         "listed": isinstance(listed, dict),
     }
 
-@domain.handler("api")
+@domain.handler("api", contract("Api"))
 async def api_handler(msg):
     rid = "api-" + msg.message_id
     await domain.storage_insert(rid, "api", {"value": 1})
@@ -95,14 +103,14 @@ async def api_handler(msg):
         "stop_ok": isinstance(stop, dict) and stop.get("was_running") is False,
     }
 
-@domain.handler("storage")
+@domain.handler("storage", contract("Storage"))
 async def storage_handler(msg):
     record_id = "e2e-" + msg.message_id
     await domain.storage_insert(record_id, "e2e", {"value": 7})
     query = await domain.storage_query(record_id=record_id)
     return {"rows": len(query.get("items") or []), "count": query.get("count")}
 
-@domain.handler("query")
+@domain.handler("query", contract("Query", "Echo"))
 async def query_handler(msg):
     handlers = await domain.query_handlers()
     runtime = await domain.query_runtime()
@@ -117,12 +125,12 @@ async def query_handler(msg):
         and "next_before_id" in page,
     }
 
-@domain.handler("notify")
+@domain.handler("notify", contract("Notify"))
 async def notify_handler(msg):
     result = await domain.notify("info", "hello from v2")
     return {"notified": isinstance(result, dict)}
 
-@domain.handler("c4")
+@domain.handler("c4", contract("C4"))
 async def c4_handler(msg):
     stage = "write"
     try:
@@ -140,7 +148,7 @@ async def c4_handler(msg):
     return {"size": got.get("size"), "deleted": bool(deleted.get("deleted")),
             "physical_removed": removed}
 
-@domain.handler("wait")
+@domain.handler("wait", contract("Wait"))
 async def wait_handler(msg):
     mid = await domain.send("v2test.echo", "Echo", {}, {"value": 7})
     receipt = await domain.wait_result(mid)
@@ -156,19 +164,19 @@ async def wait_handler(msg):
         "batch_ok": all(one.get("status") == "completed" for one in batch),
     }
 
-@domain.handler("log")
+@domain.handler("log", contract("Log"))
 async def log_handler(msg):
     domain.logger.info("e2e log line", tag="v2")
     return {"logged": True}
 
-@domain.handler("subscribe")
+@domain.handler("subscribe", contract("Subscribe"))
 async def subscribe_handler(msg):
     await domain.subscribe_logs()
     await domain.subscribe_telemetry()
     await domain.subscribe_notify()
     return {"subscribed": True}
 
-@domain.handler("supervisor")
+@domain.handler("supervisor", contract("Supervisor"))
 async def supervisor_handler(msg):
     try:
         await domain.supervisor_restart("no-such-domain")
@@ -176,7 +184,7 @@ async def supervisor_handler(msg):
         return {"routed": True, "status": getattr(error, "status", None)}
     return {"routed": True, "status": None}
 
-@domain.handler("stress")
+@domain.handler("stress", contract("Stress"))
 async def stress_handler(msg):
     for i in range(20):
         result = await domain.request("v2test.echo", "Echo", {}, {"value": i})

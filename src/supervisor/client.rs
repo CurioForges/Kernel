@@ -50,15 +50,11 @@ impl DomainPipeClient {
     }
 
     /// Primitive 1: Registers the list of message handlers this domain can process.
-    pub fn register_handlers(&self, handlers: &[&str]) -> String {
-        let handler_list: Vec<Value> = handlers
-            .iter()
-            .map(|h| Value::String((*h).into()))
-            .collect();
+    pub fn register_handlers(&self, handlers: &[Value]) -> String {
         self.send_one(
             vec![KERNEL_REGISTRY_TARGET.to_string()],
             MSG_REGISTER_HANDLERS,
-            json!({ "handlers": handler_list }),
+            json!({ "handlers": handlers }),
             json!({}),
         )
     }

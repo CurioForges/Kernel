@@ -63,7 +63,22 @@ my-product-variant/
 
    domain = AtelierDomain("billing")          # 必须等于 kernel_boot.json 里的 domain_id
 
-   @domain.handler("charge")
+   @domain.handler("charge", {
+       "purpose": "按订单记账并发布计费通知",
+       "version": 1,
+       "messages": [{
+           "message_type": "Charge",
+           "params_schema": {"const": {}},
+           "data_schema": {"type": "object", "required": ["order_id", "amount"], "properties": {
+               "order_id": {"type": "string"}, "amount": {"type": "number"},
+           }},
+           "result_schema": {"type": "object", "required": ["ok", "order_id", "charged"], "properties": {
+               "ok": {"const": True}, "order_id": {"type": "string"}, "charged": {"type": "number"},
+           }},
+           "example": {"params": {}, "data": {"order_id": "demo-1", "amount": 12},
+                       "result": {"ok": True, "order_id": "demo-1", "charged": 12}},
+       }],
+   })
    async def on_charge(msg):
        order_id = msg.data.get("order_id", "ORD-001")
        amount = msg.data.get("amount", 0)
@@ -110,7 +125,7 @@ my-product-variant/
    #!/usr/bin/env node
    const { AtelierDomain, DomainExecutionFailed } = require("atelier-sdk");
 
-   const domain = new AtelierDomain();
+   const domain = new AtelierDomain("notify");
 
    domain.handler("send_sms", async (msg) => {
      const { phone, content } = msg.data;
@@ -119,13 +134,28 @@ my-product-variant/
      }
 
      // 写入本域专属存储表 store_notify
-     domain.storageInsert(`sms_${msg.message_id}`, "sms_log", {
+     await domain.storageInsert(`sms_${msg.message_id}`, "sms_log", {
        phone,
        content,
        requested_by: msg.source_domain,
      });
 
      return { delivered: true, phone };
+   }, {
+     purpose: "记录示例短信提交结果",
+     version: 1,
+     messages: [{
+       message_type: "SendSms",
+       params_schema: { const: {} },
+       data_schema: { type: "object", required: ["phone", "content"], properties: {
+         phone: { type: "string" }, content: { type: "string" },
+       } },
+       result_schema: { type: "object", required: ["delivered", "phone"], properties: {
+         delivered: { const: true }, phone: { type: "string" },
+       } },
+       example: { params: {}, data: { phone: "+15550100100", content: "demo" },
+                  result: { delivered: true, phone: "+15550100100" } },
+     }],
    });
 
    domain.run();

@@ -21,7 +21,7 @@
 
 | 文档 | 内容 |
 | :--- | :--- |
-| [SDK_CONTRACT.md](SDK_CONTRACT.md) | 跨语言 SDK 责任边界：能力集合、事件流投递契约、传输保护、C4 命名空间 |
+| [SDK_CONTRACT.md](SDK_CONTRACT.md) | 跨语言 SDK 责任边界：处理器契约、能力集合、事件流投递契约、传输保护、C4 命名空间 |
 | [sdk/python.md](sdk/python.md) | Python SDK：安装、最小示例、15 项能力表、传输与 C4 用法 |
 | [sdk/nodejs.md](sdk/nodejs.md) | Node.js SDK：同上（方法名为 camelCase） |
 | [sdk/rust.md](sdk/rust.md) | Rust SDK：Cargo、异步 API、C4、静态检查 |

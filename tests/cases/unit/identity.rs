@@ -6,7 +6,7 @@ fn fanout_has_distinct_ids_shared_logical_identity_and_ordered_replay() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let sender = k.attach_domain("sender");
     let worker = k.attach_domain("worker");
-    worker.register_handlers(&["a", "b"]);
+    worker.register_handlers(&[crate::handler_fixture::handler("a", &["Run"]), crate::handler_fixture::handler("b", &["Run"])]);
     worker.drain_frames();
     let targets = vec![
         "worker.a".into(),
@@ -101,7 +101,7 @@ fn child_receipts_cannot_cross_targets_or_overwrite_terminal_results() {
     let s = k.attach_domain("sender");
     let w = k.attach_domain("worker");
     let rogue = k.attach_domain("rogue");
-    w.register_handlers(&["a", "b"]);
+    w.register_handlers(&[crate::handler_fixture::handler("a", &["Run"]), crate::handler_fixture::handler("b", &["Run"])]);
     w.drain_frames();
     let ids = s.send(
         vec!["worker.a".into(), "worker.b".into()],
@@ -274,7 +274,7 @@ fn completed_ephemeral_resubmission_allocates_a_fresh_identity() {
 
     // 路径 B：正常投递后终态（经过 Nucleus::advance 的 reclaim）
     let worker = k.attach_domain("eph_worker");
-    worker.register_handlers(&["run"]);
+    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]);
     worker.drain_frames();
     let a = sender.send_with_seq(7, vec!["eph_worker.run".into()], "Ephemeral", json!({}), json!({}));
     let F::Deliver(m) = worker.recv_frame_timeout(std::time::Duration::from_secs(5)).unwrap() else {

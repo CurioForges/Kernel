@@ -1,5 +1,8 @@
 //! 传输层：命名端点往返、跨语言打开方式、出口有界与背压、超大响应。
 
+#[path = "cases/handler_fixture.rs"]
+mod handler_fixture;
+
 #[path = "cases/transport/endpoint.rs"]
 mod endpoint;
 #[path = "cases/transport/pipe_client.rs"]

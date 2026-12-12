@@ -29,7 +29,7 @@ def _open_endpoint(path, mode):
     sock.connect(path)
     return sock.makefile("wb" if "w" in mode else "rb", buffering=0)
 
-TERMINAL = {"completed", "execution_failed", "target_invalid", "contract_invalid"}
+TERMINAL = {"completed", "execution_failed", "target_invalid", "contract_invalid", "response_contract_invalid"}
 # 已停止等待、但帧已写入内核的提交，其回执归属最多保留这么多条；超出按先进先出丢弃并计数。
 _ORPHAN_LIMIT = 4096
 _UNSET = object()
@@ -110,7 +110,7 @@ class AtelierDomain:
         self._orphan_limit = _ORPHAN_LIMIT
 
         self._handlers = {}
-        self._descriptions = {}
+        self._contracts = []
         self._pending = {}  # seq -> {"targets", "ids", "future"}
         self._results = {}  # message_id -> {"target", "future", "waiters"}
         self._orphans = {}  # seq -> 与 _pending 同构，供已停止等待的提交继续认领回执
@@ -149,20 +149,16 @@ class AtelierDomain:
             self._write_pipe = _open_endpoint(out_path, "wb")
 
     # ── 能力 2：注册处理器 ──────────────────────────────────────────────
-    def handler(self, name):
+    def handler(self, name, contract):
         def register(fn):
-            if not isinstance(name, str) or not name or "." in name:
-                raise ValueError("invalid handler name")
             self._handlers[name] = fn
-            doc = (fn.__doc__ or "").strip()
-            if doc:
-                self._descriptions[name] = doc.splitlines()[0].strip()
+            self._contracts.append({**contract, "name": name})
             return fn
 
         return register
 
     # ── 能力 3/4：发消息 / 请求 ────────────────────────────────────────
-    async def send(self, targets, message_type, params=None, data=None, *, timeout=None):
+    async def send(self, targets, message_type, params=None, data=_UNSET, *, timeout=None):
         if self._closed or self._transport_closed:
             # 端到端已关闭：消息不可能交给内核，必须显式拒绝而不是静默丢弃后等超时。
             self._stats["local_backpressure"] += 1
@@ -174,8 +170,8 @@ class AtelierDomain:
         names = list(dict.fromkeys(names))
         if not names:
             raise ValueError("targets required")
-        params = self._encode_files(params or {})
-        data = self._encode_files(data or {})
+        params = self._encode_files({} if params is None else params)
+        data = self._encode_files({} if data is _UNSET else data)
         loop = asyncio.get_running_loop()
 
         with self._lock:
@@ -190,8 +186,8 @@ class AtelierDomain:
                     "seq": seq,
                     "targets": names,
                     "message_type": message_type,
-                    "params": params or {},
-                    "data": data or {},
+                    "params": params,
+                    "data": data,
                 }
             )
             ids = await asyncio.wait_for(asyncio.shield(future), None if timeout is None else timeout)
@@ -215,7 +211,7 @@ class AtelierDomain:
             self._orphans.pop(oldest, None)
             self._stats["dropped_orphan_receipts"] += 1
 
-    async def request(self, target, message_type, params=None, data=None, *, timeout=None):
+    async def request(self, target, message_type, params=None, data=_UNSET, *, timeout=None):
         message_id = await self.send(target, message_type, params, data, timeout=timeout)
         try:
             return await self.wait_result(message_id, timeout=timeout)
@@ -268,14 +264,14 @@ class AtelierDomain:
         }
 
     # ── 能力 6：上报回执 ──────────────────────────────────────────────
-    def report_receipt(self, message_id, target, status, data=None):
+    def report_receipt(self, message_id, target, status, data=_UNSET):
         self._write(
             {
                 "frame_type": "receipt",
                 "message_id": message_id,
                 "target": target,
                 "status": status,
-                "data": data if data is not None else {},
+                "data": {} if data is _UNSET else data,
             }
         )
 
@@ -662,16 +658,11 @@ class AtelierDomain:
         self._done = self._loop.create_future()
         self._read_thread = threading.Thread(target=self._read_loop, daemon=True)
         self._read_thread.start()
-        self._write(
-            {
-                "frame_type": "send",
-                "seq": self._next_seq(),
-                "targets": ["kernel.registry"],
-                "message_type": "RegisterHandlers",
-                "params": {"handlers": list(self._handlers), "descriptions": self._descriptions},
-                "data": {},
-            }
-        )
+        try:
+            await self.request("kernel.registry", "RegisterHandlers", {"handlers": self._contracts})
+        except DomainRequestError as error:
+            self._write({"frame_type": "ready", "error": f"handler registration: {error.status} {error.data!r}"})
+            raise
         if on_start is not None:
             try:
                 result = on_start()
@@ -914,7 +905,7 @@ class _Message:
 
     @property
     def data(self):
-        return self._frame.get("data") or {}
+        return self._frame.get("data", {})
 
 
 class _Logger:

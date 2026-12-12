@@ -87,6 +87,7 @@ fn status_str(s: ContractStatus) -> &'static str {
         ContractStatus::Completed => "completed",
         ContractStatus::TargetInvalid => "target_invalid",
         ContractStatus::ContractInvalid => "contract_invalid",
+        ContractStatus::ResponseContractInvalid => "response_contract_invalid",
         ContractStatus::ExecutionFailed => "execution_failed",
     }
 }
@@ -152,6 +153,7 @@ struct Binding {
     logical_id: String,
     origin: u64,
     channel: Option<String>,
+    contract: Option<Arc<crate::handler_contracts::MessageContract>>,
     persistence_failed: bool,
     /// 该 id 已提交终态。写入时标记，代际退役据此清理，不需要回查历史。
     terminal: bool,
@@ -676,6 +678,7 @@ impl KernelLedger {
         seq: u64,
         channel: &str,
         channel_seq: u64,
+        contract: Arc<crate::handler_contracts::MessageContract>,
     ) -> (DeliveryRecord, bool) {
         let now = now_millis();
         let r = DeliveryRecord {
@@ -695,6 +698,7 @@ impl KernelLedger {
             let mut b = self.bindings.lock();
             let binding = b.entry(msg.message_id.clone()).or_default();
             binding.channel = Some(channel.to_string());
+            binding.contract = Some(contract);
             binding.logical_id = msg.logical_id.clone();
         }
         // 每个 message_id 只会被 accept 一次：id 由提交分配当场生成、fanout 目标已去重、
@@ -771,6 +775,30 @@ impl KernelLedger {
         if old.status.is_terminal() || status.stage_rank() <= old.status.stage_rank() {
             return ReceiptTransition::DuplicateOrStale;
         }
+        let (status, data) = if status == ContractStatus::Completed {
+            let contract = self.bindings.lock().get(id).and_then(|b| b.contract.clone());
+            if let Some(contract) = contract {
+                let value = data.unwrap_or(Value::Null);
+                match contract.result.validate(&value) {
+                    Ok(()) => (status, Some(value)),
+                    Err(e) => {
+                        let mut details = crate::handler_contracts::error(
+                            "invalid_handler_result",
+                            target,
+                            Some(&old.message_type),
+                            "result",
+                            &e.schema_path().to_string(),
+                        );
+                        details["execution"] = json!("handler_reported_success");
+                        (ContractStatus::ResponseContractInvalid, Some(details))
+                    }
+                }
+            } else {
+                (status, data)
+            }
+        } else {
+            (status, data)
+        };
         let r = self.commit_advance(id, &old, status, data);
         ReceiptTransition::Advanced {
             source_domain: r.source_domain.clone(),
@@ -813,6 +841,7 @@ impl KernelLedger {
     fn mark_binding_terminal(&self, id: &str) {
         if let Some(b) = self.bindings.lock().get_mut(id) {
             b.terminal = true;
+            b.contract = None;
         }
     }
 
@@ -1080,7 +1109,7 @@ fn live_row_violation(db: &Connection) -> Result<Option<String>, StorageError> {
     Ok(db
         .query_row(
             "SELECT message_id FROM messages WHERE (data IS NOT NULL AND NOT json_valid(data)) \
-             OR status NOT IN ('sent','received','started','completed','target_invalid','contract_invalid','execution_failed') LIMIT 1",
+             OR status NOT IN ('sent','received','started','completed','target_invalid','contract_invalid','response_contract_invalid','execution_failed') LIMIT 1",
             [],
             |r| r.get(0),
         )
@@ -1095,7 +1124,7 @@ fn audit_row_violation(db: &Connection) -> Result<Option<String>, StorageError> 
     Ok(db
         .query_row(
             "SELECT message_id FROM audit WHERE (data IS NOT NULL AND NOT json_valid(data)) \
-             OR status NOT IN ('completed','target_invalid','contract_invalid','execution_failed') LIMIT 1",
+             OR status NOT IN ('completed','target_invalid','contract_invalid','response_contract_invalid','execution_failed') LIMIT 1",
             [],
             |r| r.get(0),
         )
