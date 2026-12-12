@@ -1,0 +1,151 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Unified runtime for independently developed software domains."><link rel="icon" href="/Kernel/assets/kernel.svg" type="image/svg+xml"><title>Python SDK · Atelier Kernel</title><link rel="stylesheet" href="/Kernel/assets/theme.css"><script type="module" src="/Kernel/assets/ui.mjs"></script><body><a class="skip" href="#main">Skip to content</a><header class="nav"><a class="brand" href="/Kernel/"><img src="/Kernel/assets/kernel.svg" alt="" width="32" height="32"> Atelier <b>Kernel</b></a><div class="navlinks"><a href="/Kernel/docs/getting-started/">Docs</a><a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">Release</a><a href="https://github.com/CurioForges/Kernel">GitHub ↗</a></div></header><div class="docs-layout"><aside class="sidebar"><details open data-doc-nav><summary>Documentation</summary><label for="doc-search">Search documentation</label><input id="doc-search" type="search" autocomplete="off" placeholder="Search this version…" data-search="/Kernel/search.json"><div id="search-results" aria-live="polite"></div><nav aria-label="Documentation"><h3>Start</h3><a href="/Kernel/docs/getting-started/">Getting started</a><a href="/Kernel/docs/concepts/">Core concepts</a><h3>Guides</h3><a href="/Kernel/docs/domains/">Build a domain</a><a href="/Kernel/docs/storage/">Storage queries and paging</a><a href="/Kernel/docs/indexes/">Storage indexes</a><a href="/Kernel/docs/observation/">Observation and logs</a><a href="/Kernel/docs/lifecycle/">Domain lifecycle and control</a><a href="/Kernel/docs/transport/">IPC transport</a><a href="/Kernel/docs/ports/">Managed port bindings</a><a href="/Kernel/docs/process-cleanup/">Process-tree cleanup</a><a href="/Kernel/docs/process-diagnostics/">Process diagnostics</a><a href="/Kernel/docs/backpressure/">Outbox backpressure</a><a href="/Kernel/docs/progress/">Task progress</a><a href="/Kernel/docs/log-paging/">Log queries and pagination</a><a href="/Kernel/docs/domain-state/">Domain state observation</a><h3>Reference</h3><a aria-current="page" href="/Kernel/docs/python/">Python SDK</a><a href="/Kernel/docs/node/">Node.js SDK</a><a href="/Kernel/docs/rust/">Rust SDK</a><a href="/Kernel/docs/contract/">SDK and message contract</a><a href="/Kernel/docs/cli/">CLI and error handling</a><a href="/Kernel/docs/message-identity/">Message identity</a><h3>Internals</h3><a href="/Kernel/docs/architecture/">Architecture</a><a href="/Kernel/docs/boundaries/">Architectural boundaries</a><h3>Examples</h3><a href="/Kernel/docs/examples/">Examples</a><h3>Versions</h3><a href="/Kernel/docs/release-007/">Release v0.0.7</a></nav></details></aside><main id="main" class="doc"><div class="eyebrow">v0.0.7 / Reference</div><article><h1 id="python-sdk">Python SDK</h1>
+<blockquote>
+<p><strong>v0.0.7 documentation erratum.</strong> Use the wheel from the formal v0.0.7 release; the tagged guide still named v0.0.6. <a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">Release and checksums</a>.</p>
+</blockquote>
+<p>Atelier Kernel 的官方 Python 域 SDK：<strong>单层 <code>AtelierDomain</code></strong>、全异步、15 项能力，无门面类、无 <code>_async</code> 别名、无同步版。</p>
+<p>包位置：<code>sdk/python</code>（<code>atelier_sdk</code>）。Node 端见 <a href="/Kernel/docs/node/">nodejs.md</a>，跨语言语义见 <a href="/Kernel/docs/contract/">../SDK_CONTRACT.md</a>。</p>
+<h2 id="安装">安装</h2>
+<p>从 <a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">同版本发行页</a> 下载 wheel 并核对 SHA-256。源码安装可在仓库根目录运行 <code>python -m pip install ./sdk/python</code>。</p>
+<pre><code class="language-bash">python -m pip install ./atelier_sdk-0.0.7-py3-none-any.whl
+</code></pre>
+<h2 id="存储查询分页">存储查询分页</h2>
+<p>查询返回本页 items 和 next_cursor。续页沿用相同查询参数，并将 next_cursor 原样传入 cursor。完整参数与错误语义见<a href="/Kernel/docs/storage/">排序与游标分页</a>。</p>
+<pre><code class="language-python">page = await domain.storage_query(
+    category=&quot;jobs&quot;, limit=20, page=True, cursor=None,
+    order_by={&quot;column&quot;: &quot;data&quot;, &quot;key&quot;: &quot;finished_at&quot;, &quot;type&quot;: &quot;integer&quot;, &quot;direction&quot;: &quot;desc&quot;},
+)
+</code></pre>
+<h2 id="最小示例">最小示例</h2>
+<pre><code class="language-python">import asyncio
+from atelier_sdk import AtelierDomain
+
+domain = AtelierDomain(&quot;order&quot;)
+
+async def on_create(msg):
+    &quot;&quot;&quot;创建订单并写入本域存储&quot;&quot;&quot;
+    await domain.storage_insert(msg.data[&quot;id&quot;], &quot;sales_order&quot;, msg.data)
+    return {&quot;ok&quot;: True}
+
+domain.handler(&quot;create&quot;)(on_create)
+
+asyncio.run(domain.run_async())
+</code></pre>
+<h2 id="15-项能力">15 项能力</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align:left">#</th>
+<th style="text-align:left">能力</th>
+<th style="text-align:left">方法</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">1</td>
+<td style="text-align:left">生命周期</td>
+<td style="text-align:left"><code>run_async(on_start=, on_close=)</code> / <code>shutdown()</code></td>
+</tr>
+<tr>
+<td style="text-align:left">2</td>
+<td style="text-align:left">注册处理器</td>
+<td style="text-align:left"><code>handler(name)</code>（docstring 首行自动注册为描述）</td>
+</tr>
+<tr>
+<td style="text-align:left">3</td>
+<td style="text-align:left">发消息</td>
+<td style="text-align:left"><code>send(targets, message_type, params, data)</code> → 消息 id</td>
+</tr>
+<tr>
+<td style="text-align:left">4</td>
+<td style="text-align:left">请求-响应</td>
+<td style="text-align:left"><code>request(target, ...)</code> → <strong>整条终态回执</strong>（业务载荷在 <code>receipt[&quot;data&quot;]</code>）；<code>target</code> 只接受单个字符串；非 <code>completed</code> 抛 <code>DomainRequestError</code></td>
+</tr>
+<tr>
+<td style="text-align:left">5</td>
+<td style="text-align:left">等待/遗忘</td>
+<td style="text-align:left"><code>wait_result</code> / <code>wait_results</code> / <code>forget_result</code></td>
+</tr>
+<tr>
+<td style="text-align:left">6</td>
+<td style="text-align:left">上报回执</td>
+<td style="text-align:left"><code>report_receipt(message_id, target, status, data)</code></td>
+</tr>
+<tr>
+<td style="text-align:left">7</td>
+<td style="text-align:left">事件回调</td>
+<td style="text-align:left"><code>on_receipt</code> / <code>on_log</code> / <code>on_notify</code> / <code>on_observation</code> / <code>on_telemetry</code></td>
+</tr>
+<tr>
+<td style="text-align:left">8</td>
+<td style="text-align:left">本域存储</td>
+<td style="text-align:left"><code>storage_insert</code> / <code>storage_update</code> / <code>storage_delete</code> / <code>storage_query</code></td>
+</tr>
+<tr>
+<td style="text-align:left">9</td>
+<td style="text-align:left">查询</td>
+<td style="text-align:left"><code>query_logs</code> / <code>query_handlers</code> / <code>query_runtime</code> / <code>query_observer</code> / <code>query_progress</code></td>
+</tr>
+<tr>
+<td style="text-align:left">10</td>
+<td style="text-align:left">监督</td>
+<td style="text-align:left"><code>supervisor_start</code> / <code>supervisor_stop</code> / <code>supervisor_restart</code> / <code>supervisor_update</code></td>
+</tr>
+<tr>
+<td style="text-align:left">11</td>
+<td style="text-align:left">订阅</td>
+<td style="text-align:left"><code>subscribe_logs</code> / <code>subscribe_telemetry</code> / <code>subscribe_notify</code> / <code>subscribe_observer</code>（+ <code>unsubscribe_*</code>）</td>
+</tr>
+<tr>
+<td style="text-align:left">12</td>
+<td style="text-align:left">通知</td>
+<td style="text-align:left"><code>notify(level, message, title, details)</code></td>
+</tr>
+<tr>
+<td style="text-align:left">13</td>
+<td style="text-align:left">C4 文件对象</td>
+<td style="text-align:left"><code>enable_file_interception</code> / <code>put_object</code> / <code>get_object</code> / <code>delete_object</code> / <code>list_objects</code></td>
+</tr>
+<tr>
+<td style="text-align:left">14</td>
+<td style="text-align:left">日志</td>
+<td style="text-align:left"><code>logger.debug/info/warn/error</code>；多状态用关键字参数：<code>phase=</code> / <code>ephemeral=</code> / <code>key=</code> / <code>frac=</code> / <code>waiting=</code> / <code>done=</code> / <code>state=</code> / <code>console_only=</code></td>
+</tr>
+<tr>
+<td style="text-align:left">15</td>
+<td style="text-align:left">端口</td>
+<td style="text-align:left"><code>bindings</code>（<code>ATELIER_PORT_BINDINGS</code> 的解析结果）</td>
+</tr>
+</tbody>
+</table>
+<h2 id="传输">传输</h2>
+<p>SDK 构造时连接内核为该代际准备的两条单向端点，域代码不需要关心传输细节：</p>
+<table>
+<thead>
+<tr>
+<th style="text-align:left">变量</th>
+<th style="text-align:left">方向</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>ATELIER_IPC_IN</code></td>
+<td style="text-align:left">内核 → 域（域只读）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>ATELIER_IPC_OUT</code></td>
+<td style="text-align:left">域 → 内核（域只写）</td>
+</tr>
+</tbody>
+</table>
+<p>Windows 用命名管道（文件 API），Unix 必须 <code>socket.connect()</code>。细节见 <a href="/Kernel/docs/transport/">命名端点传输</a>。</p>
+<p><code>on_start</code> 完成后，若进程带 <code>ATELIER_MANAGED_READY=1</code>，SDK 会发 <code>{&quot;frame_type&quot;:&quot;ready&quot;}</code> 帧，内核据此激活该域的端口转发。</p>
+<h2 id="c4-虚拟文件">C4 虚拟文件</h2>
+<pre><code class="language-python">domain.enable_file_interception()          # 把 vfs:// 映射到平铺 object_id 文件
+with open(&quot;vfs://out/clip.mp4&quot;, &quot;wb&quot;) as f:
+    f.write(payload)
+meta = await domain.get_object(&quot;out/clip.mp4&quot;)   # 文件对象：size / file_type / physical_path
+</code></pre>
+<p>消息里放文件对象时，SDK 自动编码为 <code>{&quot;__atelier_file__&quot;: {&quot;owner&quot;, &quot;virtual_path&quot;}}</code>，接收方按逻辑路径解析回可读句柄。</p>
+<h2 id="版本">版本</h2>
+<p>SDK 与内核、Node SDK 同版本发布；<strong>跨语言行为一致性</strong>是硬要求，改动需同时更新 <a href="/Kernel/docs/contract/">../SDK_CONTRACT.md</a> 与 Node 端。</p>
+</article><div class="source"><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/docs/sdk/python.md">View versioned source ↗</a></div><div class="pager"><a href="/Kernel/docs/lifecycle/"><small>Previous</small>Domain lifecycle and control</a><a href="/Kernel/docs/node/"><small>Next</small>Node.js SDK</a></div></main><aside class="toc" aria-label="On this page"><h3>On this page</h3><a href="#%E5%AE%89%E8%A3%85">安装</a><a href="#%E5%AD%98%E5%82%A8%E6%9F%A5%E8%AF%A2%E5%88%86%E9%A1%B5">存储查询分页</a><a href="#%E6%9C%80%E5%B0%8F%E7%A4%BA%E4%BE%8B">最小示例</a><a href="#15-%E9%A1%B9%E8%83%BD%E5%8A%9B">15 项能力</a><a href="#%E4%BC%A0%E8%BE%93">传输</a><a href="#c4-%E8%99%9A%E6%8B%9F%E6%96%87%E4%BB%B6">C4 虚拟文件</a><a href="#%E7%89%88%E6%9C%AC">版本</a></aside></div><footer><span>CurioForges / Atelier Kernel</span><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/LICENSE">MIT license</a><a href="https://github.com/CurioForges/Kernel/releases">Releases</a><a href="https://github.com/CurioForges/Kernel">Source ↗</a></footer></body></html>

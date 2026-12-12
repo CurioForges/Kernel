@@ -1,0 +1,262 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Unified runtime for independently developed software domains."><link rel="icon" href="/Kernel/assets/kernel.svg" type="image/svg+xml"><title>Architectural boundaries · Atelier Kernel</title><link rel="stylesheet" href="/Kernel/assets/theme.css"><script type="module" src="/Kernel/assets/ui.mjs"></script><body><a class="skip" href="#main">Skip to content</a><header class="nav"><a class="brand" href="/Kernel/"><img src="/Kernel/assets/kernel.svg" alt="" width="32" height="32"> Atelier <b>Kernel</b></a><div class="navlinks"><a href="/Kernel/docs/getting-started/">Docs</a><a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">Release</a><a href="https://github.com/CurioForges/Kernel">GitHub ↗</a></div></header><div class="docs-layout"><aside class="sidebar"><details open data-doc-nav><summary>Documentation</summary><label for="doc-search">Search documentation</label><input id="doc-search" type="search" autocomplete="off" placeholder="Search this version…" data-search="/Kernel/search.json"><div id="search-results" aria-live="polite"></div><nav aria-label="Documentation"><h3>Start</h3><a href="/Kernel/docs/getting-started/">Getting started</a><a href="/Kernel/docs/concepts/">Core concepts</a><h3>Guides</h3><a href="/Kernel/docs/domains/">Build a domain</a><a href="/Kernel/docs/storage/">Storage queries and paging</a><a href="/Kernel/docs/indexes/">Storage indexes</a><a href="/Kernel/docs/observation/">Observation and logs</a><a href="/Kernel/docs/lifecycle/">Domain lifecycle and control</a><a href="/Kernel/docs/transport/">IPC transport</a><a href="/Kernel/docs/ports/">Managed port bindings</a><a href="/Kernel/docs/process-cleanup/">Process-tree cleanup</a><a href="/Kernel/docs/process-diagnostics/">Process diagnostics</a><a href="/Kernel/docs/backpressure/">Outbox backpressure</a><a href="/Kernel/docs/progress/">Task progress</a><a href="/Kernel/docs/log-paging/">Log queries and pagination</a><a href="/Kernel/docs/domain-state/">Domain state observation</a><h3>Reference</h3><a href="/Kernel/docs/python/">Python SDK</a><a href="/Kernel/docs/node/">Node.js SDK</a><a href="/Kernel/docs/rust/">Rust SDK</a><a href="/Kernel/docs/contract/">SDK and message contract</a><a href="/Kernel/docs/cli/">CLI and error handling</a><a href="/Kernel/docs/message-identity/">Message identity</a><h3>Internals</h3><a href="/Kernel/docs/architecture/">Architecture</a><a aria-current="page" href="/Kernel/docs/boundaries/">Architectural boundaries</a><h3>Examples</h3><a href="/Kernel/docs/examples/">Examples</a><h3>Versions</h3><a href="/Kernel/docs/release-007/">Release v0.0.7</a></nav></details></aside><main id="main" class="doc"><div class="eyebrow">v0.0.7 / Internals</div><article><h1 id="atelier-kernel-宪法与核心契约v41">Atelier Kernel 宪法与核心契约（V4.1）</h1>
+<blockquote>
+<p>本文档是 <strong>Atelier Kernel（Rust 单机多域微内核）</strong> 的最高架构宪法与契约基线。
+内核只做一件事的地基：<strong>跨语言子进程物理端点通信中转站 + 三级投递幂等账本 + 按域存储枢纽 + 统一结构化日志黑匣子</strong>。
+一切设计服务于 <strong>进程级认知隔离</strong>：新增或修改一个业务域时，只需理解本域收发的 <code>&lt;domain&gt;.&lt;handler&gt;</code> 消息契约与本域目录代码，无需阅读其他域的实现。</p>
+</blockquote>
+<blockquote>
+<p><strong>V4.1 修订（传输机制，2026-11）</strong>：C1 / C2 / M2 / M5 原文描述的&quot;独立双匿名管道 + fd/HANDLE 继承&quot;已由<strong>命名端点</strong>取代——域侧 <code>ATELIER_IPC_OUT</code>（域→内核）、核侧 <code>ATELIER_IPC_IN</code>（内核→域），Windows 用命名管道、Unix 用 domain socket。<strong>不变量本身未变</strong>：身份仍由&quot;消息到达哪条专用端点为该域所有&quot;决定，端点仍与 <code>stdout</code>/<code>stderr</code> 物理隔离，仍禁止域代码触碰。机制细节见 <a href="/Kernel/docs/transport/">capabilities/transport.md</a>。</p>
+</blockquote>
+<hr>
+<h2 id="一四大内核契约kernel-contracts">一、四大内核契约（Kernel Contracts）</h2>
+<h3 id="c1--物理管道身份与命名空间契约">C1 · 物理管道身份与命名空间契约</h3>
+<ul>
+<li><strong>端点即身份</strong>：内核在拉起子进程前为该代际创建一对专用命名端点（域→内核 <code>ATELIER_IPC_OUT</code>、内核→域 <code>ATELIER_IPC_IN</code>；Windows 命名管道 / Unix domain socket），并与 <code>domain_id</code> 及进程代际物理绑定；子进程的 <code>stdout</code> / <code>stderr</code> 与协议端点物理隔离，由内核统一作为子进程诊断日志采集。</li>
+<li><strong>启动环境与身份隔离</strong>：<code>DomainProcessSpec.env</code> 是可选的字符串键值映射，仅覆盖该域子进程继承的环境，不修改宿主或其他域。<code>ATELIER_IPC_*</code> 为内核保留命名空间，配置不得设置（大小写别名同样拒绝）；IPC 句柄/文件描述符及平台模式始终由内核分配。环境键不得为空或包含 <code>=</code> / NUL，值不得包含 NUL；为跨平台一致性拒绝仅 ASCII 大小写不同的重复键。</li>
+<li><strong>命名空间强绑定</strong>：
+<ul>
+<li>路由地址固定为 <code>&lt;domain_id&gt;.&lt;handler&gt;</code>；</li>
+<li>专属存储表固定为 <code>store_&lt;domain_id&gt;</code>；</li>
+<li>入站日志、<code>stdout</code> 与 <code>stderr</code> 来源固定由内核覆写为 <code>source_domain = domain_id</code>，彻底杜绝身份伪造。</li>
+</ul>
+</li>
+</ul>
+<h3 id="c2--两层消息结构与-10-类标准-message_type-契约">C2 · 两层消息结构与 10 类标准 <code>message_type</code> 契约</h3>
+<ul>
+<li><strong>上层为内核契约元数据</strong>：包含 <code>logical_id</code>、<code>message_id</code>、<code>source_domain</code>、<code>targets</code>、<code>message_type</code>、<code>params</code>、<code>timestamp</code>。</li>
+<li><strong>内层为业务数据包（<code>data</code>）</strong>：标准 JSON 格式。业务数据结构演进、字段校验、前端数据脱敏等均由对应业务域自治。业务字段演进不改变内核消息契约或域表列结构；<a href="/Kernel/docs/indexes/">按域存储索引</a> 由内核按通用 JSON 规则维护。</li>
+<li><strong><code>message_type</code> 与内置基础设施契约</strong>：
+<ol>
+<li><strong>跨域业务消息投递策略（<code>target = &quot;&lt;domain&gt;.&lt;handler&gt;&quot;</code>，严格 4-stage 回执闭环）</strong>：
+<ul>
+<li><code>Durable</code>：写入 SQLite 持久投递账本（<code>messages</code> 活行 + <code>audit</code> 终态审计）；内存仅保留有界在途身份与故障反馈元信息，支持跨重启状态恢复与审计（未显式指定时默认按 <code>Durable</code> 处理）；</li>
+<li><code>Volatile</code>：仅进入内存账本与实时观察器（<code>KernelObserver</code>），<strong>不写持久业务账本</strong>；</li>
+<li><code>Ephemeral</code>：瞬态流式投递，不写持久业务账本，仅在途（In-Flight）驻留内存账本以完成四阶段回执，到达终态后立即自动从内存账本驱逐（不随已完成数量增长）。</li>
+</ul>
+</li>
+<li><strong>内核 8 大内置基础设施（<code>target = &quot;kernel.*&quot;</code>，SDK 原生方法调用，不对外作为业务路由暴露）</strong>：
+<ul>
+<li><code>kernel.registry</code>：<code>RegisterHandlers</code>、<code>UnregisterHandlers</code>、<code>QueryHandlers</code>（元数据发现，严格排除 <code>kernel.*</code>）；</li>
+<li><code>kernel.storage</code>：<code>StorageInsert</code>、<code>StorageQuery</code>、<code>StorageUpdate</code>、<code>StorageDelete</code>（按域隔离存储）；</li>
+<li><code>kernel.logger</code>：<code>QueryLogs</code>、<code>QueryProgress</code>、<code>SubscribeLogs</code>、<code>UnsubscribeLogs</code>（日志与进度查询/监听）；</li>
+<li><code>kernel.telemetry</code>：<code>SubscribeTelemetry</code>、<code>UnsubscribeTelemetry</code>（高频遥测指标）；</li>
+<li><code>kernel.notify</code>：<code>SubscribeNotify</code>、<code>UnsubscribeNotify</code>（系统告警通知广播）；</li>
+<li><code>kernel.runtime</code>：<code>QueryRuntime</code>、<code>QueryDomainAssembly</code>（域运行态拓扑与装配查询）；</li>
+<li><code>kernel.observer</code>：<code>QueryObserver</code>、<code>SubscribeObserver</code>、<code>UnsubscribeObserver</code>（生命周期观察与快照检索）；</li>
+<li><code>kernel.supervisor</code>：<code>StartDomain</code>、<code>StopDomain</code>、<code>RestartDomain</code>、<code>UpdateDomain</code>（域进程管控与候选注册/端口启动握手后的滚动更新）。</li>
+</ul>
+</li>
+<li><strong>系统事件推流与零发布订阅约束</strong>：
+<ul>
+<li>域与域之间<strong>严禁发布订阅强绑定</strong>，只允许精准单目标 RPC 通信；</li>
+<li>仅有内核流（<code>LogEvent</code>、<code>TelemetryEvent</code>、<code>NotifyEvent</code>、<code>ObservationEvent</code>）由 SDK 原生方法监听，并强制采用 <code>DeliveryPolicy::Ephemeral</code> 瞬态直推（<strong>零 Receipt 确认帧产生</strong>，域断开或崩溃时内核自动解绑注销）。</li>
+<li>观察流是允许丢失的尽力交付：内核内部限制历史字节数、订阅队列及向域管道转发的待写字节；慢消费者或过大事件可导致缺口，不阻塞业务消息。域退出时回收资源，限制和积压管理不暴露为订阅 API 参数。历史补查仅覆盖仍保留的窗口，非持久消息重放；本次不增加重连协议，现有 SDK 调用不变。<strong>丢弃必须可观测</strong>：每条转发的观察事件在 <code>data.stats</code> 中携带累计计数（<code>sent_total</code> / <code>terminal_total</code> / <code>emitted_total</code> / <code>dropped_total</code> / <code>kernel_instance</code>），<code>QueryRuntime</code> 亦返回 <code>observations.dropped_total</code>；订阅者不得把观察事件条数当作投递速率，只可用累计值的差值。</li>
+</ul>
+</li>
+</ol>
+</li>
+</ul>
+<h3 id="c3--四阶段回执与零盲发契约">C3 · 四阶段回执与零盲发契约</h3>
+<ul>
+<li>
+<p><strong>域输出队列隔离与有界内存</strong>：每个进程代际有独立发送出口。有效目标的 Durable 完整信封先写内核 <code>kernel_outbox</code>；回执走独立有界控制额度，Durable 回执积压超出额度时也转存待写表，存储故障反馈不依赖故障数据库，出口按有限窗口逐条写管道；业务信封由终态账本事务清除，控制回执在实际写完后清除；不在内存复制全部待发送载荷。Volatile/Ephemeral 不写持久投递账本；出口内存窗口不足时，由内核使用代际私有临时传输文件排队，写完或代际关闭后回收，不跨重启重放、不升级投递策略。正常大结果与积压不得因内存窗口大小关闭整个域。</p>
+</li>
+<li>
+<p><strong>退出前已写回执先排空</strong>：进程退出或发送端故障时，由原代际接收线程先处理当前已写入 IPC 的完整帧，再故障终结剩余在途消息。排空遇 EOF/当前无数据即结束，并受内核内部总量限制，不等待继承写端无限关闭；显式停止/重启仍可立即取消。持久终态提交后才回收在途身份，回执发送失败不得删除已提交结果；不承诺跨源进程自动补发。</p>
+</li>
+<li>
+<p><strong>待写记录不是离线邮箱</strong>：无效目标立即 TargetInvalid；域停止/连接故障时撤销路由并失败收敛在途消息，废弃该代际待写记录，严禁发往同名新进程。内核重启不盲目重放旧代际待写信封：保留账本诊断并将对应未结束消息明确终结为基础设施失败。完整信封是内核私有传输存储，不引入业务 Schema、业务域队列 API 或自动业务重试。</p>
+</li>
+<li>
+<p><strong>日志订阅允许推送缺口</strong>：日志内存订阅和向域出口的实时推送均有界，慢订阅者可丢实时副本，不阻塞业务；日志持久化与实时推送独立。普通持久日志采用下文独立 WAL 缓冲及原子游标导入契约；实时订阅的丢副本不得删除持久缓冲。</p>
+</li>
+<li>
+<p><strong>持久化成功先于投递/成功确认</strong>：Durable 记录或状态落库失败时，不向目标交付新消息，也不向发送方发布未持久化的成功状态；内核通过既有 ExecutionFailed 回执明确报告基础设施错误。内部索引和故障收敛由内核维护，业务域无需检查 SQLite、补写账本或管理重试状态。无法持久化的失败反馈仅为当前进程中的明确失败，不伪称其本身已有跨重启持久保证。</p>
+</li>
+<li>
+<p><strong>进程回收状态真实</strong>：故障、停止或重启撤销路由后，进程 PID 在 <code>wait</code> 和工作线程回收完成前仍保留；不能把执行槽位移出视为进程已消失。回收不持有域状态或路由查询锁。主进程槽位的 <code>wait</code> 被中断时重试，其他等待失败保留进程所有权供监护线程继续回收，不启动替代进程。滚动更新的 PID 表示当前代际，不作为旧代际回收凭据；业务域继续使用原 SDK，无需管理回收机制。</p>
+</li>
+<li>
+<p><strong>生命周期控制不重入来源锁</strong>：请求在物理身份校验与消息身份分配后，由内核在来源帧处理锁外执行生命周期操作，避免自操作递归锁死；业务域继续使用原 SDK 方法。旧进程退出后的回执消费不具备跨进程保证，不凭此取消既有身份代际校验。</p>
+</li>
+<li>
+<p><strong>损坏账本显式拒绝</strong>：非法持久状态或 JSON 必须作为基础设施错误报告，不得回退为 Sent 或空载荷；恢复期拒绝不安全启动，不要求业务域修库或校验内核内部字段。</p>
+</li>
+<li>
+<p><strong>观察查询不得自包含放大</strong>：<code>QueryObserver</code> 的完整结果只交付请求方；其自身生命周期事件的 details 只记录返回条数等有界元信息，不再次嵌入 events 快照。<code>kernel.observer/QueryObserver</code> 与 <code>kernel.runtime</code> 的只读查询按 Ephemeral 处理，保留在途四阶段回执，终态后不在投递账本保存查询结果；业务 Durable 消息的持久化与回执不变。此约束在内核实现，SDK 方法与完整返回结构保持一致。</p>
+</li>
+<li>
+<p><strong>历史账本恢复按需取载荷</strong>：启动时在事务中终结旧代际非终态，历史身份及结果直接查 SQLite，不建立全量内存索引，历史终态结果继续保留于 SQLite，按原 message_id/logical_id 查询时完整读取；不得为恢复服务而删除历史，也不得把全部历史结果 JSON 一次性展开到内存。跨重启回执查询、终态不可覆盖和消息身份保持不变。</p>
+</li>
+<li>
+<p><strong>StorageQuery 分页</strong>：通过同一查询显式启用，沿用存储域访问规则、精确 JSON 过滤和 Ephemeral 回执。结果页与游标边界遵循 <a href="/Kernel/docs/storage/">StorageQuery 排序与游标分页</a>。</p>
+</li>
+<li>
+<p><strong>只读基础设施结果不做重复常驻缓存</strong>：registry/QueryHandlers、storage/StorageQuery、logger/QueryLogs/QueryProgress 与上述 runtime/observer 查询统一使用 Ephemeral 四阶段回执；完整查询结果交付请求方，其 Completed 观察事件仅携带有界条数元信息。存储写入、注册变更、业务消息的投递策略和数据本身不变。客户端需要重新读取时调用同一 SDK 查询方法，不依赖查询消息终态常驻。</p>
+</li>
+<li>
+<p><strong>瞬态身份索引随在途生命周期回收</strong>：Ephemeral 在途重复提交仍复用原 logical_id/message_id；每个子消息到达终态即清除该子消息的内存身份映射，全部子消息均为已结束的 Ephemeral 时，同时清除父提交与序号去重记录。完成后的 Ephemeral 不保证终态重放，同一序号再次提交是一次新瞬态投递；Durable/Volatile 及混合投递中的非瞬态子消息仍保留原去重与重放契约。已发出的回执/观察事件使用信封或回执自身的完整身份，不依赖已回收的内存索引。</p>
+</li>
+<li>
+<p><code>QueryRuntime</code> / <code>QueryDomainAssembly</code> 返回的 <code>ledger</code> 为内核驻留计数（各策略记录、在途瞬态、提交与身份索引数量和容量），不含业务载荷。计数是非原子诊断快照，包含查询自身等并发在途消息；集合容量不是 RSS，不把诊断计数作为业务校验门槛。<strong>真速率只认累计计数</strong>：<code>ledger.sent_total</code>（成功分配身份的目标数，不含过期重放）与 <code>ledger.terminal_total</code>（进入终态的消息数）为自启动以来的单调累计值，二者差值即真实投递速率；观察流事件数只能作为明细样本。</p>
+</li>
+<li>
+<p>运行态快照在域表读锁内复制必要字段后，应先释放该读锁，再发布回执或事件；不得持读锁进入会再次读取域表的发送路径，避免注册/注销等待写锁时产生递归读锁死锁。</p>
+</li>
+<li>
+<p><strong>标准四阶段回执</strong>：每条目标消息严格经历 <code>Sent</code>（已发出）$\rightarrow$ <code>Received</code>（已接收）$\rightarrow$ <code>Started</code>（开始执行）$\rightarrow$ <code>Completed</code>（执行完成），或进入异常终态 <code>TargetInvalid</code> / <code>ContractInvalid</code> / <code>ExecutionFailed</code>。</p>
+</li>
+<li>
+<p><strong>发布顺序与账本一致</strong>：独立双匿名管道的收发线程并行工作；初次投递、回执推进与故障终结在内核内串行完成状态推进和回执发布，保证发送端和观察器均不先看到后续阶段再看到 <code>Sent</code>。串行区不执行域业务，不等待子进程实际读写管道；SDK 不承担回执重排。
+观察流允许丢失时，订阅者可能只看到部分阶段；四阶段完整回执保证属于发送端的业务消息契约，不由观察流承担。保留下来的同一消息事件不因补偿逻辑重排，不为补齐观察事件增加持久投递。</p>
+</li>
+<li>
+<p><strong>零盲发前置拦截</strong>：当目标 <code>&lt;domain&gt;.&lt;handler&gt;</code> 不存在或目标域未处于 <code>Active</code> 就绪态时，内核<strong>绝不向管道盲发消息</strong>，立即前置拦截并向发送端返回 <code>TargetInvalid</code>。</p>
+</li>
+</ul>
+<h3 id="c4--存储枢纽数据对象索引契约大文件不走管道">C4 · 存储枢纽数据对象索引契约（大文件不走管道）</h3>
+<ul>
+<li><strong>对象即域的文件，不是消息载荷</strong>：单帧载荷超过 <code>LARGE_OBJECT_THRESHOLD</code>（默认 1 MiB）或由域显式声明为对象传输的数据，不作为 IPC 帧 / <code>data</code> 内容经协议管道传输。域按自己的虚拟路径（如 <code>users/avatars/a.png</code>）寻址文件，消息 <code>data</code> 中只携带逻辑路径或文件对象（<code>owner/virtual_path/size/file_type/physical_path</code>），不含文件字节。</li>
+<li><strong>逻辑路径 → 内核分配的唯一 id → 平铺物理文件</strong>：启动配置只声明一个项目根 <code>project_root</code>（默认 <code>./data</code>）；域根 = <code>&lt;project_root&gt;/&lt;域id&gt;/</code>。物理落盘是平铺的唯一 id 文件 <code>&lt;project_root&gt;/&lt;域id&gt;/&lt;object_id&gt;</code>，无子目录；<code>object_id</code> 只在内核内部与物理文件名里出现，业务域只看见逻辑路径与文件对象。业务域的目录结构是虚拟映射，由索引承载：<code>(owner, virtual_path) → object_id → physical_path</code>。</li>
+<li><strong>四个对象操作：put / get / delete / list</strong>：<code>put</code> 在归属域自己的命名空间创建或覆盖（先建索引、再把暂存文件 rename 到物理路径，覆盖复用同一 id/路径）；<code>get</code>、<code>list</code>、<code>delete</code> 允许跨域（<code>owner</code> 缺省为调用域）；<code>delete</code> 即删除索引行与物理文件，幂等。没有单独的 commit、引用计数或 id 形式入口。</li>
+<li><strong>元数据由内核维护</strong>：<code>put</code> 与 <code>get</code> 各做一次 <code>stat</code>，记录 <code>size / file_mtime / file_type</code>（类型由逻辑路径后缀映射）；内核不读文件内容、不计算哈希，也不在读取时隐式清理索引。</li>
+<li><strong>对象生命周期独立于消息</strong>：不设 TTL；删除时机由业务域显式决定；域退出/故障不触发内核清理对象；不得出现「有文件无索引」的孤儿（<code>put</code> 先索引后 rename，失败不会留下未索引文件）。</li>
+<li><strong>显式 <code>vfs://</code> 边界 + 静态门禁（无 OS 沙箱）</strong>：各语言 SDK 只拦截带 <code>vfs://</code> 前缀的路径。写模式落到域根之外的暂存区（<code>&lt;project_root&gt;/.staging/&lt;域&gt;/</code>），返回原生文件对象的子类并在 <code>close()</code> 时自动 <code>put</code>（业务不调用任何非原生操作）；读模式解析为原生句柄。其余路径（含第三方库的 config/temp/缓存）一律原生放行。<code>atelier-kernel --check</code> 静态扫描各域源码：文件操作的字符串字面量路径不以 <code>vfs://</code> 开头即 C4 违规；第三方库不在扫描范围。C 扩展 / native addon / 子进程会绕过语言层包装，因此本契约是约定级集中，非硬沙箱（明确不做 OS 沙箱）。</li>
+<li><strong>配额与持久性</strong>：对象索引<strong>不设硬性容量上限</strong>（不因配额拒收），仅以诊断计量可观测；索引持久化（跨重启存在）。Durable 消息引用对象时，索引与消息审计记录解耦——消息删除不等于索引删除，反之亦然。</li>
+</ul>
+<hr>
+<h2 id="二宪法分两级">二、宪法分两级</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align:left">级别</th>
+<th style="text-align:left">定义</th>
+<th style="text-align:left">执法者</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>第一级 · 机器宪法（M1–M7）</strong></td>
+<td style="text-align:left">机器可精确判定对错的硬性规则</td>
+<td style="text-align:left">内核运行时闸门 + 启动期自检 + <code>atelier-kernel --check</code> 静态检查器</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>第二级 · 行为规范（B1–B6）</strong></td>
+<td style="text-align:left">机器宪法全集 + 架构与工程自律准则</td>
+<td style="text-align:left">开发者与 AI Agent 共同遵守、代码审查把关</td>
+</tr>
+</tbody>
+</table>
+<p><strong>项目级宪法检查内置于内核可执行文件中</strong>，一条命令即可检查变体配置、数据库表结构与各语言业务域源码：</p>
+<pre><code class="language-bash">atelier-kernel --check ./kernel_boot.json
+# 或直接指定变体/域目录：
+atelier-kernel --check .
+</code></pre>
+<h3 id="第一级--机器宪法m1m7">第一级 · 机器宪法（M1–M7）</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align:left">编号</th>
+<th style="text-align:left">规则名称</th>
+<th style="text-align:left">核心约束内容</th>
+<th style="text-align:left">静态检查 (<code>--check</code>)</th>
+<th style="text-align:left">启动期 / 运行时执法</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>M1</strong></td>
+<td style="text-align:left"><strong>域标识与路由注册律</strong></td>
+<td style="text-align:left"><code>domain_id</code> 必须为非空 ASCII 字母、数字或 <code>_</code>，且在变体内全局唯一；处理器名非空且不含 <code>.</code>，注册后生成 <code>&lt;domain_id&gt;.&lt;handler&gt;</code></td>
+<td style="text-align:left">✓ 校验 <code>domain_id</code>合法性与唯一性</td>
+<td style="text-align:left">运行时 <a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/src/router.rs"><code>KernelRouter</code></a> 强校验</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>M2</strong></td>
+<td style="text-align:left"><strong>端点即身份律（防伪造）</strong></td>
+<td style="text-align:left">一切入站消息、回执、日志的发送域身份由消息到达的专用 outbound 端点决定，域无法在帧内声明他人身份；回执上报的目标 <code>&lt;domain&gt;.&lt;handler&gt;</code> 首段必须等于该端点所属 <code>domain_id</code></td>
+<td style="text-align:left">—</td>
+<td style="text-align:left">运行时 <a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/src/services/ledger.rs"><code>KernelLedger</code></a> 越权拒收（<code>UnauthorizedTarget</code>）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>M3</strong></td>
+<td style="text-align:left"><strong>写权随域走（写隔离、读共享）</strong></td>
+<td style="text-align:left"><code>StorageInsert</code> / <code>StorageUpdate</code> / <code>StorageDelete</code> 只能修改本域 <code>store_&lt;source_domain&gt;</code>；<code>StorageQuery</code> 支持只读跨域查询</td>
+<td style="text-align:left">—</td>
+<td style="text-align:left">运行时 <a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/src/services/storage.rs"><code>DomainStorageEngine</code></a> 拒越域写（<code>CrossDomainWriteForbidden</code>）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>M4</strong></td>
+<td style="text-align:left"><strong>进程即边界律（禁跨域私调与直连库）</strong></td>
+<td style="text-align:left">各域为独立子进程，严禁在域源码中跨目录相对 <code>import</code> / <code>require</code> 其他域的私有文件，严禁业务域绕过 <code>kernel.storage</code> 直接读写内核 SQLite 数据库文件</td>
+<td style="text-align:left">✓ AST/源码扫描跨域相对导入与直连 SQLite</td>
+<td style="text-align:left">OS 独立进程地址空间物理隔离</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>M5</strong></td>
+<td style="text-align:left"><strong>协议端点纯净律（专用端点专管）</strong></td>
+<td style="text-align:left">内核与域通过专用命名端点（<code>ATELIER_IPC_IN</code> / <code>ATELIER_IPC_OUT</code>）收发 JSON-Lines 协议帧，与 <code>stdout/stderr</code> 物理隔离；严禁业务域代码绕过 SDK 私自连接、读取或篡改这些端点</td>
+<td style="text-align:left">✓ 静态扫描业务域源码私自访问 <code>ATELIER_IPC_*</code>（旧 fd/HANDLE 名同在禁止列表）</td>
+<td style="text-align:left">SDK 独占端点，运行时非法帧立即拦截返回 <code>ContractInvalid</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>M6</strong></td>
+<td style="text-align:left"><strong>配置显式律</strong></td>
+<td style="text-align:left"><code>kernel_boot.json</code> 严禁包含未知字段（<code>deny_unknown_fields</code>），<code>domain_id</code> 不得重复，工作目录与入口脚本路径必须真实存在</td>
+<td style="text-align:left">✓ 严格反序列化与入口文件存在性校验</td>
+<td style="text-align:left">启动期 <a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/src/supervisor/mod.rs"><code>KernelBootConfig::load_from_file</code></a> 即刻报错</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>M7</strong></td>
+<td style="text-align:left"><strong>两层存储防漂移律</strong></td>
+<td style="text-align:left">内核核心表（<code>messages</code>、<code>audit</code>、<code>hub_logs</code>、<code>store_&lt;domain&gt;</code>）固定为上层契约列结构，启动时校验实表列结构完整性；实表结构漂移立即报错，绝不静默改表</td>
+<td style="text-align:left">✓ 若存在数据库文件则校验表结构</td>
+<td style="text-align:left">启动期与建表期 <code>PRAGMA table_info</code> 结构防漂移校验</td>
+</tr>
+</tbody>
+</table>
+<h3 id="第二级--行为规范b1b6">第二级 · 行为规范（B1–B6）</h3>
+<ul>
+<li><strong>B1 单一逻辑</strong>：同一逻辑不散落多处。新增能力前先检索现有模块。</li>
+<li><strong>B2 认知隔离</strong>：修改一个域只需关注本域收发的 <code>&lt;domain&gt;.&lt;handler&gt;</code> 消息契约与本域代码，跨域协作一律走内核消息。</li>
+<li><strong>B3 显式失败，不静默兜底</strong>：前置条件缺失、配置错误、契约不符、目标不可达（<code>TargetInvalid</code>）立即显式返回错误状态，绝不静默吞掉。</li>
+<li><strong>B4 内核零业务绑定</strong>：内核与 SDK 严守传输与契约边界（零业务逻辑、零业务 Schema 耦合）；业务数据脱敏、AI 推理引擎执行队列管理等一律由对应业务域/引擎域自治。</li>
+<li><strong>B5 契约同步律</strong>：协议、宪法或 SDK 行为发生变更时，必须同步更新本文档与 Python / Node.js / Rust SDK（Rust 语言差异见 SDK_CONTRACT.md）。</li>
+<li><strong>B6 Handler 异步与幂等律</strong>：Handler 保持非阻塞响应（耗时计算或排队交由域内异步任务或自有执行队列处理），并基于内核分配的 <code>message_id</code> 保障幂等。</li>
+</ul>
+<h3 id="持久日志缓冲契约后续修复">持久日志缓冲契约（后续修复）</h3>
+<p>普通持久日志先同步提交至独立的日志缓冲 SQLite WAL，再由内核批量导入 hub_logs。入库事务与导入游标原子提交，成功后才清除缓冲记录；重启重试不能重复插入。独立缓冲用于避免业务数据库写锁导致日志丢弃，容量限制不得静默丢日志；磁盘/缓冲写入故障显式报告。同步持久接收必须等待本地存储，不承诺零耗时或永久故障下仍接收成功。实时订阅仍允许丢副本。console_only/ephemeral 保持原有不入库语义；SDK 日志调用不变。flush 确认调用前已接收记录的实际导入进度，超时或故障显式失败。仅文件数据库模式保证跨进程恢复，内存模式仅用于测试。</p>
+<h3 id="核心可靠性重实现的内部边界">核心可靠性重实现的内部边界</h3>
+<p>消息账本及完整 Durable 信封接收必须同一事务提交；管道 flush 不等于目标 Received 或执行完成，未终态信封的清理由账本终态事务决定。宿主重启后所有旧进程代际非终态明确收敛为 ExecutionFailed（执行结果可能未知），不得悬挂或盲目重放。Durable 终态结果及历史身份按需从 SQLite 读取，不全量恢复到内存。消息自身状态和回执发布按消息串行，不持全局路由/发布锁等待存储。进程、管道及工作线程以 Supervisor 所有权闭环回收，不以后台强引用维持已释放宿主。上述均为内部实现约束，不增加 SDK API、协议状态或业务域责任。</p>
+<h3 id="最终复审修复约束">最终复审修复约束</h3>
+<ul>
+<li>同一文件数据库只允许一个持久内核所有者；必须在恢复性写入前取得 OS 自动释放的独占所有权。内核内部多连接不重复争抢宿主所有权，等价软链接路径使用同一规范路径。</li>
+<li>域存储 params/data JSON 损坏必须明确报错；patch 不得将损坏原文当 null 覆盖。合法 JSON null、显式整体替换与 upsert 保留既有语义。</li>
+<li>管道绑定撤销与入站准入共用来源串行边界；已撤销代际不能发送或注册。Spawning/candidate/draining 的有效绑定仍可收发，退出排空不得丢弃故障前已写回执。故障收敛不得在持来源锁时递归获取来源锁或获取另一个来源锁。</li>
+<li>内部未持久化故障的保留与出口分类由内核可信状态决定，不解释业务 data.persisted/error 字段为隐藏控制指令。</li>
+<li>顶层宿主释放先发出关闭信号，再回收已有工作；关闭后不接受新的生命周期启动，后台任务不能反向阻止宿主表达关闭。</li>
+<li>boot 与动态进程入口共用基本配置校验；非法候选必须在撤销旧进程或创建新进程前拒绝。上述均为内部可靠性实现，不改变 SDK 方法和消息结构。</li>
+</ul>
+<h3 id="日志历史查询与游标分页">日志历史查询与游标分页</h3>
+<p><code>kernel.logger/QueryLogs</code> 保留现有方法和过滤参数，新增可选正整数 <code>before_id</code>，以 <code>id &lt; before_id ORDER BY id DESC</code> 查询；缺省查询最新一页。<code>limit</code> 缺省 200，必须为正整数，最多 2000。返回保留 <code>logs</code> 和 <code>total</code>（本页条数），新增 <code>has_more</code> 与 <code>next_before_id</code>（有下一页时为本页最后一条 ID，否则 null）。过滤条件改变后调用方从第一页重新查询，无内核游标会话、OFFSET 或跨请求锁。</p>
+<p>历史查询只读取已导入 hub_logs 的稳定 ID 记录，不混合无数据库 ID 的实时缓存、不按时间/文本猜测身份去重，也不为查询强制等待持久缓冲 flush。正常 WAL 缓冲和导入持久性保证不变，尚未导入记录稍后可查，实时日志与进度仍使用原订阅接口。单页序列化数据预算为 2 MiB，必要时提前结束并返回继续游标；如果首条记录本身超出预算，显式失败并给出记录 ID，不跳过该记录或伪造已到末页。Python/Node SDK 仅透传游标并返回分页元数据，不增加业务域故障处理要求。</p>
+<h3 id="临时传输溢出2026-10-24">临时传输溢出（2026-10-24）</h3>
+<p>非观察帧超过出口内存窗口时允许内核临时磁盘暂存；该规则明确取代先前对 Volatile/Ephemeral 传输的绝对零磁盘承诺，不改变其非持久业务语义。SDK 无需拆包或分页。观察事件仍为有界、允许丢失的内存副本。单帧编解码仍需要与该帧大小相应的内存，不能宣称任意大消息恒定内存。</p>
+<h3 id="启动配置与滚动更新">启动配置与滚动更新</h3>
+<p>文件装配的域执行无 spec 滚动更新时，必须由内核重新读取启动文件并采用目标域最新规格。读取或校验失败时保留旧代际，返回明确失败，不向业务域要求自行读取文件、拼装路径或处理回退。显式 spec 的更新继续使用调用者提供的规格。</p>
+<h3 id="运行期域接入2026-11-18">运行期域接入（2026-11-18）</h3>
+<p>内核不以“解析域清单”为职责，以<strong>零域</strong>启动并由外部在运行期逐条接入业务域时：</p>
+<ol>
+<li>控制平面<strong>不属于域</strong>：它不经过消息面、不进账本、不产生四阶段回执，直接操作监督器与路由器；它不开放任何 TCP 端口。</li>
+<li>控制平面按 <code>domain_id</code> 操作，不读取任何域的实现，不破坏 B2 认知隔离。</li>
+<li>零域启动<strong>仍然必须完成 C4 根登记</strong>：C4 文件根的唯一写入点是启动装载路径，缺了它，之后接入的每一个域的 vfs 操作都会失败。为此“空清单”是合法的启动输入，不得以“没有域要装”为由跳过该步骤。</li>
+<li>无 spec 更新时，<strong>只对文件装配的域</strong>重读启动文件；启动文件里已删除该条目属于明确失败并保留旧代际。运行期动态接入的域不在任何启动文件里，其规格取自内核内存中的当前代际，不得因此返回“域不存在”。</li>
+<li>重复接入同一个已有活进程的 <code>domain_id</code> 必须被显式拒绝，不得静默替换活进程。更换产物一律走滚动更新（候选就绪才切换，失败自动回滚）。</li>
+</ol>
+<h3 id="内核托管端口绑定">内核托管端口绑定</h3>
+<p>用户于2026-10-25确定：公开端口为域与内核的绑定属性，由启动配置显式声明；内核自动维护独立薄转发进程和代际内部端点。转发仅处理字节，不包含HTTP/业务协议。SDK封装端点分配和应用启动完成握手；有端口绑定的滚动更新必须等待应用就绪，失败保留旧代际，成功后切换新连接、排空旧连接。跨域消息仍走专用IPC，不通过这些TCP入口建立域间业务旁路。</p>
+<h3 id="域状态观察与无轮询恢复">域状态观察与无轮询恢复</h3>
+<p>域状态变化由内核真实状态写入生成观察事件，不由Web推断命令意图。原观察通道同时提供订阅初始全量状态和可合并最新状态镜像，使用启动stream_id和状态revision排序；慢观察者不得影响业务投递，最终状态不能因普通观察队列丢失而永久失联。镜像仅保留当前状态，不持久化或重放所有转换，不升级为持久事件系统。SDK封装镜像缓存和慢回调合并，业务调用仍使用原onObservation，Web重连从缓存发送初始镜像，无轮询兜底。</p>
+<h3 id="rust-sdk-c4-语言适配候选">Rust SDK C4 语言适配（候选）</h3>
+<p>存储枢纽、所有权、暂存区、文件引用协议不变。Rust 原生文件 API 不透明拦截，Drop 不承担异步归档，必须使用 SDK 显式 VFS 或暂存归档。静态检查器增加 Rust AST 检查，识别明确的直连数据库/内核、专用 IPC 字面量、跨域源码包含及已知原生文件 API 字面量路径；原生文件豁免不免除 Rust M4/M5。不是宏展开、依赖解析或 OS 沙箱；间接调用、变量路径、依赖重命名须人工审查。详见 <a href="/Kernel/docs/rust/">Rust SDK</a>。</p>
+</article><div class="source"><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/docs/CONSTITUTION.md">View versioned source ↗</a></div><div class="pager"><a href="/Kernel/docs/architecture/"><small>Previous</small>Architecture</a><a href="/Kernel/docs/examples/"><small>Next</small>Examples</a></div></main><aside class="toc" aria-label="On this page"><h3>On this page</h3><a href="#%E4%B8%80%E5%9B%9B%E5%A4%A7%E5%86%85%E6%A0%B8%E5%A5%91%E7%BA%A6kernel-contracts">一、四大内核契约（Kernel Contracts）</a><a href="#c1--%E7%89%A9%E7%90%86%E7%AE%A1%E9%81%93%E8%BA%AB%E4%BB%BD%E4%B8%8E%E5%91%BD%E5%90%8D%E7%A9%BA%E9%97%B4%E5%A5%91%E7%BA%A6">C1 · 物理管道身份与命名空间契约</a><a href="#c2--%E4%B8%A4%E5%B1%82%E6%B6%88%E6%81%AF%E7%BB%93%E6%9E%84%E4%B8%8E-10-%E7%B1%BB%E6%A0%87%E5%87%86-message_type-%E5%A5%91%E7%BA%A6">C2 · 两层消息结构与 10 类标准 message_type 契约</a><a href="#c3--%E5%9B%9B%E9%98%B6%E6%AE%B5%E5%9B%9E%E6%89%A7%E4%B8%8E%E9%9B%B6%E7%9B%B2%E5%8F%91%E5%A5%91%E7%BA%A6">C3 · 四阶段回执与零盲发契约</a><a href="#c4--%E5%AD%98%E5%82%A8%E6%9E%A2%E7%BA%BD%E6%95%B0%E6%8D%AE%E5%AF%B9%E8%B1%A1%E7%B4%A2%E5%BC%95%E5%A5%91%E7%BA%A6%E5%A4%A7%E6%96%87%E4%BB%B6%E4%B8%8D%E8%B5%B0%E7%AE%A1%E9%81%93">C4 · 存储枢纽数据对象索引契约（大文件不走管道）</a><a href="#%E4%BA%8C%E5%AE%AA%E6%B3%95%E5%88%86%E4%B8%A4%E7%BA%A7">二、宪法分两级</a><a href="#%E7%AC%AC%E4%B8%80%E7%BA%A7--%E6%9C%BA%E5%99%A8%E5%AE%AA%E6%B3%95m1m7">第一级 · 机器宪法（M1–M7）</a><a href="#%E7%AC%AC%E4%BA%8C%E7%BA%A7--%E8%A1%8C%E4%B8%BA%E8%A7%84%E8%8C%83b1b6">第二级 · 行为规范（B1–B6）</a><a href="#%E6%8C%81%E4%B9%85%E6%97%A5%E5%BF%97%E7%BC%93%E5%86%B2%E5%A5%91%E7%BA%A6%E5%90%8E%E7%BB%AD%E4%BF%AE%E5%A4%8D">持久日志缓冲契约（后续修复）</a><a href="#%E6%A0%B8%E5%BF%83%E5%8F%AF%E9%9D%A0%E6%80%A7%E9%87%8D%E5%AE%9E%E7%8E%B0%E7%9A%84%E5%86%85%E9%83%A8%E8%BE%B9%E7%95%8C">核心可靠性重实现的内部边界</a><a href="#%E6%9C%80%E7%BB%88%E5%A4%8D%E5%AE%A1%E4%BF%AE%E5%A4%8D%E7%BA%A6%E6%9D%9F">最终复审修复约束</a><a href="#%E6%97%A5%E5%BF%97%E5%8E%86%E5%8F%B2%E6%9F%A5%E8%AF%A2%E4%B8%8E%E6%B8%B8%E6%A0%87%E5%88%86%E9%A1%B5">日志历史查询与游标分页</a><a href="#%E4%B8%B4%E6%97%B6%E4%BC%A0%E8%BE%93%E6%BA%A2%E5%87%BA2026-10-24">临时传输溢出（2026-10-24）</a><a href="#%E5%90%AF%E5%8A%A8%E9%85%8D%E7%BD%AE%E4%B8%8E%E6%BB%9A%E5%8A%A8%E6%9B%B4%E6%96%B0">启动配置与滚动更新</a><a href="#%E8%BF%90%E8%A1%8C%E6%9C%9F%E5%9F%9F%E6%8E%A5%E5%85%A52026-11-18">运行期域接入（2026-11-18）</a><a href="#%E5%86%85%E6%A0%B8%E6%89%98%E7%AE%A1%E7%AB%AF%E5%8F%A3%E7%BB%91%E5%AE%9A">内核托管端口绑定</a><a href="#%E5%9F%9F%E7%8A%B6%E6%80%81%E8%A7%82%E5%AF%9F%E4%B8%8E%E6%97%A0%E8%BD%AE%E8%AF%A2%E6%81%A2%E5%A4%8D">域状态观察与无轮询恢复</a><a href="#rust-sdk-c4-%E8%AF%AD%E8%A8%80%E9%80%82%E9%85%8D%E5%80%99%E9%80%89">Rust SDK C4 语言适配（候选）</a></aside></div><footer><span>CurioForges / Atelier Kernel</span><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/LICENSE">MIT license</a><a href="https://github.com/CurioForges/Kernel/releases">Releases</a><a href="https://github.com/CurioForges/Kernel">Source ↗</a></footer></body></html>

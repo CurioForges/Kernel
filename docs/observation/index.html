@@ -1,0 +1,134 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Unified runtime for independently developed software domains."><link rel="icon" href="/Kernel/assets/kernel.svg" type="image/svg+xml"><title>Observation and logs · Atelier Kernel</title><link rel="stylesheet" href="/Kernel/assets/theme.css"><script type="module" src="/Kernel/assets/ui.mjs"></script><body><a class="skip" href="#main">Skip to content</a><header class="nav"><a class="brand" href="/Kernel/"><img src="/Kernel/assets/kernel.svg" alt="" width="32" height="32"> Atelier <b>Kernel</b></a><div class="navlinks"><a href="/Kernel/docs/getting-started/">Docs</a><a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">Release</a><a href="https://github.com/CurioForges/Kernel">GitHub ↗</a></div></header><div class="docs-layout"><aside class="sidebar"><details open data-doc-nav><summary>Documentation</summary><label for="doc-search">Search documentation</label><input id="doc-search" type="search" autocomplete="off" placeholder="Search this version…" data-search="/Kernel/search.json"><div id="search-results" aria-live="polite"></div><nav aria-label="Documentation"><h3>Start</h3><a href="/Kernel/docs/getting-started/">Getting started</a><a href="/Kernel/docs/concepts/">Core concepts</a><h3>Guides</h3><a href="/Kernel/docs/domains/">Build a domain</a><a href="/Kernel/docs/storage/">Storage queries and paging</a><a href="/Kernel/docs/indexes/">Storage indexes</a><a aria-current="page" href="/Kernel/docs/observation/">Observation and logs</a><a href="/Kernel/docs/lifecycle/">Domain lifecycle and control</a><a href="/Kernel/docs/transport/">IPC transport</a><a href="/Kernel/docs/ports/">Managed port bindings</a><a href="/Kernel/docs/process-cleanup/">Process-tree cleanup</a><a href="/Kernel/docs/process-diagnostics/">Process diagnostics</a><a href="/Kernel/docs/backpressure/">Outbox backpressure</a><a href="/Kernel/docs/progress/">Task progress</a><a href="/Kernel/docs/log-paging/">Log queries and pagination</a><a href="/Kernel/docs/domain-state/">Domain state observation</a><h3>Reference</h3><a href="/Kernel/docs/python/">Python SDK</a><a href="/Kernel/docs/node/">Node.js SDK</a><a href="/Kernel/docs/rust/">Rust SDK</a><a href="/Kernel/docs/contract/">SDK and message contract</a><a href="/Kernel/docs/cli/">CLI and error handling</a><a href="/Kernel/docs/message-identity/">Message identity</a><h3>Internals</h3><a href="/Kernel/docs/architecture/">Architecture</a><a href="/Kernel/docs/boundaries/">Architectural boundaries</a><h3>Examples</h3><a href="/Kernel/docs/examples/">Examples</a><h3>Versions</h3><a href="/Kernel/docs/release-007/">Release v0.0.7</a></nav></details></aside><main id="main" class="doc"><div class="eyebrow">v0.0.7 / Guides</div><article><h1 id="观察能力">观察能力</h1>
+<p>按检测范围与职能分四组：<strong>消息生命周期</strong>（<code>kernel.observer</code>）、<strong>执行进度</strong>（<code>kernel.logger</code>）、<strong>运行指标</strong>（<code>kernel.telemetry</code>）、<strong>通知告警</strong>（<code>kernel.notify</code>）。</p>
+<p>优先使用官方 SDK，不要在业务域里手拼 <code>kernel.*</code> 协议。</p>
+<h2 id="共同前提先登记回调再订阅">共同前提：先登记回调，再订阅</h2>
+<p><code>on_observation</code> / <code>on_log</code> / <code>on_telemetry</code> / <code>on_notify</code> <strong>只登记一个本地回调</strong>，不会向内核订阅；只调 <code>subscribe_*</code> 而没有回调，事件会被直接丢弃（SDK <strong>不缓存</strong>）。</p>
+<p>所以顺序固定是：<strong>先登记回调 → 再 <code>await subscribe_*()</code></strong>。</p>
+<pre><code class="language-python">domain.on_notify(lambda alert: print(alert))   # 1) 先登记回调
+await domain.subscribe_notify()                # 2) 再订阅，才有事件
+# ...
+await domain.unsubscribe_notify()
+</code></pre>
+<p>对 <code>kernel.observer</code> 尤其关键：内核一收到订阅就<strong>立刻推一条 <code>DomainStateSnapshot</code></strong>，回调没就位就会丢掉这条初始镜像。详见 <a href="/Kernel/docs/domain-state/">域状态观察</a>。</p>
+<p>订阅生命周期绑定进程代际，进程退出即回收；新代际需要重新订阅。</p>
+<h2 id="一消息生命周期kernelobserver">一、消息生命周期：<code>kernel.observer</code></h2>
+<table>
+<thead>
+<tr>
+<th style="text-align:left">操作</th>
+<th style="text-align:left">Python</th>
+<th style="text-align:left">Node.js</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">订阅</td>
+<td style="text-align:left"><code>await subscribe_observer()</code></td>
+<td style="text-align:left"><code>await subscribeObserver()</code></td>
+</tr>
+<tr>
+<td style="text-align:left">取消订阅</td>
+<td style="text-align:left"><code>await unsubscribe_observer()</code></td>
+<td style="text-align:left"><code>await unsubscribeObserver()</code></td>
+</tr>
+<tr>
+<td style="text-align:left">查询近期记录</td>
+<td style="text-align:left"><code>await query_observer(**filters)</code></td>
+<td style="text-align:left"><code>await queryObserver(filters)</code></td>
+</tr>
+</tbody>
+</table>
+<p>过滤参数（<strong>必须用内核字段名，snake_case</strong>）：<code>message_id</code>、<code>target</code>、<code>source_domain</code>、<code>limit</code>（默认 100，上限 1000）。两个 SDK 都把 params 原样转给内核，<strong>不做 camelCase 转换</strong>——Node 传 <code>messageId</code> / <code>sourceDomain</code> 会被当成未知字段静默忽略，等于没有过滤。</p>
+<p>事件字段：<code>event_id</code>、<code>timestamp</code>（Unix 毫秒）、<code>logical_id</code>、<code>message_id</code>、<code>source_domain</code>、<code>target</code>、<code>seq</code>、<code>message_type</code>、<code>status</code>、<code>details</code>。</p>
+<p>状态沿 <code>Sent → Received → Started → Completed</code> 推进；错误可能是 <code>TargetInvalid</code> 或 <code>ExecutionFailed</code>。<code>logical_id</code> 关联一次提交，<code>message_id</code> 标识拆分后的独立目标消息。可以用同一 <code>message_id</code> 各阶段时间差估算耗时，但<strong>阶段缺失不能自行判成成功或失败</strong>。</p>
+<h2 id="二执行进度kernellogger">二、执行进度：<code>kernel.logger</code></h2>
+<p>进度不另设处理器，复用日志通道，用 <code>ephemeral</code> 标记：</p>
+<table>
+<thead>
+<tr>
+<th style="text-align:left">操作</th>
+<th style="text-align:left">Python</th>
+<th style="text-align:left">Node.js</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">上报进度</td>
+<td style="text-align:left"><code>logger.info(msg, ephemeral=True, key=..., frac=..., waiting=..., done=..., state=...)</code></td>
+<td style="text-align:left"><code>logger.info(msg, { ephemeral: true, key, frac, waiting, done, state })</code></td>
+</tr>
+<tr>
+<td style="text-align:left">接收进度更新</td>
+<td style="text-align:left"><code>await subscribe_logs()</code> + <code>on_log</code></td>
+<td style="text-align:left"><code>await subscribeLogs()</code> + <code>onLog</code></td>
+</tr>
+<tr>
+<td style="text-align:left">查询当前活动</td>
+<td style="text-align:left"><code>await query_progress()</code></td>
+<td style="text-align:left"><code>await queryProgress()</code></td>
+</tr>
+</tbody>
+</table>
+<p>身份是 <code>(内核绑定的 source_domain, key)</code>，不同域的同名 <code>key</code> 互不干扰。<code>frac</code> 是比例，<code>waiting</code> 表示排队，<code>state</code> 取 <code>running</code> / <code>completed</code> / <code>failed</code> / <code>cancelled</code>。终态更新必须复用原 <code>key</code>。<code>done</code> 只是终止兼容字段，<strong>不能当成功标志</strong>。详见 <a href="/Kernel/docs/progress/">进度状态</a>。</p>
+<p><code>query_progress()</code> 返回当前活动条目，不是完成历史；终态会移出活动集合，<strong>查不到不代表成功</strong>。域进程实例停止、崩溃、滚动更新或重启时，内核会按实例清理它遗留的活动进度，避免旧 <code>queued/running</code> 条目永久出现在初始快照中。</p>
+<p>实时副本允许丢失；进度 <code>key</code> 与消息 ID 之间没有内核自动映射，需上报方自己提供业务关联信息。</p>
+<h2 id="三运行指标kerneltelemetry">三、运行指标：<code>kernel.telemetry</code></h2>
+<table>
+<thead>
+<tr>
+<th style="text-align:left">操作</th>
+<th style="text-align:left">Python</th>
+<th style="text-align:left">Node.js</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">订阅</td>
+<td style="text-align:left"><code>await subscribe_telemetry()</code> + <code>on_telemetry</code></td>
+<td style="text-align:left"><code>await subscribeTelemetry()</code> + <code>onTelemetry</code></td>
+</tr>
+<tr>
+<td style="text-align:left">取消订阅</td>
+<td style="text-align:left"><code>await unsubscribe_telemetry()</code></td>
+<td style="text-align:left"><code>await unsubscribeTelemetry()</code></td>
+</tr>
+</tbody>
+</table>
+<p><strong>SDK 没有上报遥测的方法</strong>：遥测事件由内核侧发出，域只能在订阅端消费。事件包含 <code>metric_name</code>、<code>source_domain</code> 与发送方数据。</p>
+<p>内核不提供 GPU/CPU/吞吐量采集或阈值判定，也没有专用历史指标查询、聚合或趋势存储。观察副本允许丢失，消费方如需趋势要自行保留有限展示窗口。</p>
+<h2 id="四通知与告警kernelnotify">四、通知与告警：<code>kernel.notify</code></h2>
+<table>
+<thead>
+<tr>
+<th style="text-align:left">操作</th>
+<th style="text-align:left">Python</th>
+<th style="text-align:left">Node.js</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">发通知（等内核处理结果）</td>
+<td style="text-align:left"><code>await notify(level, message, title, details)</code></td>
+<td style="text-align:left"><code>await notify(level, message, title, details)</code></td>
+</tr>
+<tr>
+<td style="text-align:left">订阅</td>
+<td style="text-align:left"><code>await subscribe_notify()</code> + <code>on_notify</code></td>
+<td style="text-align:left"><code>await subscribeNotify()</code> + <code>onNotify</code></td>
+</tr>
+<tr>
+<td style="text-align:left">取消订阅</td>
+<td style="text-align:left"><code>await unsubscribe_notify()</code></td>
+<td style="text-align:left"><code>await unsubscribeNotify()</code></td>
+</tr>
+</tbody>
+</table>
+<p>事件字段：<code>notification_type</code>、<code>source_domain</code>、<code>severity</code>、<code>message</code>、<code>details</code>、<code>params</code>。<code>details</code> 包含原发送 <code>data</code> 包；业务扩展可能嵌在 <code>details</code> 里，不要假定被内核平铺。</p>
+<p>内核把通知正文与级别并入日志审计，同时广播实时副本。没有独立通知历史库、已读状态、确认/消警或自动阈值规则。<code>notify</code> 返回内核处理结果，不保证每个观察者已收到或用户已读。</p>
+<h2 id="共同边界">共同边界</h2>
+<ul>
+<li>这三组观察流都是<strong>允许丢失</strong>的尽力交付：慢观察者不会阻塞业务投递，但可能看到缺口。</li>
+<li>队列与积压管理由内核/SDK 封装，不向业务域暴露容量参数。</li>
+<li>它们<strong>没有</strong>域状态镜像那种&quot;最终状态收敛&quot;承诺（那是 <a href="/Kernel/docs/domain-state/">域状态观察</a> 的语义）。业务结果请走 <code>send</code> / <code>request</code> 的回执，不要把观察流当结果通道。</li>
+</ul>
+</article><div class="source"><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/docs/capabilities/observation.md">View versioned source ↗</a></div><div class="pager"><a href="/Kernel/docs/indexes/"><small>Previous</small>Storage indexes</a><a href="/Kernel/docs/lifecycle/"><small>Next</small>Domain lifecycle and control</a></div></main><aside class="toc" aria-label="On this page"><h3>On this page</h3><a href="#%E5%85%B1%E5%90%8C%E5%89%8D%E6%8F%90%E5%85%88%E7%99%BB%E8%AE%B0%E5%9B%9E%E8%B0%83%E5%86%8D%E8%AE%A2%E9%98%85">共同前提：先登记回调，再订阅</a><a href="#%E4%B8%80%E6%B6%88%E6%81%AF%E7%94%9F%E5%91%BD%E5%91%A8%E6%9C%9Fkernelobserver">一、消息生命周期：kernel.observer</a><a href="#%E4%BA%8C%E6%89%A7%E8%A1%8C%E8%BF%9B%E5%BA%A6kernellogger">二、执行进度：kernel.logger</a><a href="#%E4%B8%89%E8%BF%90%E8%A1%8C%E6%8C%87%E6%A0%87kerneltelemetry">三、运行指标：kernel.telemetry</a><a href="#%E5%9B%9B%E9%80%9A%E7%9F%A5%E4%B8%8E%E5%91%8A%E8%AD%A6kernelnotify">四、通知与告警：kernel.notify</a><a href="#%E5%85%B1%E5%90%8C%E8%BE%B9%E7%95%8C">共同边界</a></aside></div><footer><span>CurioForges / Atelier Kernel</span><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/LICENSE">MIT license</a><a href="https://github.com/CurioForges/Kernel/releases">Releases</a><a href="https://github.com/CurioForges/Kernel">Source ↗</a></footer></body></html>

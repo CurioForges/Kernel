@@ -1,0 +1,73 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Unified runtime for independently developed software domains."><link rel="icon" href="/Kernel/assets/kernel.svg" type="image/svg+xml"><title>IPC transport · Atelier Kernel</title><link rel="stylesheet" href="/Kernel/assets/theme.css"><script type="module" src="/Kernel/assets/ui.mjs"></script><body><a class="skip" href="#main">Skip to content</a><header class="nav"><a class="brand" href="/Kernel/"><img src="/Kernel/assets/kernel.svg" alt="" width="32" height="32"> Atelier <b>Kernel</b></a><div class="navlinks"><a href="/Kernel/docs/getting-started/">Docs</a><a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">Release</a><a href="https://github.com/CurioForges/Kernel">GitHub ↗</a></div></header><div class="docs-layout"><aside class="sidebar"><details open data-doc-nav><summary>Documentation</summary><label for="doc-search">Search documentation</label><input id="doc-search" type="search" autocomplete="off" placeholder="Search this version…" data-search="/Kernel/search.json"><div id="search-results" aria-live="polite"></div><nav aria-label="Documentation"><h3>Start</h3><a href="/Kernel/docs/getting-started/">Getting started</a><a href="/Kernel/docs/concepts/">Core concepts</a><h3>Guides</h3><a href="/Kernel/docs/domains/">Build a domain</a><a href="/Kernel/docs/storage/">Storage queries and paging</a><a href="/Kernel/docs/indexes/">Storage indexes</a><a href="/Kernel/docs/observation/">Observation and logs</a><a href="/Kernel/docs/lifecycle/">Domain lifecycle and control</a><a aria-current="page" href="/Kernel/docs/transport/">IPC transport</a><a href="/Kernel/docs/ports/">Managed port bindings</a><a href="/Kernel/docs/process-cleanup/">Process-tree cleanup</a><a href="/Kernel/docs/process-diagnostics/">Process diagnostics</a><a href="/Kernel/docs/backpressure/">Outbox backpressure</a><a href="/Kernel/docs/progress/">Task progress</a><a href="/Kernel/docs/log-paging/">Log queries and pagination</a><a href="/Kernel/docs/domain-state/">Domain state observation</a><h3>Reference</h3><a href="/Kernel/docs/python/">Python SDK</a><a href="/Kernel/docs/node/">Node.js SDK</a><a href="/Kernel/docs/rust/">Rust SDK</a><a href="/Kernel/docs/contract/">SDK and message contract</a><a href="/Kernel/docs/cli/">CLI and error handling</a><a href="/Kernel/docs/message-identity/">Message identity</a><h3>Internals</h3><a href="/Kernel/docs/architecture/">Architecture</a><a href="/Kernel/docs/boundaries/">Architectural boundaries</a><h3>Examples</h3><a href="/Kernel/docs/examples/">Examples</a><h3>Versions</h3><a href="/Kernel/docs/release-007/">Release v0.0.7</a></nav></details></aside><main id="main" class="doc"><div class="eyebrow">v0.0.7 / Guides</div><article><h1 id="传输命名端点v2">传输：命名端点（v2）</h1>
+<p>内核与每个域代际之间用<strong>一对命名端点</strong>收发 JSON-Lines 帧，不再通过继承的文件描述符 / HANDLE。</p>
+<h2 id="端点">端点</h2>
+<p>每次拉起域时内核创建一对端点，nonce 随代际变化：</p>
+<table>
+<thead>
+<tr>
+<th style="text-align:left">环境变量</th>
+<th style="text-align:left">方向</th>
+<th style="text-align:left">谁 accept</th>
+<th style="text-align:left">谁 connect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>ATELIER_IPC_IN</code></td>
+<td style="text-align:left">内核 → 域（域读）</td>
+<td style="text-align:left">内核 <code>accept_writer</code></td>
+<td style="text-align:left">域</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>ATELIER_IPC_OUT</code></td>
+<td style="text-align:left">域 → 内核（域写）</td>
+<td style="text-align:left">内核 <code>accept_reader</code></td>
+<td style="text-align:left">域</td>
+</tr>
+</tbody>
+</table>
+<p>路径由 <code>endpoint::endpoint_path(domain, nonce)</code> 生成：</p>
+<table>
+<thead>
+<tr>
+<th style="text-align:left">平台</th>
+<th style="text-align:left">形式</th>
+<th style="text-align:left">打开方式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">Windows</td>
+<td style="text-align:left"><code>\\.\pipe\atelier-&lt;domain≤12&gt;-&lt;nonce&gt;-in</code> / <code>-out</code></td>
+<td style="text-align:left">文件 API（<code>open</code> / <code>OpenOptions</code>）</td>
+</tr>
+<tr>
+<td style="text-align:left">Unix</td>
+<td style="text-align:left"><code>/tmp/atl-&lt;domain≤12&gt;-&lt;nonce&gt;-in.sock</code> / <code>-out.sock</code></td>
+<td style="text-align:left"><strong>必须</strong> <code>socket(AF_UNIX).connect()</code>，<code>open()</code> 会失败</td>
+</tr>
+</tbody>
+</table>
+<p>nonce 含代际标识，因此旧代际的端点不会与新代际复用，回执不会串代际。</p>
+<h2 id="读写语义">读写语义</h2>
+<ul>
+<li>域 → 内核（<code>ATELIER_IPC_OUT</code>）与内核 → 域（<code>ATELIER_IPC_IN</code>）都是单向流，各自独立，没有共享锁。</li>
+<li><code>EndpointStream::read</code> 是<strong>阻塞</strong>语义。</li>
+<li><code>EndpointReader::read</code> 是<strong>轮询</strong>语义：没有数据时返回 <code>WouldBlock</code>，由 supervisor 的 <code>pump_lines</code> 轮询停机信号；业务代码不要直接依赖它。</li>
+<li>Unix 侧的 listener 是非阻塞的，accept 循环带 <code>stop</code> 检查，因此停机不必等待一个永远不会到来的连接。</li>
+<li>帧格式与 v1 完全一致（一行一帧的 JSON），协议层没有变化。</li>
+</ul>
+<h2 id="安全">安全</h2>
+<ul>
+<li><strong>Unix</strong>：socket 文件权限收紧为 <code>0600</code>，仅创建者可连接。</li>
+<li><strong>Windows</strong>：命名管道未显式设置安全描述符（<code>CreateNamedPipeW</code> 的安全参数传 <code>NULL</code>），依赖进程默认 DACL 与 nonce 的不可猜性。这是<strong>已知限制</strong>：共享主机上如需严格同用户隔离，需补一个只含当前用户 SID 的 DACL。</li>
+<li>两侧的 <code>stdout</code> / <code>stderr</code> 与协议端点<strong>物理隔离</strong>，由内核作为子进程诊断日志单独采集。</li>
+</ul>
+<h2 id="归入宪法的不变量机制变了约束没变">归入宪法的不变量（机制变了，约束没变）</h2>
+<ul>
+<li><strong>身份来自端点</strong>：一条入站消息的 <code>source_domain</code> 由它到达的那条 outbound 端点决定，域无法在帧里声明别人的身份（M2）。</li>
+<li><strong>端点专管</strong>：域代码不得自行读写 <code>ATELIER_IPC_*</code>；静态扫描 <code>--check</code> 会拒绝（M5）。旧名 <code>ATELIER_IPC_READ_FD</code> / <code>WRITE_FD</code> / <code>HANDLE_MODE</code> / <code>PIPE</code> 仍留在禁止列表里，设置它们会直接拒绝启动。</li>
+</ul>
+<h2 id="已废弃">已废弃</h2>
+<p>v1 的匿名管道 + fd/HANDLE 传递（<code>ATELIER_IPC_READ_FD</code>、<code>ATELIER_IPC_WRITE_FD</code>、<code>ATELIER_IPC_HANDLE_MODE</code>）已删除。迁移过程见归档 <a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/docs/archive/named-endpoint-migration.md">named-endpoint-migration.md</a>。</p>
+</article><div class="source"><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/docs/capabilities/transport.md">View versioned source ↗</a></div><div class="pager"><a href="/Kernel/docs/examples/"><small>Previous</small>Examples</a><a href="/Kernel/docs/ports/"><small>Next</small>Managed port bindings</a></div></main><aside class="toc" aria-label="On this page"><h3>On this page</h3><a href="#%E7%AB%AF%E7%82%B9">端点</a><a href="#%E8%AF%BB%E5%86%99%E8%AF%AD%E4%B9%89">读写语义</a><a href="#%E5%AE%89%E5%85%A8">安全</a><a href="#%E5%BD%92%E5%85%A5%E5%AE%AA%E6%B3%95%E7%9A%84%E4%B8%8D%E5%8F%98%E9%87%8F%E6%9C%BA%E5%88%B6%E5%8F%98%E4%BA%86%E7%BA%A6%E6%9D%9F%E6%B2%A1%E5%8F%98">归入宪法的不变量（机制变了，约束没变）</a><a href="#%E5%B7%B2%E5%BA%9F%E5%BC%83">已废弃</a></aside></div><footer><span>CurioForges / Atelier Kernel</span><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/LICENSE">MIT license</a><a href="https://github.com/CurioForges/Kernel/releases">Releases</a><a href="https://github.com/CurioForges/Kernel">Source ↗</a></footer></body></html>

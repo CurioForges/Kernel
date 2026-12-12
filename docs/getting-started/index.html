@@ -1,0 +1,31 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Unified runtime for independently developed software domains."><link rel="icon" href="/Kernel/assets/kernel.svg" type="image/svg+xml"><title>Getting started · Atelier Kernel</title><link rel="stylesheet" href="/Kernel/assets/theme.css"><script type="module" src="/Kernel/assets/ui.mjs"></script><body><a class="skip" href="#main">Skip to content</a><header class="nav"><a class="brand" href="/Kernel/"><img src="/Kernel/assets/kernel.svg" alt="" width="32" height="32"> Atelier <b>Kernel</b></a><div class="navlinks"><a href="/Kernel/docs/getting-started/">Docs</a><a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">Release</a><a href="https://github.com/CurioForges/Kernel">GitHub ↗</a></div></header><div class="docs-layout"><aside class="sidebar"><details open data-doc-nav><summary>Documentation</summary><label for="doc-search">Search documentation</label><input id="doc-search" type="search" autocomplete="off" placeholder="Search this version…" data-search="/Kernel/search.json"><div id="search-results" aria-live="polite"></div><nav aria-label="Documentation"><h3>Start</h3><a aria-current="page" href="/Kernel/docs/getting-started/">Getting started</a><a href="/Kernel/docs/concepts/">Core concepts</a><h3>Guides</h3><a href="/Kernel/docs/domains/">Build a domain</a><a href="/Kernel/docs/storage/">Storage queries and paging</a><a href="/Kernel/docs/indexes/">Storage indexes</a><a href="/Kernel/docs/observation/">Observation and logs</a><a href="/Kernel/docs/lifecycle/">Domain lifecycle and control</a><a href="/Kernel/docs/transport/">IPC transport</a><a href="/Kernel/docs/ports/">Managed port bindings</a><a href="/Kernel/docs/process-cleanup/">Process-tree cleanup</a><a href="/Kernel/docs/process-diagnostics/">Process diagnostics</a><a href="/Kernel/docs/backpressure/">Outbox backpressure</a><a href="/Kernel/docs/progress/">Task progress</a><a href="/Kernel/docs/log-paging/">Log queries and pagination</a><a href="/Kernel/docs/domain-state/">Domain state observation</a><h3>Reference</h3><a href="/Kernel/docs/python/">Python SDK</a><a href="/Kernel/docs/node/">Node.js SDK</a><a href="/Kernel/docs/rust/">Rust SDK</a><a href="/Kernel/docs/contract/">SDK and message contract</a><a href="/Kernel/docs/cli/">CLI and error handling</a><a href="/Kernel/docs/message-identity/">Message identity</a><h3>Internals</h3><a href="/Kernel/docs/architecture/">Architecture</a><a href="/Kernel/docs/boundaries/">Architectural boundaries</a><h3>Examples</h3><a href="/Kernel/docs/examples/">Examples</a><h3>Versions</h3><a href="/Kernel/docs/release-007/">Release v0.0.7</a></nav></details></aside><main id="main" class="doc"><div class="eyebrow">v0.0.7 / Start</div><article><h1 id="start-with-atelier-kernel-v007">Start with Atelier Kernel v0.0.7</h1>
+<p>Download the runtime for your platform from the <a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">v0.0.7 release</a>. The release ships Windows x86-64, Linux x86-64 and ARM64, and macOS ARM64. Match the archive with its corresponding checksum before extracting. The steps below use a Python 3 virtual environment and the separately listed Python wheel; save the wheel in the extracted runtime directory.</p>
+<h2 id="windows-powershell">Windows PowerShell</h2>
+<pre><code class="language-powershell">Get-FileHash .\Atelier-Kernel-runtime-windows-x86_64-v0.0.7.zip -Algorithm SHA256
+# Compare with the release checksum, then extract and enter the runtime directory.
+python -m venv .venv
+$env:PATH = &quot;$PWD\.venv\Scripts;$env:PATH&quot;
+python -m pip install .\atelier_sdk-0.0.7-py3-none-any.whl
+$kernel = (Resolve-Path .\atelier-kernel.exe).Path
+&amp; $kernel --version
+&amp; $kernel --init .\demo
+Push-Location .\demo
+&amp; $kernel --check .\kernel_boot.json
+&amp; $kernel --config .\kernel_boot.json --smoke-test
+Pop-Location
+</code></pre>
+<h2 id="linux-and-macos">Linux and macOS</h2>
+<pre><code class="language-sh"># Compare the downloaded archive's SHA-256 with the release checksum.
+shasum -a 256 Atelier-Kernel-runtime-*.tar.gz
+# Extract and enter the runtime directory.
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install ./atelier_sdk-0.0.7-py3-none-any.whl
+./atelier-kernel --version
+./atelier-kernel --init ./demo
+(cd demo &amp;&amp; ../atelier-kernel --check kernel_boot.json &amp;&amp;
+  ../atelier-kernel --config kernel_boot.json --smoke-test)
+</code></pre>
+<p>The smoke test boots the generated Python domain, issues a real request and checks the receipt. Run the configuration without <code>--smoke-test</code> to keep it up. If the Python executable cannot import the SDK, check that the virtual environment is first on PATH and that the kernel is started from the generated directory.</p>
+<p>Next: <a href="../domains/">build your first domain</a> or <a href="../examples/">try two handlers across domains</a>.</p>
+</article><div class="pager"><span></span><a href="/Kernel/docs/concepts/"><small>Next</small>Core concepts</a></div></main><aside class="toc" aria-label="On this page"><h3>On this page</h3><a href="#windows-powershell">Windows PowerShell</a><a href="#linux-and-macos">Linux and macOS</a></aside></div><footer><span>CurioForges / Atelier Kernel</span><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/LICENSE">MIT license</a><a href="https://github.com/CurioForges/Kernel/releases">Releases</a><a href="https://github.com/CurioForges/Kernel">Source ↗</a></footer></body></html>

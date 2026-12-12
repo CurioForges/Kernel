@@ -1,0 +1,37 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Unified runtime for independently developed software domains."><link rel="icon" href="/Kernel/assets/kernel.svg" type="image/svg+xml"><title>Domain state observation · Atelier Kernel</title><link rel="stylesheet" href="/Kernel/assets/theme.css"><script type="module" src="/Kernel/assets/ui.mjs"></script><body><a class="skip" href="#main">Skip to content</a><header class="nav"><a class="brand" href="/Kernel/"><img src="/Kernel/assets/kernel.svg" alt="" width="32" height="32"> Atelier <b>Kernel</b></a><div class="navlinks"><a href="/Kernel/docs/getting-started/">Docs</a><a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">Release</a><a href="https://github.com/CurioForges/Kernel">GitHub ↗</a></div></header><div class="docs-layout"><aside class="sidebar"><details open data-doc-nav><summary>Documentation</summary><label for="doc-search">Search documentation</label><input id="doc-search" type="search" autocomplete="off" placeholder="Search this version…" data-search="/Kernel/search.json"><div id="search-results" aria-live="polite"></div><nav aria-label="Documentation"><h3>Start</h3><a href="/Kernel/docs/getting-started/">Getting started</a><a href="/Kernel/docs/concepts/">Core concepts</a><h3>Guides</h3><a href="/Kernel/docs/domains/">Build a domain</a><a href="/Kernel/docs/storage/">Storage queries and paging</a><a href="/Kernel/docs/indexes/">Storage indexes</a><a href="/Kernel/docs/observation/">Observation and logs</a><a href="/Kernel/docs/lifecycle/">Domain lifecycle and control</a><a href="/Kernel/docs/transport/">IPC transport</a><a href="/Kernel/docs/ports/">Managed port bindings</a><a href="/Kernel/docs/process-cleanup/">Process-tree cleanup</a><a href="/Kernel/docs/process-diagnostics/">Process diagnostics</a><a href="/Kernel/docs/backpressure/">Outbox backpressure</a><a href="/Kernel/docs/progress/">Task progress</a><a href="/Kernel/docs/log-paging/">Log queries and pagination</a><a aria-current="page" href="/Kernel/docs/domain-state/">Domain state observation</a><h3>Reference</h3><a href="/Kernel/docs/python/">Python SDK</a><a href="/Kernel/docs/node/">Node.js SDK</a><a href="/Kernel/docs/rust/">Rust SDK</a><a href="/Kernel/docs/contract/">SDK and message contract</a><a href="/Kernel/docs/cli/">CLI and error handling</a><a href="/Kernel/docs/message-identity/">Message identity</a><h3>Internals</h3><a href="/Kernel/docs/architecture/">Architecture</a><a href="/Kernel/docs/boundaries/">Architectural boundaries</a><h3>Examples</h3><a href="/Kernel/docs/examples/">Examples</a><h3>Versions</h3><a href="/Kernel/docs/release-007/">Release v0.0.7</a></nav></details></aside><main id="main" class="doc"><div class="eyebrow">v0.0.7 / Guides</div><article><h1 id="无轮询的域状态观察">无轮询的域状态观察</h1>
+<p>用一个观察订阅就能拿到域状态，无需队列参数、恢复循环或定时查询。</p>
+<p><strong>顺序很关键：先注册 <code>on_observation</code> / <code>onObservation</code> 回调，再 <code>await subscribe_observer()</code>。</strong> 内核一收到 <code>SubscribeObserver</code> 就<strong>立刻推一条 <code>DomainStateSnapshot</code></strong>，然后才回订阅确认；而 SDK 在没有回调时直接丢弃事件（不缓存）。反过来写就会丢掉那条初始镜像。</p>
+<h2 id="实际状态转换">实际状态转换</h2>
+<p>内核在 Router 状态实际写入时生成 <code>message_type: &quot;DomainStatusChanged&quot;</code> 的观察记录，details 为：</p>
+<pre><code class="language-json">{&quot;domain_id&quot;:&quot;engines&quot;,&quot;instance_id&quot;:12,&quot;generation&quot;:12,&quot;status&quot;:&quot;active&quot;,&quot;revision&quot;:42,&quot;timestamp&quot;:1792938000000,&quot;reason&quot;:null}
+</code></pre>
+<p>状态包括 spawning、active、faulted、stopped。覆盖处理器注册、进程/IPC故障、显式停止、自动重启恢复和滚动更新提交。失败候选不改变旧实例的实际状态。重复相同代际/状态不制造虚假转换；旧代际迟到故障不覆盖新代际。首次进程创建失败也记录faulted，尚未分配实例时generation为0。主动停止不再把真实Router状态留为Faulted。</p>
+<p>active表示内核处理器注册状态，不等同业务ping.ready或模型加载结果；此流不推断业务健康，也不替代业务能力声明。状态镜像仅含状态信息，不包含完整进程规格、路由描述或业务数据。</p>
+<h2 id="初始快照与恢复">初始快照与恢复</h2>
+<p>同一个订阅还自动收到 <code>message_type: &quot;DomainStateSnapshot&quot;</code>：</p>
+<pre><code class="language-json">{&quot;stream_id&quot;:&quot;kernel启动UUID&quot;,&quot;revision&quot;:42,&quot;domains&quot;:[{&quot;domain_id&quot;:&quot;engines&quot;,&quot;instance_id&quot;:12,&quot;generation&quot;:12,&quot;status&quot;:&quot;active&quot;,&quot;revision&quot;:42,&quot;timestamp&quot;:1792938000000,&quot;reason&quot;:null}]}
+</code></pre>
+<p>上述对象位于观察记录的details，不是直接的业务data。revision为本次Kernel内全局递增的状态修订号，每条域记录保留其最后变化的revision。stream_id在内核重启后更换。订阅时立即发送完整镜像，此后每次真实状态变化都触发镜像更新。订阅与变化交错时，出口和SDK避免旧修订覆盖新修订。</p>
+<p>转换事件仍是可丢失的诊断记录，不承诺逐条重放所有中间状态。状态镜像在<strong>内核侧</strong>是当前状态的可替换内存值：内核保留一份最新待发镜像，普通可丢失事件为它让出预算，不因它们填满队列而漏掉最后状态。<strong>SDK 侧没有任何镜像缓冲</strong>：<code>_emit</code> 只是把事件按顺序同步交给已登记的回调，慢回调不会合并或补发——需要&quot;最新镜像&quot;就自己保存（见下方示例）。不写持久消息账本/磁盘，不引入持久事件系统。状态表及镜像固有空间随当前已知域数量变化，不随历史转换次数增长。停止读取的客户端恢复读取后取得最新状态，而不是重放全部历史。</p>
+<p><strong>SDK 不缓存状态镜像</strong>：v0.2 的 <code>AtelierDomain</code> 没有 <code>observer</code> 子对象，也不暴露 <code>domain_states</code> / <code>domainStates</code>。需要&quot;最新镜像&quot;的调用方（例如给浏览器 SSE 重连补基线）必须在自己的域里保存收到的最新 <code>details</code>，见下方示例。镜像只存在于内核出口与你自己保存的那一份；内核不保证重放历史转换。</p>
+<p>同stream_id下忽略旧revision，允许等revision的幂等初始重发；stream_id变化时完整替换基线。ObservationEvent顶层event_id仍属于普通观察历史，镜像中的event_id只是观察水位；状态排序必须使用details中的stream_id/revision，不能按message_id统计状态事件。</p>
+<h2 id="web接入示例">Web接入示例</h2>
+<pre><code class="language-js">let latestSnapshot = null;                 // 自己保存最新镜像（SDK 不提供缓存）
+// 1) 先登记回调——内核在订阅被处理时会立刻推一条初始快照，那时回调必须已经在。
+domain.onObservation(event =&gt; {
+  if (event.message_type === 'DomainStateSnapshot') {
+    const prev = latestSnapshot;
+    // 同 stream_id 下忽略旧 revision；stream_id 变化时整体替换基线。
+    if (!prev || prev.stream_id !== event.details.stream_id || event.details.revision &gt;= prev.revision) {
+      latestSnapshot = event.details;
+    }
+    publishStateToSse(latestSnapshot);
+  }
+});
+// 2) 再订阅，才会真正收到事件（含那条初始快照）。
+await domain.subscribeObserver();
+// 每个新浏览器连接：
+if (latestSnapshot) sendInitialState(latestSnapshot);
+</code></pre>
+<p>不增加状态轮询兜底。普通消息生命周期与逐条转换历史仍允许丢失，当前状态镜像负责最终收敛；用户回调永不返回或进程永不恢复时，不承诺该客户端能继续接收。</p>
+</article><div class="source"><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/docs/capabilities/domain-state-observation.md">View versioned source ↗</a></div><div class="pager"><a href="/Kernel/docs/log-paging/"><small>Previous</small>Log queries and pagination</a><a href="/Kernel/docs/message-identity/"><small>Next</small>Message identity</a></div></main><aside class="toc" aria-label="On this page"><h3>On this page</h3><a href="#%E5%AE%9E%E9%99%85%E7%8A%B6%E6%80%81%E8%BD%AC%E6%8D%A2">实际状态转换</a><a href="#%E5%88%9D%E5%A7%8B%E5%BF%AB%E7%85%A7%E4%B8%8E%E6%81%A2%E5%A4%8D">初始快照与恢复</a><a href="#web%E6%8E%A5%E5%85%A5%E7%A4%BA%E4%BE%8B">Web接入示例</a></aside></div><footer><span>CurioForges / Atelier Kernel</span><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/LICENSE">MIT license</a><a href="https://github.com/CurioForges/Kernel/releases">Releases</a><a href="https://github.com/CurioForges/Kernel">Source ↗</a></footer></body></html>

@@ -1,0 +1,199 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Unified runtime for independently developed software domains."><link rel="icon" href="/Kernel/assets/kernel.svg" type="image/svg+xml"><title>Architecture · Atelier Kernel</title><link rel="stylesheet" href="/Kernel/assets/theme.css"><script type="module" src="/Kernel/assets/ui.mjs"></script><body><a class="skip" href="#main">Skip to content</a><header class="nav"><a class="brand" href="/Kernel/"><img src="/Kernel/assets/kernel.svg" alt="" width="32" height="32"> Atelier <b>Kernel</b></a><div class="navlinks"><a href="/Kernel/docs/getting-started/">Docs</a><a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">Release</a><a href="https://github.com/CurioForges/Kernel">GitHub ↗</a></div></header><div class="docs-layout"><aside class="sidebar"><details open data-doc-nav><summary>Documentation</summary><label for="doc-search">Search documentation</label><input id="doc-search" type="search" autocomplete="off" placeholder="Search this version…" data-search="/Kernel/search.json"><div id="search-results" aria-live="polite"></div><nav aria-label="Documentation"><h3>Start</h3><a href="/Kernel/docs/getting-started/">Getting started</a><a href="/Kernel/docs/concepts/">Core concepts</a><h3>Guides</h3><a href="/Kernel/docs/domains/">Build a domain</a><a href="/Kernel/docs/storage/">Storage queries and paging</a><a href="/Kernel/docs/indexes/">Storage indexes</a><a href="/Kernel/docs/observation/">Observation and logs</a><a href="/Kernel/docs/lifecycle/">Domain lifecycle and control</a><a href="/Kernel/docs/transport/">IPC transport</a><a href="/Kernel/docs/ports/">Managed port bindings</a><a href="/Kernel/docs/process-cleanup/">Process-tree cleanup</a><a href="/Kernel/docs/process-diagnostics/">Process diagnostics</a><a href="/Kernel/docs/backpressure/">Outbox backpressure</a><a href="/Kernel/docs/progress/">Task progress</a><a href="/Kernel/docs/log-paging/">Log queries and pagination</a><a href="/Kernel/docs/domain-state/">Domain state observation</a><h3>Reference</h3><a href="/Kernel/docs/python/">Python SDK</a><a href="/Kernel/docs/node/">Node.js SDK</a><a href="/Kernel/docs/rust/">Rust SDK</a><a href="/Kernel/docs/contract/">SDK and message contract</a><a href="/Kernel/docs/cli/">CLI and error handling</a><a href="/Kernel/docs/message-identity/">Message identity</a><h3>Internals</h3><a aria-current="page" href="/Kernel/docs/architecture/">Architecture</a><a href="/Kernel/docs/boundaries/">Architectural boundaries</a><h3>Examples</h3><a href="/Kernel/docs/examples/">Examples</a><h3>Versions</h3><a href="/Kernel/docs/release-007/">Release v0.0.7</a></nav></details></aside><main id="main" class="doc"><div class="eyebrow">v0.0.7 / Internals</div><article><h1 id="atelier-kernelrust-单机多域微内核设计方案">Atelier Kernel：Rust 单机多域微内核设计方案</h1>
+<p><strong>文档版本：</strong> V4（传输为命名端点；账本历史只在 SQLite）
+<strong>实现语言：</strong> Rust（内核宿主与基础设施） / 语言无感（各业务域）<br>
+<strong>系统定位：</strong> 单机多域可组合系统内核基础设施（非分布式、域间零网络通信），负责接管域生命周期、生成全局消息 ID、保障逐目标幂等投递、跨域自动路由、四阶段状态回执、全局消息实时观察、按域数据存储以及原生基础设施方法提供。</p>
+<hr>
+<h2 id="一内核核心准则11-条基线铁律">一、内核核心准则（11 条基线铁律）</h2>
+<ol>
+<li><strong>非分布式、域间零网络通信</strong>：系统为纯单机微内核架构，域间协议不使用网络；对外 TCP 端口可通过启动配置 <code>ports</code> 声明，由内核独立薄转发进程托管。内核与各域之间仅通过操作系统内核态的**专用命名端点（<code>ATELIER_IPC_OUT</code> 域→内核、<code>ATELIER_IPC_IN</code> 内核→域；Windows 命名管道 / Unix domain socket，与 <code>stdout/stderr</code> 诊断物理分离）**按行传输标准 JSON 帧（JSON-Lines）。</li>
+<li><strong>域（Domain）为最小组装单元，生命周期由内核全权接管</strong>：内核是系统的唯一启动入口与宿主，负责拉起（Spawn）、监控、重启和销毁各域子进程。任何语言编写的程序，只要能连接专用端点读写内核消息，即可成为一个合法的域。</li>
+<li><strong>身份由端点决定，不依赖 JSON 声明</strong>：内核在拉起某域子进程前，为该代际创建一对私有端点并与该域身份（<code>domain_id</code>）绑定。从这条端点发出的任何消息或回执，其所属域身份由内核根据&quot;消息到达哪条端点&quot;直接判定并注入，彻底杜绝身份伪造与跨表越权。</li>
+<li><strong>消息 ID 由内核统一生成</strong>：发送域在提交消息时无需自己生成全局消息 ID；消息进入内核的第一时间，由内核统一分配全局唯一的逻辑 ID（<code>logical_id</code>），再为每个目标拆分消息分配独立 <code>message_id</code>，并通过回执告知发送端。</li>
+<li><strong>幂等投递由内核全权保证</strong>：内核维护权威的投递状态与幂等账本，从<strong>发送端提交去重（<code>(source_domain, 进程代际, seq)</code>）</strong>、<strong>逐目标 <code>message_id</code> 状态机防重投</strong>、<strong>重复回执吸收</strong>以及<strong>存储主键防重</strong>四个层面全权保障消息幂等。</li>
+<li><strong>极简注册与 <code>域.消息处理器</code> 自动路由</strong>：域启动后只需向内核发送一条注册消息，上报自己能处理的<strong>消息处理器（Handlers）名称列表</strong>；内核据此自动构建 <code>&lt;domain&gt;.&lt;handler&gt;</code> 路由表。</li>
+<li><strong>无效目标前置拦截（零盲发）</strong>：内核路由消息时，若发现目标 <code>域</code> 或 <code>消息处理器</code> 不存在（或目标域未处于就绪态），<strong>绝不发送消息</strong>，立即向发送端返回全局契约状态 <code>TargetInvalid</code>（目标无效）。</li>
+<li><strong>两层消息结构，隔离业务演进</strong>：
+<ul>
+<li><strong>上层为内核契约元数据</strong>：包含内核生成的 <code>message_id</code>、端点绑定的 <code>source_domain</code>、目标位置列表（<code>targets</code>）、消息类型（<code>message_type</code>）与参数列表（<code>params</code>），用于内核路由、幂等账本、回执关联和按域建表。</li>
+<li><strong>内层为实际数据包（<code>data</code>）</strong>：标准 JSON 格式。域内部独立演进业务字段，内核消息契约与存储表列结构保持一致。存储服务按 <a href="/Kernel/docs/indexes/">存储索引维护流程</a> 管理派生索引。</li>
+</ul>
+</li>
+<li><strong>四阶段标准回执、实时观察与“存储即消息”</strong>：
+<ul>
+<li>每条业务消息流转严格产出 <strong>已发出（<code>Sent</code>）$\rightarrow$ 已接收（<code>Received</code>）$\rightarrow$ 开始执行（<code>Started</code>）$\rightarrow$ 执行完成（<code>Completed</code>）</strong> 四阶段回执，发送端可接收全部状态。</li>
+<li>内核以“域”为单位利用上层契约元数据自动建表，内层存标准 JSON 数据包；存储操作以 <code>message_type</code> 表示，<strong>增、删、改、查（CRUD）完全等同于向内核发送一条标准消息</strong>。写入操作严格绑定端点所属域（禁止跨表写入），读取操作支持通过 <code>params.domain</code> 跨表只读查询。</li>
+</ul>
+</li>
+<li><strong>内核基础设施方法 vs 严格禁止域间发布订阅</strong>：
+<ul>
+<li>内核将通用的系统级底层能力收敛为 8 大内置基础设施目标（<code>kernel.*</code>），直接作为多语言 SDK 的基础设施对象与方法提供，不作为外部可订阅的消息处理器。</li>
+<li>业务路由列表（<code>available_handlers</code>）严格<strong>排除</strong>所有 <code>kernel.*</code> 处理器。</li>
+<li><strong>域间通信严格禁止 Pub-Sub 强绑定</strong>，只允许点对点精确路由；只有内核流（日志、遥测、告警、观察者）可通过 SDK 原生方法监听，且全部采用 <code>DeliveryPolicy::Ephemeral</code> 瞬态推流，不占用账本、零收据产生，域断开连接时内核自动清理订阅。</li>
+</ul>
+</li>
+<li><strong>候选隔离就绪、路由切换与失败回滚</strong>：
+<ul>
+<li>针对运行中域的更新，内核支持两阶段平滑滚动：拉起携带独立 <code>instance_id</code> 的候选版本进程，接入隔离端点并不承接任何业务流量。</li>
+<li>当前实现以候选处理器注册就绪作为基本切换条件，有ports绑定时还需SDK应用启动完成握手；保留 <code>probe_handler</code> 入参兼容性，但不把它声称为已实现的业务健康检查。</li>
+<li>候选就绪：原子切换路由，旧实例进入 <code>Draining</code>；有限宽限后明确失败收敛剩余在途消息并回收旧进程。不保证业务请求全部无损完成。</li>
+<li>候选未就绪或连接失败：销毁候选实例并回收资源，原版本实例持续不受影响地对外服务，自动回滚。</li>
+</ul>
+</li>
+</ol>
+<hr>
+<h2 id="二模块划分与源码映射">二、模块划分与源码映射</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align:left">模块</th>
+<th style="text-align:left">源码文件</th>
+<th style="text-align:left">核心职责</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>命名端点传输</strong></td>
+<td style="text-align:left"><code>src/edge/endpoint.rs</code></td>
+<td style="text-align:left">每代际一对端点（Windows 命名管道 / Unix domain socket），<code>EndpointListener</code> 负责 accept，<code>EndpointStream</code> 拆成阻塞写与轮询读两半。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>核心协议与两层契约</strong></td>
+<td style="text-align:left"><code>src/core/protocol.rs</code></td>
+<td style="text-align:left">定义 <code>DomainToKernelFrame</code>、<code>KernelToDomainFrame</code>、<code>KernelMessage</code>、<code>MessageReceipt</code>、<code>ContractStatus</code>、<code>ObservationEvent</code> 及 8 大内置目标常量。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>消息状态机（核）</strong></td>
+<td style="text-align:left"><code>src/core/nucleus.rs</code></td>
+<td style="text-align:left">只持有活跃行与提交去重窗口；四阶段单调推进；终态即清除，不留历史副本。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>账本门面与历史权威</strong></td>
+<td style="text-align:left"><code>src/services/ledger.rs</code></td>
+<td style="text-align:left">生成带内核实例 UUID 的唯一 ID；维护 <code>(source_domain, 进程代际, seq)</code> 提交幂等与高水位；终态历史只在 SQLite <code>audit</code> 表，按需点查。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>出口持久化与有界队列</strong></td>
+<td style="text-align:left"><code>src/services/outbox.rs</code></td>
+<td style="text-align:left"><code>kernel_outbox</code> 持久 spool、三通道优先级、内存上界与临时磁盘溢出、「实际写完才清除」。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>全局消息观察组件</strong></td>
+<td style="text-align:left"><code>src/services/observer.rs</code></td>
+<td style="text-align:left">独立旁路观察器 <code>KernelObserver</code>，多订阅者实时流式观测与历史快照检索，不阻塞主投递链路。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>按域存储引擎</strong></td>
+<td style="text-align:left"><code>src/services/storage.rs</code></td>
+<td style="text-align:left">基于 SQLite 的按域建表与「写隔离、读可跨表」存储引擎，响应 <code>StorageInsert</code>、<code>StorageQuery</code>、<code>StorageUpdate</code>、<code>StorageDelete</code> 并产生标准四阶段回执。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>结构化日志与游标查询</strong></td>
+<td style="text-align:left"><code>src/services/logs/</code></td>
+<td style="text-align:left">同步 WAL 缓冲 + 批量导入 <code>hub_logs</code>、游标分页查询、实时订阅推流。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>对外端口托管</strong></td>
+<td style="text-align:left"><code>src/services/ports.rs</code></td>
+<td style="text-align:left">独立薄 TCP 转发进程、代际后端切换、连接排空与故障恢复。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>契约校验与自动路由器</strong></td>
+<td style="text-align:left"><code>src/router.rs</code></td>
+<td style="text-align:left">维护 <code>&lt;domain&gt;.&lt;handler&gt;</code> 路由表、<code>TargetInvalid</code> 零盲发拦截、内置 8 大基础设施分发、系统流扇出与原子候选路由交接。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>域宿主与代际生命周期</strong></td>
+<td style="text-align:left"><code>src/supervisor/mod.rs</code></td>
+<td style="text-align:left">创建端点并拉起子进程、物理绑定 <code>domain_id</code> 身份、代际隔离、崩溃自动恢复，以及候选注册就绪、路由切换与失败回滚。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>域的进程树边界</strong></td>
+<td style="text-align:left"><code>src/supervisor/job.rs</code></td>
+<td style="text-align:left">每个域一个进程树边界：Windows 用 Job Object（<code>KILL_ON_JOB_CLOSE</code>，挂不上时退回快照遍历），Unix 用 <code>setsid</code> + <code>kill(-pgid)</code>。停域必须整棵树一起走——孙进程会继承域的 stdout/stderr 写端，只杀直系子进程会让读管道的 worker 等不到 EOF，<code>stop</code> / <code>detach</code> 永久挂住。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>控制通道（运行期装配）</strong></td>
+<td style="text-align:left"><code>src/frontend/control.rs</code></td>
+<td style="text-align:left">命名管道上的行分隔 JSON 控制平面：<code>hello</code> / <code>attach</code> / <code>detach</code> / <code>update</code> / <code>list</code> / <code>snapshot</code> / <code>ping</code>。不属于域、不进账本、不产生回执；让内核能以<strong>零域</strong>启动并在运行期接入业务域。见 <a href="/Kernel/docs/lifecycle/">control-plane.md</a>。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>业务调用入口</strong></td>
+<td style="text-align:left"><code>src/frontend/invocation.rs</code></td>
+<td style="text-align:left">HTTP 和单次本机 CLI 共用一个内核域客户端，经现有路由、投递与回执机制访问已注册的业务处理器。见 <a href="/Kernel/docs/domains/#%E8%B0%83%E7%94%A8%E4%B8%9A%E5%8A%A1%E5%A4%84%E7%90%86%E5%99%A8">调用业务处理器</a>。</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>机器宪法与契约检查器</strong></td>
+<td style="text-align:left"><code>src/diag/discipline.rs</code></td>
+<td style="text-align:left">实现机器宪法（M1–M7）静态与启动期执法（<code>atelier-kernel --check</code>），校验配置显式性、表结构防漂移、行级损坏与多语言域源码纪律。</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="三内核-8-大内置基础设施规范">三、内核 8 大内置基础设施规范</h2>
+<p>内核内置目标不属于任何业务域，由内核路由器直接接管处理，不向外界暴露为业务路由：</p>
+<h3 id="1-kernelregistry服务注册与元数据发现">1. <code>kernel.registry</code>（服务注册与元数据发现）</h3>
+<ul>
+<li><strong>接收消息类型</strong>：<code>RegisterHandlers</code>, <code>UnregisterHandlers</code>, <code>QueryHandlers</code></li>
+<li><strong>说明</strong>：域启动时自动通过 SDK 报备 handlers 列表及其文档注释；调用 <code>QueryHandlers</code> 可查询系统当前可用路由清单和方法说明。</li>
+<li><strong>保护策略</strong>：返回列表中严格排除所有 <code>kernel.*</code> 目标。</li>
+</ul>
+<h3 id="2-kernelstorage按域隔离存储即消息">2. <code>kernel.storage</code>（按域隔离存储即消息）</h3>
+<ul>
+<li><strong>接收消息类型</strong>：<code>StorageInsert</code>, <code>StorageQuery</code>, <code>StorageUpdate</code>, <code>StorageDelete</code></li>
+<li><strong>说明</strong>：按域自动建立 <code>store_&lt;domain_id&gt;</code> SQLite 数据表。写入类操作只允许操作本域数据表；读取类操作通过 <code>params.domain</code> 支持安全的跨域只读查询。</li>
+</ul>
+<h3 id="3-kernellogger统一结构化日志与任务进度">3. <code>kernel.logger</code>（统一结构化日志与任务进度）</h3>
+<ul>
+<li><strong>接收消息类型</strong>：<code>QueryLogs</code>, <code>QueryProgress</code>, <code>SubscribeLogs</code>, <code>UnsubscribeLogs</code></li>
+<li><strong>推流消息类型</strong>：<code>LogEvent</code>（<code>DeliveryPolicy::Ephemeral</code>）</li>
+<li><strong>说明</strong>：各域通过专用 log 帧向内核输出日志，杜绝标准输出污染；支持分级过滤（<code>level</code>）与来源过滤（<code>source_domain</code>）；支持长任务进度双向追踪与实时监听。</li>
+</ul>
+<h3 id="4-kerneltelemetry高频遥测指标与传感器流">4. <code>kernel.telemetry</code>（高频遥测指标与传感器流）</h3>
+<ul>
+<li><strong>接收消息类型</strong>：<code>SubscribeTelemetry</code>, <code>UnsubscribeTelemetry</code>, 任意业务指标上报</li>
+<li><strong>推流消息类型</strong>：<code>TelemetryEvent</code>（<code>DeliveryPolicy::Ephemeral</code>）</li>
+<li><strong>说明</strong>：面向传感器数据、UI 刷新高频状态与系统性能指标，旁路推流，零 receipt 账单开销。</li>
+</ul>
+<h3 id="5-kernelnotify系统告警通知与事件广播">5. <code>kernel.notify</code>（系统告警通知与事件广播）</h3>
+<ul>
+<li><strong>接收消息类型</strong>：<code>SubscribeNotify</code>, <code>UnsubscribeNotify</code>, 任意告警消息</li>
+<li><strong>推流消息类型</strong>：<code>NotifyEvent</code>（<code>DeliveryPolicy::Ephemeral</code>）</li>
+<li><strong>说明</strong>：支持各域广播通知或触发严重告警（<code>severity</code>：info / warning / error / critical），推送到所有已订阅观察者。</li>
+</ul>
+<h3 id="6-kernelruntime域运行态拓扑与装配查询">6. <code>kernel.runtime</code>（域运行态拓扑与装配查询）</h3>
+<ul>
+<li><strong>接收消息类型</strong>：<code>QueryRuntime</code>, <code>QueryDomainAssembly</code></li>
+<li><strong>说明</strong>：提供当前内核所有受托管域的活跃状态、当前代际 <code>instance_id</code>、已就绪的路由列表、OS 进程信息（PID、启动命令、工作目录、重启策略与已重启计数）。</li>
+</ul>
+<h3 id="7-kernelobserver全局消息生命周期观察与快照">7. <code>kernel.observer</code>（全局消息生命周期观察与快照）</h3>
+<ul>
+<li><strong>接收消息类型</strong>：<code>QueryObserver</code>, <code>SubscribeObserver</code>, <code>UnsubscribeObserver</code></li>
+<li><strong>推流消息类型</strong>：<code>ObservationEvent</code>（<code>DeliveryPolicy::Ephemeral</code>）</li>
+<li><strong>说明</strong>：允许审计与监控域检索内核全局消息最近的处理快照（支持按 <code>message_id</code>, <code>target</code>, <code>source_domain</code> 过滤）；支持实时流式监听全局消息状态变更事件，且在域异常断开时内核自动注销清理。</li>
+</ul>
+<h3 id="8-kernelsupervisor域生命周期管理与平滑更新">8. <code>kernel.supervisor</code>（域生命周期管理与平滑更新）</h3>
+<ul>
+<li><strong>接收消息类型</strong>：<code>StartDomain</code>, <code>StopDomain</code>, <code>RestartDomain</code>, <code>UpdateDomain</code></li>
+<li><strong>说明</strong>：提供对指定域的显式拉起、受控停止（显式停止不触发崩溃自动重启）和重启；<code>UpdateDomain</code> 无显式spec时重读来源启动文件；候选注册及（如有ports）应用启动握手后切换路由/后端，失败保留旧实例。</li>
+</ul>
+<hr>
+<h2 id="四消息身份日志与契约规范索引">四、消息身份、日志与契约规范索引</h2>
+<ul>
+<li><strong>日志来源契约</strong>：详见 <a href="/Kernel/docs/boundaries/">CONSTITUTION.md</a> 的 <code>C1</code>（命名空间强绑定）与 <code>M2</code>。所有日志记录强制注入内核认证的 <code>source_domain</code>，禁止伪造。</li>
+<li><strong>消息身份契约</strong>：详见 <a href="/Kernel/docs/message-identity/">MESSAGE_IDENTITY.md</a>。每次提交共享 <code>logical_id</code>，每个目标拥有独立 <code>message_id</code>。</li>
+<li><strong>SDK 责任边界</strong>：详见 <a href="/Kernel/docs/contract/">SDK_CONTRACT.md</a>。SDK 负责协议适配与基础设施客户端封装，不包含业务验证或私有准入队列。</li>
+</ul>
+<h2 id="核心可靠性实现基线">核心可靠性实现基线</h2>
+<p>持久接收/恢复、每代际传输窗口、进程资源所有权及尽力观察的当前状态转换见归档 <a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/docs/archive/CORE_RELIABILITY_ACCEPTANCE.md">核心可靠性验收记录</a>。接口与职责维持上述边界；Durable 真相在 SQLite，正常历史结果不驻留 Rust 内存账本。具体可靠性契约以 <a href="/Kernel/docs/boundaries/">CONSTITUTION.md</a> 为准。</p>
+<h2 id="能力文档">能力文档</h2>
+<ul>
+<li><a href="/Kernel/docs/transport/">命名端点传输</a>：端点命名、读写语义、平台差异与安全边界。</li>
+<li><a href="/Kernel/docs/ports/">端口绑定</a>：外部入口与域代际分离，跨域消息仍走 IPC。</li>
+<li><a href="/Kernel/docs/domain-state/">域状态观察</a>：真实状态写入驱动，订阅初始镜像及最新状态合并，无轮询。</li>
+<li><a href="/Kernel/docs/observation/">观察能力使用说明</a>：生命周期、进度、遥测、通知及其丢失边界。</li>
+<li><a href="/Kernel/docs/log-paging/">日志游标分页</a>：<code>before_id</code> 游标、页预算与继续游标。</li>
+<li><a href="/Kernel/docs/progress/">进度状态</a>：显式 <code>running</code> / <code>completed</code> / <code>failed</code> / <code>cancelled</code>。</li>
+<li><a href="/Kernel/docs/backpressure/">出口溢出</a>：超过内存窗口时临时磁盘暂存及其边界。</li>
+<li><a href="/Kernel/docs/process-diagnostics/">进程诊断</a> / <a href="/Kernel/docs/process-cleanup/">进程回收</a>：代际故障诊断与回收可见性。</li>
+</ul>
+</article><div class="source"><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/docs/ARCHITECTURE.md">View versioned source ↗</a></div><div class="pager"><a href="/Kernel/docs/cli/"><small>Previous</small>CLI and error handling</a><a href="/Kernel/docs/boundaries/"><small>Next</small>Architectural boundaries</a></div></main><aside class="toc" aria-label="On this page"><h3>On this page</h3><a href="#%E4%B8%80%E5%86%85%E6%A0%B8%E6%A0%B8%E5%BF%83%E5%87%86%E5%88%9911-%E6%9D%A1%E5%9F%BA%E7%BA%BF%E9%93%81%E5%BE%8B">一、内核核心准则（11 条基线铁律）</a><a href="#%E4%BA%8C%E6%A8%A1%E5%9D%97%E5%88%92%E5%88%86%E4%B8%8E%E6%BA%90%E7%A0%81%E6%98%A0%E5%B0%84">二、模块划分与源码映射</a><a href="#%E4%B8%89%E5%86%85%E6%A0%B8-8-%E5%A4%A7%E5%86%85%E7%BD%AE%E5%9F%BA%E7%A1%80%E8%AE%BE%E6%96%BD%E8%A7%84%E8%8C%83">三、内核 8 大内置基础设施规范</a><a href="#1-kernelregistry%E6%9C%8D%E5%8A%A1%E6%B3%A8%E5%86%8C%E4%B8%8E%E5%85%83%E6%95%B0%E6%8D%AE%E5%8F%91%E7%8E%B0">1. kernel.registry（服务注册与元数据发现）</a><a href="#2-kernelstorage%E6%8C%89%E5%9F%9F%E9%9A%94%E7%A6%BB%E5%AD%98%E5%82%A8%E5%8D%B3%E6%B6%88%E6%81%AF">2. kernel.storage（按域隔离存储即消息）</a><a href="#3-kernellogger%E7%BB%9F%E4%B8%80%E7%BB%93%E6%9E%84%E5%8C%96%E6%97%A5%E5%BF%97%E4%B8%8E%E4%BB%BB%E5%8A%A1%E8%BF%9B%E5%BA%A6">3. kernel.logger（统一结构化日志与任务进度）</a><a href="#4-kerneltelemetry%E9%AB%98%E9%A2%91%E9%81%A5%E6%B5%8B%E6%8C%87%E6%A0%87%E4%B8%8E%E4%BC%A0%E6%84%9F%E5%99%A8%E6%B5%81">4. kernel.telemetry（高频遥测指标与传感器流）</a><a href="#5-kernelnotify%E7%B3%BB%E7%BB%9F%E5%91%8A%E8%AD%A6%E9%80%9A%E7%9F%A5%E4%B8%8E%E4%BA%8B%E4%BB%B6%E5%B9%BF%E6%92%AD">5. kernel.notify（系统告警通知与事件广播）</a><a href="#6-kernelruntime%E5%9F%9F%E8%BF%90%E8%A1%8C%E6%80%81%E6%8B%93%E6%89%91%E4%B8%8E%E8%A3%85%E9%85%8D%E6%9F%A5%E8%AF%A2">6. kernel.runtime（域运行态拓扑与装配查询）</a><a href="#7-kernelobserver%E5%85%A8%E5%B1%80%E6%B6%88%E6%81%AF%E7%94%9F%E5%91%BD%E5%91%A8%E6%9C%9F%E8%A7%82%E5%AF%9F%E4%B8%8E%E5%BF%AB%E7%85%A7">7. kernel.observer（全局消息生命周期观察与快照）</a><a href="#8-kernelsupervisor%E5%9F%9F%E7%94%9F%E5%91%BD%E5%91%A8%E6%9C%9F%E7%AE%A1%E7%90%86%E4%B8%8E%E5%B9%B3%E6%BB%91%E6%9B%B4%E6%96%B0">8. kernel.supervisor（域生命周期管理与平滑更新）</a><a href="#%E5%9B%9B%E6%B6%88%E6%81%AF%E8%BA%AB%E4%BB%BD%E6%97%A5%E5%BF%97%E4%B8%8E%E5%A5%91%E7%BA%A6%E8%A7%84%E8%8C%83%E7%B4%A2%E5%BC%95">四、消息身份、日志与契约规范索引</a><a href="#%E6%A0%B8%E5%BF%83%E5%8F%AF%E9%9D%A0%E6%80%A7%E5%AE%9E%E7%8E%B0%E5%9F%BA%E7%BA%BF">核心可靠性实现基线</a><a href="#%E8%83%BD%E5%8A%9B%E6%96%87%E6%A1%A3">能力文档</a></aside></div><footer><span>CurioForges / Atelier Kernel</span><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/LICENSE">MIT license</a><a href="https://github.com/CurioForges/Kernel/releases">Releases</a><a href="https://github.com/CurioForges/Kernel">Source ↗</a></footer></body></html>

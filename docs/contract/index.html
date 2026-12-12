@@ -1,0 +1,334 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Unified runtime for independently developed software domains."><link rel="icon" href="/Kernel/assets/kernel.svg" type="image/svg+xml"><title>SDK and message contract · Atelier Kernel</title><link rel="stylesheet" href="/Kernel/assets/theme.css"><script type="module" src="/Kernel/assets/ui.mjs"></script><body><a class="skip" href="#main">Skip to content</a><header class="nav"><a class="brand" href="/Kernel/"><img src="/Kernel/assets/kernel.svg" alt="" width="32" height="32"> Atelier <b>Kernel</b></a><div class="navlinks"><a href="/Kernel/docs/getting-started/">Docs</a><a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">Release</a><a href="https://github.com/CurioForges/Kernel">GitHub ↗</a></div></header><div class="docs-layout"><aside class="sidebar"><details open data-doc-nav><summary>Documentation</summary><label for="doc-search">Search documentation</label><input id="doc-search" type="search" autocomplete="off" placeholder="Search this version…" data-search="/Kernel/search.json"><div id="search-results" aria-live="polite"></div><nav aria-label="Documentation"><h3>Start</h3><a href="/Kernel/docs/getting-started/">Getting started</a><a href="/Kernel/docs/concepts/">Core concepts</a><h3>Guides</h3><a href="/Kernel/docs/domains/">Build a domain</a><a href="/Kernel/docs/storage/">Storage queries and paging</a><a href="/Kernel/docs/indexes/">Storage indexes</a><a href="/Kernel/docs/observation/">Observation and logs</a><a href="/Kernel/docs/lifecycle/">Domain lifecycle and control</a><a href="/Kernel/docs/transport/">IPC transport</a><a href="/Kernel/docs/ports/">Managed port bindings</a><a href="/Kernel/docs/process-cleanup/">Process-tree cleanup</a><a href="/Kernel/docs/process-diagnostics/">Process diagnostics</a><a href="/Kernel/docs/backpressure/">Outbox backpressure</a><a href="/Kernel/docs/progress/">Task progress</a><a href="/Kernel/docs/log-paging/">Log queries and pagination</a><a href="/Kernel/docs/domain-state/">Domain state observation</a><h3>Reference</h3><a href="/Kernel/docs/python/">Python SDK</a><a href="/Kernel/docs/node/">Node.js SDK</a><a href="/Kernel/docs/rust/">Rust SDK</a><a aria-current="page" href="/Kernel/docs/contract/">SDK and message contract</a><a href="/Kernel/docs/cli/">CLI and error handling</a><a href="/Kernel/docs/message-identity/">Message identity</a><h3>Internals</h3><a href="/Kernel/docs/architecture/">Architecture</a><a href="/Kernel/docs/boundaries/">Architectural boundaries</a><h3>Examples</h3><a href="/Kernel/docs/examples/">Examples</a><h3>Versions</h3><a href="/Kernel/docs/release-007/">Release v0.0.7</a></nav></details></aside><main id="main" class="doc"><div class="eyebrow">v0.0.7 / Reference</div><article><h1 id="sdk-responsibility-boundary-python--node">SDK responsibility boundary (Python / Node)</h1>
+<p>The kernel owns domain lifecycle, registered routes, authenticated source identity,
+global receipt state, persistence, and process supervision. RegisterHandlers makes
+the domain Active according to the kernel protocol. For port-bound domains only, the SDK reports application startup completion after
+on_start/onStart has successfully opened its assigned endpoint. This is a transport
+readiness handshake, not a business health endpoint or engine capability check.</p>
+<p>The SDK is a protocol client: JSON-lines transport, handler invocation and protocol
+receipts, asynchronous receipt correlation, awaitable kernel storage messages, and
+cleanup of its local connection resources. Request timeout or cancellation only
+stops local waiting; it does not undo remote work. No automatic business retry.</p>
+<p>Business data validation, authorization rules, error payload shape, concurrency,
+task queues, and dependency orchestration belong to domains or product assembly.
+Handlers accept opaque JSON data. DomainExecutionFailed passes the domain's own
+payload through; there is no required application error schema.</p>
+<h2 id="native-infrastructure-facilities">Native Infrastructure Facilities</h2>
+<p>8 个内核内置目标（<code>kernel.*</code>）全部由<strong>单层 <code>AtelierDomain</code> 上的方法</strong>提供，没有 <code>domain.registry</code> / <code>domain.storage</code> / <code>domain.supervisor</code> 之类的门面子对象（见本节末尾的&quot;已移除&quot;清单）。</p>
+<table>
+<thead>
+<tr>
+<th style="text-align:left">内核目标</th>
+<th style="text-align:left">能力</th>
+<th style="text-align:left">Python</th>
+<th style="text-align:left">Node.js</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>kernel.registry</code></td>
+<td style="text-align:left">处理器发现（结果严格排除 <code>kernel.*</code>）</td>
+<td style="text-align:left"><code>query_handlers()</code></td>
+<td style="text-align:left"><code>queryHandlers()</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>kernel.storage</code></td>
+<td style="text-align:left">按域持久化（写严格限本域），支持<a href="/Kernel/docs/storage/">可选分页</a></td>
+<td style="text-align:left"><code>storage_insert</code> / <code>storage_update</code> / <code>storage_delete</code> / <code>storage_query</code></td>
+<td style="text-align:left"><code>storageInsert</code> / <code>storageUpdate</code> / <code>storageDelete</code> / <code>storageQuery</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>kernel.logger</code></td>
+<td style="text-align:left">结构化日志、进度、查询与订阅</td>
+<td style="text-align:left"><code>logger.debug/info/warn/error</code>、<code>query_logs</code>、<code>query_progress</code>、<code>subscribe_logs</code> / <code>unsubscribe_logs</code></td>
+<td style="text-align:left"><code>logger.debug/info/warn/error</code>、<code>queryLogs</code>、<code>queryProgress</code>、<code>subscribeLogs</code> / <code>unsubscribeLogs</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>kernel.telemetry</code></td>
+<td style="text-align:left">高频遥测（仅订阅，内核侧发出）</td>
+<td style="text-align:left"><code>subscribe_telemetry</code> / <code>unsubscribe_telemetry</code>、<code>on_telemetry</code></td>
+<td style="text-align:left"><code>subscribeTelemetry</code> / <code>unsubscribeTelemetry</code>、<code>onTelemetry</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>kernel.notify</code></td>
+<td style="text-align:left">告警广播</td>
+<td style="text-align:left"><code>notify(level, message, title, details)</code>、<code>subscribe_notify</code> / <code>unsubscribe_notify</code></td>
+<td style="text-align:left"><code>notify(...)</code>、<code>subscribeNotify</code> / <code>unsubscribeNotify</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>kernel.runtime</code></td>
+<td style="text-align:left">运行态拓扑查询</td>
+<td style="text-align:left"><code>query_runtime()</code></td>
+<td style="text-align:left"><code>queryRuntime()</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>kernel.observer</code></td>
+<td style="text-align:left">生命周期快照与事件流</td>
+<td style="text-align:left"><code>query_observer()</code>、<code>subscribe_observer</code> / <code>unsubscribe_observer</code>、<code>on_observation</code></td>
+<td style="text-align:left"><code>queryObserver()</code>、<code>subscribeObserver</code> / <code>unsubscribeObserver</code>、<code>onObservation</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><code>kernel.supervisor</code></td>
+<td style="text-align:left">域进程管控与滚动更新</td>
+<td style="text-align:left"><code>supervisor_start</code> / <code>supervisor_stop</code> / <code>supervisor_restart</code> / <code>supervisor_update</code></td>
+<td style="text-align:left"><code>supervisorStart</code> / <code>supervisorStop</code> / <code>supervisorRestart</code> / <code>supervisorUpdate</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="event-stream-delivery-contract">Event Stream Delivery Contract</h2>
+<p>System event streams (<code>LogEvent</code>, <code>TelemetryEvent</code>, <code>NotifyEvent</code>, <code>ObservationEvent</code>, <code>KernelStats</code>) delivered from kernel pipes to registered listeners use <code>DeliveryPolicy::Ephemeral</code>:</p>
+<ul>
+<li>Zero receipt frames: Domains never report receipt acknowledgements (<code>received</code>, <code>started</code>, <code>completed</code>) for system push events.</li>
+<li>Explicit subscription: <code>on_log</code> / <code>onLog</code> and the other callbacks only register a <strong>local</strong> handler; they do not subscribe. A domain receives events only after it calls <code>subscribe_logs</code> / <code>subscribe_telemetry</code> / <code>subscribe_notify</code> / <code>subscribe_observer</code> (camelCase in Node), and should call the matching <code>unsubscribe_*</code> when done. There is no automatic subscription at <code>run</code> / <code>run_async</code> startup.</li>
+<li>Automatic teardown: When a subscriber domain terminates or faults, the kernel automatically unregisters its subscriptions to prevent stale subscriptions or memory leaks.</li>
+<li>每条 <code>ObservationEvent</code> 的 <code>data.stats</code> 携带累计计数：<code>kernel_instance</code>、<code>sent_total</code>、<code>terminal_total</code>、<code>emitted_total</code>、<code>dropped_total</code>。<strong>全部是自启动以来累计值，不是每秒增量</strong>；消费方用相邻事件的差值算真速率，因事件有损而漏掉几条时，下一条携带的累计值会自动校正。没有额外的定时统计帧，也不需要轮询 <code>QueryRuntime</code>。<code>kernel_instance</code> 变化代表内核重启（累计值归零，须重置基线）。</li>
+</ul>
+<h2 id="local-transport-safeguards">Local Transport Safeguards</h2>
+<p>SDK 只承担协议传输：连接两条命名端点、JSON-Lines 编解码、handler 分发与四阶段回执上报、回执关联。<strong>它不实现任何策略</strong>——没有默认超时、没有提交窗口、没有结果过期：</p>
+<table>
+<thead>
+<tr>
+<th style="text-align:left">项</th>
+<th style="text-align:left">Python</th>
+<th style="text-align:left">Node.js</th>
+<th style="text-align:left">说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">超时</td>
+<td style="text-align:left"><code>timeout=None</code>（默认不超时）</td>
+<td style="text-align:left"><code>options.timeout</code> 缺省 = 不超时</td>
+<td style="text-align:left">只有调用方显式传入才生效。超时只放弃本地等待，不取消内核侧执行，<strong>也不丢弃已经写入内核那条消息的回执归属</strong></td>
+</tr>
+<tr>
+<td style="text-align:left">结果寿命</td>
+<td style="text-align:left">取走或 <code>forget_result</code></td>
+<td style="text-align:left">取走或 <code>forgetResult</code></td>
+<td style="text-align:left">终态回执<strong>不会自动过期</strong>；未取走的结果占用的内存由域自己负责</td>
+</tr>
+<tr>
+<td style="text-align:left">构造参数</td>
+<td style="text-align:left">无</td>
+<td style="text-align:left">无</td>
+<td style="text-align:left"><code>AtelierDomain(domain)</code>。历史上的 <code>max_pending</code> / <code>result_ttl</code> / <code>max_results</code> 全部删除——<strong>不要再按它们调优</strong></td>
+</tr>
+</tbody>
+</table>
+<h3 id="本地限制与内核终态的边界硬约束">本地限制与内核终态的边界（硬约束）</h3>
+<p>内核是全系统唯一具备准入判定权的一方：每条真正提交给内核的消息都由内核给出明确终态。SDK 不得替内核判决，具体五条：</p>
+<ol>
+<li><strong>没有默认超时</strong>。不传 <code>timeout</code> 就一直等内核的初始回执与终态；只有调用方显式要求才允许本地放弃等待——这正是&quot;SDK 不替内核决定这条消息失败&quot;。</li>
+<li><strong>已经写入就不许忘</strong>。帧写进管道后，即使本地等待超时，SDK 仍保留该提交的回执归属（有界，<code>ORPHAN_LIMIT=4096</code>，先进先出），迟到的回执照样能关联到 <code>message_id</code> 并进入 <code>wait_result</code>。丢弃计入 <code>stats().dropped_orphan_receipts</code>，正常为 0。</li>
+<li><strong>关闭后不许假装提交</strong>。<code>shutdown()</code> 之后调用 <code>send</code> / <code>request</code> 立即以 <code>local_backpressure</code>（<code>data.reason=&quot;sdk closed&quot;</code>、<code>submitted=false</code>）拒绝，不再&quot;静默不写然后等超时&quot;；被丢弃的帧计入 <code>stats().dropped_frames</code>。</li>
+<li><strong>传输死亡不得沉默</strong>。读端点 EOF 或读错误时，内核已经把该代际的在途消息收敛为 <code>ExecutionFailed</code>；SDK 必须以本地 <code>transport_closed</code> 立即终结所有等待（在途提交与正在等待的结果），不允许让调用方挂到自己的超时。<code>stats().transport_closed</code> 随之为真。</li>
+<li><strong>一切丢弃都要可观测</strong>。<code>stats()</code> 暴露十个计数：<code>pending</code> / <code>results</code> / <code>orphans</code> / <code>dropped_orphan_receipts</code> / <code>local_backpressure</code> / <code>unmatched_receipts</code> / <code>malformed_frames</code> / <code>unknown_statuses</code> / <code>dropped_frames</code> / <code>transport_closed</code>。它们只描述 SDK 自己的内存与本地失败，不代表内核状态。</li>
+</ol>
+<h3 id="两处用内核词汇说话的说明">两处&quot;用内核词汇说话&quot;的说明</h3>
+<ul>
+<li><code>_dispatch</code> 在域内<strong>没有该 handler</strong> 时回 <code>target_invalid</code>：路由仍在，是<strong>本域自己</strong>对无法处理的消息给出的回执，不是内核的准入裁决。</li>
+<li>handler 抛出的非 <code>DomainExecutionFailed</code> 异常由 SDK 兜底上报 <code>execution_failed</code>，载荷固定为 <code>{error:&quot;handler_exception&quot;, reason}</code>。这是 SDK 定义的兜底 schema；业务需要自己的错误结构时应显式抛 <code>DomainExecutionFailed</code>。</li>
+<li>回执状态若既不在四阶段（<code>sent</code>/<code>received</code>/<code>started</code>）也不在终态集合内，计入 <code>stats().unknown_statuses</code> 并丢弃，绝不静默当作&quot;非终态&quot;永久等待；找不到归属的回执计入 <code>unmatched_receipts</code>，无法解析的帧计入 <code>malformed_frames</code>。</li>
+</ul>
+<p>本地状态与内核状态用词分离：<code>local_backpressure</code>（端到端已关闭，帧从未写入）、<code>transport_closed</code>（读端点 EOF/错误）、<code>result_in_use</code>（<code>forget_result</code> 时该结果仍有等待者）、<code>unknown_message</code>（id 从未在此 SDK 实例出现过）——<strong>这四个都不是内核终态</strong>，不会被内核发出，也不代表内核对这些消息的任何判断。</p>
+<blockquote>
+<p><code>local_backpressure</code> 现在只有一个来源：端到端已关闭（<code>shutdown()</code> 或传输断开）。它表示帧<strong>从未交给内核</strong>，与 <code>completed</code> / <code>execution_failed</code> / <code>target_invalid</code> / <code>contract_invalid</code> 这些内核状态严格区分，调用方可以据此安全重试。孤儿保留上限是模块常量，不是构造参数。</p>
+</blockquote>
+<p><code>shutdown()</code> 是协作式的：把实例标记为已关闭、结束 <code>run</code> / <code>runAsync</code> 主循环、销毁端点流并让出事件循环。<strong>它不会中断语言运行时里正在执行的业务函数</strong>；进程停止与重启是内核 supervisor 的职责。SDK 没有独立的入站并发配额，也没有可配置的排空宽限期。</p>
+<p>Async storage helpers send existing kernel.storage CRUD messages and return kernel
+response data. They do not implement storage, transactions, migration or paging.
+send returns kernel-assigned ID(s) after initial receipts for all unique targets: a
+string target yields one id, a target list yields an id list.
+wait_result/wait_results consume results by ID and never trigger a second send.
+request combines send/wait for a single target.
+Timeout is a caller decision, not an SDK policy: without an explicit timeout the SDK
+waits for the kernel's receipt, and a local timeout only stops local waiting while the
+receipt correlation is kept (bounded orphan retention). Results do not expire; consume
+them with wait_result or release them with forget_result. <code>stats()</code> exposes transport
+counters only and never represents kernel state.</p>
+<p>Request context is a read-only snapshot of the current kernel envelope identity:
+logical_id, message_id, source_domain, target and message_type. The SDK generates
+no tracing identity, does not interpret or inject params._sdk, and does not add
+correlation fields to logs. New outbound messages receive their identity from the
+kernel. Local Future/Promise receipt correlation remains client plumbing.</p>
+<p>Paired tests cover wire receipts, async RPC, large frames, resource bounds,
+storage messages, opaque business payloads/errors, startup without a business health gate (port-bound domains require startup completion),
+and connection cleanup. Runtime integration is tested with the installed packages.</p>
+<h2 id="内部执行和观察资源">内部执行和观察资源</h2>
+<p>Python/Node 的现有调用保持不变。SDK <strong>没有独立的入站并发配额</strong>，也不会因为本地容量拒绝内核投递；在途工作量由业务域自己控制（B6：handler 必须快速返回，长任务丢后台任务或队列）。同步阻塞或不响应取消的业务代码由进程停止隔离，SDK 不承诺能强制终止语言运行时中的任意函数。</p>
+<p>观察与实时日志订阅仍为尽力副本，内核历史、每个订阅和进程出口均有内部资源上限。慢订阅、超大事件、订阅资源不足或断开可能产生缺口；不提供持久重放保证，不新增队列/背压/重连参数。普通日志的持久接收独立于这些副本，主库写入落后可由独立 WAL 缓冲及游标恢复。</p>
+<h2 id="port-bindings-and-domain-state">Port bindings and domain state</h2>
+<p><code>domain.bindings</code> exposes the kernel-assigned private endpoint for each configured public port binding. See <a href="/Kernel/docs/ports/">端口绑定</a>. <code>probe_handler</code> is compatibility-only and does not execute a health probe. Updates without explicit spec reread the source boot file.</p>
+<p><code>on_observation</code> / <code>onObservation</code> also receives DomainStatusChanged and DomainStateSnapshot (after <code>subscribe_observer</code> / <code>subscribeObserver</code>). The former is best-effort; the latter carries the latest current-state image and coalesces slow delivery. <strong>The SDK keeps no state cache</strong> — there is no <code>domain.observer</code> sub-object and no <code>domain_states</code> / <code>domainStates</code>; a caller that needs the latest image must retain it from the events it receives. No polling, persistent replay, or subscriber queue settings. See <a href="/Kernel/docs/domain-state/">域状态观察</a>. The snapshot does not make ordinary lifecycle observations lossless.</p>
+<h2 id="c4-file-objects-vfs">C4 file objects (<code>vfs://</code>)</h2>
+<p>The kernel storage hub indexes <code>(domain, virtual_path) → object_id → physical_path</code>. Physical files are flat unique-id files under <code>&lt;project_root&gt;/&lt;domain&gt;/&lt;object_id&gt;</code>; the domain directory tree is virtual and lives in the kernel index. Business domains only see the file object (<code>owner/virtual_path/size/file_type/physical_path/timestamps</code>) and the logical path — never <code>object_id</code>.</p>
+<pre><code class="language-python">domain.enable_file_interception()
+with open(&quot;vfs://users/a.png&quot;, &quot;wb&quot;) as f:   # write mode -&gt; native subclass, staged on disk
+    f.write(payload)                          # close() automatically adopts it into the kernel
+meta = await domain.get_object(&quot;users/a.png&quot;)          # file object
+other = await domain.get_object(&quot;out/x.mp4&quot;, &quot;other&quot;)  # cross-domain read
+await domain.delete_object(&quot;users/a.png&quot;)              # deletes file + index row (idempotent)
+await domain.list_objects()                             # own; list_objects(&quot;other&quot;) cross-domain
+</code></pre>
+<pre><code class="language-js">domain.enableFileInterception();
+await fs.promises.writeFile(&quot;vfs://users/a.png&quot;, payload);  // adopted on completion
+const meta = await domain.getObject(&quot;users/a.png&quot;);
+await domain.deleteObject(&quot;users/a.png&quot;);
+</code></pre>
+<p>Rules:</p>
+<ul>
+<li>Only <code>vfs://</code> paths are intercepted; every other path is untouched, so third-party libraries keep native semantics.</li>
+<li>Write mode returns a native file-object subclass (<code>io.BufferedWriter</code> / <code>io.TextIOWrapper</code> in Python; <code>FileHandle</code>/stream in Node) and adopts on close/completion. Business code never calls a non-native operation.</li>
+<li>Staging lives in <code>&lt;project_root&gt;/.staging/&lt;domain&gt;/</code> (outside the domain root); the kernel renames it into the flat object path on <code>put</code>.</li>
+<li><code>put</code> is index-first: a file never appears in the domain root without an index row. Overwrites reuse the same <code>object_id</code> / <code>physical_path</code>.</li>
+<li><code>get</code> refreshes <code>size/file_mtime</code> with one <code>stat</code>; no content reads, no hashes, no implicit index cleanup.</li>
+<li>Creation is owner-scoped; <code>get</code>/<code>list</code>/<code>delete</code> accept an <code>owner</code> argument for cross-domain access. Deleting an object removes the physical file.</li>
+<li><code>atelier-kernel --check</code> statically fails file operations whose string-literal path lacks <code>vfs://</code>; third-party libraries are not scanned.</li>
+</ul>
+<h2 id="api-semantics-and-naming-both-sdks">API semantics and naming (both SDKs)</h2>
+<p>Two primitives, one rule:</p>
+<table>
+<thead>
+<tr>
+<th>Primitive</th>
+<th>Returns</th>
+<th>Use for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>send(targets, type, params, data)</code></td>
+<td>message id (string target) or id list (list target)</td>
+<td>fire-and-forget, pipelining, callback-driven flows</td>
+</tr>
+<tr>
+<td><code>request(target, type, params, data)</code></td>
+<td>the <strong>whole terminal receipt</strong> (<code>{status, data, message_id, …}</code>)</td>
+<td>request/response, business CRUD, queries</td>
+</tr>
+</tbody>
+</table>
+<p><code>request</code> takes a <strong>single</strong> target string, not a list: it forwards to <code>send</code> and then waits on the returned id, so a list would hand <code>wait_result</code> a list instead of an id and fail with <code>unknown_message</code>. To wait on several results, use <code>send</code> + <code>wait_results(ids)</code>. Read the business payload from <code>receipt[&quot;data&quot;]</code>; a non-<code>completed</code> terminal raises <code>DomainRequestError</code> carrying the real status.</p>
+<p>Business APIs MUST use <code>request</code> semantics and return the terminal receipt's <code>data</code>; <code>send</code> is the explicit low-level escape hatch. <code>send</code>-returning-id variants of business APIs are removed.</p>
+<p>Naming rules:</p>
+<ul>
+<li>Python uses <code>snake_case</code>, Node uses <code>camelCase</code>; the same capability maps to the same name after case conversion.</li>
+<li>No <code>_async</code> / <code>Async</code> suffixes: both SDKs are async, the suffix is legacy and must not be added.</li>
+<li>Every capability below exists on both sides with identical semantics.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Capability</th>
+<th>Python</th>
+<th>Node</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>lifecycle</td>
+<td><code>run_async(on_start=, on_close=)</code> / <code>shutdown</code></td>
+<td><code>runAsync({onStart, onClose})</code> / <code>run</code> / <code>shutdown</code></td>
+</tr>
+<tr>
+<td>handler</td>
+<td><code>handler(name)</code>（docstring 注册描述）</td>
+<td><code>handler(name, fn, description?)</code></td>
+</tr>
+<tr>
+<td>send / request</td>
+<td><code>send</code> / <code>request</code></td>
+<td><code>send</code> / <code>request</code></td>
+</tr>
+<tr>
+<td>wait / forget</td>
+<td><code>wait_result</code> / <code>wait_results</code> / <code>forget_result</code></td>
+<td><code>waitResult</code> / <code>waitResults</code> / <code>forgetResult</code></td>
+</tr>
+<tr>
+<td>report receipt</td>
+<td><code>report_receipt</code></td>
+<td><code>reportReceipt</code></td>
+</tr>
+<tr>
+<td>events</td>
+<td><code>on_receipt/log/notify/observation/telemetry</code></td>
+<td><code>onReceipt/Log/Notify/Observation/Telemetry</code></td>
+</tr>
+<tr>
+<td>storage CRUD</td>
+<td><code>storage_insert/update/delete/query</code></td>
+<td><code>storageInsert/Update/Delete/Query</code></td>
+</tr>
+<tr>
+<td>queries</td>
+<td><code>query_logs/handlers/runtime/observer/progress</code></td>
+<td><code>queryLogs/Handlers/Runtime/Observer/Progress</code></td>
+</tr>
+<tr>
+<td>supervisor</td>
+<td><code>supervisor_start/stop/restart/update</code></td>
+<td><code>supervisorStart/Stop/Restart/Update</code></td>
+</tr>
+<tr>
+<td>subscribe</td>
+<td><code>subscribe_*</code> / <code>unsubscribe_*</code></td>
+<td><code>subscribe*</code> / <code>unsubscribe*</code></td>
+</tr>
+<tr>
+<td>notify</td>
+<td><code>notify</code></td>
+<td><code>notify</code></td>
+</tr>
+<tr>
+<td>C4 files</td>
+<td><code>enable_file_interception</code> / <code>put_object</code> / <code>get_object</code> / <code>delete_object</code> / <code>list_objects</code></td>
+<td><code>enableFileInterception</code> / <code>putObject</code> / <code>getObject</code> / <code>deleteObject</code> / <code>listObjects</code></td>
+</tr>
+<tr>
+<td>ports</td>
+<td><code>bindings</code></td>
+<td><code>bindings</code></td>
+</tr>
+<tr>
+<td>logger</td>
+<td><code>logger</code></td>
+<td><code>logger</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="域侧端点与-sdk-形态">域侧端点与 SDK 形态</h2>
+<p><strong>传输</strong>：内核不向域传递 fd/HANDLE，而是创建两条<strong>单向命名端点</strong>，由域主动连接：</p>
+<table>
+<thead>
+<tr>
+<th>环境变量</th>
+<th>方向</th>
+<th>域侧打开方式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ATELIER_IPC_IN</code></td>
+<td>内核 → 域</td>
+<td>Python：Windows <code>open(IN, &quot;rb&quot;, buffering=0)</code>；Unix <code>socket(AF_UNIX).connect(IN)</code> 后 <code>makefile(&quot;rb&quot;, buffering=0)</code>。Node：<code>net.createConnection(IN)</code></td>
+</tr>
+<tr>
+<td><code>ATELIER_IPC_OUT</code></td>
+<td>域 → 内核</td>
+<td>Python：Windows <code>open(OUT, &quot;wb&quot;, buffering=0)</code>；Unix 同上再 <code>makefile(&quot;wb&quot;, buffering=0)</code>。Node：<code>net.createConnection(OUT)</code></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Windows 用命名管道（<code>\\.\pipe\atelier-&lt;domain&gt;-&lt;nonce&gt;-{in,out}</code>），可以用文件 API 直接开；</li>
+<li>Unix 是 domain socket，<strong>必须 <code>connect()</code></strong>：<code>open()</code> 对 socket 文件会失败。自带客户端时别照抄 Windows 的写法；</li>
+<li>两条端点各自单向——<strong>不要</strong>合成一条双向连接：Windows 上同一句柄的阻塞读会串行化写；</li>
+<li>域在 <code>on_start</code> 完成后，若带 <code>ATELIER_MANAGED_READY=1</code>，必须发 <code>{&quot;frame_type&quot;:&quot;ready&quot;}</code> 帧，内核据此激活端口转发。</li>
+</ul>
+<p><strong>SDK</strong>：单层 <code>AtelierDomain</code>、全异步、无门面客户端类、无同步 API、无 <code>_async</code> 别名。旧版 <code>domain.registry</code> / <code>domain.supervisor</code> / <code>attach_stdlib_logging</code> / <code>discover_handlers</code> / <code>get_handler_description</code> / <code>close</code> 均已移除，对应能力改为上表中的主类方法。</p>
+<h2 id="rust-sdk-candidate-c4-and-language-specific-api-boundary">Rust SDK (candidate): C4 and language-specific API boundary</h2>
+<p>The Rust crate at <a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/sdk/rust/README.md">sdk/rust</a> uses the same wire protocol and object index, without linking kernel internals. Its single-layer async API uses snake_case; send_many is the multi-target form of send, run_with supplies lifecycle hooks. log and report_receipt await transport writes. Rust callbacks must return promptly. The fixed serialized write buffer waits for IO; no business admission policy, default timeout or automatic retry. An explicit timeout before queue admission reports submitted=false; after enqueue delivery may be uncertain. Local timeout is not a kernel terminal. Results have the same explicit consumption/forget lifetime. wait_results returns per-ID outcomes in input order.</p>
+<p><strong>Rust-specific C4 exception:</strong> the automatic interception and close-adoption rules above apply to Python/Node. Rust std::fs and tokio::fs cannot be transparently monkey-patched and Drop cannot await a fallible IPC receipt. Rust uses explicit write_vfs, open_vfs, new_staging_file + put_object, get_object/list_objects/delete_object, file_reference and open_file_reference. The staged native handle must be flushed/closed before put; successful kernel adoption is the only commit confirmation. After an uncertain put, retain the staging path and reconcile object state before retrying. Dropping a staged handle does not publish or silently adopt it. The JSON wire marker <strong>atelier_file</strong> is identical across languages; Rust preserves it as JSON and explicitly resolves it into a read-only native handle; no automatic conversion of arbitrary serde_json values to file handles. Existing Python/Node behavior is unchanged. Raw filesystem APIs are not intercepted; the Rust AST checker covers recognised direct literal-path operations but not arbitrary dynamic paths or dependency resolution; this is not an OS sandbox and is not permission to bypass C4 or access SQLite directly. All persistent business file creation still uses the kernel index and staging directory. No kernel protocol or ownership changes.</p>
+<p>The Rust SDK remains a candidate until platform-specific transport, C4 and real-kernel integration suites are accepted. See its README for commands and limitations.</p>
+<p>Rust static checking includes .rs domain source using syn AST: explicit database/kernel imports/paths, literal IPC names, source inclusion outside domain, recognised native file APIs with literal paths (even vfs://). Native exemptions never waive Rust M4/M5. Not whole-program analysis or Cargo dependency resolution. The release workflow packages the Rust crate alongside wheel/tgz, checks version alignment, and runs the same four-platform matrix as the kernel. Candidate until CI completes.</p>
+</article><div class="source"><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/docs/SDK_CONTRACT.md">View versioned source ↗</a></div><div class="pager"><a href="/Kernel/docs/rust/"><small>Previous</small>Rust SDK</a><a href="/Kernel/docs/cli/"><small>Next</small>CLI and error handling</a></div></main><aside class="toc" aria-label="On this page"><h3>On this page</h3><a href="#native-infrastructure-facilities">Native Infrastructure Facilities</a><a href="#event-stream-delivery-contract">Event Stream Delivery Contract</a><a href="#local-transport-safeguards">Local Transport Safeguards</a><a href="#%E6%9C%AC%E5%9C%B0%E9%99%90%E5%88%B6%E4%B8%8E%E5%86%85%E6%A0%B8%E7%BB%88%E6%80%81%E7%9A%84%E8%BE%B9%E7%95%8C%E7%A1%AC%E7%BA%A6%E6%9D%9F">本地限制与内核终态的边界（硬约束）</a><a href="#%E4%B8%A4%E5%A4%84%E7%94%A8%E5%86%85%E6%A0%B8%E8%AF%8D%E6%B1%87%E8%AF%B4%E8%AF%9D%E7%9A%84%E8%AF%B4%E6%98%8E">两处&quot;用内核词汇说话&quot;的说明</a><a href="#%E5%86%85%E9%83%A8%E6%89%A7%E8%A1%8C%E5%92%8C%E8%A7%82%E5%AF%9F%E8%B5%84%E6%BA%90">内部执行和观察资源</a><a href="#port-bindings-and-domain-state">Port bindings and domain state</a><a href="#c4-file-objects-vfs">C4 file objects (vfs://)</a><a href="#api-semantics-and-naming-both-sdks">API semantics and naming (both SDKs)</a><a href="#%E5%9F%9F%E4%BE%A7%E7%AB%AF%E7%82%B9%E4%B8%8E-sdk-%E5%BD%A2%E6%80%81">域侧端点与 SDK 形态</a><a href="#rust-sdk-candidate-c4-and-language-specific-api-boundary">Rust SDK (candidate): C4 and language-specific API boundary</a></aside></div><footer><span>CurioForges / Atelier Kernel</span><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/LICENSE">MIT license</a><a href="https://github.com/CurioForges/Kernel/releases">Releases</a><a href="https://github.com/CurioForges/Kernel">Source ↗</a></footer></body></html>

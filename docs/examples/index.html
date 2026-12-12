@@ -1,0 +1,46 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Unified runtime for independently developed software domains."><link rel="icon" href="/Kernel/assets/kernel.svg" type="image/svg+xml"><title>Examples · Atelier Kernel</title><link rel="stylesheet" href="/Kernel/assets/theme.css"><script type="module" src="/Kernel/assets/ui.mjs"></script><body><a class="skip" href="#main">Skip to content</a><header class="nav"><a class="brand" href="/Kernel/"><img src="/Kernel/assets/kernel.svg" alt="" width="32" height="32"> Atelier <b>Kernel</b></a><div class="navlinks"><a href="/Kernel/docs/getting-started/">Docs</a><a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">Release</a><a href="https://github.com/CurioForges/Kernel">GitHub ↗</a></div></header><div class="docs-layout"><aside class="sidebar"><details open data-doc-nav><summary>Documentation</summary><label for="doc-search">Search documentation</label><input id="doc-search" type="search" autocomplete="off" placeholder="Search this version…" data-search="/Kernel/search.json"><div id="search-results" aria-live="polite"></div><nav aria-label="Documentation"><h3>Start</h3><a href="/Kernel/docs/getting-started/">Getting started</a><a href="/Kernel/docs/concepts/">Core concepts</a><h3>Guides</h3><a href="/Kernel/docs/domains/">Build a domain</a><a href="/Kernel/docs/storage/">Storage queries and paging</a><a href="/Kernel/docs/indexes/">Storage indexes</a><a href="/Kernel/docs/observation/">Observation and logs</a><a href="/Kernel/docs/lifecycle/">Domain lifecycle and control</a><a href="/Kernel/docs/transport/">IPC transport</a><a href="/Kernel/docs/ports/">Managed port bindings</a><a href="/Kernel/docs/process-cleanup/">Process-tree cleanup</a><a href="/Kernel/docs/process-diagnostics/">Process diagnostics</a><a href="/Kernel/docs/backpressure/">Outbox backpressure</a><a href="/Kernel/docs/progress/">Task progress</a><a href="/Kernel/docs/log-paging/">Log queries and pagination</a><a href="/Kernel/docs/domain-state/">Domain state observation</a><h3>Reference</h3><a href="/Kernel/docs/python/">Python SDK</a><a href="/Kernel/docs/node/">Node.js SDK</a><a href="/Kernel/docs/rust/">Rust SDK</a><a href="/Kernel/docs/contract/">SDK and message contract</a><a href="/Kernel/docs/cli/">CLI and error handling</a><a href="/Kernel/docs/message-identity/">Message identity</a><h3>Internals</h3><a href="/Kernel/docs/architecture/">Architecture</a><a href="/Kernel/docs/boundaries/">Architectural boundaries</a><h3>Examples</h3><a aria-current="page" href="/Kernel/docs/examples/">Examples</a><h3>Versions</h3><a href="/Kernel/docs/release-007/">Release v0.0.7</a></nav></details></aside><main id="main" class="doc"><div class="eyebrow">v0.0.7 / Examples</div><article><h1 id="examples">Examples</h1>
+<h2 id="run-a-two-domain-application">Run a two-domain application</h2>
+<p>Use the released runtime and Python SDK from <a href="../getting-started/">Getting started</a>. From one working directory, create the two scripts and boot configuration below. Keep the SDK's virtual environment first on PATH.</p>
+<h3 id="workerpy">worker.py</h3>
+<pre><code class="language-python">import asyncio
+from atelier_sdk import AtelierDomain
+
+domain = AtelierDomain(&quot;worker&quot;)
+
+@domain.handler(&quot;echo&quot;)
+async def echo(msg):
+    return {&quot;echo&quot;: msg.data}
+
+if __name__ == &quot;__main__&quot;:
+    asyncio.run(domain.run_async())
+</code></pre>
+<h3 id="clientpy">client.py</h3>
+<pre><code class="language-python">import asyncio
+from atelier_sdk import AtelierDomain
+
+client = AtelierDomain(&quot;client&quot;)
+
+@client.handler(&quot;forward&quot;)
+async def forward(msg):
+    receipt = await client.request(&quot;worker.echo&quot;, &quot;Echo&quot;, {}, msg.data)
+    return receipt[&quot;data&quot;]
+
+if __name__ == &quot;__main__&quot;:
+    asyncio.run(client.run_async())
+</code></pre>
+<h3 id="kernel_bootjson">kernel_boot.json</h3>
+<pre><code class="language-json">{
+  &quot;db_path&quot;: &quot;./data/atelier_kernel.db&quot;,
+  &quot;domains&quot;: [
+    {&quot;domain_id&quot;: &quot;worker&quot;, &quot;command&quot;: &quot;python3&quot;, &quot;args&quot;: [&quot;-u&quot;, &quot;worker.py&quot;]},
+    {&quot;domain_id&quot;: &quot;client&quot;, &quot;command&quot;: &quot;python3&quot;, &quot;args&quot;: [&quot;-u&quot;, &quot;client.py&quot;]}
+  ]
+}
+</code></pre>
+<p>Start <code>atelier-kernel --config ./kernel_boot.json --headless</code> and leave it running. On Windows, use <code>atelier-kernel.exe</code> and set both <code>command</code> fields to <code>python</code> if that is the virtual environment's executable name. In a second terminal in the same directory, run:</p>
+<pre><code class="language-sh">atelier-kernel call worker.echo '{&quot;text&quot;:&quot;hello&quot;}' --db ./data/atelier_kernel.db
+atelier-kernel call client.forward '{&quot;text&quot;:&quot;hello&quot;}' --db ./data/atelier_kernel.db
+</code></pre>
+<p>The second call travels from the CLI to <code>client.forward</code>, then from that domain to <code>worker.echo</code>. The CLI prints the <strong>complete terminal receipt JSON</strong>; for these calls, the business payload in <code>data</code> is <code>{&quot;echo&quot;:{&quot;text&quot;:&quot;hello&quot;}}</code>. A <code>completed</code> receipt exits with code 0; other terminal receipts exit nonzero. CLI argument or IPC failures may exit without a receipt. See the <a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/src/main.rs#L414-L419">v0.0.7 implementation</a> and the <a href="../cli/#cli-and-error-handling">CLI reference</a>.</p>
+<p>See <a href="../python/">the Python SDK guide</a> for the SDK and <a href="../domains/">the domain guide</a> for configuration details. For a production-scale public example, see <a href="https://github.com/CurioForges/RunnerMeld">RunnerMeld</a>.</p>
+</article><div class="pager"><a href="/Kernel/docs/boundaries/"><small>Previous</small>Architectural boundaries</a><a href="/Kernel/docs/transport/"><small>Next</small>IPC transport</a></div></main><aside class="toc" aria-label="On this page"><h3>On this page</h3><a href="#run-a-two-domain-application">Run a two-domain application</a><a href="#workerpy">worker.py</a><a href="#clientpy">client.py</a><a href="#kernel_bootjson">kernel_boot.json</a></aside></div><footer><span>CurioForges / Atelier Kernel</span><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/LICENSE">MIT license</a><a href="https://github.com/CurioForges/Kernel/releases">Releases</a><a href="https://github.com/CurioForges/Kernel">Source ↗</a></footer></body></html>

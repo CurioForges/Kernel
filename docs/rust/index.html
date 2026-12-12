@@ -1,0 +1,35 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Unified runtime for independently developed software domains."><link rel="icon" href="/Kernel/assets/kernel.svg" type="image/svg+xml"><title>Rust SDK · Atelier Kernel</title><link rel="stylesheet" href="/Kernel/assets/theme.css"><script type="module" src="/Kernel/assets/ui.mjs"></script><body><a class="skip" href="#main">Skip to content</a><header class="nav"><a class="brand" href="/Kernel/"><img src="/Kernel/assets/kernel.svg" alt="" width="32" height="32"> Atelier <b>Kernel</b></a><div class="navlinks"><a href="/Kernel/docs/getting-started/">Docs</a><a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">Release</a><a href="https://github.com/CurioForges/Kernel">GitHub ↗</a></div></header><div class="docs-layout"><aside class="sidebar"><details open data-doc-nav><summary>Documentation</summary><label for="doc-search">Search documentation</label><input id="doc-search" type="search" autocomplete="off" placeholder="Search this version…" data-search="/Kernel/search.json"><div id="search-results" aria-live="polite"></div><nav aria-label="Documentation"><h3>Start</h3><a href="/Kernel/docs/getting-started/">Getting started</a><a href="/Kernel/docs/concepts/">Core concepts</a><h3>Guides</h3><a href="/Kernel/docs/domains/">Build a domain</a><a href="/Kernel/docs/storage/">Storage queries and paging</a><a href="/Kernel/docs/indexes/">Storage indexes</a><a href="/Kernel/docs/observation/">Observation and logs</a><a href="/Kernel/docs/lifecycle/">Domain lifecycle and control</a><a href="/Kernel/docs/transport/">IPC transport</a><a href="/Kernel/docs/ports/">Managed port bindings</a><a href="/Kernel/docs/process-cleanup/">Process-tree cleanup</a><a href="/Kernel/docs/process-diagnostics/">Process diagnostics</a><a href="/Kernel/docs/backpressure/">Outbox backpressure</a><a href="/Kernel/docs/progress/">Task progress</a><a href="/Kernel/docs/log-paging/">Log queries and pagination</a><a href="/Kernel/docs/domain-state/">Domain state observation</a><h3>Reference</h3><a href="/Kernel/docs/python/">Python SDK</a><a href="/Kernel/docs/node/">Node.js SDK</a><a aria-current="page" href="/Kernel/docs/rust/">Rust SDK</a><a href="/Kernel/docs/contract/">SDK and message contract</a><a href="/Kernel/docs/cli/">CLI and error handling</a><a href="/Kernel/docs/message-identity/">Message identity</a><h3>Internals</h3><a href="/Kernel/docs/architecture/">Architecture</a><a href="/Kernel/docs/boundaries/">Architectural boundaries</a><h3>Examples</h3><a href="/Kernel/docs/examples/">Examples</a><h3>Versions</h3><a href="/Kernel/docs/release-007/">Release v0.0.7</a></nav></details></aside><main id="main" class="doc"><div class="eyebrow">v0.0.7 / Reference</div><article><h1 id="rust-domain-sdk">Rust Domain SDK</h1>
+<blockquote>
+<p><strong>v0.0.7 documentation erratum.</strong> Use the crate from the formal v0.0.7 release; the tagged guide still named v0.0.6. <a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">Release and checksums</a>.
+独立 Cargo crate，单层 AtelierDomain、snake_case、Tokio 异步；不链接内核私有实现。</p>
+</blockquote>
+<h2 id="安装">安装</h2>
+<p>从 <a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">v0.0.7 发行页</a> 下载 <code>atelier-sdk-0.0.7.crate</code> 并核对 SHA-256。在域的 Cargo 项目中执行 <code>tar -xzf atelier-sdk-0.0.7.crate</code>，再声明 <code>atelier-sdk = { path = &quot;atelier-sdk-0.0.7&quot; }</code>。路径相对于使用方的 Cargo.toml。这不是 crates.io 安装项。开发时需要 Rust/Cargo，运行编译后的业务域无需额外语言运行时；kernel_boot.json 的 command 指向可执行文件。</p>
+<p>此示例另需 <code>serde_json = &quot;1&quot;</code> 和 <code>tokio = { version = &quot;1&quot;, features = [&quot;macros&quot;, &quot;rt-multi-thread&quot;] }</code>。</p>
+<pre><code class="language-rust">use atelier_sdk::AtelierDomain;
+use serde_json::json;
+#[tokio::main]
+async fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+    let d = AtelierDomain::new(&quot;order&quot;);
+    d.handler(&quot;echo&quot;, &quot;Echo JSON&quot;, |msg| async move { Ok(json!({&quot;echo&quot;:msg.data})) });
+    d.run().await?;
+    Ok(())
+}
+</code></pre>
+<h2 id="存储查询分页">存储查询分页</h2>
+<p>查询返回本页 items 和 next_cursor。续页沿用相同查询参数，并将 next_cursor 原样传入 cursor。完整参数与错误语义见<a href="/Kernel/docs/storage/">排序与游标分页</a>。</p>
+<pre><code class="language-rust">let page = domain.storage_query(serde_json::json!({
+    &quot;category&quot;: &quot;jobs&quot;, &quot;limit&quot;: 20, &quot;page&quot;: true, &quot;cursor&quot;: null,
+    &quot;order_by&quot;: {&quot;column&quot;: &quot;data&quot;, &quot;key&quot;: &quot;finished_at&quot;, &quot;type&quot;: &quot;integer&quot;, &quot;direction&quot;: &quot;desc&quot;}
+})).await?;
+</code></pre>
+<h2 id="api">API</h2>
+<p>run/run_with/shutdown/bindings；handler；send/send_many/request；wait_result/wait_results/forget_result/report_receipt；on_<em>；storage_</em>；query_<em>；supervisor_</em>；subscribe_<em>/unsubscribe_</em>；notify/log；stats。request 返回完整 Receipt；基础设施方法返回 data；Option&lt;Duration&gt; 的 None 不设置默认超时；DomainExecutionFailed(Value) 原样传递业务失败。</p>
+<h2 id="c4">C4</h2>
+<p>Rust 不拦截 std::fs/tokio::fs，Drop 不自动归档。持久业务文件通过 write_vfs 或 new_staging_file + put_object（先 flush、关闭句柄再等待归档回执）；open_vfs/get_object/list_objects/delete_object 使用同一内核索引。file_reference 构造 <strong>atelier_file</strong> 标记，open_file_reference 显式解析为只读原生句柄。归档不确定时保留暂存路径并对账，禁止盲重试。Python/Node 行为不变。详见 <a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/sdk/rust/README.md">SDK README</a>。</p>
+<h2 id="静态检查">静态检查</h2>
+<p>atelier-kernel --check &lt;domain目录&gt; 扫描 Rust AST（排除 SDK、测试、构建目录）。识别显式数据库/内核 crate 导入和路径，IPC 环境字面量与 env!/option_env!，越域字面量 include 和 #[path]，已知 std/tokio fs/File/OpenOptions 字面量操作。Rust 原生 API 即使使用 vfs:// 也不能自动归档；合法原生资源使用现有 .atelier-c4-native 或 native-file:，不免除 M4/M5。</p>
+<p>限制：不做 Cargo 依赖解析、类型推导、宏展开、全程序数据流或 OS 沙箱；变量路径、间接调用、复杂作用域、依赖别名及路径依赖仍需审查。不是完整隔离证明。</p>
+<h2 id="验收">验收</h2>
+<p><a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">v0.0.7</a> 已公开发行 SDK crate 和校验文件。支持的运行包平台见<a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/docs/GITHUB_DISTRIBUTION.md">分发指南</a>；实机测试范围以对应验收记录为准。</p>
+</article><div class="source"><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/docs/sdk/rust.md">View versioned source ↗</a></div><div class="pager"><a href="/Kernel/docs/node/"><small>Previous</small>Node.js SDK</a><a href="/Kernel/docs/contract/"><small>Next</small>SDK and message contract</a></div></main><aside class="toc" aria-label="On this page"><h3>On this page</h3><a href="#%E5%AE%89%E8%A3%85">安装</a><a href="#%E5%AD%98%E5%82%A8%E6%9F%A5%E8%AF%A2%E5%88%86%E9%A1%B5">存储查询分页</a><a href="#api">API</a><a href="#c4">C4</a><a href="#%E9%9D%99%E6%80%81%E6%A3%80%E6%9F%A5">静态检查</a><a href="#%E9%AA%8C%E6%94%B6">验收</a></aside></div><footer><span>CurioForges / Atelier Kernel</span><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/LICENSE">MIT license</a><a href="https://github.com/CurioForges/Kernel/releases">Releases</a><a href="https://github.com/CurioForges/Kernel">Source ↗</a></footer></body></html>

@@ -1,0 +1,55 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Unified runtime for independently developed software domains."><link rel="icon" href="/Kernel/assets/kernel.svg" type="image/svg+xml"><title>Process diagnostics · Atelier Kernel</title><link rel="stylesheet" href="/Kernel/assets/theme.css"><script type="module" src="/Kernel/assets/ui.mjs"></script><body><a class="skip" href="#main">Skip to content</a><header class="nav"><a class="brand" href="/Kernel/"><img src="/Kernel/assets/kernel.svg" alt="" width="32" height="32"> Atelier <b>Kernel</b></a><div class="navlinks"><a href="/Kernel/docs/getting-started/">Docs</a><a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">Release</a><a href="https://github.com/CurioForges/Kernel">GitHub ↗</a></div></header><div class="docs-layout"><aside class="sidebar"><details open data-doc-nav><summary>Documentation</summary><label for="doc-search">Search documentation</label><input id="doc-search" type="search" autocomplete="off" placeholder="Search this version…" data-search="/Kernel/search.json"><div id="search-results" aria-live="polite"></div><nav aria-label="Documentation"><h3>Start</h3><a href="/Kernel/docs/getting-started/">Getting started</a><a href="/Kernel/docs/concepts/">Core concepts</a><h3>Guides</h3><a href="/Kernel/docs/domains/">Build a domain</a><a href="/Kernel/docs/storage/">Storage queries and paging</a><a href="/Kernel/docs/indexes/">Storage indexes</a><a href="/Kernel/docs/observation/">Observation and logs</a><a href="/Kernel/docs/lifecycle/">Domain lifecycle and control</a><a href="/Kernel/docs/transport/">IPC transport</a><a href="/Kernel/docs/ports/">Managed port bindings</a><a href="/Kernel/docs/process-cleanup/">Process-tree cleanup</a><a aria-current="page" href="/Kernel/docs/process-diagnostics/">Process diagnostics</a><a href="/Kernel/docs/backpressure/">Outbox backpressure</a><a href="/Kernel/docs/progress/">Task progress</a><a href="/Kernel/docs/log-paging/">Log queries and pagination</a><a href="/Kernel/docs/domain-state/">Domain state observation</a><h3>Reference</h3><a href="/Kernel/docs/python/">Python SDK</a><a href="/Kernel/docs/node/">Node.js SDK</a><a href="/Kernel/docs/rust/">Rust SDK</a><a href="/Kernel/docs/contract/">SDK and message contract</a><a href="/Kernel/docs/cli/">CLI and error handling</a><a href="/Kernel/docs/message-identity/">Message identity</a><h3>Internals</h3><a href="/Kernel/docs/architecture/">Architecture</a><a href="/Kernel/docs/boundaries/">Architectural boundaries</a><h3>Examples</h3><a href="/Kernel/docs/examples/">Examples</a><h3>Versions</h3><a href="/Kernel/docs/release-007/">Release v0.0.7</a></nav></details></aside><main id="main" class="doc"><div class="eyebrow">v0.0.7 / Guides</div><article><h1 id="进程诊断事件">进程诊断事件</h1>
+<p>内核把每个域代际的进程与传输故障，以 <strong>JSON-Lines 写到自己的 stderr</strong>。这是尽力而为的诊断输出，不是持久消息，<strong>没有 SQLite 诊断表、没有订阅 API</strong>。</p>
+<pre><code class="language-json">{&quot;diagnostic&quot;: {&quot;stage&quot;: &quot;rx_read&quot;, &quot;domain_id&quot;: &quot;worker&quot;, &quot;pid&quot;: 5237, &quot;generation&quot;: 4, &quot;ts&quot;: 1793963240.387, &quot;details&quot;: {&quot;kind&quot;: &quot;InvalidData&quot;, &quot;message&quot;: &quot;IPC/diagnostic frame exceeds limit&quot;}}, &quot;first_observed_fault&quot;: {&quot;stage&quot;: &quot;tx_write&quot;, &quot;details&quot;: {&quot;message&quot;: &quot;domain output disconnected&quot;}}}
+</code></pre>
+<h2 id="字段">字段</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align:left">字段</th>
+<th style="text-align:left">说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>domain_id</code> / <code>pid</code> / <code>generation</code></td>
+<td style="text-align:left">该代际的身份；同一 <code>domain_id</code> 的不同 <code>generation</code> 是不同进程</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>ts</code></td>
+<td style="text-align:left">Unix 秒（浮点）</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>stage</code></td>
+<td style="text-align:left">见下表</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>details</code></td>
+<td style="text-align:left">I/O 错误保留 <code>kind</code>（<code>io::ErrorKind</code>）、原始 OS 错误码，以及<strong>最多 1024 字符</strong>的 <code>message</code>；超限出站帧另带序列化字节数（含换行）与 IPC 上限</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>first_observed_fault</code></td>
+<td style="text-align:left">该代际最先捕获的传输故障，之后的事件都带着它；无故障时为 <code>null</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="stage-取值">stage 取值</h2>
+<p><code>tx_write</code>、<code>tx_acknowledge</code>、<code>outbox</code>、<code>rx_read</code>、<code>rx_drain</code>、<code>child_poll</code>、<code>child_exit</code>、<code>cleanup_requested</code>、<code>child_kill</code>、<code>child_wait</code>、<code>child_exit_after_cleanup</code>。</p>
+<ul>
+<li>每个 stage <strong>每代际只记一次</strong>；记录随代际回收，不留无界内存历史。</li>
+<li><code>rx_drain</code> 只表示&quot;缓冲帧排空后合成的 EOF&quot;，<strong>永不替代主故障</strong>；真实读错误仍然是 <code>rx_read</code>，即使排空已并发开始。</li>
+<li><code>child_exit</code> 是<strong>清理请求之前</strong>观测到的退出；<code>code</code> 与 Unix <code>signal</code> 分开记录（Windows 上 <code>signal</code> 为 <code>null</code>）。若清理前没拿到状态，则记 <code>cleanup_requested</code> 与随后的 <code>child_exit_after_cleanup</code>（<code>after_cleanup_request=true</code>）。</li>
+</ul>
+<h2 id="怎么读重要">怎么读（重要）</h2>
+<p><strong>&quot;first observed&quot; 只表示该代际互斥锁下最先被捕获，不证明物理因果。</strong> 线程调度与 OS 轮询会改变观测顺序：<code>BrokenPipe</code> 可能是子进程退出的后果，<code>outbox</code> 错误可能早于也可能晚于其它传输错误，自然退出也可能与 kill 请求竞争。</p>
+<p>判断根因必须把 child exit 与传输证据合起来看，<strong>不要只凭那条通用的 <code>domain disconnected</code> 行下结论</strong>。</p>
+<h2 id="边界">边界</h2>
+<ul>
+<li>尽力而为的 stderr 输出：报告不了内核自身被 SIGKILL / OOM，或 WSL 关机。</li>
+<li>不改变 SDK 行为、不重排回执、不改变&quot;先排空缓冲帧再判故障&quot;的策略。</li>
+<li>域自身的 <code>stdout</code> / <code>stderr</code> 与协议端点物理隔离采集，不混进这些诊断事件。</li>
+<li>采集方需要长期保留 stderr 到已知文件；诊断不落库，丢了就没有。</li>
+</ul>
+<h2 id="对应测试">对应测试</h2>
+<p><code>tests/cases/lifecycle/diagnostics.rs</code>：首次错误保留、同代际去重、真实 BrokenPipe、退出码与信号元数据、清理失败时保留原始 outbox 失败，以及超限入站帧（<code>rx_read</code> + <code>InvalidData</code>）。</p>
+</article><div class="source"><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/docs/capabilities/process-diagnostics.md">View versioned source ↗</a></div><div class="pager"><a href="/Kernel/docs/process-cleanup/"><small>Previous</small>Process-tree cleanup</a><a href="/Kernel/docs/backpressure/"><small>Next</small>Outbox backpressure</a></div></main><aside class="toc" aria-label="On this page"><h3>On this page</h3><a href="#%E5%AD%97%E6%AE%B5">字段</a><a href="#stage-%E5%8F%96%E5%80%BC">stage 取值</a><a href="#%E6%80%8E%E4%B9%88%E8%AF%BB%E9%87%8D%E8%A6%81">怎么读（重要）</a><a href="#%E8%BE%B9%E7%95%8C">边界</a><a href="#%E5%AF%B9%E5%BA%94%E6%B5%8B%E8%AF%95">对应测试</a></aside></div><footer><span>CurioForges / Atelier Kernel</span><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/LICENSE">MIT license</a><a href="https://github.com/CurioForges/Kernel/releases">Releases</a><a href="https://github.com/CurioForges/Kernel">Source ↗</a></footer></body></html>
