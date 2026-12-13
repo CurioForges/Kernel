@@ -1,6 +1,8 @@
 //! Final-review contract regressions. No production service or database is used.
 use atelier_kernel::{
-    AtelierKernel, ContractStatus as S, DomainProcessSpec, KernelToDomainFrame as F,
+    AtelierKernel, ContractStatus as S, DeliveryPolicy, DomainProcessSpec, GetOutcome,
+    KERNEL_STORAGE_TARGET, KernelMessage, KernelToDomainFrame as F, MSG_STORAGE_INSERT,
+    MSG_STORAGE_QUERY,
 };
 use serde_json::json;
 use std::{
@@ -178,6 +180,66 @@ fn database_owner_remains_exclusive_until_log_writer_finishes() {
     assert_eq!(message, "final log");
     drop(reader);
     AtelierKernel::open_with_db(&path).unwrap();
+}
+
+#[test]
+fn database_owner_remains_exclusive_while_storage_is_retained() {
+    let path = dir().join("kernel.db");
+    let kernel = AtelierKernel::open_with_db(&path).unwrap();
+    let storage = Arc::clone(kernel.storage());
+    drop(kernel);
+
+    let mut message = KernelMessage {
+        logical_id: "retained-write".into(),
+        message_id: "retained-write".into(),
+        source_domain: "owner".into(),
+        target: KERNEL_STORAGE_TARGET.into(),
+        targets: vec![KERNEL_STORAGE_TARGET.into()],
+        message_type: MSG_STORAGE_INSERT.into(),
+        delivery: DeliveryPolicy::Durable,
+        params: json!({"record_id": "retained"}),
+        timestamp: 0,
+        data: json!({"value": "after shutdown"}),
+    };
+    assert_eq!(storage.execute_message(&message).unwrap()["inserted"], true);
+    let contention = AtelierKernel::open_with_db(&path)
+        .err()
+        .expect("the retained storage engine must own the database");
+    assert!(contention.to_string().contains("exclusive kernel database owner"));
+    drop(storage);
+
+    let reopened = AtelierKernel::open_with_db(&path).unwrap();
+    message.message_type = MSG_STORAGE_QUERY.into();
+    let result = reopened.storage().execute_message(&message).unwrap();
+    assert_eq!(result["items"][0]["data"], message.data);
+}
+
+#[test]
+fn database_owner_remains_exclusive_while_object_hub_is_retained() {
+    let root = dir();
+    let path = root.join("kernel.db");
+    let kernel = AtelierKernel::open_with_db_and_root(&path, &root).unwrap();
+    let hub = Arc::clone(kernel.object_hub());
+    drop(kernel);
+
+    let staging = root.join(".staging").join("owner").join("upload");
+    std::fs::create_dir_all(staging.parent().unwrap()).unwrap();
+    std::fs::write(&staging, b"after shutdown").unwrap();
+    let object = hub
+        .lock()
+        .put("owner", "retained.txt", staging.to_str().unwrap())
+        .unwrap();
+    let contention = AtelierKernel::open_with_db_and_root(&path, &root)
+        .err()
+        .expect("the retained object hub must own the database");
+    assert!(contention.to_string().contains("exclusive kernel database owner"));
+    drop(hub);
+
+    let reopened = AtelierKernel::open_with_db_and_root(&path, &root).unwrap();
+    assert_eq!(
+        reopened.object_hub().lock().get("owner", "retained.txt"),
+        GetOutcome::Found(object)
+    );
 }
 
 fn terminal(frames: Vec<F>) -> atelier_kernel::MessageReceipt {

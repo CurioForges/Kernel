@@ -98,7 +98,10 @@ impl AtelierKernel {
     ) -> Result<Self, StorageError> {
         let ledger = Arc::new(KernelLedger::open_with_db(Some(db_path.as_ref()))?);
         let path = ledger.database_path().expect("file-backed database path");
-        let storage = Arc::new(DomainStorageEngine::open_file(&path)?);
+        let storage = Arc::new(DomainStorageEngine::open_file_with_owner(
+            &path,
+            ledger.database_owner(),
+        )?);
         let logger = Arc::new(KernelLogHub::new_with_owner(
             Some(&path),
             ledger.database_owner(),
@@ -109,9 +112,10 @@ impl AtelierKernel {
                 .map(|p| p.to_path_buf())
                 .unwrap_or_else(|| std::path::PathBuf::from("."))
         });
-        let object_hub = Arc::new(Mutex::new(ObjectHub::with_db(
+        let object_hub = Arc::new(Mutex::new(ObjectHub::with_db_and_owner(
             project_root,
             ledger.db_conn.as_ref().unwrap().clone(),
+            ledger.database_owner(),
         )?));
         Ok(Self::from_components(ledger, storage, logger, object_hub))
     }

@@ -1,4 +1,4 @@
-use std::{collections::HashSet, path::Path};
+use std::{collections::HashSet, path::Path, sync::Arc};
 
 use parking_lot::Mutex;
 use rusqlite::{
@@ -12,6 +12,7 @@ use crate::core::protocol::{
     KernelMessage, MSG_STORAGE_DELETE, MSG_STORAGE_INSERT, MSG_STORAGE_QUERY, MSG_STORAGE_UPDATE,
     now_millis,
 };
+use crate::services::ledger::DatabaseOwner;
 
 mod indexes;
 mod pagination;
@@ -121,27 +122,40 @@ pub struct DomainStorageEngine {
     page_reader: Option<Mutex<Connection>>,
     cursor_signing_key: String,
     warned_missing_orders: Mutex<HashSet<String>>,
+    // Drop both SQLite connections before releasing the database owner.
+    _owner: Option<Arc<DatabaseOwner>>,
 }
 
 impl DomainStorageEngine {
     /// Opens an in-memory SQLite storage engine.
     pub fn new_in_memory() -> Result<Self, StorageError> {
         let conn = Connection::open_in_memory()?;
-        Self::init_connection(conn, None)
+        Self::init_connection(conn, None, None)
     }
 
     /// Opens a file-backed SQLite storage engine at `db_path`.
     pub fn open_file(db_path: impl AsRef<Path>) -> Result<Self, StorageError> {
-        if let Some(parent) = db_path.as_ref().parent()
+        Self::open_file_with_owner(db_path.as_ref(), None)
+    }
+
+    pub(crate) fn open_file_with_owner(
+        db_path: &Path,
+        owner: Option<Arc<DatabaseOwner>>,
+    ) -> Result<Self, StorageError> {
+        if let Some(parent) = db_path.parent()
             && !parent.as_os_str().is_empty()
         {
             let _ = std::fs::create_dir_all(parent);
         }
-        let conn = Connection::open(db_path.as_ref())?;
-        Self::init_connection(conn, Some(db_path.as_ref()))
+        let conn = Connection::open(db_path)?;
+        Self::init_connection(conn, Some(db_path), owner)
     }
 
-    fn init_connection(mut conn: Connection, path: Option<&Path>) -> Result<Self, StorageError> {
+    fn init_connection(
+        mut conn: Connection,
+        path: Option<&Path>,
+        owner: Option<Arc<DatabaseOwner>>,
+    ) -> Result<Self, StorageError> {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
         )?;
@@ -159,6 +173,7 @@ impl DomainStorageEngine {
             page_reader,
             cursor_signing_key,
             warned_missing_orders: Mutex::new(HashSet::new()),
+            _owner: owner,
         })
     }
 

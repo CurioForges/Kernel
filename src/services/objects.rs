@@ -18,6 +18,7 @@ use std::time::UNIX_EPOCH;
 use parking_lot::Mutex;
 use rusqlite::{Connection, params};
 
+use crate::services::ledger::DatabaseOwner;
 use crate::services::storage::StorageError;
 
 const OBJECTS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS objects(
@@ -88,6 +89,8 @@ pub struct ObjectHub {
     root: PathBuf,
     staging_root: PathBuf,
     db: Option<Arc<Mutex<Connection>>>,
+    // Release the SQLite connection before releasing the database owner.
+    _owner: Option<Arc<DatabaseOwner>>,
 }
 
 /// 逻辑路径后缀 → MIME 类型（不读文件内容；未知回退 octet-stream）。
@@ -158,11 +161,20 @@ impl ObjectHub {
             root: project_root,
             staging_root,
             db: None,
+            _owner: None,
         }
     }
 
     /// 从 SQLite 载入对象索引（跨重启存在），并做增量列迁移。
     pub fn with_db(project_root: PathBuf, db: Arc<Mutex<Connection>>) -> Result<Self, StorageError> {
+        Self::with_db_and_owner(project_root, db, None)
+    }
+
+    pub(crate) fn with_db_and_owner(
+        project_root: PathBuf,
+        db: Arc<Mutex<Connection>>,
+        owner: Option<Arc<DatabaseOwner>>,
+    ) -> Result<Self, StorageError> {
         let staging_root = project_root.join(".staging");
         {
             let guard = db.lock();
@@ -192,13 +204,6 @@ impl ObjectHub {
                 [],
             )?;
         }
-        let mut hub = ObjectHub {
-            objects: BTreeMap::new(),
-            by_path: BTreeMap::new(),
-            root: project_root,
-            staging_root,
-            db: Some(db.clone()),
-        };
         let rows = {
             let guard = db.lock();
             let mut stmt = guard.prepare(
@@ -218,6 +223,14 @@ impl ObjectHub {
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?
+        };
+        let mut hub = ObjectHub {
+            objects: BTreeMap::new(),
+            by_path: BTreeMap::new(),
+            root: project_root,
+            staging_root,
+            db: Some(db),
+            _owner: owner,
         };
         for obj in rows {
             hub.by_path.insert(
