@@ -110,6 +110,76 @@ fn database_symlink_uses_same_owner_and_log_spool_path() {
     drop(k);
     assert!(!base.join("alias.db.log-spool.sqlite").exists());
 }
+#[cfg(target_os = "linux")]
+#[test]
+fn database_owner_reopens_while_forked_child_holds_inherited_descriptor() {
+    use std::{io::Write, os::{fd::AsRawFd, unix::net::UnixStream}};
+
+    let path = dir().join("kernel.db");
+    let kernel = AtelierKernel::open_with_db(&path).unwrap();
+    let (mut parent_socket, child_socket) = UnixStream::pair().unwrap();
+    let parent_fd = parent_socket.as_raw_fd();
+    let child_fd = child_socket.as_raw_fd();
+
+    // Hold a forked child before exec, as can happen during another test's
+    // domain launch. The child only calls async-signal-safe functions.
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0, "{}", std::io::Error::last_os_error());
+    if pid == 0 {
+        unsafe {
+            libc::close(parent_fd);
+            let mut byte = 0_u8;
+            let read = libc::read(child_fd, (&mut byte as *mut u8).cast(), 1);
+            libc::_exit(i32::from(read != 1));
+        }
+    }
+    drop(child_socket);
+
+    let contention = AtelierKernel::open_with_db(&path).err();
+    drop(kernel);
+    let reopened = AtelierKernel::open_with_db(&path);
+    // Release the child and reap it before asserting.
+    parent_socket.write_all(&[0]).unwrap();
+    let mut status = 0;
+    assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+    assert_eq!(status, 0);
+    assert!(
+        contention
+            .unwrap()
+            .to_string()
+            .contains("exclusive kernel database owner")
+    );
+    reopened.unwrap();
+}
+
+#[test]
+fn database_owner_remains_exclusive_until_log_writer_finishes() {
+    let path = dir().join("kernel.db");
+    let kernel = AtelierKernel::open_with_db(&path).unwrap();
+    let logger = Arc::clone(kernel.logger());
+    drop(kernel);
+
+    let contention = AtelierKernel::open_with_db(&path)
+        .err()
+        .expect("the live log writer must retain the database owner");
+    assert!(contention.to_string().contains("exclusive kernel database owner"));
+    logger.info("test", "owner", "final log");
+    drop(logger);
+
+    // Read before reopening the kernel so spool recovery cannot satisfy this assertion.
+    let reader = rusqlite::Connection::open(&path).unwrap();
+    let message: String = reader
+        .query_row(
+            "SELECT message FROM hub_logs WHERE component = 'owner'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(message, "final log");
+    drop(reader);
+    AtelierKernel::open_with_db(&path).unwrap();
+}
+
 fn terminal(frames: Vec<F>) -> atelier_kernel::MessageReceipt {
     frames
         .into_iter()
