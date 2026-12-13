@@ -158,7 +158,8 @@ fn registry() -> Vec<Value> {
         json!({
             "target": string(), "domain": string(), "handler": string(), "description": string(),
             "instance_id": count(), "status": string(), "kind": {"enum":["builtin","business"]},
-            "version": count(), "message_types": array(string()),
+            "version": count(), "message_types": array(string()), "frame_types": array(string()),
+            "caller_defined_message_types": {"const":true}, "accepts_other_message_types": {"const":true},
             "contract": object(&["name","purpose","version","messages"], json!({
                 "name":string(),"purpose":string(),"version":count(),"messages":array(json!({"type":"object"}))
             })),
@@ -292,7 +293,7 @@ fn storage() -> Vec<Value> {
     vec![
         message(
             MSG_STORAGE_INSERT,
-            "Insert in the calling domain's store. A missing or blank record_id/category uses the message ID/type. Replaying the same ID is idempotent; upsert replaces the previous record.",
+            "Insert in the calling domain's store. A missing or blank record_id/category uses the message ID/type. An existing record_id is an idempotent replay when its stored message_id matches the incoming message_id. A different message_id for that record_id yields storage_execution_failed (DuplicateRecord) unless upsert=true, which replaces the stored record.",
             object(
                 &[],
                 json!({"domain":string(),"target_domain":string(),"record_id":string(),"category":string(),"upsert":{"type":"boolean","default":false}}),

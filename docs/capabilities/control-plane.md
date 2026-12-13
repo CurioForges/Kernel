@@ -110,7 +110,7 @@ atelier-kernel handlers --builtin --target kernel.storage --message-type Storage
 
 `control handlers` 现在默认向 stdout 写文本。无 `--target` 返回目录，有 `--target` 返回详情。用 `--view directory|full` 覆盖粒度，用 `--json` 输出原有控制回包。服务端错误（包括鉴权失败）使用 JSON 错误回包和非零退出码；本地参数或连接错误写 stderr。控制协议本身及 SDK 缺省仍为完整业务契约。
 
-离线 `handlers --builtin` 无需实例或令牌。它支持相同的粒度、格式和 `--domain`、`--target`、`--handler`、`--message-type`。结果只包含内置描述，其 JSON envelope 的 `id` 为 null。运行实例上的内置发现沿用 Control Pipe 鉴权。查看帮助不会执行示例。
+离线 `handlers --builtin` 无需实例或令牌。它支持相同的粒度、格式和 `--domain`、`--target`、`--handler`、`--message-type`。结果只包含内置描述，其 JSON envelope 的 `id` 为 null。运行实例上的内置发现沿用 Control Pipe 鉴权。详细文本将简单 Schema 显示为字段、类型、必填项和约束。组合、引用、条件等复杂 Schema 以 JSON 片段显示。查看帮助不会执行示例。
 
 **旧脚本迁移清单**
 

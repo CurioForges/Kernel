@@ -139,6 +139,16 @@ fn print_text(data: &Value) -> Result<(), serde_json::Error> {
                 handler["version"],
                 types.join(", ")
             );
+            if let Some(frames) = handler["frame_types"].as_array() {
+                let frames: Vec<_> = frames.iter().filter_map(Value::as_str).collect();
+                println!("  Frame types {}", frames.join(", "));
+            }
+            if handler["caller_defined_message_types"] == true {
+                println!("  Caller-defined message types");
+            }
+            if handler["accepts_other_message_types"] == true {
+                println!("  Dispatcher fallback for other message types");
+            }
         }
         if let Some(contract) = handler["contract"].as_object() {
             println!("  Version {}", contract["version"]);
@@ -193,29 +203,108 @@ fn print_text(data: &Value) -> Result<(), serde_json::Error> {
 }
 
 fn print_schema(label: &str, schema: &Value) -> Result<(), serde_json::Error> {
-    if let Some(properties) = schema["properties"].as_object() {
-        let required = schema["required"].as_array();
-        let (required, others): (Vec<_>, Vec<_>) = properties.keys().partition(|name| {
-            required.is_some_and(|list| list.iter().any(|item| item.as_str() == Some(name)))
-        });
-        let fields = |names: Vec<&String>| {
-            names
-                .into_iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        if !required.is_empty() {
-            println!("    {label} required fields  {}", fields(required));
+    if let Some(lines) = simple_object_lines(schema) {
+        println!("    {label}  object");
+        for line in lines {
+            println!("      {line}");
         }
-        if !others.is_empty() {
-            println!(
-                "    {label} other fields (see schema for conditional requirements)  {}",
-                fields(others)
-            );
+    } else if let Some(summary) = simple_value(schema) {
+        println!("    {label}  {summary}");
+    } else {
+        print_json(&format!("    {label} schema"), schema)?;
+    }
+    Ok(())
+}
+
+// Render only the keywords represented below. Everything else is shown as JSON.
+fn simple_object_lines(schema: &Value) -> Option<Vec<String>> {
+    let fields = schema["properties"].as_object()?;
+    let keywords = schema.as_object()?;
+    if schema["type"] != "object"
+        || keywords.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "type"
+                    | "properties"
+                    | "required"
+                    | "additionalProperties"
+                    | "minProperties"
+                    | "maxProperties"
+                    | "title"
+                    | "description"
+            )
+        })
+        || schema
+            .get("additionalProperties")
+            .is_some_and(|value| !value.is_boolean())
+    {
+        return None;
+    }
+
+    let required = schema["required"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if required
+        .iter()
+        .any(|key| !fields.contains_key(key.as_str().unwrap()))
+    {
+        return None;
+    }
+    let mut lines = Vec::new();
+    for (key, value) in keywords {
+        if !matches!(key.as_str(), "type" | "properties" | "required") {
+            lines.push(format!("{key}={value}"));
         }
     }
-    print_json(&format!("    {label} schema"), schema)
+    for (name, schema) in fields {
+        let presence = if required.iter().any(|value| value == name) {
+            "required"
+        } else {
+            "optional"
+        };
+        lines.push(format!(
+            "{} [{presence}]  {}",
+            json!(name),
+            simple_value(schema)?
+        ));
+    }
+    Some(lines)
+}
+
+fn simple_value(schema: &Value) -> Option<String> {
+    if let Some(accepts) = schema.as_bool() {
+        return Some(
+            if accepts {
+                "any JSON value"
+            } else {
+                "no JSON value"
+            }
+            .into(),
+        );
+    }
+
+    let terms = schema
+        .as_object()?
+        .iter()
+        .map(|(key, value)| match key.as_str() {
+            "type" => Some(match value.as_str() {
+                Some(name) => name.to_owned(),
+                None => format!("type={value}"),
+            }),
+            "const" | "enum" | "title" | "description" | "default" | "format" | "minimum"
+            | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" | "multipleOf" | "minLength"
+            | "maxLength" | "pattern" | "minItems" | "maxItems" | "uniqueItems" => {
+                Some(format!("{key}={value}"))
+            }
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(if terms.is_empty() {
+        "any JSON value".into()
+    } else {
+        terms.join(", ")
+    })
 }
 
 fn print_json(label: &str, value: &Value) -> Result<(), serde_json::Error> {

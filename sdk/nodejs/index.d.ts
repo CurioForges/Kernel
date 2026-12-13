@@ -60,7 +60,12 @@ export interface BuiltinHandlerDetails extends HandlerAddress {
 }
 
 export type HandlerDirectoryEntry = HandlerAddress & { version: number; message_types: string[] } & (
-  { kind: "builtin" } | ({ kind: "business" } & BusinessHandlerGeneration)
+  {
+    kind: "builtin";
+    frame_types?: string[];
+    caller_defined_message_types?: true;
+    accepts_other_message_types?: true;
+  } | ({ kind: "business" } & BusinessHandlerGeneration)
 );
 
 export interface HandlerQueryResult<Row = HandlerDirectoryEntry | BusinessHandlerDetails | BuiltinHandlerDetails> {

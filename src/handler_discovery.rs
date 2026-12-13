@@ -110,7 +110,11 @@ impl<'a> Query<'a> {
     fn matches_message(&self, entry: &Description<'_>) -> bool {
         self.message_type
             .filter(|v| !v.is_empty())
-            .is_none_or(|kind| message_types(entry.contract).any(|name| name == kind))
+            .is_none_or(|kind| {
+                messages(entry.contract)
+                    .iter()
+                    .any(|message| message["message_type"] == kind)
+            })
     }
 }
 
@@ -118,12 +122,40 @@ fn matches_filter(filter: Option<&str>, value: &str) -> bool {
     filter.is_none_or(|filter| filter.is_empty() || filter == value)
 }
 
-fn message_types(contract: &Value) -> impl Iterator<Item = &str> {
-    contract["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|message| message["message_type"].as_str())
+fn messages(contract: &Value) -> &[Value] {
+    contract["messages"].as_array().unwrap()
+}
+
+#[derive(Default, Serialize)]
+struct DirectoryMessages<'a> {
+    message_types: Vec<&'a str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    frame_types: Vec<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    caller_defined_message_types: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accepts_other_message_types: Option<bool>,
+}
+
+impl<'a> DirectoryMessages<'a> {
+    fn project(contract: &'a Value, builtin: bool) -> Self {
+        let mut summary = Self::default();
+        for message in messages(contract) {
+            summary
+                .message_types
+                .extend(message["message_type"].as_str());
+            if builtin {
+                summary.frame_types.extend(message["frame_type"].as_str());
+                if message["message_type_mode"] == "caller_defined" {
+                    summary.caller_defined_message_types = Some(true);
+                }
+                if message["accepts_other_message_types"] == true {
+                    summary.accepts_other_message_types = Some(true);
+                }
+            }
+        }
+        summary
+    }
 }
 
 pub(crate) fn purpose(contract: &Value) -> &str {
@@ -168,8 +200,8 @@ struct Row<'a> {
     status: Option<DomainStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<&'a Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    message_types: Option<Vec<&'a str>>,
+    #[serde(flatten)]
+    messages: Option<DirectoryMessages<'a>>,
 }
 
 fn builtins<'a>() -> impl Iterator<Item = Description<'a>> {
@@ -230,7 +262,8 @@ pub(crate) fn project<'a>(
             instance_id,
             status,
             version: directory.then(|| &entry.contract["version"]),
-            message_types: directory.then(|| message_types(entry.contract).collect()),
+            messages: directory
+                .then(|| DirectoryMessages::project(entry.contract, entry.generation.is_none())),
         };
         // Count the projection before copying a contract. Include the repeated route
         // and reserve the top-level description if this is the only matching row.

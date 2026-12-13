@@ -15,13 +15,31 @@ import sys
 import threading
 import time
 import uuid
-from typing import Any, Dict, List, Optional, TypedDict, Union
+from typing import Any, Dict, List, Literal, Optional, TypedDict, Union
+
+
+class _OptionalHandlerDirectoryFields(TypedDict, total=False):
+    instance_id: int
+    status: str
+    frame_types: List[str]
+    caller_defined_message_types: Literal[True]
+    accepts_other_message_types: Literal[True]
+
+
+class HandlerDirectoryEntry(_OptionalHandlerDirectoryFields):
+    target: str
+    domain: str
+    handler: str
+    description: str
+    kind: Literal["business", "builtin"]
+    version: int
+    message_types: List[str]
 
 
 class HandlerQueryResult(TypedDict):
     count: int
     routes: List[str]
-    handlers: List[Dict[str, Any]]
+    handlers: List[Union[HandlerDirectoryEntry, Dict[str, Any]]]
     description: Optional[str]
 
 

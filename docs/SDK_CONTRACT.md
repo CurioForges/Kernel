@@ -69,13 +69,15 @@ Send `QueryHandlers` to `kernel.registry` using authenticated domain IPC, or use
 
 | Parameter | Meaning |
 | --- | --- |
-| `view` | `directory` returns summary rows with names, purpose, version, declared message types and business generation metadata. `full` returns the complete contract, including schemas and examples. |
+| `view` | `directory` returns summary rows with names, purpose, version, message capabilities and business generation metadata. `full` returns the complete contract, including schemas and examples. |
 | `scope` | `business`, `builtin` or `all`. Built-ins are compiled into the kernel. |
 | `domain`, `target`, `handler` | Exact case-sensitive filters combined with AND. Empty strings are unset. |
 | `message_type` | Exact case-sensitive match on a declared literal type, including documented events. Caller-defined types and frames that lack a literal message type do not match this filter. A matching full row retains all messages in the contract. |
 | `include_inactive` | Optional boolean, default false. Includes inactive business entries whose contracts are still present. Candidate and draining contracts stay private. |
 
 The body has `count`, `routes`, `handlers` and `description`. Results sort by target; `routes` contains the selected target names and `description` contains the purpose of the sole match or null. An empty match has count zero. Each row has `target`, `domain`, `handler` and `description`. Business rows carry `status` and `instance_id`. Directory and mixed full rows identify `kind`; the full/business response preserves the historical business row shape. A full built-in row has `kind: "builtin"` and carries no generation or process state.
+
+Directory rows keep literal types in `message_types`. Built-in rows also report `frame_types` when they accept native frames, `caller_defined_message_types: true` when callers can publish under their own type, and `accepts_other_message_types: true` when other types use a dispatcher fallback. These optional fields describe capabilities. The literal `message_type` filter still matches only `message_types`.
 
 Built-in messages identify their native protocol and whether they return a completed receipt. Caller-defined message types are marked explicitly, and one-way frames or events have no result. These schemas describe the native protocol. Business schema admission still applies only to business handlers. Discovery displays examples as data and never invokes them. Built-in names are accepted by their existing domain IPC dispatchers. The business call CLI and HTTP invocation continue to address business routes.
 

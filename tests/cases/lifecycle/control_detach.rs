@@ -23,6 +23,14 @@ fn open_pipe(path: &str) -> std::io::Result<PipeConn> {
     std::os::unix::net::UnixStream::connect(path)
 }
 
+struct Cleanup(std::path::PathBuf);
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 struct ControlClient {
     reader: BufReader<PipeConn>,
     writer: PipeConn,
@@ -311,12 +319,6 @@ fn control_cli_translates_authenticated_domain_lifecycle() {
 
     let dir = std::env::temp_dir().join(format!("atelier-control-spec-{id}"));
     std::fs::create_dir(&dir).unwrap();
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
     let dir = Cleanup(dir);
     std::fs::write(
         dir.0.join("worker.py"),
@@ -526,11 +528,38 @@ fn discovery_cli_projects_the_same_contracts_offline_and_through_control() {
     assert!(directory.status.success());
     let directory = String::from_utf8(directory.stdout).unwrap();
     assert!(directory.contains("kernel.supervisor") && !directory.contains("Result schema"));
+    for (target, line) in [
+        ("kernel.logger", "Frame types log"),
+        ("kernel.notify", "Caller-defined message types"),
+        ("kernel.telemetry", "Caller-defined message types"),
+        ("kernel.observer", "Dispatcher fallback for other message types"),
+    ] {
+        let section = directory.split_once(target).unwrap().1.split("\nkernel.").next().unwrap();
+        assert!(section.contains(line), "{target}: {section}");
+    }
+
+    let offline = json_reply(run_binary(&["handlers", "--builtin", "--json"], None));
+    let online = json_reply(cli(&["--scope", "all", "--json"], Some(token)));
+    assert_eq!(online["data"], offline["data"]);
+    let row = |target| offline["data"]["handlers"].as_array().unwrap().iter()
+        .find(|row| row["target"] == target).unwrap();
+    assert_eq!(row("kernel.logger")["frame_types"], json!(["log"]));
+    assert_eq!(row("kernel.notify")["caller_defined_message_types"], true);
+    assert_eq!(row("kernel.telemetry")["caller_defined_message_types"], true);
+    assert_eq!(row("kernel.observer")["accepts_other_message_types"], true);
+    assert!(row("kernel.logger").get("contract").is_none());
+
+    for literal in ["log", "BuildMetric", "Caller-defined message types"] {
+        let result = json_reply(cli(&["--scope", "builtin", "--message-type", literal, "--json"], Some(token)));
+        assert_eq!(result["data"]["count"], 0, "{literal}");
+    }
+    let literal = json_reply(cli(&["--scope", "builtin", "--message-type", "LogEvent", "--json"], Some(token)));
+    assert_eq!(literal["data"]["routes"], json!(["kernel.logger"]));
 
     let text = cli(&["--scope","builtin","--target","kernel.storage"], Some(token));
     assert!(text.status.success());
     let text = String::from_utf8(text.stdout).unwrap();
-    for section in ["StorageQuery","Params schema","Data schema","Result schema","Example","\"dependentRequired\"","\"then\""] {
+    for section in ["StorageQuery","Params schema","Data  any JSON value","Result schema","Example","\"dependentRequired\"","\"then\""] {
         assert!(text.contains(section), "{section}");
     }
 
@@ -548,15 +577,51 @@ fn discovery_cli_projects_the_same_contracts_offline_and_through_control() {
     assert_eq!(snapshot["data"]["routes"], json!([]));
     let empty = json_reply(cli(&["--json","--scope","all","--target","kernel.missing"],Some(token)));
     assert_eq!(empty["data"],json!({"count":0,"routes":[],"handlers":[],"description":null}));
+    let worker = k.attach_domain("schema_fixture");
+    let mut contract = crate::handler_fixture::handler("read", &["Read"]);
+    contract["messages"][0]["params_schema"] = json!({
+        "type":"object","required":["limit"],"additionalProperties":false,
+        "properties":{"limit":{"type":"integer","minimum":1,"maximum":20},"prefix":{"type":"string","minLength":1}},
+    });
+    contract["messages"][0]["data_schema"] = json!({
+        "$defs":{"integer":{"type":"integer"}},
+        "oneOf":[{"$ref":"#/$defs/integer"},{"type":"string"}],
+        "if":{"type":"string"},"then":{"minLength":1},
+    });
+    contract["messages"][0]["example"]["params"] = json!({"limit":5});
+    contract["messages"][0]["example"]["data"] = json!("fixture");
+    worker.register_handlers(&[contract.clone()]);
+
+    let text = cli(&["--target", "schema_fixture.read"], Some(token));
+    assert!(text.status.success());
+    let text = String::from_utf8(text.stdout).unwrap();
+    for line in [
+        "Params  object", "additionalProperties=false",
+        "\"limit\" [required]", "minimum=1", "maximum=20",
+        "\"prefix\" [optional]", "minLength=1",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    assert!(!text.contains("Params schema"), "{text}");
+    let (schema, _) = text.split_once("    Data schema\n").unwrap().1
+        .split_once("\n    Result  ").unwrap();
+    assert_eq!(serde_json::from_str::<Value>(schema).unwrap(), contract["messages"][0]["data_schema"]);
+    let full = json_reply(cli(&["--target", "schema_fixture.read", "--json"], Some(token)));
+    assert_eq!(full["data"]["handlers"][0]["contract"], contract);
+    assert!(!k.observer().snapshot().iter().any(|event| event.target == "schema_fixture.read"));
+
     channel.stop();
 }
 
 
 #[test]
 fn raw_discovery_is_read_only_and_builtin_write_contracts_match_the_dispatchers() {
-    use atelier_kernel::{ContractStatus, KernelToDomainFrame};
+    use atelier_kernel::{ContractStatus, DeliveryPolicy, KernelMessage, KernelToDomainFrame};
 
-    let k = AtelierKernel::new_in_memory().unwrap();
+    let scratch = Cleanup(std::env::temp_dir().join(format!("atelier-storage-help-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&scratch.0).unwrap();
+    let root = scratch.0.join("objects");
+    let k = AtelierKernel::open_with_db_and_root(scratch.0.join("test.db"), &root).unwrap();
     k.logger().set_console_enabled(false);
     let client = k.attach_domain("catalog_check");
     let mut seq = 0;
@@ -615,14 +680,59 @@ fn raw_discovery_is_read_only_and_builtin_write_contracts_match_the_dispatchers(
     };
 
     let item = json!({"record_id":"fixture-001","category":"integration"});
-    let output = result(call("kernel.storage","StorageInsert",item.clone(),json!({"marker":7})));
+    let inserted = call("kernel.storage", "StorageInsert", item.clone(), json!({"marker":7}));
+    let original_message_id = inserted.message_id.clone();
+    // Submit the original kernel envelope to the storage service. A raw resubmission
+    // with a reused sequence would stop at the router's separate receipt deduplication.
+    let replay = k.storage().execute_message(&KernelMessage {
+        logical_id: inserted.logical_id.clone(),
+        message_id: original_message_id.clone(),
+        source_domain: "catalog_check".into(),
+        target: "kernel.storage".into(),
+        targets: vec!["kernel.storage".into()],
+        message_type: "StorageInsert".into(),
+        delivery: DeliveryPolicy::Durable,
+        params: item.clone(),
+        timestamp: inserted.timestamp,
+        data: json!({"marker":7}),
+    }).unwrap();
+    assert_eq!(replay, json!({"domain":"catalog_check","record_id":"fixture-001",
+        "inserted":false,"idempotent_replay":true}));
+    assert!(schema(&storage, "StorageInsert", "result_schema", &replay));
+
+    let output = result(inserted);
+    assert_eq!(output["inserted"], true);
     assert!(schema(&storage,"StorageInsert","params_schema",&item));
     assert!(schema(&storage,"StorageInsert","result_schema",&output));
+    let duplicate = call("kernel.storage", "StorageInsert", item.clone(), json!({"marker":8}));
+    assert_ne!(duplicate.message_id, original_message_id);
+    assert_eq!(duplicate.status, ContractStatus::ExecutionFailed);
+    assert_eq!(duplicate.data.unwrap(), json!({"error":"storage_execution_failed",
+        "reason":"record 'fixture-001' already exists in domain 'catalog_check'"}));
     let page = json!({"page":true,"category":"integration","limit":1,"order_by":{"column":"created_at"}});
     let output = result(call("kernel.storage","StorageQuery",page.clone(),json!({})));
     assert!(schema(&storage,"StorageQuery","params_schema",&page));
     assert!(schema(&storage,"StorageQuery","result_schema",&output));
     assert_eq!(output["items"][0]["data"],json!({"marker":7}));
+    assert_eq!(output["items"][0]["message_id"], original_message_id);
+
+    let mut replace = item.clone();
+    replace["upsert"] = json!(true);
+    let upsert = call("kernel.storage", "StorageInsert", replace, json!({"replacement":9}));
+    let replacement_id = upsert.message_id.clone();
+    assert_ne!(replacement_id, original_message_id);
+    let upsert = result(upsert);
+    assert_eq!(upsert, json!({"domain":"catalog_check","record_id":"fixture-001",
+        "inserted":false,"upserted":true}));
+    assert!(schema(&storage, "StorageInsert", "result_schema", &upsert));
+    let row = result(call("kernel.storage", "StorageQuery", json!({"record_id":"fixture-001"}), json!({})));
+    assert_eq!(row["items"][0]["data"], json!({"replacement":9}));
+    assert_eq!(row["items"][0]["message_id"], replacement_id);
+    let patch = result(call("kernel.storage", "StorageUpdate", json!({"record_id":"fixture-001"}),
+        json!({"added":10})));
+    assert!(schema(&storage, "StorageUpdate", "result_schema", &patch));
+    assert_eq!(patch["data"], json!({"replacement":9,"added":10}));
+
     let invalid_page = json!({"page":true,"order_by":{"column":"params"}});
     assert!(!schema(&storage,"StorageQuery","params_schema",&invalid_page));
     let denied = call("kernel.storage","StorageQuery",invalid_page,json!({}));
@@ -633,6 +743,34 @@ fn raw_discovery_is_read_only_and_builtin_write_contracts_match_the_dispatchers(
     let deleted = result(call("kernel.storage","StorageDelete",item,json!({})));
     assert!(schema(&storage,"StorageDelete","result_schema",&deleted));
     assert_eq!(deleted["deleted_count"], 1);
+
+    let staging = root.join(".staging").join("catalog_check");
+    std::fs::create_dir_all(&staging).unwrap();
+    let staging_file = staging.join("native-fixture.bin");
+    std::fs::write(&staging_file, b"discovery-review").unwrap();
+    let path = json!({"virtual_path": "out/native-fixture.bin"});
+    let missing = call("kernel.storage", "StorageObjectPut", path.clone(), json!({}));
+    assert_eq!(missing.status, ContractStatus::ContractInvalid);
+    assert_eq!(missing.data.unwrap()["error"], "missing_staging_path");
+    let mut put = path.clone();
+    put["staging_path"] = json!(staging_file);
+    assert!(schema(&storage, "StorageObjectPut", "params_schema", &put));
+    let file = result(call("kernel.storage", "StorageObjectPut", put, json!({})));
+    assert!(schema(&storage, "StorageObjectPut", "result_schema", &file));
+    assert_eq!(file["file_type"], "application/octet-stream");
+    assert_eq!(std::fs::read(file["physical_path"].as_str().unwrap()).unwrap(), b"discovery-review");
+    let got = result(call("kernel.storage", "StorageObjectGet", path.clone(), json!({})));
+    assert!(schema(&storage, "StorageObjectGet", "result_schema", &got));
+    assert_eq!(got, file);
+    let listed = result(call("kernel.storage", "StorageObjectList", json!({}), json!({})));
+    assert!(schema(&storage, "StorageObjectList", "result_schema", &listed));
+    assert_eq!(listed, json!({"objects":[file]}));
+    for expected in [json!({"deleted":true}), json!({"deleted":false,"reason":"object_not_found"})] {
+        let deleted = result(call("kernel.storage", "StorageObjectDelete", path.clone(), json!({})));
+        assert!(schema(&storage, "StorageObjectDelete", "result_schema", &deleted));
+        assert_eq!(deleted, expected);
+    }
+    assert!(!std::path::Path::new(file["physical_path"].as_str().unwrap()).exists());
 
     let (command,args) = sleeper_cmd();
     let params = json!({"domain_id":"sandbox_worker","spec":{"domain_id":"sandbox_worker","command":command,

@@ -17,6 +17,8 @@ impl AtelierDomain {
     /// Queries the shared handler catalog. An empty object returns full business contracts.
     /// Supports view, scope, domain, target, handler, message_type and include_inactive.
     /// Returns the kernel's count/routes/handlers/description JSON object.
+    /// Directory rows report literal message_types and may include frame_types,
+    /// caller_defined_message_types or accepts_other_message_types.
     pub async fn query_handlers(&self, params: Value) -> Result<Value> {
         self.call("kernel.registry", "QueryHandlers", params, json!({})).await
     }
