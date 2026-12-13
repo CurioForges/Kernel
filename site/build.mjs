@@ -33,6 +33,13 @@ function frame(title,body,desc='Unified runtime for independently developed soft
 function save(name,value){const target=path.join(out,name);fs.mkdirSync(path.dirname(target),{recursive:true});fs.writeFileSync(target,value)}
 const keywords={storage:'cursor pagination keyset query storage sort',lifecycle:'attach detach rolling update restart control plane',contract:'envelope receipt status message IPC file objects SDK',architecture:'runtime supervision IPC recovery durability ledger',observation:'logs observe subscriptions tracing progress',transport:'ipc endpoints named pipes Unix sockets',ports:'tcp managed port socket bindings',progress:'progress event', 'log-paging':'logs cursor pagination', 'domain-state':'supervision observation lifecycle', 'message-identity':'idempotency message identity deduplication'};
 const search=[];
+const legacyAnchors=(slug)=>slug==='contract'
+ ? '<span id="sdk-responsibility-boundary-python--node"></span><span id="api-semantics-and-naming-both-sdks"></span><span id="rust-sdk-candidate-c4-and-language-specific-api-boundary"></span>'
+ : slug==='getting-started'
+ ? '<span id="start-with-atelier-kernel-v007"></span><span id="windows-powershell"></span><span id="linux-and-macos"></span>'
+ : slug==='boundaries'
+ ? '<span id="rust-sdk-c4-语言适配候选"></span>' : '';
+
 for(const [i,[group,slug,title,source]] of manifest.entries()){
  const env={source};
  const tokens=md.parse(readPage(source),env);
@@ -40,18 +47,18 @@ for(const [i,[group,slug,title,source]] of manifest.entries()){
  const groups=[...new Set(manifest.map(([g])=>g))].map(g=>'<h3>'+g+'</h3>'+manifest.filter(([x])=>x===g).map(([,s,t])=>'<a '+(s===slug?'aria-current="page" ':'')+'href="'+dest(s)+'">'+esc(t)+'</a>').join('')).join('');
  const step=(j,label)=>manifest[j]?'<a href="'+dest(manifest[j][1])+'"><small>'+label+'</small>'+esc(manifest[j][2])+'</a>':'<span></span>';
  const origin='<div class="source"><a href="'+repo+'/blob/'+revision+'/'+source+'">View source at this documentation revision ↗</a></div>';
- const body='<div class="docs-layout"><aside class="sidebar"><details open data-doc-nav><summary>Documentation</summary><label for="doc-search">Search documentation</label><input id="doc-search" type="search" autocomplete="off" placeholder="Search this version…" data-search="'+base+'search.json"><div id="search-results" aria-live="polite"></div><nav aria-label="Documentation">'+groups+'</nav></details></aside><main id="main" class="doc"><div class="eyebrow">'+release+' / '+group+'</div><article>'+md.renderer.render(tokens,md.options,env)+'</article>'+origin+'<div class="pager">'+step(i-1,'Previous')+step(i+1,'Next')+'</div></main><aside class="toc" aria-label="On this page"><h3>On this page</h3>'+headings.map(({name,id})=>'<a href="#'+encodeURIComponent(id)+'">'+esc(name)+'</a>').join('')+'</aside></div>';
+ const body='<div class="docs-layout"><aside class="sidebar"><details open data-doc-nav><summary>Documentation</summary><label for="doc-search">Search documentation</label><input id="doc-search" type="search" autocomplete="off" placeholder="Search this version…" data-search="'+base+'search.json"><div id="search-results" aria-live="polite"></div><nav aria-label="Documentation">'+groups+'</nav></details></aside><main id="main" class="doc"><div class="eyebrow">'+release+' / '+group+'</div><article>'+legacyAnchors(slug)+md.renderer.render(tokens,md.options,env)+'</article>'+origin+'<div class="pager">'+step(i-1,'Previous')+step(i+1,'Next')+'</div></main><aside class="toc" aria-label="On this page"><h3>On this page</h3>'+headings.map(({name,id})=>'<a href="#'+encodeURIComponent(id)+'">'+esc(name)+'</a>').join('')+'</aside></div>';
  const rendered=frame(title+' · Atelier Kernel',body);
  save(docsRoot+slug+'/index.html',rendered);
  save('docs/'+slug+'/index.html',rendered.replace('</title>','</title><link rel="canonical" href="'+dest(slug)+'">'));
  search.push({title,group,url:dest(slug),text:(keywords[slug]||'')+' '+tokens.filter(t=>t.type==='inline'||t.type==='fence').map(tokenText).join(' ').slice(0,90000),headings:headings.map(h=>h.name)});
 }
 const docs='<main id="main" class="section"><div class="eyebrow">Atelier Kernel '+release+'</div><h1>Developer documentation</h1><div class="cards">'+manifest.map(([g,s,t])=>'<a class="panel" href="'+dest(s)+'"><small>'+g+'</small><h2>'+esc(t)+'</h2></a>').join('')+'</div></main>';
-const home=fs.readFileSync(path.join(root,'home.html'),'utf8').replaceAll('{{base}}docs/',base+docsRoot).replaceAll('{{base}}',base).replaceAll('{{repo}}',repo).replaceAll(' hot-swapping ', ' updating ');
+const home=fs.readFileSync(path.join(root,'home.html'),'utf8').replaceAll('{{base}}docs/',base+docsRoot).replaceAll('{{base}}',base).replaceAll('{{repo}}',repo).replaceAll('{{release}}',release).replaceAll(' hot-swapping ', ' updating ');
 save('index.html',frame('Atelier Kernel · Build business logic, not infrastructure',home,'A single-machine application kernel that helps developers and AI coding agents work within one domain and its public contracts.','<link rel="stylesheet" href="'+base+'assets/home.css">'));
 save(docsRoot+'index.html',frame('Documentation · Atelier Kernel',docs));
 save('docs/index.html',frame('Documentation · Atelier Kernel',docs).replace('</title>','</title><link rel="canonical" href="'+base+docsRoot+'">'));
-save('docs/release-007/index.html',frame('Historical release · Atelier Kernel','<main id="main" class="section"><h1>Historical release</h1><p><a href="'+repo+'/releases/tag/v0.0.7">GitHub release v0.0.7</a></p><p><a href="'+dest('release')+'">Current documentation: '+release+'</a></p></main>'));
+save('docs/release-007/index.html',frame('Historical release · Atelier Kernel','<main id="main" class="section"><h1 id="atelier-kernel-007-正式发布">Historical release</h1><span id="doc-search"></span><span id="search-results"></span><p><a href="'+repo+'/releases/tag/v0.0.7">GitHub release v0.0.7</a></p><p><a href="'+dest('release')+'">Current documentation: '+release+'</a></p></main>'));
 save('search.json',JSON.stringify(search));save('.nojekyll','');
 fs.cpSync(path.join(root,'assets'),path.join(out,'assets'),{recursive:true});
 save('assets/kernel.svg',fs.readFileSync(path.join(repoRoot,'docs','kernel.svg')));

@@ -15,6 +15,7 @@ on:
       - 'ci/**'
       - 'docs/**'
       - 'site/**'
+      - 'scripts/check_docs.py'
       - '**/*.md'
   workflow_dispatch:
     inputs:

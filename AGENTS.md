@@ -10,7 +10,7 @@ Atelier Kernel 的主要使用者就是 AI 编程代理。这份文件只回答�
 
 1. [README.md](README.md) —— 内核做什么 + 一句话最高准则
 2. [docs/INDEX.md](docs/INDEX.md) —— 找到你要的那一页
-3. 只在涉及契约/边界时读 [docs/CONSTITUTION.md](docs/CONSTITUTION.md)
+3. 只在涉及契约/边界时读 [docs/CONSTITUTION.md](docs/versions/v0.0.9/architecture/CONSTITUTION.md)
 
 > **不要通读别人的域代码。** 内核的设计目标就是让你不必这么做（见 §2 第 1 条）。你要的信息在消息契约里，不在别的域的实现里。
 
@@ -133,7 +133,7 @@ domain.handler("create", async (msg) => {
 domain.run();
 ```
 
-能力清单见 [docs/sdk/python.md](docs/sdk/python.md) / [docs/sdk/nodejs.md](docs/sdk/nodejs.md)。
+能力清单见 [docs/sdk/python.md](docs/versions/v0.0.9/sdk/python.md) / [docs/sdk/nodejs.md](docs/versions/v0.0.9/sdk/nodejs.md)。
 
 ### 3.4 域之间怎么协作
 
@@ -176,12 +176,12 @@ with open("vfs://out/clip.mp4", "wb") as f:
 
 ## 4. 改内核本身（任务 B）
 
-先读 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 的模块映射，再看这几条不可越过的边界：
+先读 [docs/ARCHITECTURE.md](docs/versions/v0.0.9/architecture/ARCHITECTURE.md) 的模块映射，再看这几条不可越过的边界：
 
 1. **`src/core/` 不得引用 `src/services/`**。`tests/cases/unit/discipline.rs` 会红。
 2. **终态历史只在 SQLite**（`audit` 表），核内不建全量内存索引，启动不载入历史（C3:54）。要加"记住某些终态"的逻辑，先想清楚它是不是在把历史搬回内存。
 3. **先盘后存**：DB 提交成功后才改内存状态；失败必须显式（`mark_unpersisted_failure`）。
-4. **改契约要三方同步**：`docs/CONSTITUTION.md` + `sdk/python` + `sdk/nodejs`（B5）。只改一端会导致跨语言行为不一致，这是硬性要求。
+4. **改契约要三方同步**：`docs/CONSTITUTION.md` + Python、Node.js、Rust SDK（B5）。只改一端会导致跨语言行为不一致，这是硬性要求。
 5. **改传输/端点**时注意：`EndpointStream::read` 是阻塞语义，`EndpointReader::read` 是无数据返回 `WouldBlock` 的轮询语义，别混用。
 
 ### 测试结构（不要新增 `tests/*.rs`）
@@ -247,5 +247,5 @@ Linux/macOS 的行为由 CI 覆盖（`cargo check --tests --target x86_64-unknow
 ## 7. 提交与文档
 
 - 提交信息用 `type(scope): 说明`（`feat` / `fix` / `perf` / `refactor` / `test` / `docs`）。
-- **文档只有一份事实来源**：根目录只有 `README.md`；契约在 `docs/CONSTITUTION.md`；能力在 `docs/capabilities/`；SDK 在 `docs/sdk/`。不要新建平行的说明文件，改动后同步更新对应文档。
+- **文档只有一份事实来源**：根目录只有 `README.md`；当前契约、能力和 SDK 正文按 [版本规范](docs/versions/README.md) 维护。不要新建平行的说明文件，改动后同步更新对应文档。
 - 历史设计与验收记录放 `docs/archive/`，不要放在 `docs/` 顶层。

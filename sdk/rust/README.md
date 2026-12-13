@@ -14,7 +14,7 @@ The integration suite requires Python and Node and the built SDK example. CI run
 
 Call `handler(name, contract, f)` with an explicit JSON definition. `run` and `run_with`
 await the kernel's registration receipt before application startup. See the
-[handler contract](https://github.com/CurioForges/Kernel/blob/master/docs/SDK_CONTRACT.md#business-handler-contracts)
+[handler contract](https://github.com/CurioForges/Kernel/blob/master/docs/versions/v0.0.9/protocol/SDK_CONTRACT.md#business-handler-contracts)
 and the executable example for the fields and receipt behavior.
 
 ## C4 Rust language adaptation
@@ -53,4 +53,4 @@ Then add to `Cargo.toml`:
 atelier-sdk = { path = "atelier-sdk-0.0.9" }
 ```
 
-See the [Rust SDK guide](https://github.com/CurioForges/Kernel/blob/master/docs/sdk/rust.md) and the packaged `examples/domain.rs`. The Rust SDK is offered under the [MIT license](https://github.com/CurioForges/Kernel/blob/master/LICENSE).
+See the [Rust SDK guide](https://github.com/CurioForges/Kernel/blob/master/docs/versions/v0.0.9/sdk/rust.md) and the packaged `examples/domain.rs`. The Rust SDK is offered under the [MIT license](https://github.com/CurioForges/Kernel/blob/master/LICENSE).

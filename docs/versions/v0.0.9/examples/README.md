@@ -76,6 +76,6 @@ atelier-kernel call worker.echo '{"text":"hello"}' --db ./data/atelier_kernel.db
 atelier-kernel call client.forward '{"text":"hello"}' --db ./data/atelier_kernel.db
 ```
 
-The second call travels from the CLI to `client.forward`, then from that domain to `worker.echo`. The CLI prints the **complete terminal receipt JSON**; for these calls, the business payload in `data` is `{"echo":{"text":"hello"}}`. A `completed` receipt exits with code 0; other terminal receipts exit nonzero. CLI argument or IPC failures may exit without a receipt. See the [CLI reference](cli.md#cli-and-error-handling).
+The second call travels from the CLI to `client.forward`, then from that domain to `worker.echo`. The CLI prints the **complete terminal receipt JSON**; for these calls, the business payload in `data` is `{"echo":{"text":"hello"}}`. A `completed` receipt exits with code 0; other terminal receipts exit nonzero. CLI argument or IPC failures may exit without a receipt. See the [CLI reference](../operations/cli.md#cli-and-error-handling).
 
-See [the Python SDK guide](../../sdk/python.md) for the SDK and [the domain guide](../../VARIANT_GUIDE.md) for configuration details. For a production-scale public example, see [RunnerMeld](https://github.com/CurioForges/RunnerMeld).
+See [the Python SDK guide](../sdk/python.md) for the SDK and [the domain guide](../operations/VARIANT_GUIDE.md) for configuration details. For a production-scale public example, see [RunnerMeld](https://github.com/CurioForges/RunnerMeld).

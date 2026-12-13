@@ -1,152 +1,170 @@
 [
   [
     "Start",
+    "index",
+    "Documentation index",
+    "docs/versions/v0.0.9/README.md"
+  ],
+  [
+    "Start",
     "getting-started",
     "Getting started",
-    "docs/QUICKSTART.md"
+    "docs/versions/v0.0.9/operations/QUICKSTART.md"
   ],
   [
     "Start",
     "concepts",
     "Core concepts",
-    "docs/versions/v0.0.9/concepts.md"
+    "docs/versions/v0.0.9/architecture/concepts.md"
   ],
   [
     "Guides",
     "domains",
     "Build a domain",
-    "docs/VARIANT_GUIDE.md"
+    "docs/versions/v0.0.9/operations/VARIANT_GUIDE.md"
+  ],
+  [
+    "Guides",
+    "capabilities",
+    "Capabilities and contracts",
+    "docs/versions/v0.0.9/capabilities/INDEX.md"
   ],
   [
     "Guides",
     "storage",
     "Storage queries and paging",
-    "docs/capabilities/storage-query-pagination.md"
+    "docs/versions/v0.0.9/capabilities/storage-query-pagination.md"
   ],
   [
     "Guides",
     "indexes",
     "Storage indexes",
-    "docs/capabilities/storage-indexes.md"
+    "docs/versions/v0.0.9/capabilities/storage-indexes.md"
   ],
   [
     "Guides",
     "observation",
     "Observation and logs",
-    "docs/capabilities/observation.md"
+    "docs/versions/v0.0.9/capabilities/observation.md"
   ],
   [
     "Guides",
     "lifecycle",
     "Domain lifecycle and control",
-    "docs/capabilities/control-plane.md"
+    "docs/versions/v0.0.9/operations/control-plane.md"
   ],
   [
     "Reference",
     "python",
     "Python SDK",
-    "docs/sdk/python.md"
+    "docs/versions/v0.0.9/sdk/python.md"
   ],
   [
     "Reference",
     "node",
     "Node.js SDK",
-    "docs/sdk/nodejs.md"
+    "docs/versions/v0.0.9/sdk/nodejs.md"
   ],
   [
     "Reference",
     "rust",
     "Rust SDK",
-    "docs/sdk/rust.md"
+    "docs/versions/v0.0.9/sdk/rust.md"
   ],
   [
     "Reference",
     "contract",
     "SDK and message contract",
-    "docs/SDK_CONTRACT.md"
+    "docs/versions/v0.0.9/protocol/SDK_CONTRACT.md"
   ],
   [
     "Reference",
     "cli",
     "CLI and error handling",
-    "docs/versions/v0.0.9/cli.md"
+    "docs/versions/v0.0.9/operations/cli.md"
   ],
   [
     "Internals",
     "architecture",
     "Architecture",
-    "docs/ARCHITECTURE.md"
+    "docs/versions/v0.0.9/architecture/ARCHITECTURE.md"
   ],
   [
     "Internals",
     "boundaries",
     "Architectural boundaries",
-    "docs/CONSTITUTION.md"
+    "docs/versions/v0.0.9/architecture/CONSTITUTION.md"
   ],
   [
     "Examples",
     "examples",
     "Examples",
-    "docs/versions/v0.0.9/examples.md"
+    "docs/versions/v0.0.9/examples/README.md"
   ],
   [
     "Guides",
     "transport",
     "IPC transport",
-    "docs/capabilities/transport.md"
+    "docs/versions/v0.0.9/capabilities/transport.md"
   ],
   [
     "Guides",
     "ports",
     "Managed port bindings",
-    "docs/capabilities/port-bindings.md"
+    "docs/versions/v0.0.9/capabilities/port-bindings.md"
   ],
   [
     "Guides",
     "process-cleanup",
     "Process-tree cleanup",
-    "docs/capabilities/process-reaping.md"
+    "docs/versions/v0.0.9/capabilities/process-reaping.md"
   ],
   [
     "Guides",
     "process-diagnostics",
     "Process diagnostics",
-    "docs/capabilities/process-diagnostics.md"
+    "docs/versions/v0.0.9/capabilities/process-diagnostics.md"
   ],
   [
     "Guides",
     "backpressure",
     "Outbox backpressure",
-    "docs/capabilities/outbox-overflow.md"
+    "docs/versions/v0.0.9/capabilities/outbox-overflow.md"
   ],
   [
     "Guides",
     "progress",
     "Task progress",
-    "docs/capabilities/progress.md"
+    "docs/versions/v0.0.9/capabilities/progress.md"
   ],
   [
     "Guides",
     "log-paging",
     "Log queries and pagination",
-    "docs/capabilities/log-query-pagination.md"
+    "docs/versions/v0.0.9/capabilities/log-query-pagination.md"
   ],
   [
     "Guides",
     "domain-state",
     "Domain state observation",
-    "docs/capabilities/domain-state-observation.md"
+    "docs/versions/v0.0.9/capabilities/domain-state-observation.md"
   ],
   [
     "Reference",
     "message-identity",
     "Message identity",
-    "docs/MESSAGE_IDENTITY.md"
+    "docs/versions/v0.0.9/protocol/MESSAGE_IDENTITY.md"
   ],
   [
     "Version",
     "release",
     "Release v0.0.9",
-    "docs/versions/v0.0.9/README.md"
+    "docs/versions/v0.0.9/release/README.md"
+  ],
+  [
+    "Version",
+    "distribution",
+    "Distribution and checksums",
+    "docs/versions/v0.0.9/operations/GITHUB_DISTRIBUTION.md"
   ]
 ]

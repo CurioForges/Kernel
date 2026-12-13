@@ -11,11 +11,14 @@
                                 归档里本来就允许出现已废弃的名字，正常门禁不开）
 """
 import io
+import json
 import os
 import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CURRENT = json.load(open(os.path.join(ROOT, "docs", "versions", "current.json"), encoding="utf-8"))["version"]
+VERSION_DOCS = os.path.join(ROOT, "docs", "versions", CURRENT)
 SKIP_DIRS = {"target", "node_modules", "tmp", ".git", "dist", "build"}
 INCLUDE_ARCHIVE = os.environ.get("DOCS_CHECK_INCLUDE_ARCHIVE") == "1"
 if not INCLUDE_ARCHIVE:
@@ -61,7 +64,7 @@ def src_text():
 
 # ── 参考集：从代码里抽出来的"真实存在的东西" ─────────────────────────────────
 SRC = src_text()
-MAIN_RS = read(os.path.join(ROOT, "src", "main.rs"))
+CLI_SRC = "\n".join(read(os.path.join(ROOT, "src", file)) for file in ("main.rs", "discovery_cli.rs"))
 SDK_PY = read(os.path.join(ROOT, "sdk", "python", "atelier_sdk", "__init__.py"))
 SDK_JS = read(os.path.join(ROOT, "sdk", "nodejs", "index.js"))
 
@@ -70,11 +73,14 @@ sdk_members |= set(re.findall(r"^\s*@property\s*\n\s*def ([A-Za-z_]\w*)", SDK_PY
 sdk_members |= set(re.findall(r"self\.([a-z_]\w*) =", SDK_PY))
 sdk_members |= set(re.findall(r"^\s+(?:async\s+)?(?:get\s+)?([A-Za-z_]\w*)\s*\(", SDK_JS, re.M))
 sdk_members |= set(re.findall(r"this\.([A-Za-z_]\w*) =", SDK_JS))
-sdk_members |= {"mjs", "js", "py", "json"}
+for module in ("lib.rs", "facilities.rs"):
+    rust = read(os.path.join(ROOT, "sdk", "rust", "src", module))
+    sdk_members |= set(re.findall(r"^\s*pub (?:async )?fn ([A-Za-z_]\w*)", rust, re.M))
+sdk_members |= {"mjs", "js", "py", "json", "rs"}
 
 kernel_targets = set(re.findall(r'"((?:kernel|web_ui)\.[a-z_.]+)"', SRC))
 env_names = set(re.findall(r'"(ATELIER_[A-Z0-9_]+)"', SRC))
-cli_flags = set(re.findall(r'"(--[a-z][a-z-]*)"', MAIN_RS))
+cli_flags = set(re.findall(r'"(--[a-z][a-z-]*)"', CLI_SRC))
 
 NEGATIVE = ("没有", "已移除", "旧版", "不再", "does not", "已删除", "不是", "无 ")
 
@@ -119,9 +125,13 @@ for path in walk_md():
             if not os.path.exists(os.path.join(ROOT, target)):
                 fail("src-path", where, target)
 
-        for flag in FLAGREF.findall(line):
+        if any(word in line for word in ("已移除", "不再有任何作用")):
+            flags = []
+        else:
+            flags = FLAGREF.findall(line)
+        for flag in flags:
             count("cli-flag")
-            if flag not in cli_flags:
+            if flag not in cli_flags and flag != "--help":
                 fail("cli-flag", where, flag)
 
         # 否定句跳过：这些行是在说"没有 X / 已移除 X"，不该判成漂移
@@ -156,9 +166,11 @@ def capability_rows(path):
     return rows
 
 
-PY_DOC = os.path.join(ROOT, "docs", "sdk", "python.md")
-JS_DOC = os.path.join(ROOT, "docs", "sdk", "nodejs.md")
-if os.path.exists(PY_DOC) and os.path.exists(JS_DOC):
+PY_DOC = os.path.join(VERSION_DOCS, "sdk", "python.md")
+JS_DOC = os.path.join(VERSION_DOCS, "sdk", "nodejs.md")
+if not (os.path.isfile(PY_DOC) and os.path.isfile(JS_DOC)):
+    fail("sdk-table", rel(VERSION_DOCS), "missing Python or Node.js SDK guide")
+else:
     py_rows, js_rows = capability_rows(PY_DOC), capability_rows(JS_DOC)
     count("sdk-table", len(py_rows))
     if py_rows != js_rows:
@@ -166,9 +178,11 @@ if os.path.exists(PY_DOC) and os.path.exists(JS_DOC):
              "%s vs %s" % (py_rows, js_rows))
 
 # ── 规则 8：发布包目录树必须与本地打包脚本一致 ──────────────────────────────
-GUIDE = os.path.join(ROOT, "docs", "VARIANT_GUIDE.md")
+GUIDE = os.path.join(VERSION_DOCS, "operations", "VARIANT_GUIDE.md")
 SCRIPT = os.path.join(ROOT, "scripts", "build_dist.sh")
-if os.path.exists(GUIDE) and os.path.exists(SCRIPT):
+if not (os.path.isfile(GUIDE) and os.path.isfile(SCRIPT)):
+    fail("release-layout", rel(GUIDE), "missing guide or packaging script")
+else:
     blocks, current, in_block = [], [], False
     for line in read(GUIDE).splitlines():
         if line.strip().startswith("```"):

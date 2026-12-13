@@ -50,6 +50,9 @@ for(const [file,content] of html){
 }
 const docs=JSON.parse(fs.readFileSync(path.join(dist,'search.json'),'utf8'));
 assert.equal(docs.length,manifest.length);
+assert(html.get(path.join(dist,'index.html'))?.includes('ATELIER KERNEL / '+release),'homepage release mismatch');
+assert(!html.get(path.join(dist,'index.html')).includes('{{release}}'),'unexpanded homepage release');
+assert(fs.existsSync(path.join(repoRoot,'docs','INDEX.md')),'missing bundled documentation entry');
 const versionDir=path.join(dist,'docs',release);
 assert.equal(fs.readdirSync(versionDir,{withFileTypes:true}).filter(x=>x.isDirectory()).length,docs.length);
 for(const [,slug,,source] of manifest){
@@ -62,11 +65,19 @@ for(const [,slug,,source] of manifest){
 }
 for(const slug of ['getting-started','python','node','rust']){
  const content=html.get(path.join(versionDir,slug,'index.html'));
- assert(content.includes(release)&&!/(?:atelier[-_]sdk[-_])0\\.0\\.[6-8]/.test(content),'inconsistent install version: '+slug);
+ assert(content.includes(release)&&!/(?:atelier[-_]sdk[-_])0\.0\.[6-8]/.test(content),'inconsistent install version: '+slug);
 }
 for(const [slug,term] of [['storage','cursor pagination'],['ports','managed port'],['transport','named pipes'],['process-cleanup','process'],['process-diagnostics','diagnostics'],['backpressure','outbox'],['progress','progress'],['log-paging','logs'],['domain-state','supervision'],['message-identity','idempotency']]){
  const entry=docs.find(d=>d.url.endsWith('/'+slug+'/'));
  assert(entry&&[entry.title,entry.text].join(' ').toLowerCase().includes(term),slug+' missing from search');
+}
+for(const [slug,ids] of Object.entries({
+ contract:['sdk-responsibility-boundary-python--node','api-semantics-and-naming-both-sdks'],
+ 'getting-started':['start-with-atelier-kernel-v007','windows-powershell','linux-and-macos'],
+ 'release-007':['atelier-kernel-007-正式发布'],
+})){
+ const index=anchors.get(path.join(dist,'docs',slug,'index.html'));
+ assert(index&&ids.every(id=>index.has(id)),'old public anchor missing: '+slug);
 }
 console.log(html.size+' HTML pages; '+paths+' local paths; '+fragments+' local anchors ('+cross+' cross-page); '+tagChecks+' revision-bound GitHub paths; '+tagFragments+' revision-bound source anchors');
 console.log(live.size+' distinct other external URLs inventoried (not HTTP-probed by this offline check)');

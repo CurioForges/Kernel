@@ -17,7 +17,7 @@ export const manifest=readJSON('docs/versions/'+release+'/pages.json');
 const groups=new Set(['Start','Guides','Reference','Internals','Examples','Version']);
 const slugs=new Set(),sources=new Set();
 for(const [group,slug,title,source] of manifest){
- if(!groups.has(group)||!/^\w[\w-]*$/.test(slug)||!title||!source.startsWith('docs/')||path.posix.normalize(source)!==source||slugs.has(slug)||sources.has(source))
+ if(!groups.has(group)||!/^\w[\w-]*$/.test(slug)||!title||!source.startsWith('docs/versions/'+release+'/')||path.posix.normalize(source)!==source||slugs.has(slug)||sources.has(source))
    throw Error('Invalid or duplicate documentation entry: '+slug);
  slugs.add(slug);sources.add(source);
 }
