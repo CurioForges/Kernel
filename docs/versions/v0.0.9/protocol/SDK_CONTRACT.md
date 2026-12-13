@@ -234,7 +234,7 @@ Naming rules:
 
 - Python uses `snake_case`, Node uses `camelCase`; the same capability maps to the same name after case conversion.
 - Operation methods are asynchronous across the three SDKs. Python and Node.js retain their documented run_async / runAsync lifecycle methods; Rust exposes run / run_with.
-- Every capability below exists on both sides with identical semantics.
+- All three SDKs follow the same kernel contracts. Language-specific API differences are documented below.
 
 | Capability | Python | Node.js | Rust |
 |---|---|---|---|
