@@ -1,12 +1,24 @@
 # GitHub distribution
 
-Gitea remains the version authority. GitHub does not bump versions, write tags or
-dispatch domain rebuilds. Pull requests and manual branch builds produce CI
-artifacts only. To publish, push an existing release tag that contains this
-workflow (for example, via the Gitea mirror), or run
-`gh workflow run build-kernel.yml --ref vX.Y.Z --repo CurioForges/Kernel`
-if the mirrored tag did not trigger a build. The tag, kernel and all three SDKs
-must agree on the version.
+## Manual release entry points
+
+Gitea is the version authority. Merging a PR, pushing a branch, or mirroring a
+version tag does not start a formal release under these workflows.
+
+- **Gitea:** Run **Kernel release** manually from `master`. Choose `bump` for a
+  new version, use `resume_tag` to resume from its existing version commit, or
+  supply `notify_tag` to notify downstream repositories for an already published
+  release without rebuilding it.
+- **GitHub:** After the Gitea release tag is mirrored, manually run **Build Kernel
+  and SDKs** on that existing tag:
+  `gh workflow run build-kernel.yml --ref vX.Y.Z --repo CurioForges/Kernel`.
+  Select a tag that contains the workflow; historical tags retain their original
+  workflow definitions. The tag, kernel and all three SDKs must agree on the
+  version. GitHub creates neither version commits nor tags.
+- **CI and mirrors:** Pull requests and manual GitHub branch builds produce CI
+  artifacts only. Website previews are unchanged. The CNB/GitLab mirror job
+  copies already published Gitea releases; it does not choose or increment a new
+  Kernel version.
 
 GitHub builds Linux x86_64 and AArch64, Windows x86_64, and macOS ARM64.
 The runtime archive names and root layout match Gitea. Each runtime archive

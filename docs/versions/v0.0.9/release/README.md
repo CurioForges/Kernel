@@ -11,6 +11,8 @@
 
 ## 发行和验证
 
+维护者请参阅[现行手动发版流程](../operations/GITHUB_DISTRIBUTION.md#manual-release-entry-points)。此流程变更不追溯修改 v0.0.9 的发行记录、标签或产物。
+
 GitHub 发行包含 Windows x86-64、Linux x86-64/AArch64、macOS ARM64 四个运行包，另有 Python wheel、Node.js tgz、Rust crate 和校验文件。Gitea v0.0.9 发行提供 Windows 和两种 Linux 运行包；macOS ARM64 从 GitHub 同版本发行下载。分别以各自发行页的 SHA-256 为准，不假设独立构建字节相同。
 
 `--smoke-test` 默认只确认域就绪与注册，不执行业务示例。需要验证往返时，在隔离配置中加入明确的安全探针；详见[快速开始](../operations/QUICKSTART.md)。文档与发行二进制同版，后续文档勘误不改已有 tag 或产物。

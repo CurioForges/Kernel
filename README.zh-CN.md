@@ -20,6 +20,8 @@
 
 从 [v0.0.9 发行页](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9) 下载 Windows x64、Linux x64、Linux ARM64 或 macOS ARM64 的预编译包。下载无需 GitHub 或 Gitea 令牌。[快速开始](docs/versions/v0.0.9/operations/QUICKSTART.md#中文)说明如何核对 SHA-256、安装包内的 Python SDK 并验证处理器注册；也可选择执行一次真实消息往返；也说明如何用 `cargo build --locked --release` 从源码构建。
 
+维护者请使用 [Gitea 与 GitHub 的手动发版入口](docs/versions/v0.0.9/operations/GITHUB_DISTRIBUTION.md#manual-release-entry-points)；合并与标签镜像不会自动发版。
+
 ## SDK
 
 | 语言 | 发行文件 | 指南 |

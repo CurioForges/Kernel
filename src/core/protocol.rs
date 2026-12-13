@@ -300,13 +300,14 @@ pub enum DomainStatus {
 #[serde(rename_all = "snake_case")]
 pub enum ContractStatus {
     // --- Standard 4-Stage Lifecycle Receipts ---
-    /// Stage 1: Kernel validated contract & target and wrote message to target domain pipe.
+    /// Stage 1: The target outbox accepted the message (or the kernel accepted it for direct handling).
+    /// This does not require a physical pipe write. See Constitution C3.
     Sent,
-    /// Stage 2: Target domain read message from pipe.
+    /// Stage 2: The target reports receipt.
     Received,
     /// Stage 3: Target domain began executing the matched handler function.
     Started,
-    /// Stage 4: Target domain handler finished execution (terminal state).
+    /// Stage 4: The successful result satisfies the serving handler contract (terminal state).
     Completed,
 
     // --- Global Contract Rejection & Exception Statuses (Terminal) ---

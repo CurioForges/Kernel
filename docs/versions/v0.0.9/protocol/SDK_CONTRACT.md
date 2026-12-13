@@ -110,43 +110,32 @@ System pushes use `DeliveryPolicy::Ephemeral`.
 
 ## Local Transport Safeguards
 
-SDK 只承担协议传输：连接两条命名端点、JSON-Lines 编解码、handler 分发与四阶段回执上报、回执关联。**它不实现任何策略**——没有默认超时、没有提交窗口、没有结果过期：
+SDK 负责命名端点传输、JSON-Lines 编解码、handler 分发、回执上报与关联。SDK 的本地状态不是内核的准入或执行判决。
 
-调用方法见 [三语言 API 对照](#api-semantics-and-naming-python-nodejs-and-rust)。Python 用 `timeout=None`、Node.js 用未设置的 `options.timeout`、Rust 用 `Option<Duration>::None` 表示不设默认时限。显式超时或取消只停止本地等待，不能取消已投递的业务。迟到结果能否再次等待取决于调用方是否仍持有该结果，见下方 API 对照。
+调用方法见 [三语言 API 对照](#api-semantics-and-naming-python-nodejs-and-rust)。默认时限、初始回执的有界关联与已知 ID 的结果槽分别见[等待与结果所有权](#result-ownership)。
 
 ### 本地限制与内核终态的边界（硬约束）
 
-内核是全系统唯一具备准入判定权的一方：每条真正提交给内核的消息都由内核给出明确终态。SDK 不得替内核判决。下述保留窗口和统计字段使用 Python/Node 实现名；Rust 的传输差异见 [Rust SDK](#rust-sdk-c4-and-language-specific-api-boundary)。
+内核是全系统唯一具备准入判定权的一方：每条真正提交给内核的消息都由内核给出明确终态。SDK 不得替内核判决。下述统计字段使用 Python/Node 实现名；Rust 的传输差异见 [Rust SDK](#rust-sdk-c4-and-language-specific-api-boundary)。
 
-1. **没有默认超时**。不传 `timeout` 就一直等内核的初始回执与终态；只有调用方显式要求才允许本地放弃等待——这正是"SDK 不替内核决定这条消息失败"。
-2. **已经写入就不许忘**。帧写进管道后，即使本地等待超时，SDK 仍保留该提交的回执归属（有界，`ORPHAN_LIMIT=4096`，先进先出），迟到的回执照样能关联到 `message_id` 并进入 `wait_result`。丢弃计入 `stats().dropped_orphan_receipts`，正常为 0。
-3. **关闭后不许假装提交**。`shutdown()` 之后调用 `send` / `request` 立即以 `local_backpressure`（`data.reason="sdk closed"`、`submitted=false`）拒绝，不再"静默不写然后等超时"；被丢弃的帧计入 `stats().dropped_frames`。
-4. **本地断开不证明权威终态**。SDK 在读端点 EOF 或读错误时以本地 `transport_closed` 结束尚未完成的等待。它没有因此取得、代写或证明内核已提交的权威终态，也不能据此断定远端未执行。拿不到已确认的结果时保留原操作身份，通过业务域公开契约恢复或确认，不能仅凭断线自动重发。内核故障收敛见 [宪法](../architecture/CONSTITUTION.md#核心可靠性重实现的内部边界)，重启与业务幂等边界见 [消息身份](MESSAGE_IDENTITY.md)。
-5. **一切丢弃都要可观测**。`stats()` 暴露十个计数：`pending` / `results` / `orphans` / `dropped_orphan_receipts` / `local_backpressure` / `unmatched_receipts` / `malformed_frames` / `unknown_statuses` / `dropped_frames` / `transport_closed`。它们只描述 SDK 自己的内存与本地失败，不代表内核状态。
+1. **关闭后不许假装提交**。`shutdown()` 之后调用 `send` / `request` 立即以 `local_backpressure`（`data.reason="sdk closed"`、`submitted=false`）拒绝，不再"静默不写然后等超时"；被丢弃的帧计入 `stats().dropped_frames`。
+2. **本地断开不证明权威终态**。SDK 在读端点 EOF 或读错误时以本地 `transport_closed` 结束尚未完成的等待。它没有因此取得、代写或证明内核已提交的权威终态，也不能据此断定远端未执行。拿不到已确认的结果时保留原操作身份，通过业务域公开契约恢复或确认，不能仅凭断线自动重发。内核故障收敛见 [宪法](../architecture/CONSTITUTION.md#核心可靠性重实现的内部边界)，重启与业务幂等边界见 [消息身份](MESSAGE_IDENTITY.md)。
+3. **一切丢弃都要可观测**。`stats()` 暴露十个计数：`pending` / `results` / `orphans` / `dropped_orphan_receipts` / `local_backpressure` / `unmatched_receipts` / `malformed_frames` / `unknown_statuses` / `dropped_frames` / `transport_closed`。它们只描述 SDK 自己的内存与本地失败，不代表内核状态。
 
-### 两处"用内核词汇说话"的说明
+### 回执与本地诊断
 
 - `_dispatch` 在域内**没有该 handler** 时回 `target_invalid`：路由仍在，是**本域自己**对无法处理的消息给出的回执，不是内核的准入裁决。
 - handler 抛出的非 `DomainExecutionFailed` 异常由 SDK 兜底上报 `execution_failed`，载荷固定为 `{error:"handler_exception", reason}`。这是 SDK 定义的兜底 schema；业务需要自己的错误结构时应显式抛 `DomainExecutionFailed`。
 - 回执状态若既不在四阶段（`sent`/`received`/`started`）也不在终态集合内，计入 `stats().unknown_statuses` 并丢弃，绝不静默当作"非终态"永久等待；找不到归属的回执计入 `unmatched_receipts`，无法解析的帧计入 `malformed_frames`。
 
-本地状态与内核状态用词分离：`local_backpressure`（端到端已关闭，帧从未写入）、`transport_closed`（读端点 EOF/错误）、`result_in_use`（`forget_result` 时该结果仍有等待者）、`unknown_message`（id 从未在此 SDK 实例出现过）——**这四个都不是内核终态**，不会被内核发出，也不代表内核对这些消息的任何判断。
+本地状态与内核状态用词分离：`local_backpressure`（端到端已关闭，帧从未写入）、`transport_closed`（读端点 EOF/错误）、`result_in_use`（`forget_result` 时该结果仍有等待者）、`unknown_message`（此 SDK 实例当前没有该 ID 的可等待结果；不区分从未持有或已释放）——**这四个都不是内核终态**，不会被内核发出，也不代表内核对这些消息的任何判断。
 
-> `local_backpressure` 现在只有一个来源：端到端已关闭（`shutdown()` 或传输断开）。它表示帧**从未交给内核**，与 `completed` / `execution_failed` / `target_invalid` / `contract_invalid` 这些内核状态严格区分，调用方可以据此安全重试。孤儿保留上限是模块常量，不是构造参数。
+> `local_backpressure` 现在只有一个来源：端到端已关闭（`shutdown()` 或传输断开）。它表示帧**从未交给内核**，与 `completed` / `execution_failed` / `target_invalid` / `contract_invalid` 这些内核状态严格区分，调用方可以据此安全重试。
 
 `shutdown()` 是协作式的：把实例标记为已关闭、结束 `run` / `runAsync` 主循环、销毁端点流并让出事件循环。**它不会中断语言运行时里正在执行的业务函数**；进程停止与重启是内核 supervisor 的职责。SDK 没有独立的入站并发配额，也没有可配置的排空宽限期。
 
 Async storage helpers send existing kernel.storage CRUD messages and return kernel
 response data. They do not implement storage, transactions, migration or paging.
-send returns kernel-assigned ID(s) after initial receipts for all unique targets: a
-string target yields one id, a target list yields an id list.
-wait_result/wait_results consume results by ID and never trigger a second send.
-request combines send/wait for a single target.
-Timeout is a caller decision, not an SDK policy: without an explicit timeout the SDK
-waits for the kernel's receipt, and a local timeout only stops local waiting while the
-receipt correlation is kept (bounded orphan retention). Results do not expire; consume
-them with wait_result or release them with forget_result. `stats()` exposes transport
-counters only and never represents kernel state.
 
 Request context is a read-only snapshot of the current kernel envelope identity:
 logical_id, message_id, source_domain, target and message_type. The SDK generates
@@ -167,7 +156,7 @@ Python/Node 的现有调用保持不变。SDK **没有独立的入站并发配�
 
 ## Port bindings and domain state
 
-`domain.bindings` exposes the kernel-assigned private endpoint for each configured public port binding. See [端口绑定](../capabilities/port-bindings.md). `probe_handler` is compatibility-only and does not execute a health probe. Updates without explicit spec reread the source boot file.
+`domain.bindings` exposes the kernel-assigned private endpoint for each configured public port binding. See [端口绑定](../capabilities/port-bindings.md). `probe_handler` is compatibility-only and does not execute a health probe. For how updates without an explicit spec resolve the source, see [UpdateDomain](../operations/control-plane.md).
 
 `on_observation` / `onObservation` also receives DomainStatusChanged and DomainStateSnapshot (after `subscribe_observer` / `subscribeObserver`). The former is best-effort; the latter carries the latest current-state image and coalesces slow delivery. **The SDK keeps no state cache** — there is no `domain.observer` sub-object and no `domain_states` / `domainStates`; a caller that needs the latest image must retain it from the events it receives. No polling, persistent replay, or subscriber queue settings. See [域状态观察](../capabilities/domain-state-observation.md). The snapshot does not make ordinary lifecycle observations lossless.
 
@@ -206,7 +195,6 @@ Rules:
 
 - **发送**：Python/Node.js 的 `send` 接收一个目标字符串或目标列表，相应返回一个 ID 或有序 ID 列表；Rust 分别用 `send` / `send_many`，并显式传入可选 `Duration`。ID 是消息标识，不能据此认定执行成功。显式多目标的语义见 [消息身份与扇出](MESSAGE_IDENTITY.md)。
 - **请求**：`request` 只支持一个目标，等待完整终态回执；Python/Node.js 成功回包为对象，Rust 返回类型化 `Receipt`，错误为相应语言的 `DomainRequestError`。业务结果见回执的 `data`，它的含义由生产者契约定义；阶段定义以 [宪法 C3](../architecture/CONSTITUTION.md#c3--四阶段回执与零盲发契约) 为准。
-- **等待所有权**：三语言 `request` 在取得 ID 后拥有结果槽，完成、超时或已支持的本地取消退出该调用时会释放该槽。需要保存迟到回执时，先用 `send`（或 Rust `send_many`）取得 ID，再用 `wait_result`／`waitResult`；未消费或显式遗忘前，本地等待超时本身不清除已知 ID 的结果槽，但不保证连接或代际失效后仍可查询。超时、取消或断开都不授权重发。
 
 Naming rules:
 
@@ -229,10 +217,12 @@ Naming rules:
 | C4 objects | `enable_file_interception` and `put_object`, `get_object`, `delete_object`, `list_objects` | `enableFileInterception` and `putObject`, `getObject`, `deleteObject`, `listObjects` | Explicit `write_vfs`, `open_vfs`, `new_staging_file` and `put_object`; no interception or auto-adoption on Drop |
 | Managed ports | `bindings` property | `bindings` property | `bindings()` |
 
-An explicit timeout stops the local wait, not an operation already dispatched. Rust's
-`Option<Duration>::None` does not add a timeout. See [C4](#c4-file-objects-vfs)
-and the [Rust-specific boundary](#rust-sdk-c4-and-language-specific-api-boundary)
-for explicit adoption and file-reference behavior.
+### Result ownership
+
+- **本地时限**：不传超时不会设置 SDK 默认时限（Python `timeout=None`、Node.js 不传 `options.timeout`、Rust `Option<Duration>::None`）。显式超时或语言支持的本地取消只停止等待；不取消已经投递的业务，也不授权重发。
+- **尚未取得 ID**：停止等待初始回执后，SDK 可以有界保留提交与迟到回执的关联。孤儿提交保留上限为 4096，超限可淘汰；相关计数只描述本地状态。保留关联不保证回执到达，也不会把 ID 补交给已经返回的调用。
+- **`request` 已取得 ID**：`request` 自己拥有结果槽，调用结束时负责释放，包括超时及支持的本地取消。错误即使带 ID，也不保证该 ID 还能再等。
+- **调用方持有 ID**：需要等待迟到结果时，用 `send`（Rust 多目标用 `send_many`）取得 ID，再用独立的 `wait_result`／`waitResult`。仅本地超时不会释放该已知 ID 的未消费结果。观察到终态（含失败）后，待现有等待者退出即消费结果；也可在无等待者时显式 `forget_result`／`forgetResult`。这不提供跨连接或跨代际保留；连接失效参见[本地传输边界](#local-transport-safeguards)。
 
 ## 域侧端点与 SDK 形态
 

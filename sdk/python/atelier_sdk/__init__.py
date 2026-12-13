@@ -219,7 +219,7 @@ class AtelierDomain:
             ids = await asyncio.wait_for(asyncio.shield(future), None if timeout is None else timeout)
             return ids[0] if isinstance(targets, str) else ids
         except (asyncio.TimeoutError, asyncio.CancelledError):
-            # 帧已在管道里：本地停止等待，但内核的回执仍会到来，保留它的归属。
+            # 本地已停止等待初始回执；有界地保留关联，不保证回执到达。
             entry = self._pending.get(seq)
             if entry is not None:
                 self._remember_orphan(seq, entry)
@@ -248,7 +248,7 @@ class AtelierDomain:
     async def wait_result(self, message_id, *, timeout=None):
         entry = self._results.get(message_id)
         if entry is None:
-            # 区分"从没收到过"和"收到过但本地条目已过期"，调用方才能判断是否自己错过了回执。
+            # 当前实例没有这个 ID 的可等待结果；本地槽已释放与从未持有无法在这里区分。
             raise DomainRequestError("unknown_message", {"message_id": message_id}, message_id)
         entry["waiters"] += 1
         observed = False
@@ -785,8 +785,8 @@ class AtelierDomain:
                     asyncio.run_coroutine_threadsafe(self._handle(frame), self._loop)
         self._on_transport_closed(reason)
 
-    # 传输死亡是内核已经给出结论的场景（在途消息会被内核收敛为 ExecutionFailed）。
-    # SDK 不能沉默：用本地 transport_closed 终结所有等待，绝不让调用方挂到自己的超时。
+    # transport_closed 结束本地等待，不证明内核已提交权威终态，也不证明远端没有副作用。
+    # 见 SDK_CONTRACT.md 的 Local Transport Safeguards。
     def _on_transport_closed(self, reason):
         if self._transport_closed:
             return
