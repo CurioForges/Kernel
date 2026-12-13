@@ -26,6 +26,8 @@ const page = await domain.storageQuery({
 
 ## 最小示例
 
+以下示例使用包含处理器契约的内核和 SDK。
+
 ```js
 const { AtelierDomain } = require("atelier-sdk");
 
@@ -37,7 +39,17 @@ domain.handler(
     await domain.storageInsert(msg.data.id, "sales_order", msg.data);
     return { ok: true };
   },
-  "创建订单并写入本域存储"
+  {
+    purpose: "创建订单并写入本域存储",
+    version: 1,
+    messages: [{
+      message_type: "CreateOrder",
+      params_schema: { const: {} },
+      data_schema: { type: "object", required: ["id"], properties: { id: { type: "string" } } },
+      result_schema: { const: { ok: true } },
+      example: { params: {}, data: { id: "demo-1" }, result: { ok: true } },
+    }],
+  }
 );
 
 domain.run();
@@ -48,7 +60,7 @@ domain.run();
 | # | 能力 | 方法 |
 | :--- | :--- | :--- |
 | 1 | 生命周期 | `runAsync({onStart, onClose})` / `run()` / `shutdown()` |
-| 2 | 注册处理器 | `handler(name, fn, description?)` |
+| 2 | 注册处理器 | `handler(name, fn, contract)` |
 | 3 | 发消息 | `send(targets, messageType, params, data)` → 消息 id |
 | 4 | 请求-响应 | `request(target, ...)` → **整条终态回执**（业务载荷在 `receipt.data`）；`target` 只接受单个字符串；非 `completed` 抛 `DomainRequestError` |
 | 5 | 等待/遗忘 | `waitResult` / `waitResults` / `forgetResult` |

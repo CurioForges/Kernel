@@ -59,6 +59,12 @@ const COMMANDS: &[Command] = &[
         summary: "Read the runtime snapshot.",
         detail: "Returns managed domains and their routes, active routes, uptime_ms and\nobserver emitted/dropped counts (not business task counts).",
     },
+    Command {
+        op: "handlers",
+        operands: " [--domain <DOMAIN>] [--target <DOMAIN.HANDLER>]",
+        summary: "Discover live business handler contracts.",
+        detail: "Returns the active generation, declared purpose, message types, schemas and examples.",
+    },
 ];
 
 pub fn is_help(arg: &str) -> bool {
@@ -91,6 +97,9 @@ pub fn run(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
             }
             "--timeout-ms" if cmd.op == "update" && timeout.is_none() => {
                 timeout = Some(value(&mut args, arg)?);
+            }
+            "--domain" | "--target" if cmd.op == "handlers" => {
+                request[&arg[2..]] = json!(value(&mut args, arg)?);
             }
             _ if matches!(cmd.op, "detach" | "update")
                 && domain.is_none()

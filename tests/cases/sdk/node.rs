@@ -26,8 +26,15 @@ fn sdk_v2_node_round_trip() {
         r#"
 const {{ AtelierDomain }} = require({:?});
 const domain = new AtelierDomain("v2node");
-domain.handler("echo", async (msg) => ({{ echo: msg.data.value }}));
-domain.handler("add", async (msg) => ({{ sum: Number(msg.data.a) + Number(msg.data.b) }}));
+
+function contract(...types) {{
+  return {{ purpose: "Exercise SDK integration", version: 1, messages: types.map(message_type => ({{
+    message_type, params_schema: {{ type: "object" }}, data_schema: true, result_schema: true,
+    example: {{ params: {{}}, data: {{}}, result: {{}} }},
+  }})) }};
+}}
+domain.handler("echo", async (msg) => ({{ echo: msg.data.value }}), contract("Echo"));
+domain.handler("add", async (msg) => ({{ sum: Number(msg.data.a) + Number(msg.data.b) }}), contract("Add"));
 domain.handler("file", async () => {{
   let stage = "enable";
   try {{
@@ -52,13 +59,13 @@ domain.handler("file", async () => {{
   }} catch (error) {{
     return {{ failed_stage: stage, error: String(error), detail: error && error.data ? error.data : null }};
   }}
-}});
+}}, contract("File"));
 domain.handler("storage", async (msg) => {{
   const recordId = "e2e-" + msg.message_id;
   await domain.storageInsert(recordId, "e2e", {{ value: 7 }});
   const query = await domain.storageQuery({{ record_id: recordId }});
   return {{ rows: (query.items || []).length, count: query.count }};
-}});
+}}, contract("Storage"));
 domain.handler("api", async (msg) => {{
   const rid = "api-" + msg.message_id;
   await domain.storageInsert(rid, "api", {{ value: 1 }});
@@ -97,7 +104,7 @@ domain.handler("api", async (msg) => {{
     receipt_ok: receiptOk,
     stop_ok: !!stop && typeof stop === "object" && stop.was_running === false,
   }};
-}});
+}}, contract("Api"));
 domain.handler("query", async () => {{
   const handlers = await domain.queryHandlers();
   const runtime = await domain.queryRuntime();
@@ -108,11 +115,11 @@ domain.handler("query", async () => {{
     runtime_ok: !!runtime && typeof runtime === "object",
     page_ok: !!page && Array.isArray(page.logs) && "has_more" in page && "next_before_id" in page,
   }};
-}});
+}}, contract("Query", "Echo"));
 domain.handler("notify", async () => {{
   const result = await domain.notify("info", "hello from v2 node");
   return {{ notified: !!result && typeof result === "object" }};
-}});
+}}, contract("Notify"));
 domain.handler("c4", async () => {{
   const fs = require("fs");
   domain.enableFileInterception();
@@ -120,7 +127,7 @@ domain.handler("c4", async () => {{
   const got = await domain.getObject("e2e/obj-1.bin");
   const deleted = await domain.deleteObject("e2e/obj-1.bin");
   return {{ size: got.size, deleted: !!deleted.deleted, physical_removed: !fs.existsSync(got.physical_path) }};
-}});
+}}, contract("C4"));
 domain.handler("wait", async () => {{
   const mid = await domain.send("v2node.echo", "Echo", {{}}, {{ value: 7 }});
   const receipt = await domain.waitResult(mid);
@@ -134,17 +141,17 @@ domain.handler("wait", async () => {{
     batch: batch.length,
     batch_ok: batch.every((one) => one.status === "completed"),
   }};
-}});
+}}, contract("Wait"));
 domain.handler("log", async () => {{
   domain.logger.info("e2e log line", {{ tag: "v2node" }});
   return {{ logged: true }};
-}});
+}}, contract("Log"));
 domain.handler("subscribe", async () => {{
   await domain.subscribeLogs();
   await domain.subscribeTelemetry();
   await domain.subscribeNotify();
   return {{ subscribed: true }};
-}});
+}}, contract("Subscribe"));
 domain.handler("supervisor", async () => {{
   try {{
     await domain.supervisorRestart("no-such-domain");
@@ -152,14 +159,14 @@ domain.handler("supervisor", async () => {{
     return {{ routed: true, status: error && error.status || null }};
   }}
   return {{ routed: true, status: null }};
-}});
+}}, contract("Supervisor"));
 domain.handler("stress", async () => {{
   for (let i = 0; i < 20; i += 1) {{
     const result = await domain.request("v2node.echo", "Echo", {{}}, {{ value: i }});
     if (result.data.echo !== i) return {{ failed_at: i, got: result.data }};
   }}
   return {{ ok: true, pending: domain._pending.size, results: domain._results.size }};
-}});
+}}, contract("Stress"));
 domain.run();
 "#,
         sdk.to_string_lossy().replace('\\', "/")

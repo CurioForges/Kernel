@@ -10,7 +10,7 @@ fn fast_concurrent_replies_preserve_caller_and_observer_order() {
     const PER_SENDER: usize = 64;
     let kernel = Arc::new(AtelierKernel::new_in_memory().unwrap());
     let worker = kernel.attach_domain("fast_worker");
-    worker.register_handlers(&["echo"]);
+    worker.register_handlers(&[crate::handler_fixture::handler("echo", &["Volatile"])]);
     worker.drain_frames();
     let clients: Vec<_> = (0..SENDERS)
         .map(|n| kernel.attach_domain(&format!("sender_{n}")))
@@ -72,7 +72,7 @@ fn immediate_target_fault_cannot_publish_failure_before_sent() {
     let sender = kernel.attach_domain("fault_sender");
     for _ in 0..32 {
         let worker = kernel.attach_domain("fault_worker");
-        worker.register_handlers(&["run"]);
+        worker.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile"])]);
         worker.drain_frames();
         let router = Arc::clone(kernel.router());
         let fault = thread::spawn(move || {
@@ -114,7 +114,7 @@ fn duplicate_submission_replay_cannot_regress_live_receipts() {
     let kernel = AtelierKernel::new_in_memory().unwrap();
     let sender = kernel.attach_domain("replay_sender");
     let worker = kernel.attach_domain("replay_worker");
-    worker.register_handlers(&["run"]);
+    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile"])]);
     worker.drain_frames();
     let responder = thread::spawn(move || {
         for _ in 0..32 {
@@ -181,7 +181,7 @@ fn replay_after_terminal_returns_definite_receipt_instead_of_silence() {
     let kernel = AtelierKernel::new_in_memory().unwrap();
     let sender = kernel.attach_domain("replay_expired_sender");
     let worker = kernel.attach_domain("replay_expired_worker");
-    worker.register_handlers(&["run"]);
+    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile"])]);
     worker.drain_frames();
 
     let id = sender.send_one_with_seq(

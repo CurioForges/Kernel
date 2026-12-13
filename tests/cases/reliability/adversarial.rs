@@ -166,7 +166,7 @@ fn durable_storage_faults_are_standard_failures_without_delivering_or_replaying_
     let kernel = AtelierKernel::open_with_db(&path).unwrap();
     let sender = kernel.attach_domain("sender");
     let worker = kernel.attach_domain("worker");
-    worker.register_handlers(&["run"]);
+    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
     worker.drain_frames();
     let blocker = rusqlite::Connection::open(&path).unwrap();
     blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -270,7 +270,7 @@ fn slow_observer_pipe_is_bounded_while_business_deliveries_continue() {
     slow.drain_frames();
     let sender = kernel.attach_domain("sender");
     let worker = kernel.attach_domain("worker");
-    worker.register_handlers(&["run"]);
+    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]);
     worker.drain_frames();
     let start = Instant::now();
     for i in 0..20_000 {
@@ -337,7 +337,7 @@ fn oversized_observation_can_be_lost_without_truncating_business_result() {
     let kernel = AtelierKernel::new_in_memory().unwrap();
     let sender = kernel.attach_domain("sender");
     let worker = kernel.attach_domain("worker");
-    worker.register_handlers(&["run"]);
+    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]);
     worker.drain_frames();
     let ids = sender.send(vec!["worker.run".into()], "Ephemeral", json!({}), json!({}));
     worker.drain_frames();
@@ -384,7 +384,7 @@ time.sleep(15)
     let subscribed = kernel.router().observer_subscribers_count() == 1;
     let sender = kernel.attach_domain("sender");
     let worker = kernel.attach_domain("worker");
-    worker.register_handlers(&["run"]);
+    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]);
     worker.drain_frames();
     let start = Instant::now();
     for i in 0..20_000 {

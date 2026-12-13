@@ -10,6 +10,13 @@ cargo test --locked --test rust_sdk_e2e -- --ignored
 
 The integration suite requires Python and Node and the built SDK example. CI runs Linux and Windows; compilation or a mocked transport pass alone is not full acceptance.
 
+## Register a business handler
+
+Call `handler(name, contract, f)` with an explicit JSON definition. `run` and `run_with`
+await the kernel's registration receipt before application startup. See the
+[handler contract](https://github.com/CurioForges/Kernel/blob/master/docs/SDK_CONTRACT.md#business-handler-contracts)
+and the executable example for the fields and receipt behavior.
+
 ## C4 Rust language adaptation
 
 Rust cannot monkey-patch std::fs/tokio::fs, and Drop cannot await or report an asynchronous adoption failure. Therefore Rust **does not implement enable_file_interception or implicit adoption on Drop**. Use the SDK virtual-path APIs:

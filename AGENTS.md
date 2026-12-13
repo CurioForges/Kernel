@@ -90,7 +90,17 @@ from atelier_sdk import AtelierDomain
 
 domain = AtelierDomain("order")          # 必须等于 domain_id
 
-@domain.handler("create")                # 处理器名不要带域前缀
+@domain.handler("create", {
+    "purpose": "创建订单并写入本域存储",
+    "version": 1,
+    "messages": [{
+        "message_type": "CreateOrder",
+        "params_schema": {"const": {}},
+        "data_schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}},
+        "result_schema": {"const": {"ok": True}},
+        "example": {"params": {}, "data": {"id": "demo-1"}, "result": {"ok": True}},
+    }],
+})
 async def on_create(msg):
     await domain.storage_insert(msg.data["id"], "sales_order", msg.data)
     return {"ok": True}
@@ -108,6 +118,16 @@ const domain = new AtelierDomain("order");
 domain.handler("create", async (msg) => {
   await domain.storageInsert(msg.data.id, "sales_order", msg.data);
   return { ok: true };
+}, {
+    purpose: "创建订单并写入本域存储",
+    version: 1,
+    messages: [{
+      message_type: "CreateOrder",
+      params_schema: { const: {} },
+      data_schema: { type: "object", required: ["id"], properties: { id: { type: "string" } } },
+      result_schema: { const: { ok: true } },
+      example: { params: {}, data: { id: "demo-1" }, result: { ok: true } },
+    }],
 });
 
 domain.run();
@@ -197,7 +217,7 @@ cargo build --release
 
 - 必须配 `--config`，且 `domains` 非空；
 - **每个已配置域都必须在 5 秒内启动并注册至少一个 handler**（否则报 `Timed out waiting for domains to register handlers`）；
-- 它会额外挂一个 `smoke_verifier` 探针域，向每个域的第一个路由发 `VariantSmokeProbe`，要求拿到 Completed 终态，然后核对 `hub_logs`；
+- 默认只验证域就绪和处理器注册。追加 `--smoke-probe <domain.handler> <message-type> <expected-log>` 才会执行所选契约示例，并验证四阶段回执和该域写入的指定探针日志。请选择当前环境中可安全执行的示例，或使用独立的测试配置；
 - 需要域侧能连上端点（`PYTHONPATH` / `node_modules` 里要有对应 SDK）。
 
 Linux/macOS 的行为由 CI 覆盖（`cargo check --tests --target x86_64-unknown-linux-gnu` 在本机需要交叉 `cc`，通常只在 CI 跑）。

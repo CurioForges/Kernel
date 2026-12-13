@@ -24,7 +24,7 @@ fn crash_after_physical_write_fixture() {
     k.logger().set_console_enabled(false);
     let sender = k.attach_domain("sender");
     let worker = k.attach_domain("worker");
-    worker.register_handlers(&["run"]);
+    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
     worker.drain_frames();
     let mut ids = Vec::new();
     for status in [
@@ -97,7 +97,7 @@ fn process_recovery_closes_every_old_nonterminal_and_clears_old_terminal_rows() 
         ContractStatus::Completed
     );
     let worker = k.attach_domain("worker");
-    worker.register_handlers(&["run"]);
+    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
     assert!(
         !worker
             .drain_frames()
@@ -112,7 +112,7 @@ fn outbox_and_ledger_admission_are_one_transaction_and_failure_replay_does_not_e
     let k = AtelierKernel::open_with_db(&path).unwrap();
     let sender = k.attach_domain("sender");
     let worker = k.attach_domain("worker");
-    worker.register_handlers(&["run"]);
+    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
     worker.drain_frames();
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch("CREATE TRIGGER reject_frame BEFORE INSERT ON kernel_outbox BEGIN SELECT RAISE(FAIL,'injected envelope write failure'); END;").unwrap();
@@ -158,7 +158,7 @@ fn locked_durable_writer_does_not_hold_unrelated_runtime_query_or_routes() {
     let k = Arc::new(AtelierKernel::open_with_db(&path).unwrap());
     let sender = k.attach_domain("sender");
     let worker = k.attach_domain("worker");
-    worker.register_handlers(&["run"]);
+    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
     worker.drain_frames();
     let query = k.attach_domain("query");
     let db = rusqlite::Connection::open(&path).unwrap();
@@ -193,7 +193,7 @@ fn completed_durable_history_keeps_results_on_disk_without_live_identity_growth(
     let k = AtelierKernel::new_in_memory().unwrap();
     let sender = k.attach_domain("sender");
     let worker = k.attach_domain("worker");
-    worker.register_handlers(&["run"]);
+    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
     worker.drain_frames();
     let before = k.ledger().retention_counts();
     let payload = json!({"result":"x".repeat(65536)});
@@ -228,7 +228,7 @@ fn late_target_result_is_not_delivered_to_replacement_source_process() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let old = k.attach_domain("sender");
     let worker = k.attach_domain("worker");
-    worker.register_handlers(&["run"]);
+    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
     worker.drain_frames();
     let id = old.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));
     worker.drain_frames();
@@ -327,7 +327,7 @@ fn overlong_unterminated_ipc_frame_is_bounded_and_terminates_only_its_owner() {
 #[test]
 fn concurrent_stop_and_failed_update_reclaim_both_children_without_global_query_lock() {
     let k = Arc::new(AtelierKernel::new_in_memory().unwrap());
-    let old_spec:DomainProcessSpec=serde_json::from_value(json!({"domain_id":"managed","command":"python3","args":["-c","import os,json,time,socket; s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ['ATELIER_IPC_OUT']); s.sendall((json.dumps({'frame_type':'send','seq':1,'targets':['kernel.registry'],'message_type':'RegisterHandlers','params':{'handlers':['run']},'data':{}})+'\\n').encode()); time.sleep(30)"],"auto_restart":false})).unwrap();
+    let old_spec:DomainProcessSpec=serde_json::from_value(json!({"domain_id":"managed","command":"python3","args":["-c","import os,json,time,socket; s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ['ATELIER_IPC_OUT']); s.sendall((json.dumps({'frame_type':'send','seq':1,'targets':['kernel.registry'],'message_type':'RegisterHandlers','params':{'handlers':[dict(name='run',purpose='Test process transport',version=1,messages=[dict(message_type='Durable',params_schema=dict(type='object'),data_schema=True,result_schema=True,example=dict(params=dict(),data=dict(),result=dict()))])]},'data':{}})+'\\n').encode()); time.sleep(30)"],"auto_restart":false})).unwrap();
     let old_pid = k.spawn_process_domain(old_spec).unwrap();
     let deadline = Instant::now() + Duration::from_secs(2);
     while k.router().domain_status("managed") != Some(DomainStatus::Active)

@@ -1,8 +1,8 @@
-# SDK responsibility boundary (Python / Node)
+# SDK responsibility boundary (Python / Node.js / Rust)
 
 The kernel owns domain lifecycle, registered routes, authenticated source identity,
 global receipt state, persistence, and process supervision. `RegisterHandlers`
-advertises the domain's handlers. Rolling updates and managed ports also use the
+publishes the domain's declared handler contracts. Rolling updates and managed ports also use the
 [startup handshake](#application-startup-handshake).
 
 The SDK is a protocol client: JSON-lines transport, handler invocation and protocol
@@ -10,10 +10,60 @@ receipts, asynchronous receipt correlation, awaitable kernel storage messages, a
 cleanup of its local connection resources. Request timeout or cancellation only
 stops local waiting; it does not undo remote work. No automatic business retry.
 
-Business data validation, authorization rules, error payload shape, concurrency,
-task queues, and dependency orchestration belong to domains or product assembly.
-Handlers accept opaque JSON data. DomainExecutionFailed passes the domain's own
-payload through; there is no required application error schema.
+Business semantics, authorization, error payload shape, concurrency, task queues, and dependency
+orchestration belong to domains or product assembly. The kernel checks the declared JSON structure at
+the message boundary. `DomainExecutionFailed` passes the domain's own error payload through.
+
+## Business handler contracts
+
+Pass the explicit contract to `handler(name, contract)` in Python, `handler(name, fn, contract)`
+in Node.js or `handler(name, contract, f)` in Rust. The SDK attaches `name` and sends the batch as
+`params.handlers` on `kernel.registry` / `RegisterHandlers`. The SDK waits for the terminal
+registration receipt before running the application startup hook. A rejected batch fails startup.
+
+This is one entry of `params.handlers` for a handler with an empty `params` and no request data.
+
+```json
+{
+  "name": "health",
+  "purpose": "Read the domain's serving state",
+  "version": 1,
+  "messages": [{
+    "message_type": "health",
+    "params_schema": {"const": {}},
+    "data_schema": {"const": {}},
+    "result_schema": {"type": "object", "required": ["ready"], "properties": {"ready": {"type": "boolean"}}},
+    "example": {"params": {}, "data": {}, "result": {"ready": true}}
+  }]
+}
+```
+
+- Each batch contains 1–128 unique handler names, each without a dot, and at most 128 KiB of
+  serialized declarations per generation. Each handler has a nonblank `purpose`, a positive
+  integer producer `version`, and 1–32 unique message types. Names and message types are at most
+  128 UTF-8 bytes, with no surrounding whitespace or control characters.
+- Each message type has three JSON Schema 2020-12 schemas and one example with all three fields.
+  Objects are required for envelope `params`; `data` and successful results can be any JSON value.
+  The kernel fixes the dialect to 2020-12; omit `$schema` or use the canonical draft URI. The kernel
+  supports document-local JSON Pointer references such as `#/$defs/value`. The schema profile
+  rejects nested `$id`, dynamic references, and recursive or over-budget reference expansion.
+  Each schema is limited to 16 KiB, 32 levels of schema depth and 512 expanded schema nodes, with
+  bounded regex compilation and backtracking. Validation runs offline and uses draft-default format
+  annotations.
+- `QueryHandlers` returns active routes. Each descriptor includes `instance_id` and the supplied
+  `contract`; `description` contains the declared purpose. An authenticated operator can run
+  `atelier-kernel control handlers --pipe <name> --target <domain>.<handler>`. Examples and purpose
+  text are visible to authorized discovery clients. Use example data suitable for sharing.
+- `contract_invalid` means registration was rejected or a business message failed admission.
+  Admission errors apply per fan-out child and the rejected child is never delivered.
+  `response_contract_invalid` means a handler reported success with a result that failed
+  validation. The operation may have taken effect. Neither the kernel nor the SDK retries it.
+  Error details include `error`, `target`, `message_type`, `field` and `schema_path` without
+  embedding request or result values. `execution_failed` still carries original domain failures.
+
+Name-only registration and inferred descriptions are unsupported. Migrate producers and callers
+as part of the same deployment. Built-in operations and kernel event subscriptions retain their
+own protocols.
 
 ## Native Infrastructure Facilities
 
@@ -32,7 +82,16 @@ payload through; there is no required application error schema.
 
 ## Event Stream Delivery Contract
 
-System event streams (`LogEvent`, `TelemetryEvent`, `NotifyEvent`, `ObservationEvent`, `KernelStats`) delivered from kernel pipes to registered listeners use `DeliveryPolicy::Ephemeral`:
+The SDK identifies each system push by the delivery frame's `target` and `message_type` together. Business handlers may declare these same message types and receive them through the normal four-stage lifecycle.
+
+| Target | System event type |
+| --- | --- |
+| `kernel.logger` | `LogEvent` |
+| `kernel.telemetry` | `TelemetryEvent` |
+| `kernel.notify` | `NotifyEvent` |
+| `kernel.observer` | `ObservationEvent` (the Rust SDK also recognizes `KernelStats` here) |
+
+System pushes use `DeliveryPolicy::Ephemeral`.
 - Zero receipt frames: Domains never report receipt acknowledgements (`received`, `started`, `completed`) for system push events.
 - Explicit subscription: `on_log` / `onLog` and the other callbacks only register a **local** handler; they do not subscribe. A domain receives events only after it calls `subscribe_logs` / `subscribe_telemetry` / `subscribe_notify` / `subscribe_observer` (camelCase in Node), and should call the matching `unsubscribe_*` when done. There is no automatic subscription at `run` / `run_async` startup.
 - Automatic teardown: When a subscriber domain terminates or faults, the kernel automatically unregisters its subscriptions to prevent stale subscriptions or memory leaks.
@@ -158,7 +217,7 @@ Naming rules:
 | Capability | Python | Node |
 |---|---|---|
 | lifecycle | `run_async(on_start=, on_close=)` / `shutdown` | `runAsync({onStart, onClose})` / `run` / `shutdown` |
-| handler | `handler(name)`（docstring 注册描述） | `handler(name, fn, description?)` |
+| handler | `handler(name, contract)` | `handler(name, fn, contract)` |
 | send / request | `send` / `request` | `send` / `request` |
 | wait / forget | `wait_result` / `wait_results` / `forget_result` | `waitResult` / `waitResults` / `forgetResult` |
 | report receipt | `report_receipt` | `reportReceipt` |

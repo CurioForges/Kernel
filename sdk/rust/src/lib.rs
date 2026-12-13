@@ -68,7 +68,7 @@ pub struct Receipt {
     #[serde(flatten)] pub extra: HashMap<String, Value>,
 }
 fn terminal(status: &str) -> bool {
-    matches!(status, "completed" | "execution_failed" | "target_invalid" | "contract_invalid")
+    matches!(status, "completed" | "execution_failed" | "target_invalid" | "contract_invalid" | "response_contract_invalid")
 }
 fn completed(r: Receipt) -> Result<Receipt> {
     if r.status == "completed" { Ok(r) } else {
@@ -113,10 +113,15 @@ struct State {
     results: HashMap<String, Entry>,
     stats: TransportStats,
 }
+#[derive(Default)]
+struct Handlers {
+    callbacks: HashMap<String, Handler>,
+    definitions: Vec<Value>,
+}
 struct Inner {
     id: String,
     state: Mutex<State>,
-    handlers: Mutex<HashMap<String, (Handler, String)>>,
+    handlers: Mutex<Handlers>,
     callbacks: Mutex<HashMap<String, Vec<Callback>>>,
     done: watch::Sender<bool>,
 }
@@ -182,17 +187,23 @@ impl AtelierDomain {
         Self(Arc::new(Inner {
             id: domain.into(),
             state: Mutex::new(State::default()),
-            handlers: Mutex::new(HashMap::new()),
+            handlers: Mutex::new(Handlers::default()),
             callbacks: Mutex::new(HashMap::new()),
             done,
         }))
     }
     pub fn domain(&self) -> &str { &self.0.id }
-    pub fn handler<F, Fut>(&self, name: &str, description: &str, f: F)
+    pub fn handler<F, Fut>(&self, name: &str, contract: Value, f: F)
     where F: Fn(Message) -> Fut + Send + Sync + 'static,
           Fut: Future<Output=HandlerResult> + Send + 'static {
         let h: Handler = Arc::new(move |msg| Box::pin(f(msg)));
-        self.0.handlers.lock().unwrap().insert(name.into(), (h, description.into()));
+        let mut definition = contract;
+        if let Some(fields) = definition.as_object_mut() {
+            fields.insert("name".into(), json!(name));
+        }
+        let mut handlers = self.0.handlers.lock().unwrap();
+        handlers.definitions.push(definition);
+        handlers.callbacks.insert(name.into(), h);
     }
     fn on(&self, kind: &str, f: impl Fn(Value) + Send + Sync + 'static) {
         self.0.callbacks.lock().unwrap().entry(kind.into()).or_default().push(Arc::new(f));
@@ -383,12 +394,11 @@ impl AtelierDomain {
             }
             return;
         }
-        let kind = match frame["message_type"].as_str() {
-            Some("LogEvent") => Some("log"),
-            Some("NotifyEvent") => Some("notify"),
-            Some("ObservationEvent") => Some("observation"),
-            Some("TelemetryEvent") => Some("telemetry"),
-            Some("KernelStats") => Some("observation"),
+        let kind = match (frame["target"].as_str(), frame["message_type"].as_str()) {
+            (Some("kernel.logger"), Some("LogEvent")) => Some("log"),
+            (Some("kernel.notify"), Some("NotifyEvent")) => Some("notify"),
+            (Some("kernel.observer"), Some("ObservationEvent" | "KernelStats")) => Some("observation"),
+            (Some("kernel.telemetry"), Some("TelemetryEvent")) => Some("telemetry"),
             _ => None,
         };
         if let Some(kind) = kind { self.emit(kind, frame["data"].clone()); return; }
@@ -397,7 +407,7 @@ impl AtelierDomain {
             Err(_) => { self.0.state.lock().unwrap().stats.malformed_frames += 1; return; }
         };
         let name = msg.target.split_once('.').map(|(_,n)|n).unwrap_or("");
-        let h = self.0.handlers.lock().unwrap().get(name).map(|(h,_)|h.clone());
+        let h = self.0.handlers.lock().unwrap().callbacks.get(name).cloned();
         let Some(h) = h else {
             let d=self.clone();
             tokio::spawn(async move {let _=d.report_receipt(&msg.message_id,&msg.target,"target_invalid",json!({"error":"unknown handler"})).await;});
@@ -501,11 +511,11 @@ impl AtelierDomain {
         let (r,w) = connect().await.map_err(|e| DomainRequestError::local("transport_closed",json!({"reason":e.to_string(),"submitted":false})))?;
         self.attach(r,w)?;
         let _guard = RunGuard(self.clone());
-        let (names,descriptions) = {
-            let h = self.0.handlers.lock().unwrap();
-            (h.keys().cloned().collect::<Vec<_>>(), h.iter().map(|(n,(_,d))|(n.clone(),d.clone())).collect::<HashMap<_,_>>())
-        };
-        self.request("kernel.registry","RegisterHandlers",json!({"handlers":names,"descriptions":descriptions}),json!({}),None).await?;
+        let handlers = self.0.handlers.lock().unwrap().definitions.clone();
+        if let Err(error) = self.request("kernel.registry", "RegisterHandlers", json!({"handlers": handlers}), json!({}), None).await {
+            let _ = self.write_frame(json!({"frame_type":"ready","error":format!("handler registration: {error}")})).await;
+            return Err(error);
+        }
         if let Err(e) = on_start().await {
             let _ = self.write_frame(json!({"frame_type":"ready","error":e.to_string()})).await;
             return Err(e);
