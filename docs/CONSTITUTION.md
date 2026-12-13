@@ -29,7 +29,7 @@
      - `Volatile`：仅进入内存账本与实时观察器（`KernelObserver`），**不写持久业务账本**；
      - `Ephemeral`：瞬态流式投递，不写持久业务账本，仅在途（In-Flight）驻留内存账本以完成四阶段回执，到达终态后立即自动从内存账本驱逐（不随已完成数量增长）。
   2. **内核 8 大内置基础设施（`target = "kernel.*"`，SDK 原生方法调用，不对外作为业务路由暴露）**：
-     - `kernel.registry`：`RegisterHandlers`、`UnregisterHandlers`、`QueryHandlers`（元数据发现，严格排除 `kernel.*`）；
+     - `kernel.registry`：`RegisterHandlers`、`UnregisterHandlers`、`QueryHandlers`（元数据发现，默认返回业务契约，可显式包含内置描述）；
      - `kernel.storage`：`StorageInsert`、`StorageQuery`、`StorageUpdate`、`StorageDelete`（按域隔离存储）；
      - `kernel.logger`：`QueryLogs`、`QueryProgress`、`SubscribeLogs`、`UnsubscribeLogs`（日志与进度查询/监听）；
      - `kernel.telemetry`：`SubscribeTelemetry`、`UnsubscribeTelemetry`（高频遥测指标）；
@@ -114,6 +114,12 @@ atelier-kernel --check .
 - **B4 内核零业务绑定**：内核与 SDK 严守传输与契约边界（零业务逻辑、零业务 Schema 耦合）；业务数据脱敏、AI 推理引擎执行队列管理等一律由对应业务域/引擎域自治。
 - **B5 契约同步律**：协议、宪法或 SDK 行为发生变更时，必须同步更新本文档与 Python / Node.js / Rust SDK（Rust 语言差异见 SDK_CONTRACT.md）。
 - **B6 Handler 异步与幂等律**：Handler 保持非阻塞响应（耗时计算或排队交由域内异步任务或自有执行队列处理），并基于内核分配的 `message_id` 保障幂等。
+
+### 处理器契约发现
+
+- 内核从生产者已发布的业务契约与编译进内核的八项目标描述生成统一的目录和完整详情。查询不执行示例或发布路由。候选和排空代际的契约不进入发现结果。
+- SDK、原始域 IPC 和本地控制面共享投影规则。缺省返回业务域完整契约并保留旧回包。授权沿用域端点和控制面握手。内置描述没有进程代际，业务调用和 HTTP 的目标仍是业务路由。
+- 目录只投影摘要，完整详情保留 Schema 和例子。超出预算显式失败。详细参数和回包见 [SDK 契约](SDK_CONTRACT.md#handler-discovery)。
 
 ### 持久日志缓冲契约（后续修复）
 

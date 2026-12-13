@@ -59,7 +59,20 @@ async function main(): Promise<void> {
   await domain.storageDelete("r1");
 
   // 9. 查询（参数用内核字段名 snake_case）
-  await domain.queryHandlers();
+  const business = await domain.queryHandlers();
+  const version: number = business.handlers[0].contract.version;
+  const directory = await domain.queryHandlers({ view: "directory", scope: "all", message_type: "CreateOrder" });
+  const entry = directory.handlers[0];
+  const types: string[] = entry.message_types;
+  if (entry.kind === "builtin") {
+    const frames: string[] = entry.frame_types ?? [];
+    const dynamic: true | undefined = entry.caller_defined_message_types;
+    const fallback: true | undefined = entry.accepts_other_message_types;
+    void [frames, dynamic, fallback];
+  }
+  const builtin = await domain.queryHandlers({ scope: "builtin", target: "kernel.storage" });
+  const kind: "builtin" = builtin.handlers[0].kind;
+  void [version, types, kind];
   await domain.queryRuntime();
   await domain.queryLogs({ before_id: 12345, limit: 200 });
   await domain.queryObserver({ message_id: one, source_domain: "order" });

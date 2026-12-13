@@ -99,3 +99,13 @@ meta = await domain.get_object("out/clip.mp4")   # 文件对象：size / file_ty
 ## 版本
 
 SDK 与内核、Node SDK 同版本发布；**跨语言行为一致性**是硬要求，改动需同时更新 [../SDK_CONTRACT.md](../SDK_CONTRACT.md) 与 Node 端。
+
+## Handler discovery
+
+The SDK defaults to full business contracts. To list summaries for both business and built-in targets:
+
+```python
+directory = await domain.query_handlers(view="directory", scope="all")
+```
+
+Pass `target` for an exact address and `view: "full"` for its complete contract. Filters use the kernel field names, including `message_type` and `include_inactive`. See [query parameters, response shapes and errors](../SDK_CONTRACT.md#handler-discovery). Built-in descriptions refer to native SDK/IPC facilities. Discovery never runs examples.

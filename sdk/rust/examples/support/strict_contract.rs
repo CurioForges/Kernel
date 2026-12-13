@@ -41,10 +41,13 @@ pub async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                     "read" => Ok(json!({"calls": count.load(Ordering::Relaxed)})),
                     "scalar" | "collision" => Ok(msg.data),
                     "events" => Ok(json!(*events.lock().unwrap())),
+                    "discover" => Ok(match domain.query_handlers(msg.data).await {
+                        Ok(result) => result,
+                        Err(error) => json!({"status":error.status,"error":error.data["error"]}),
+                    }),
                     "bridge" => {
-                        let discovery = domain.request("kernel.registry", "QueryHandlers",
-                            json!({"target": "fixture.exercise"}), json!({}), None).await?;
-                        let version = &discovery.data["handlers"][0]["contract"]["version"];
+                        let discovery = domain.query_handlers(json!({"target": "fixture.exercise"})).await?;
+                        let version = &discovery["handlers"][0]["contract"]["version"];
                         let result = if let Some(scalar) = msg.data.get("scalar") {
                             domain.request("fixture.scalar", "Scalar", json!({}), scalar.clone(), None).await
                         } else {

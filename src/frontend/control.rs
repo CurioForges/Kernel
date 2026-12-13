@@ -310,7 +310,7 @@ fn dispatch(kernel: &AtelierKernel, session: &mut Session, request: &Value) -> (
             let result = kernel.router().query_handlers(request);
             let response = match result {
                 Ok(data) => ok_response(id, data),
-                Err(code) => error_response(id, code, "filter handler discovery by domain or target"),
+                Err(code) => error_response(id, code, crate::handler_discovery::error_message(code)),
             };
             (response, Next::Continue)
         }
