@@ -6,8 +6,8 @@ on:
       - '.github/workflows/rust-sdk.yml'
       - 'tests/rust_sdk_e2e.rs'
       - 'tests/sdk_e2e.rs'
-      - 'docs/SDK_CONTRACT.md'
-      - 'docs/capabilities/port-bindings.md'
+      - 'docs/versions/*/protocol/SDK_CONTRACT.md'
+      - 'docs/versions/*/capabilities/port-bindings.md'
   push:
     branches: [feat/rust-sdk]
     paths:
