@@ -38,7 +38,7 @@ This is one entry of `params.handlers` for a handler with an empty `params` and 
 }
 ```
 
-- Each batch contains 1–128 unique handler names, each without a dot, and at most 128 KiB of
+- Each batch contains 1–128 unique handler names, each without a dot, and at most 256 KiB of
   serialized declarations per generation. Each handler has a nonblank `purpose`, a positive
   integer producer `version`, and 1–32 unique message types. Names and message types are at most
   128 UTF-8 bytes, with no surrounding whitespace or control characters.

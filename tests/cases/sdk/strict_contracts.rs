@@ -521,6 +521,71 @@ fn conformance(sdk: Sdk) {
 }
 
 #[test]
+fn registration_byte_budget_is_inclusive_and_atomic() {
+    const LIMIT: usize = 256 * 1024;
+    let dir = std::env::temp_dir().join(format!("contract-budget-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let k = AtelierKernel::open_with_db_and_root(dir.join("test.db"), dir.join("files")).unwrap();
+    let single = k.attach_domain("single");
+    let split = k.attach_domain("split");
+
+    let mut batch = definitions(1);
+    let initial_bytes = serde_json::to_vec(&batch).unwrap().len();
+    let purpose = batch[0]["purpose"].as_str().unwrap().to_owned();
+    batch[0]["purpose"] = json!(purpose + &"x".repeat(LIMIT - initial_bytes));
+    assert_eq!(serde_json::to_vec(&batch).unwrap().len(), LIMIT);
+    let register = |client: &DomainPipeClient, handlers: Value| {
+        let id = client.send_one(
+            vec!["kernel.registry".into()],
+            "RegisterHandlers",
+            json!({"handlers": handlers}),
+            json!({}),
+        );
+        receipt(client, &id, None)
+    };
+
+    assert_eq!(register(&single, batch.clone()).status, Status::Completed);
+    let single_routes = k.router().active_routes();
+    assert_eq!(single_routes.len(), 4);
+    let mut too_large = batch.clone();
+    let purpose = too_large[0]["purpose"].as_str().unwrap().to_owned();
+    too_large[0]["purpose"] = json!(purpose + "x");
+    too_large[0]["name"] = json!("oversize");
+    assert_eq!(serde_json::to_vec(&too_large).unwrap().len(), LIMIT + 1);
+    let rejected = register(&single, too_large);
+    assert_eq!(rejected.status, Status::ContractInvalid);
+    assert_eq!(rejected.data.unwrap()["error"], "handler_contract_limit");
+    assert_eq!(k.router().active_routes(), single_routes);
+
+    let entries = batch.as_array().unwrap();
+    assert_eq!(register(&split, json!(&entries[..1])).status, Status::Completed);
+    assert_eq!(register(&split, json!(&entries[1..])).status, Status::Completed);
+    let both_routes = k.router().active_routes();
+    assert_eq!(both_routes.len(), 8);
+    let mut extra = entries[1].clone();
+    extra["name"] = json!("extra");
+    let rejected = register(&split, json!([extra]));
+    assert_eq!(rejected.status, Status::ContractInvalid);
+    assert_eq!(rejected.data.unwrap()["error"], "handler_contract_limit");
+    assert_eq!(k.router().active_routes(), both_routes);
+
+    let mut oversized_schema = entries[1].clone();
+    oversized_schema["name"] = json!("schema_limit");
+    oversized_schema["messages"][0]["data_schema"]["description"] =
+        json!("x".repeat(16 * 1024));
+    let rejected = register(&split, json!([oversized_schema]));
+    assert_eq!(rejected.status, Status::ContractInvalid);
+    assert_eq!(rejected.data.unwrap()["error"], "unsupported_handler_schema");
+    assert_eq!(k.router().active_routes(), both_routes);
+
+    drop(split);
+    drop(single);
+    drop(k);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+
+#[test]
 #[ignore = "requires built Rust SDK example and Python/Node runtimes; invoked by Rust SDK CI"]
 fn strict_contracts_across_three_sdk_processes() {
     for sdk in [Sdk::Python, Sdk::Node, Sdk::Rust] {

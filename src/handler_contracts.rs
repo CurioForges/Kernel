@@ -4,7 +4,7 @@ use std::sync::Arc;
 use jsonschema::{PatternOptions, Validator};
 use serde_json::{Value, json};
 
-pub(crate) const MAX_REGISTRATION_BYTES: usize = 128 * 1024;
+pub(crate) const MAX_REGISTRATION_BYTES: usize = 256 * 1024;
 pub(crate) const MAX_HANDLERS: usize = 128;
 const MAX_MESSAGES: usize = 32;
 const MAX_SCHEMA_BYTES: usize = 16 * 1024;
