@@ -522,7 +522,7 @@ fn conformance(sdk: Sdk) {
 
 #[test]
 fn registration_byte_budget_is_inclusive_and_atomic() {
-    const LIMIT: usize = 256 * 1024;
+    const LIMIT: usize = 1024 * 1024;
     let dir = std::env::temp_dir().join(format!("contract-budget-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let k = AtelierKernel::open_with_db_and_root(dir.join("test.db"), dir.join("files")).unwrap();
@@ -580,6 +580,82 @@ fn registration_byte_budget_is_inclusive_and_atomic() {
 
     drop(split);
     drop(single);
+    drop(k);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+
+#[test]
+fn near_limit_contracts_roll_over_through_hosted_ipc() {
+    const TARGET: usize = 1024 * 1024 - 1024;
+    let batch = |version| {
+        let mut handlers = definitions(version);
+        let mut extra = handlers[0].clone();
+        let base = serde_json::to_vec(&handlers).unwrap().len();
+        let count = 96;
+        extra["name"] = json!("fixture_000");
+        let per_handler = serde_json::to_vec(&extra).unwrap().len() + 1;
+        let padding = "x".repeat((TARGET - base - per_handler * count) / count - 17);
+        extra["messages"][0]["data_schema"]["description"] = json!(padding);
+        for i in 0..count {
+            extra["name"] = json!(format!("fixture_{i:03}"));
+            handlers.as_array_mut().unwrap().push(extra.clone());
+        }
+        let bytes = serde_json::to_vec(&handlers).unwrap().len();
+        assert!((TARGET - count..=TARGET).contains(&bytes), "bytes={bytes}");
+        (handlers, bytes)
+    };
+
+    let dir = std::env::temp_dir().join(format!("contract-rollover-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let k = AtelierKernel::open_with_db_and_root(dir.join("test.db"), dir.join("files")).unwrap();
+    let caller = k.attach_domain("caller");
+    let (old, old_bytes) = batch(1);
+    let (new, new_bytes) = batch(2);
+    let active = || {
+        k.router()
+            .query_handlers(&json!({"target": "fixture.exercise"}))
+            .unwrap()["handlers"][0]["contract"]["version"]
+            .as_u64()
+    };
+    let start = Instant::now();
+    k.supervisor()
+        .spawn_process_domain(spec(Sdk::Python, &dir, "old", old, false))
+        .unwrap();
+    wait(|| dir.join("old.started").exists() && active() == Some(1));
+    let initial = start.elapsed();
+    let candidate = spec(Sdk::Python, &dir, "new", new, true);
+    let update = Instant::now();
+    let overlap = thread::scope(|scope| {
+        let pending = scope.spawn(|| {
+            k.supervisor().update_process_domain(
+                "fixture",
+                Some(candidate),
+                None,
+                Duration::from_secs(15),
+            )
+        });
+        wait(|| dir.join("new.started").exists());
+        let overlap = update.elapsed();
+        assert_eq!(active(), Some(1));
+        assert_eq!(
+            call(&caller, "fixture.exercise", "Exercise", json!({"value": 6})).status,
+            Status::Completed
+        );
+        std::fs::write(dir.join("new.release"), "").unwrap();
+        pending.join().unwrap().unwrap();
+        overlap
+    });
+    assert_eq!(active(), Some(2));
+    assert_eq!(
+        call(&caller, "fixture.exercise", "Exercise", json!({"text": "new"})).status,
+        Status::Completed
+    );
+    eprintln!(
+        "hosted bytes old={old_bytes} new={new_bytes}; initial={initial:?}; candidate_ready={overlap:?}; rollover={:?}",
+        update.elapsed()
+    );
+    drop(caller);
     drop(k);
     std::fs::remove_dir_all(dir).unwrap();
 }
