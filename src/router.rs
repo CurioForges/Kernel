@@ -185,7 +185,6 @@ pub struct KernelRouter {
     domains: Arc<RwLock<HashMap<String, DomainEntry>>>,
     /// `<domain>.<handler> -> domain` lookup table.
     routes: RwLock<HashMap<String, String>>,
-    ledger: Arc<KernelLedger>,
     observer: Arc<KernelObserver>,
     storage: Arc<DomainStorageEngine>,
     logger: Arc<KernelLogHub>,
@@ -209,6 +208,8 @@ pub struct KernelRouter {
     /// Optional back-reference to domain supervisor for runtime queries and domain control.
     supervisor: RwLock<Option<(Weak<crate::supervisor::DomainSupervisor>, Arc<AtomicBool>)>>,
     control_inflight: Arc<AtomicUsize>,
+    // The router can outlive the host. Drop its persistent components before the owner.
+    ledger: Arc<KernelLedger>,
 }
 
 impl KernelRouter {
@@ -372,7 +373,6 @@ impl KernelRouter {
             domain_gates: RwLock::new(HashMap::new()),
             domains,
             routes: RwLock::new(HashMap::new()),
-            ledger,
             observer,
             storage,
             logger,
@@ -387,6 +387,7 @@ impl KernelRouter {
             observer_pump_handle: Mutex::new(Some(observer_pump_handle)),
             supervisor: RwLock::new(None),
             control_inflight: Arc::new(AtomicUsize::new(0)),
+            ledger,
         }
     }
 
