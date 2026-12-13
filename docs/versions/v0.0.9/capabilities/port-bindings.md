@@ -7,7 +7,7 @@
  "ports":[{"name":"http","listen":"0.0.0.0:8790"}]}
 ```
 
-每个绑定由内核自动启动一个薄转发子进程（同一 atelier-kernel 可执行文件的内部模式），只双向转发TCP字节，不解析HTTP、业务消息或业务数据。公开端口不随域换代变化。内核给每代进程分配独立的环回内部端点；Python/Node SDK统一提供 domain.bindings，映射值为 {host, port}。应用在on_start/onStart内完成内部监听并等待listen成功返回，SDK随后通过专用IPC报告应用就绪；仅注册消息处理器不足以使有端口绑定的候选提交。
+每个绑定由内核自动启动一个薄转发子进程（同一 atelier-kernel 可执行文件的内部模式），只双向转发TCP字节，不解析HTTP、业务消息或业务数据。公开端口不随域换代变化。内核给每代进程分配独立的环回内部端点。三套 SDK 都提供 `{host, port}` 绑定映射，Python/Node 使用 `bindings` 属性，Rust 使用 `bindings()`。应用须在 [启动钩子](../protocol/SDK_CONTRACT.md#application-startup-handshake) 中完成监听后再报告就绪；只注册处理器不足以切换代际。
 
 更新时旧实例继续接收请求，候选初始化失败不修改入口。成功后转发目标切换，已建立连接仍留在旧实例；内核后台按连接计数排空并回收旧实例，最多等待30秒。SSE/WebSocket在此期限后可能断开，由客户端重连；不会把连接内容或会话状态自动迁移到新进程。UpdateDomain回复可通过旧HTTP连接正常返回，不等待该请求自己的连接排空。
 
@@ -19,4 +19,4 @@
 
 验证：Python/Node真实双端口、延迟启动、原始启动错误回传、候选失败保留旧PID和入口、旧连接排空、转发进程崩溃恢复、主机关闭释放端口；真实Web隔离自更新连续18次健康探测0失败，stop/restart权限403。这些历史实验不代表 v0.0.9 文档改动重新执行了各平台验证；当前发行见[发行说明](../release/README.md)。
 
-Rust SDK: bindings() returns the same endpoint map; use run_with(on_start,on_close) and await all private listeners before returning from on_start. A successful ready frame or startup error is flushed on the IPC writer before the SDK proceeds or exits. The Rust SDK integration suite tests delayed initialization, stable public ingress, old-connection draining and failed-candidate rollback. The test result is tracked in Rust SDK CI; this description does not assert unrun test success.
+Rust SDK 的集成测试覆盖延迟就绪、公开入口稳定、旧连接排空和候选失败回滚。具体结果以对应 Rust SDK CI 为准。

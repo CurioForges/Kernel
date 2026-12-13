@@ -48,151 +48,19 @@ my-product-variant/
 
 #### 方式 A：开发 Python 业务域
 
-1. **安装 Python Wheel 包**：
-   ```bash
-   pip install ./sdk/atelier_sdk-<version>-py3-none-any.whl
-   ```
-
-2. **编写业务域代码（例如 `domains/billing_domain.py`）**：
-   只需导入 `AtelierDomain`，用 `@domain.handler(...)` 注册处理器，无需关心底层专用端点与四阶段回执细节：
-   ```python
-   #!/usr/bin/env python3
-   import asyncio
-
-   from atelier_sdk import AtelierDomain, DomainExecutionFailed
-
-   domain = AtelierDomain("billing")          # 必须等于 kernel_boot.json 里的 domain_id
-
-   @domain.handler("charge", {
-       "purpose": "按订单记账并发布计费通知",
-       "version": 1,
-       "messages": [{
-           "message_type": "Charge",
-           "params_schema": {"const": {}},
-           "data_schema": {"type": "object", "required": ["order_id", "amount"], "properties": {
-               "order_id": {"type": "string"}, "amount": {"type": "number"},
-           }},
-           "result_schema": {"type": "object", "required": ["ok", "order_id", "charged"], "properties": {
-               "ok": {"const": True}, "order_id": {"type": "string"}, "charged": {"type": "number"},
-           }},
-           "example": {"params": {}, "data": {"order_id": "demo-1", "amount": 12},
-                       "result": {"ok": True, "order_id": "demo-1", "charged": 12}},
-       }],
-   })
-   async def on_charge(msg):
-       order_id = msg.data.get("order_id", "ORD-001")
-       amount = msg.data.get("amount", 0)
-       if amount <= 0:
-           # 抛出 DomainExecutionFailed，SDK 自动向内核汇报 ExecutionFailed 回执
-           raise DomainExecutionFailed({"error": "invalid_amount", "amount": amount})
-
-       # 1. 存储即消息：写入本域专属表 store_billing（写操作严格物理隔离）
-       await domain.storage_insert(
-           record_id=order_id,
-           category="invoice",
-           data={"order_id": order_id, "amount": amount, "from": msg.source_domain},
-       )
-
-       # 2. 跨域读取：读取其他域（如 order 域）的表数据（只读共享）
-       await domain.storage_query(domain="order", record_id=order_id)
-
-       # 3. 跨域消息发送：调用其他域的处理器
-       await domain.send(
-           targets=["web_ui.push_alert"],
-           message_type="BillingSuccess",
-           params={"severity": "info"},
-           data={"text": f"订单 {order_id} 扣款成功: ¥{amount}"},
-       )
-
-       # 4. 直接 return 字典，SDK 自动汇报 Completed 回执
-       return {"ok": True, "order_id": order_id, "charged": amount}
-
-   if __name__ == "__main__":
-       asyncio.run(domain.run_async())
-   ```
-
----
+使用与内核同版本的 wheel。先按 [Python SDK](../sdk/python.md#安装) 安装，再用 [两域示例](../examples/README.md#run-a-two-domain-application) 运行真实处理器直调与跨域转发，示例已给出所需的两个域和完整启动配置。
 
 #### 方式 B：开发 Node.js / TypeScript 业务域
 
-1. **安装 Node.js NPM 包（自带 TypeScript `.d.ts` 类型声明）**：
-   ```bash
-   npm install ./sdk/atelier-sdk-<version>.tgz
-   ```
+使用与内核同版本的 tgz。安装方式和带显式契约的最小处理器见 [Node.js SDK](../sdk/nodejs.md)。
 
-2. **编写业务域代码（例如 `domains/notify_domain.js`）**：
-   ```javascript
-   #!/usr/bin/env node
-   const { AtelierDomain, DomainExecutionFailed } = require("atelier-sdk");
-
-   const domain = new AtelierDomain("notify");
-
-   domain.handler("send_sms", async (msg) => {
-     const { phone, content } = msg.data;
-     if (!phone) {
-       throw new DomainExecutionFailed({ error: "missing_phone" });
-     }
-
-     // 写入本域专属存储表 store_notify
-     await domain.storageInsert(`sms_${msg.message_id}`, "sms_log", {
-       phone,
-       content,
-       requested_by: msg.source_domain,
-     });
-
-     return { delivered: true, phone };
-   }, {
-     purpose: "记录示例短信提交结果",
-     version: 1,
-     messages: [{
-       message_type: "SendSms",
-       params_schema: { const: {} },
-       data_schema: { type: "object", required: ["phone", "content"], properties: {
-         phone: { type: "string" }, content: { type: "string" },
-       } },
-       result_schema: { type: "object", required: ["delivered", "phone"], properties: {
-         delivered: { const: true }, phone: { type: "string" },
-       } },
-       example: { params: {}, data: { phone: "+15550100100", content: "demo" },
-                  result: { delivered: true, phone: "+15550100100" } },
-     }],
-   });
-
-   domain.run();
-   ```
-
----
+使用 Rust 时按 [Rust SDK](../sdk/rust.md) 安装同版本 crate，编译域并把可执行文件设为启动配置中的 `command`。三语言差异见 [API 对照](../protocol/SDK_CONTRACT.md#api-semantics-and-naming-python-nodejs-and-rust)。
 
 ### 第 3 步：在 `kernel_boot.json` 中装配域并启动内核
 
-编辑变体目录下的 `kernel_boot.json`，将你的业务域加入 `domains` 列表：
+将域的入口、工作目录和运行参数写入变体根目录的 `kernel_boot.json`；发现有前置依赖时一并装配，不假定其他域已存在。可从 [两域示例的完整配置](../examples/README.md#kernel_bootjson) 起步。按 [快速开始](QUICKSTART.md) 检查并启动你的配置（默认不开 HTTP）。
 
-```json
-{
-  "db_path": "./data/atelier_kernel.db",
-  "domains": [
-    {
-      "domain_id": "billing",
-      "command": "python3",
-      "args": ["-u", "domains/billing_domain.py"],
-      "working_dir": null
-    },
-    {
-      "domain_id": "notify",
-      "command": "node",
-      "args": ["domains/notify_domain.js"],
-      "working_dir": null
-    }
-  ]
-}
-```
-
-然后启动内核：
-
-```bash
-# 启动微内核（HTTP 默认关闭）
-./atelier-kernel --config ./my-product-variant/kernel_boot.json
-```
+`send` 返回消息 ID，不代表目标处理器已经执行或远端业务成功；要读终态回执，使用 `request`，或按同一 ID 等待结果。详见 [消息与回执](../protocol/MESSAGE_IDENTITY.md) 和下方 SDK 契约入口。
 
 > 内核内置的网页观察台已移除：`--web-ui` / `--dashboard` 不再有任何作用。既有配置里的 `web_ui_bind` / `web_ui_enabled` 仍会被接受但被忽略（仅为兼容 `deny_unknown_fields`，不要写进新配置）。
 
@@ -357,29 +225,7 @@ domain.logger.info(`库存 ${sku} 扣减完毕`, { phase: "finish" });
 
 ## 六、如何触发自动化构建与发布
 
-1. **本地一键构建发布包**：
-   在仓库根目录执行：
-   ```bash
-   ./scripts/build_dist.sh
-   ```
-   构建产物自动输出至 `dist/sdk/` 与 `dist/kernel-runtime/`。
-
-2. **GitHub Actions 的构建与发布**（[`.github/workflows/build-kernel.yml`](../../../../.github/workflows/build-kernel.yml)）：
-
-   | 触发 | 实际执行的 job | 产物 |
-   | :--- | :--- | :--- |
-   | 推送到 `main` | 只在 Linux / Windows / macOS 跑 `ci-test` | **无产物**，仅测试 |
-   | 推版本标签 `v*` | `ci-test` + 构建 SDK + 构建三平台运行包 + 发布 Release | Wheel、npm 包、三平台 tar.gz，挂到 Release 页面 |
-   | 手动 `workflow_dispatch` | 同标签，但不创建 Release | 上传到 Actions Artifacts |
-
-   发布正式版本：
-
-   ```bash
-   git tag vX.Y.Z
-   git push origin vX.Y.Z
-   ```
-
-   注意：**普通 push 不会产出任何安装包**，需要 Artifacts 时手动触发 workflow。
+在仓库根目录执行 `./scripts/build_dist.sh` 可本地构建发布包，输出至 `dist/sdk/` 和 `dist/kernel-runtime/`。正式版本的触发条件、产物和校验见 [GitHub 分发](GITHUB_DISTRIBUTION.md)。Gitea 是版本权威；GitHub 不递增版本或创建标签。
 
 # v0.1.2: unexpected process exit recovery
 
@@ -387,13 +233,9 @@ Each external domain accepts `auto_restart` (default true), `max_restarts` (defa
 
 # Async SDK contract
 
-- 生命周期：Python `await domain.run_async(on_start=..., on_close=...)`，Node `await domain.runAsync({onStart, onClose})`。异步 handler 在 `await` 其他域时仍能继续收帧。
-- `send` / `request` / 存储方法全部是 async，需要 `await`。
-- `request(target, message_type, params, data, timeout=None)`：**target 只接受单个字符串**；成功返回**整条终态回执**，中间回执不会让它 resolve。**不传 `timeout` 就没有超时**——SDK 不替内核决定这条消息失败。
-- 终态不是 `completed` 时抛 `DomainRequestError`，带 `status` / `data` / `message_id`。除真实终态外还会出现 `unknown_message`（id 从未见过）、`local_backpressure`（端到端已关闭，帧从未写入内核，带 `submitted=false`）、`transport_closed`（读端点 EOF/错误，内核已把在途收敛为 `ExecutionFailed`）；显式传 `timeout` 才抛 `status="timeout"`（Node）或 `asyncio.TimeoutError`（Python）。**SDK 没有 `connection_closed` 这个状态，也不支持 AbortSignal**。
-- 本地超时或取消只是停止本地等待，**不取消内核侧的业务执行**；之后仍可用 id 再 `wait_result`（SDK 保留有界的回执归属，迟到的回执照样能关联）。
-- 帧大小上限由**内核**执行（`MAX_IPC_FRAME` = 16 MiB，域→内核方向超限会被断连并记录诊断）。**SDK 自己不设帧上限**，也不代表任意大的消息都能过。
-- 阻塞式 Python 业务代码请用 `asyncio.to_thread` 跑，否则会占住该域事件循环。
+公开方法和语言差异以 [三语言 API 对照](../protocol/SDK_CONTRACT.md#api-semantics-and-naming-python-nodejs-and-rust) 为准。`request` 等待一个目标的终态回执；受理或投递不等于业务完成。
+
+`transport_closed` 只表示 SDK 观察到本地传输断开并结束等待。没有收到权威回执时，不能据此证明内核已记录终态，也不能证明远端未产生副作用。按 [本地等待与内核终态](../protocol/SDK_CONTRACT.md#local-transport-safeguards) 和 [消息身份与重启语义](../protocol/MESSAGE_IDENTITY.md) 判断，不盲目重发。
 
 # Waiting by ID
 

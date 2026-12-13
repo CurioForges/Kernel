@@ -89,18 +89,7 @@ For CLI usage and JSON migration see [Control Pipe handler discovery](../operati
 
 ## Native Infrastructure Facilities
 
-8 个内核内置目标（`kernel.*`）全部由**单层 `AtelierDomain` 上的方法**提供，没有 `domain.registry` / `domain.storage` / `domain.supervisor` 之类的门面子对象（见本节末尾的"已移除"清单）。
-
-| 内核目标 | 能力 | Python | Node.js |
-| :--- | :--- | :--- | :--- |
-| `kernel.registry` | 处理器发现（默认只返回业务契约） | `query_handlers()` | `queryHandlers()` |
-| `kernel.storage` | 按域持久化（写严格限本域），支持[可选分页](../capabilities/storage-query-pagination.md) | `storage_insert` / `storage_update` / `storage_delete` / `storage_query` | `storageInsert` / `storageUpdate` / `storageDelete` / `storageQuery` |
-| `kernel.logger` | 结构化日志、进度、查询与订阅 | `logger.debug/info/warn/error`、`query_logs`、`query_progress`、`subscribe_logs` / `unsubscribe_logs` | `logger.debug/info/warn/error`、`queryLogs`、`queryProgress`、`subscribeLogs` / `unsubscribeLogs` |
-| `kernel.telemetry` | 高频遥测（SDK 提供订阅与回调） | `subscribe_telemetry` / `unsubscribe_telemetry`、`on_telemetry` | `subscribeTelemetry` / `unsubscribeTelemetry`、`onTelemetry` |
-| `kernel.notify` | 告警广播 | `notify(level, message, title, details)`、`subscribe_notify` / `unsubscribe_notify` | `notify(...)`、`subscribeNotify` / `unsubscribeNotify` |
-| `kernel.runtime` | 运行态拓扑查询 | `query_runtime()` | `queryRuntime()` |
-| `kernel.observer` | 生命周期快照与事件流 | `query_observer()`、`subscribe_observer` / `unsubscribe_observer`、`on_observation` | `queryObserver()`、`subscribeObserver` / `unsubscribeObserver`、`onObservation` |
-| `kernel.supervisor` | 域进程管控与滚动更新 | `supervisor_start` / `supervisor_stop` / `supervisor_restart` / `supervisor_update` | `supervisorStart` / `supervisorStop` / `supervisorRestart` / `supervisorUpdate` |
+按 [能力索引](../capabilities/INDEX.md#八大内置设施) 找到八个内置目标和协议说明，再查 [三语言 API 对照](#api-semantics-and-naming-python-nodejs-and-rust)。这些能力由单层 `AtelierDomain` 与各语言 SDK 的对应方法提供，不需要另设门面对象或自行拼接 IPC 帧。
 
 ## Event Stream Delivery Contract
 
@@ -123,20 +112,16 @@ System pushes use `DeliveryPolicy::Ephemeral`.
 
 SDK 只承担协议传输：连接两条命名端点、JSON-Lines 编解码、handler 分发与四阶段回执上报、回执关联。**它不实现任何策略**——没有默认超时、没有提交窗口、没有结果过期：
 
-| 项 | Python | Node.js | 说明 |
-| :--- | :--- | :--- | :--- |
-| 超时 | `timeout=None`（默认不超时） | `options.timeout` 缺省 = 不超时 | 只有调用方显式传入才生效。超时只放弃本地等待，不取消内核侧执行，**也不丢弃已经写入内核那条消息的回执归属** |
-| 结果寿命 | 取走或 `forget_result` | 取走或 `forgetResult` | 终态回执**不会自动过期**；未取走的结果占用的内存由域自己负责 |
-| 构造参数 | 无 | 无 | `AtelierDomain(domain)`。历史上的 `max_pending` / `result_ttl` / `max_results` 全部删除——**不要再按它们调优** |
+调用方法见 [三语言 API 对照](#api-semantics-and-naming-python-nodejs-and-rust)。Python 用 `timeout=None`、Node.js 用未设置的 `options.timeout`、Rust 用 `Option<Duration>::None` 表示不设默认时限。显式超时或取消只停止本地等待，不能取消已投递的业务。结果消费与显式释放用对应语言的等待和遗忘方法。
 
 ### 本地限制与内核终态的边界（硬约束）
 
-内核是全系统唯一具备准入判定权的一方：每条真正提交给内核的消息都由内核给出明确终态。SDK 不得替内核判决，具体五条：
+内核是全系统唯一具备准入判定权的一方：每条真正提交给内核的消息都由内核给出明确终态。SDK 不得替内核判决。下述保留窗口和统计字段使用 Python/Node 实现名；Rust 的传输差异见 [Rust SDK](#rust-sdk-c4-and-language-specific-api-boundary)。
 
 1. **没有默认超时**。不传 `timeout` 就一直等内核的初始回执与终态；只有调用方显式要求才允许本地放弃等待——这正是"SDK 不替内核决定这条消息失败"。
 2. **已经写入就不许忘**。帧写进管道后，即使本地等待超时，SDK 仍保留该提交的回执归属（有界，`ORPHAN_LIMIT=4096`，先进先出），迟到的回执照样能关联到 `message_id` 并进入 `wait_result`。丢弃计入 `stats().dropped_orphan_receipts`，正常为 0。
 3. **关闭后不许假装提交**。`shutdown()` 之后调用 `send` / `request` 立即以 `local_backpressure`（`data.reason="sdk closed"`、`submitted=false`）拒绝，不再"静默不写然后等超时"；被丢弃的帧计入 `stats().dropped_frames`。
-4. **传输死亡不得沉默**。读端点 EOF 或读错误时，内核已经把该代际的在途消息收敛为 `ExecutionFailed`；SDK 必须以本地 `transport_closed` 立即终结所有等待（在途提交与正在等待的结果），不允许让调用方挂到自己的超时。`stats().transport_closed` 随之为真。
+4. **本地断开不证明权威终态**。SDK 在读端点 EOF 或读错误时以本地 `transport_closed` 结束尚未完成的等待。它没有因此取得、代写或证明内核已提交的权威终态，也不能据此断定远端未执行。拿不到已确认的结果时保留原操作身份，通过业务域公开契约恢复或确认，不能仅凭断线自动重发。内核故障收敛见 [宪法](../architecture/CONSTITUTION.md#核心可靠性重实现的内部边界)，重启与业务幂等边界见 [消息身份](MESSAGE_IDENTITY.md)。
 5. **一切丢弃都要可观测**。`stats()` 暴露十个计数：`pending` / `results` / `orphans` / `dropped_orphan_receipts` / `local_backpressure` / `unmatched_receipts` / `malformed_frames` / `unknown_statuses` / `dropped_frames` / `transport_closed`。它们只描述 SDK 自己的内存与本地失败，不代表内核状态。
 
 ### 两处"用内核词汇说话"的说明
