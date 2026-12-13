@@ -171,7 +171,7 @@ pub struct KernelLedger {
     sent_total: AtomicU64,
     /// 累计进入终态的消息数。
     terminal_total: AtomicU64,
-    _owner: Option<std::fs::File>,
+    owner: Option<Arc<DatabaseOwner>>,
 }
 
 impl Default for KernelLedger {
@@ -212,7 +212,19 @@ fn record_from_audit(a: &AuditRecord) -> DeliveryRecord {
     }
 }
 
-pub(super) fn acquire_database_owner(path: &Path) -> Result<(std::path::PathBuf, std::fs::File), StorageError> {
+pub(crate) struct DatabaseOwner(std::fs::File);
+
+impl Drop for DatabaseOwner {
+    fn drop(&mut self) {
+        // A forked child can still hold this open file description before exec.
+        // Unlock explicitly instead of relying on the last descriptor closing.
+        let _ = self.0.unlock();
+    }
+}
+
+pub(super) fn acquire_database_owner(
+    path: &Path,
+) -> Result<(std::path::PathBuf, DatabaseOwner), StorageError> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
@@ -269,7 +281,7 @@ pub(super) fn acquire_database_owner(path: &Path) -> Result<(std::path::PathBuf,
             canonical.display()
         )))
     })?;
-    Ok((canonical, owner))
+    Ok((canonical, DatabaseOwner(owner)))
 }
 
 impl KernelLedger {
@@ -376,8 +388,12 @@ impl KernelLedger {
             evicted: AtomicU64::new(0),
             sent_total: AtomicU64::new(0),
             terminal_total: AtomicU64::new(0),
-            _owner: prepared.map(|(_, owner)| owner),
+            owner: prepared.map(|(_, owner)| Arc::new(owner)),
         })
+    }
+
+    pub(crate) fn database_owner(&self) -> Option<Arc<DatabaseOwner>> {
+        self.owner.clone()
     }
 
     pub(crate) fn database_path(&self) -> Option<std::path::PathBuf> {
