@@ -131,7 +131,7 @@ atelier-kernel handlers --builtin --target kernel.storage --message-type Storage
 | `update_failed` | 滚动更新失败，旧代际仍存活 | 报告 |
 | `handler_discovery_limit` | 契约发现响应超过预算 | 选择目录或缩小筛选范围 |
 | `invalid_handler_view` / `invalid_handler_scope` / `invalid_handler_filter` | 无效的发现参数 | 修正粒度、范围或过滤器类型 |
-| `unknown_domain` | `detach` / `update` 的目标不存在 | 视为已达成（幂等） |
+| `unknown_domain` | `detach` / `update` 的目标不存在 | 仅当 `detach` 的意图是确保域不存在时，可把业务目标视作已达成（回包仍是错误）；`update` 没有更新任何代际，报告失败 |
 | `shutting_down` | 内核正在退出 | 终止 |
 
 ---

@@ -106,13 +106,13 @@ System pushes use `DeliveryPolicy::Ephemeral`.
 - Zero receipt frames: Domains never report receipt acknowledgements (`received`, `started`, `completed`) for system push events.
 - Explicit subscription: `on_log` / `onLog` and the other callbacks only register a **local** handler; they do not subscribe. A domain receives events only after it calls `subscribe_logs` / `subscribe_telemetry` / `subscribe_notify` / `subscribe_observer` (camelCase in Node), and should call the matching `unsubscribe_*` when done. There is no automatic subscription at `run` / `run_async` startup.
 - Automatic teardown: When a subscriber domain terminates or faults, the kernel automatically unregisters its subscriptions to prevent stale subscriptions or memory leaks.
-- 每条 `ObservationEvent` 的 `data.stats` 携带累计计数：`kernel_instance`、`sent_total`、`terminal_total`、`emitted_total`、`dropped_total`。**全部是自启动以来累计值，不是每秒增量**；消费方用相邻事件的差值算真速率，因事件有损而漏掉几条时，下一条携带的累计值会自动校正。没有额外的定时统计帧，也不需要轮询 `QueryRuntime`。`kernel_instance` 变化代表内核重启（累计值归零，须重置基线）。
+- 累计计数和实例切换语义见 [观察计数与速率](../capabilities/observation.md#观察计数与速率)。
 
 ## Local Transport Safeguards
 
 SDK 只承担协议传输：连接两条命名端点、JSON-Lines 编解码、handler 分发与四阶段回执上报、回执关联。**它不实现任何策略**——没有默认超时、没有提交窗口、没有结果过期：
 
-调用方法见 [三语言 API 对照](#api-semantics-and-naming-python-nodejs-and-rust)。Python 用 `timeout=None`、Node.js 用未设置的 `options.timeout`、Rust 用 `Option<Duration>::None` 表示不设默认时限。显式超时或取消只停止本地等待，不能取消已投递的业务。结果消费与显式释放用对应语言的等待和遗忘方法。
+调用方法见 [三语言 API 对照](#api-semantics-and-naming-python-nodejs-and-rust)。Python 用 `timeout=None`、Node.js 用未设置的 `options.timeout`、Rust 用 `Option<Duration>::None` 表示不设默认时限。显式超时或取消只停止本地等待，不能取消已投递的业务。迟到结果能否再次等待取决于调用方是否仍持有该结果，见下方 API 对照。
 
 ### 本地限制与内核终态的边界（硬约束）
 
@@ -204,16 +204,9 @@ Rules:
 
 ## API semantics and naming (Python, Node.js, and Rust)
 
-Two primitives, one rule:
-
-| Primitive | Returns | Use for |
-|---|---|---|
-| `send(targets, type, params, data)` | message id (string target) or id list (list target) | fire-and-forget, pipelining, callback-driven flows |
-| `request(target, type, params, data)` | the **whole terminal receipt** (`{status, data, message_id, …}`) | request/response, business CRUD, queries |
-
-`request` takes a **single** target string, not a list: it forwards to `send` and then waits on the returned id, so a list would hand `wait_result` a list instead of an id and fail with `unknown_message`. To wait on several results, use `send` + `wait_results(ids)`. Read the business payload from `receipt["data"]`; a non-`completed` terminal raises `DomainRequestError` carrying the real status.
-
-Business APIs MUST use `request` semantics and return the terminal receipt's `data`; `send` is the explicit low-level escape hatch. `send`-returning-id variants of business APIs are removed.
+- **发送**：Python/Node.js 的 `send` 接收一个目标字符串或目标列表，相应返回一个 ID 或有序 ID 列表；Rust 分别用 `send` / `send_many`，并显式传入可选 `Duration`。ID 是消息标识，不能据此认定执行成功。显式多目标的语义见 [消息身份与扇出](MESSAGE_IDENTITY.md)。
+- **请求**：`request` 只支持一个目标，等待完整终态回执；Python/Node.js 成功回包为对象，Rust 返回类型化 `Receipt`，错误为相应语言的 `DomainRequestError`。业务结果见回执的 `data`，它的含义由生产者契约定义；阶段定义以 [宪法 C3](../architecture/CONSTITUTION.md#c3--四阶段回执与零盲发契约) 为准。
+- **等待所有权**：三语言 `request` 在取得 ID 后拥有结果槽，完成、超时或已支持的本地取消退出该调用时会释放该槽。需要保存迟到回执时，先用 `send`（或 Rust `send_many`）取得 ID，再用 `wait_result`／`waitResult`；未消费或显式遗忘前，本地等待超时本身不清除已知 ID 的结果槽，但不保证连接或代际失效后仍可查询。超时、取消或断开都不授权重发。
 
 Naming rules:
 

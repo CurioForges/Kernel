@@ -156,33 +156,32 @@ Atelier Kernel 内建了与 `atelier-core` 一脉相承的黑匣子日志基础�
 这些值按字面传入进程，不做 `$VAR`、`~`、shell 或相对路径展开；相对值由业务进程自行解释。
 手动启动、保存配置的重启、自动重启和候选域更新使用同一套进程启动逻辑；
 传入新 spec 的更新以新 spec 的完整 `env` 为准，省略 `env` 代表空覆盖映射而非合并旧 spec。
-不传 spec 的启动/更新复用已保存 spec，因此保留其环境设置。失败候选不替换旧 spec。
+无 spec 的启动、重启和滚动更新不是同一项操作；按[控制面的规格来源规则](control-plane.md#33-update-不带-spec)判断滚动更新使用文件规格还是动态域保存的规格。失败候选不替换旧规格。
 
 `ATELIER_IPC_*`（不区分 ASCII 大小写）保留给内核，配置拒绝覆盖它。
 环境键不能是空字符串、不能含 `=` 或 NUL；值不能含 NUL；仅大小写不同的键同时出现会被拒绝。
 JSON 的 `env` 必须是字符串到字符串映射，不能用 null、数组或数值代替。
 运行态摘要显示真实 command/args，不返回 env 值；不要从该摘要重建完整 spec。
-对于已装配域，Python 使用 SDK `supervisor.start(domain)` / `restart(domain)`；Node 使用
-`supervisorStartAsync({domain})`（省略 spec）或 `supervisor.restart(domain)` 复用保存配置。
+监督接口参见 [三语言 SDK 对照](../protocol/SDK_CONTRACT.md#api-semantics-and-naming-python-nodejs-and-rust)，不要把 SDK 方法和控制面操作名混用。
 
 ### 1. 三大出口（Three Sinks）
 
-- **控制台（Console）**：紧凑单行格式 `HH:MM:SS LEVEL [layer/component] message <phase>`，TTY 环境色彩高亮。
-- **实时订阅流（Subscriber Stream / SSE）**：基于事件流扇出至 Web 前端与观察者（`/api/logs/stream`），慢订阅丢帧绝不阻塞业务。
-- **内核直管持久化表（SQLite `hub_logs`）**：由内核独立后台写线程按 WAL 批处理异步落库，队列饱和丢帧，黑匣子绝不反噬被观察者。
+- **控制台**输出诊断文字。
+- **实时订阅**是有界的尽力交付，慢订阅者可能丢副本。业务 Web 可以将订阅桥接到 SSE；`/api/logs/stream` 是应用示例，不是内核原生路由。见[观察能力](../capabilities/observation.md)。
+- **普通持久日志**服从[宪法的持久日志缓冲契约](../architecture/CONSTITUTION.md#持久日志缓冲契约后续修复)。实时丢副本不意味着丢弃已持久接收的记录；写入故障显式报告，也不保证同步接收零等待。已导入记录通过[历史分页](../capabilities/log-query-pagination.md)读取。
 
 ### 2. 多状态日志形态（Multi-State Log Patterns）
 
-日志只有四个方法：`logger.debug` / `info` / `warn` / `error`。多状态是通过**关键字参数**表达的——它们都是 `LogRecord` 字段，直接透传给内核。
+Python/Node 的常用日志方法：`logger.debug` / `info` / `warn` / `error`。多状态是通过**关键字参数**表达的——它们都是 `LogRecord` 字段，直接透传给内核。
 
 | 日志形态 | 用法 | 去向 | 特性与用途 |
 | :--- | :--- | :--- | :--- |
-| **分级日志** | `logger.info(msg, layer=..., component=...)` | 控制台 + SSE + `hub_logs` | 记录事实与业务状态。 |
-| **生命周期起止配对** | `logger.info(msg, phase="start")` / `phase="finish"` | 控制台 + SSE + `hub_logs` | 结构化字段 `phase` 原生配对同一操作起止，无需靠正则猜文本前缀。 |
-| **临时实时进度** | `logger.info(msg, ephemeral=True, key=..., frac=..., waiting=..., done=...)` | **仅 SSE 实时流** | 前端按 `key` 原地更新进度条，`frac`∈[0,1]，`waiting=True` 渲等待脉冲，`done=True` 清除。**不落 `hub_logs`**，防止高频刷屏膨胀数据库。 |
-| **显式进度终态** | 同上再加 `state="completed" \| "failed" \| "cancelled"` | **仅 SSE 实时流** | 显式状态优先于 `done`；终态会把该 `key` 从活动进度表移除。见 [进度状态](../capabilities/progress.md)。 |
-| **控制台刷屏过滤** | `logger.debug(msg, console_only=True)` | **仅终端控制台** | 引擎心跳与高频调试，既不入库也不进 SSE。 |
-| **子进程裸输出兜底** | 域内第三方库裸 `print` 或未捕获 tracebacks | 控制台 + SSE + `hub_logs` | 内核 supervisor 异步文本泵自动截获 `stderr`，标记为 `layer: "SUBPROC"` 并统一接管。 |
+| **分级日志** | `logger.info(msg, layer=..., component=...)` | 控制台 + 实时订阅 + `hub_logs` | 记录事实与业务状态。 |
+| **生命周期起止配对** | `logger.info(msg, phase="start")` / `phase="finish"` | 控制台 + 实时订阅 + `hub_logs` | 结构化字段 `phase` 原生配对同一操作起止，无需靠正则猜文本前缀。 |
+| **临时实时进度** | `logger.info(msg, ephemeral=True, key=..., frac=..., waiting=..., done=...)` | **仅实时订阅** | 前端按 `key` 原地更新进度条，`frac`∈[0,1]，`waiting=True` 渲等待脉冲，`done=True` 清除。**不落 `hub_logs`**，防止高频刷屏膨胀数据库。 |
+| **显式进度终态** | 同上再加 `state="completed" \| "failed" \| "cancelled"` | **仅实时订阅** | 显式状态优先于 `done`；终态会把该 `key` 从活动进度表移除。见 [进度状态](../capabilities/progress.md)。 |
+| **控制台刷屏过滤** | `logger.debug(msg, console_only=True)` | **仅终端控制台** | 引擎心跳与高频调试，既不入库也不推送。 |
+| **子进程裸输出兜底** | 域内第三方库裸 `print` 或未捕获 tracebacks | 控制台 + 实时订阅 + `hub_logs` | 内核 supervisor 异步文本泵自动截获 `stderr`，标记为 `layer: "SUBPROC"` 并统一接管。 |
 
 ### 3. 多语言使用示例
 
@@ -194,7 +193,7 @@ domain.logger.info(f"开始生成订单 {order_id}", phase="start")
 # 2. 事实日志
 domain.logger.info("订单数据已落库", order_id=order_id)
 
-# 3. 临时进度条（高频更新，只走 Web SSE 原地刷新，不污染 hub_logs）
+# 3. 临时进度条（高频更新，实时订阅可消费，不写入 hub_logs）
 domain.logger.info("正在下载模型分片 1/2", ephemeral=True, key=f"dl_{order_id}", frac=0.50)
 domain.logger.info("分片下载完成", ephemeral=True, key=f"dl_{order_id}", frac=1.00, done=True)
 
@@ -227,9 +226,9 @@ domain.logger.info(`库存 ${sku} 扣减完毕`, { phase: "finish" });
 
 在仓库根目录执行 `./scripts/build_dist.sh` 可本地构建发布包，输出至 `dist/sdk/` 和 `dist/kernel-runtime/`。正式版本的触发条件、产物和校验见 [GitHub 分发](GITHUB_DISTRIBUTION.md)。Gitea 是版本权威；GitHub 不递增版本或创建标签。
 
-# v0.1.2: unexpected process exit recovery
+# 异常退出与自动重启
 
-Each external domain accepts `auto_restart` (default true), `max_restarts` (default 10, null means unlimited), and `restart_delay_ms` (default 500). Unexpected process exit fails in-flight deliveries, revokes old routes, and schedules a fresh process generation; the restarted domain must register its handlers again. Explicit supervisor stop disables restart until explicitly started. More than five seconds of process uptime resets the consecutive restart counter. Delay is fixed, not exponential. Automatic restart restores process availability; it does not replay failed business requests or repair application defects. If spawning a replacement fails, the current implementation logs the failure without scheduling another attempt.
+`auto_restart` 默认启用，`max_restarts` 默认 10（`null` 表示不限），`restart_delay_ms` 默认固定 500 ms。进程存活超过五秒后再退出会清零连续重启计数；自动拉起失败会记录故障并在预算允许时再次尝试。显式停止后不会被自动拉起，需显式启动。进程重新注册只是恢复可用，不重放旧业务消息；见[宪法的故障收敛](../architecture/CONSTITUTION.md#核心可靠性重实现的内部边界)。
 
 # Async SDK contract
 
@@ -239,11 +238,11 @@ Each external domain accepts `auto_restart` (default true), `max_restarts` (defa
 
 # Waiting by ID
 
-`send` 返回内核分配的 id：字符串 target 返回单个 id，列表 target 返回有序 id 列表。`wait_result` / `waitResult` 与 `wait_results` / `waitResults` 按 id 消费结果（后者只等待已存在的 id，绝不重新发送）。超时或取消的等待可以用 id 重试；未读取的结果槽有上限，也可以显式 `forget_result` 释放。
+需要在一次本地等待超时后继续读取同一个结果时，按 [SDK 的发送、等待与结果所有权](../protocol/SDK_CONTRACT.md#api-semantics-and-naming-python-nodejs-and-rust) 选用接口。不要因超时换一个操作身份重发。
 
 ### 滚动更新重读启动配置
 
-从文件加载的 KernelBootConfig 会携带仅供内核使用、不会写入 JSON 的来源路径。监督器启动装配时记住该路径。UpdateDomain 未提供 spec 时重新读取和校验该文件，采用目标域最新 command、args、working_dir、env 及监督配置；不会修改其他域或重开数据库。文件不可读、解析/校验失败、目标域缺失时返回错误，保留旧域运行，不静默回退旧配置。显式 spec 优先；没有文件来源的嵌入式宿主继续使用内存规格。自动重启及普通重启行为不因本项修改而改变。
+以[控制面无 spec 更新](control-plane.md#33-update-不带-spec)为准：文件装配域重读来源文件，动态装配域复用内核保存的规格，显式 spec 优先。失败保留旧代际。
 
 域端口托管配置与SDK启动示例见 [端口绑定](../capabilities/port-bindings.md)。公开端口只在启动配置的ports绑定中声明，域使用SDK分配的内部端点。
 

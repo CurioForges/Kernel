@@ -27,7 +27,7 @@ await domain.unsubscribe_notify()
 
 事件字段：`event_id`、`timestamp`（Unix 毫秒）、`logical_id`、`message_id`、`source_domain`、`target`、`seq`、`message_type`、`status`、`details`。
 
-状态沿 `Sent → Received → Started → Completed` 推进；异常终态包括 `TargetInvalid`、`ContractInvalid`、`ResponseContractInvalid` 和 `ExecutionFailed`。其中响应契约失败不能证明业务未执行，见 [严格处理器契约](../protocol/SDK_CONTRACT.md#business-handler-contracts)。`logical_id` 关联一次提交，`message_id` 标识拆分后的独立目标消息。可以用同一 `message_id` 各阶段时间差估算耗时，但**阶段缺失不能自行判成成功或失败**。
+阶段与异常终态见[宪法 C3](../architecture/CONSTITUTION.md#c3--四阶段回执与零盲发契约)。`logical_id` 关联一次提交，`message_id` 标识每个目标。观察缺少某一阶段不能被解释为成功或失败；要判断自己的调用，请使用权威回执。
 
 ## 二、执行进度：`kernel.logger`
 
@@ -41,7 +41,7 @@ await domain.unsubscribe_notify()
 
 ## 三、运行指标：`kernel.telemetry`
 
-**SDK 没有上报遥测的方法**：遥测事件由内核侧发出，域只能在订阅端消费。事件包含 `metric_name`、`source_domain` 与发送方数据。
+三套 SDK 有遥测订阅与回调，但没有专用上报便捷方法。域仍可经官方 SDK 的通用 `send` 或 `request`，以调用者定义的指标消息类型向 `kernel.telemetry` 上报；避免使用其保留的订阅控制消息类型。类型、参数和结果查询见[内置契约发现](../protocol/SDK_CONTRACT.md#handler-discovery)。内核绑定的是事件源域身份；载荷内容不能代替源身份。
 
 内核不提供 GPU/CPU/吞吐量采集或阈值判定，也没有专用历史指标查询、聚合或趋势存储。观察副本允许丢失，消费方如需趋势要自行保留有限展示窗口。
 
@@ -50,6 +50,10 @@ await domain.unsubscribe_notify()
 事件字段：`notification_type`、`source_domain`、`severity`、`message`、`details`、`params`。`details` 包含原发送 `data` 包；业务扩展可能嵌在 `details` 里，不要假定被内核平铺。
 
 内核把通知正文与级别并入日志审计，同时广播实时副本。没有独立通知历史库、已读状态、确认/消警或自动阈值规则。`notify` 返回内核处理结果，不保证每个观察者已收到或用户已读。
+
+## 观察计数与速率
+
+`data.stats` 中的 `sent_total`（新分配目标身份数）、`terminal_total`（进入终态数）、`emitted_total`、`dropped_total` 为单内核实例自启动以来的累计值。计算每项速率时，取同一 `kernel_instance` 下同一计数器相邻采样的增量除以时间差；实例变化时重设基线。`sent_total - terminal_total` 不是速率或精确在途数，收到的观察事件个数也不能当作真实吞吐量。
 
 ## 共同边界
 

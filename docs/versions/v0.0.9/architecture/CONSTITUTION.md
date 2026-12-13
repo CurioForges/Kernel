@@ -38,10 +38,10 @@
      - `kernel.observer`：`QueryObserver`、`SubscribeObserver`、`UnsubscribeObserver`（生命周期观察与快照检索）；
      - `kernel.supervisor`：`StartDomain`、`StopDomain`、`RestartDomain`、`UpdateDomain`（域进程管控与滚动更新）。替换现有代际前，候选必须完成处理器注册和应用启动握手，即使没有托管端口。
   3. **系统事件推流与零发布订阅约束**：
-     - 域与域之间**严禁发布订阅强绑定**，只允许精准单目标 RPC 通信；
+     - 域间不做发布订阅。调用显式指定目标地址；`request` 只接受一个目标，`send` 支持[显式扇出](../protocol/MESSAGE_IDENTITY.md)，每个不同目标有独立消息身份和回执。
      - 仅有内核流（`LogEvent`、`TelemetryEvent`、`NotifyEvent`、`ObservationEvent`）由 SDK 原生方法监听，并强制采用 `DeliveryPolicy::Ephemeral` 瞬态直推（**零 Receipt 确认帧产生**，域断开或崩溃时内核自动解绑注销）。
      - SDK 按内核投递帧的目标和消息类型识别系统事件。同名消息投递到业务路由时，按该路由的处理器契约执行并产生业务回执。
-     - 观察流是允许丢失的尽力交付：内核内部限制历史字节数、订阅队列及向域管道转发的待写字节；慢消费者或过大事件可导致缺口，不阻塞业务消息。域退出时回收资源，限制和积压管理不暴露为订阅 API 参数。历史补查仅覆盖仍保留的窗口，非持久消息重放；本次不增加重连协议，现有 SDK 调用不变。**丢弃必须可观测**：每条转发的观察事件在 `data.stats` 中携带累计计数（`sent_total` / `terminal_total` / `emitted_total` / `dropped_total` / `kernel_instance`），`QueryRuntime` 亦返回 `observations.dropped_total`；订阅者不得把观察事件条数当作投递速率，只可用累计值的差值。
+     - 观察流是允许丢失的尽力交付：内核内部限制历史字节数、订阅队列及向域管道转发的待写字节；慢消费者或过大事件可导致缺口，不阻塞业务消息。域退出时回收资源，限制和积压管理不暴露为订阅 API 参数。历史补查仅覆盖仍保留的窗口，非持久消息重放；本次不增加重连协议，现有 SDK 调用不变。**丢弃必须可观测**：每条转发的观察事件在 `data.stats` 中携带累计计数（`sent_total` / `terminal_total` / `emitted_total` / `dropped_total` / `kernel_instance`），`QueryRuntime` 亦返回 `observations.dropped_total`；订阅者不得把观察事件条数当作投递速率，速率计算用[同一计数器的跨时间差](../capabilities/observation.md#观察计数与速率)。
 
 ### C3 · 四阶段回执与零盲发契约
 
@@ -60,21 +60,21 @@
 - **StorageQuery 分页**：通过同一查询显式启用，沿用存储域访问规则、精确 JSON 过滤和 Ephemeral 回执。结果页与游标边界遵循 [StorageQuery 排序与游标分页](../capabilities/storage-query-pagination.md)。
 - **只读基础设施结果不做重复常驻缓存**：registry/QueryHandlers、storage/StorageQuery、logger/QueryLogs/QueryProgress 与上述 runtime/observer 查询统一使用 Ephemeral 四阶段回执；完整查询结果交付请求方，其 Completed 观察事件仅携带有界条数元信息。存储写入、注册变更、业务消息的投递策略和数据本身不变。客户端需要重新读取时调用同一 SDK 查询方法，不依赖查询消息终态常驻。
 - **瞬态身份索引随在途生命周期回收**：Ephemeral 在途重复提交仍复用原 logical_id/message_id；每个子消息到达终态即清除该子消息的内存身份映射，全部子消息均为已结束的 Ephemeral 时，同时清除父提交与序号去重记录。完成后的 Ephemeral 不保证终态重放，同一序号再次提交是一次新瞬态投递；Durable/Volatile 及混合投递中的非瞬态子消息仍保留原去重与重放契约。已发出的回执/观察事件使用信封或回执自身的完整身份，不依赖已回收的内存索引。
-- `QueryRuntime` / `QueryDomainAssembly` 返回的 `ledger` 为内核驻留计数（各策略记录、在途瞬态、提交与身份索引数量和容量），不含业务载荷。计数是非原子诊断快照，包含查询自身等并发在途消息；集合容量不是 RSS，不把诊断计数作为业务校验门槛。**真速率只认累计计数**：`ledger.sent_total`（成功分配身份的目标数，不含过期重放）与 `ledger.terminal_total`（进入终态的消息数）为自启动以来的单调累计值，二者差值即真实投递速率；观察流事件数只能作为明细样本。
+- `QueryRuntime` / `QueryDomainAssembly` 的 `ledger` 是非原子诊断快照，不含业务载荷。`sent_total` 累计新分配身份的目标数，`terminal_total` 累计进入终态的消息数。两者相减不是速率，也不当作精确在途数。见[观察计数与速率](../capabilities/observation.md#观察计数与速率)。
 - 运行态快照在域表读锁内复制必要字段后，应先释放该读锁，再发布回执或事件；不得持读锁进入会再次读取域表的发送路径，避免注册/注销等待写锁时产生递归读锁死锁。
-- **标准四阶段回执**：每条目标消息严格经历 `Sent`（已发出）$\rightarrow$ `Received`（已接收）$\rightarrow$ `Started`（开始执行）$\rightarrow$ `Completed`（执行完成），或进入异常终态 `TargetInvalid` / `ContractInvalid` / `ResponseContractInvalid` / `ExecutionFailed`。
+- **标准四阶段回执**：业务消息的 `Sent` 表示内核的目标出口已接受该消息；Durable 先提交持久记录与信封，Volatile/Ephemeral 不写持久业务账本。`Sent` 不等待物理写入或目标读到。`Received` / `Started` 表示目标代际报告接收／开始执行；`Completed` 是内核接受的处理器成功回执，以该次执行的公开契约为准，不证明契约之外的业务结果。也可进入异常终态 `TargetInvalid` / `ContractInvalid` / `ResponseContractInvalid` / `ExecutionFailed`。内置处理器由内核直接执行，不经业务域物理出口。
 - **发布顺序与账本一致**：两条独立的单向命名端点的收发线程并行工作；初次投递、回执推进与故障终结在内核内串行完成状态推进和回执发布，保证发送端和观察器均不先看到后续阶段再看到 `Sent`。串行区不执行域业务，不等待子进程实际读写管道；SDK 不承担回执重排。
   观察流允许丢失时，订阅者可能只看到部分阶段；四阶段完整回执保证属于发送端的业务消息契约，不由观察流承担。保留下来的同一消息事件不因补偿逻辑重排，不为补齐观察事件增加持久投递。
 - **零盲发前置拦截**：当目标 `<domain>.<handler>` 不存在或目标域未处于 `Active` 就绪态时，内核**绝不向管道盲发消息**，立即前置拦截并向发送端返回 `TargetInvalid`。
 
 ### C4 · 存储枢纽数据对象索引契约（大文件不走管道）
 
-- **对象即域的文件，不是消息载荷**：单帧载荷超过 `LARGE_OBJECT_THRESHOLD`（默认 1 MiB）或由域显式声明为对象传输的数据，不作为 IPC 帧 / `data` 内容经协议管道传输。域按自己的虚拟路径（如 `users/avatars/a.png`）寻址文件，消息 `data` 中只携带逻辑路径或文件对象（`owner/virtual_path/size/file_type/physical_path`），不含文件字节。
+- **对象即域的文件，不是消息载荷**：通过显式 C4 文件 API 或受支持的 `vfs://` 路径传输大文件，消息中传文件引用，不传文件字节。v0.0.9 不按 JSON 字节数自动归档为文件对象；历史方案中的 `LARGE_OBJECT_THRESHOLD`（1 MiB）不是本版已实施的阈值。JSON 消息、查询页及处理器注册各有自己的限额。
 - **逻辑路径 → 内核分配的唯一 id → 平铺物理文件**：启动配置只声明一个项目根 `project_root`（默认 `./data`）；域根 = `<project_root>/<域id>/`。物理落盘是平铺的唯一 id 文件 `<project_root>/<域id>/<object_id>`，无子目录；`object_id` 只在内核内部与物理文件名里出现，业务域只看见逻辑路径与文件对象。业务域的目录结构是虚拟映射，由索引承载：`(owner, virtual_path) → object_id → physical_path`。
 - **四个对象操作：put / get / delete / list**：`put` 在归属域自己的命名空间创建或覆盖（先建索引、再把暂存文件 rename 到物理路径，覆盖复用同一 id/路径）；`get`、`list`、`delete` 允许跨域（`owner` 缺省为调用域）；`delete` 即删除索引行与物理文件，幂等。没有单独的 commit、引用计数或 id 形式入口。
 - **元数据由内核维护**：`put` 与 `get` 各做一次 `stat`，记录 `size / file_mtime / file_type`（类型由逻辑路径后缀映射）；内核不读文件内容、不计算哈希，也不在读取时隐式清理索引。
 - **对象生命周期独立于消息**：不设 TTL；删除时机由业务域显式决定；域退出/故障不触发内核清理对象；不得出现「有文件无索引」的孤儿（`put` 先索引后 rename，失败不会留下未索引文件）。
-- **显式 `vfs://` 边界 + 静态门禁（无 OS 沙箱）**：各语言 SDK 只拦截带 `vfs://` 前缀的路径。写模式落到域根之外的暂存区（`<project_root>/.staging/<域>/`），返回原生文件对象的子类并在 `close()` 时自动 `put`（业务不调用任何非原生操作）；读模式解析为原生句柄。其余路径（含第三方库的 config/temp/缓存）一律原生放行。`atelier-kernel --check` 静态扫描各域源码：文件操作的字符串字面量路径不以 `vfs://` 开头即 C4 违规；第三方库不在扫描范围。C 扩展 / native addon / 子进程会绕过语言层包装，因此本契约是约定级集中，非硬沙箱（明确不做 OS 沙箱）。
+- **显式文件边界 + 静态门禁（无 OS 沙箱）**：Python/Node 的 SDK 在启用拦截后，仅处理 `vfs://` 路径，写入暂存区并随句柄关闭或写入完成归档。Rust 不拦截标准文件 API，也不在 Drop 自动归档；按[这节 Rust 适配](#rust-sdk-c4-语言适配)显式打开、暂存和归档。静态规则不是 OS 沙箱；第三方库、原生扩展和子进程不因 SDK 包装而成为隔离环境。详见 [C4 文件对象](../protocol/SDK_CONTRACT.md#c4-file-objects-vfs)。
 - **配额与持久性**：对象索引**不设硬性容量上限**（不因配额拒收），仅以诊断计量可观测；索引持久化（跨重启存在）。Durable 消息引用对象时，索引与消息审计记录解耦——消息删除不等于索引删除，反之亦然。
 
 ---
