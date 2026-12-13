@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 use rusqlite::Connection;
 use serde::Serialize;
 
+use crate::services::ledger::DatabaseOwner;
 use crate::services::storage::StorageError;
 use crate::core::protocol::{LogRecord, ProgressState, now_secs_f64};
 
@@ -492,6 +493,8 @@ pub struct KernelLogHub {
     recent_logs: Mutex<Vec<LogRecord>>,
     active_progress: Mutex<HashMap<(String, String), LogRecord>>,
     console_enabled: AtomicBool,
+    // The store joins its writer during drop, before this owner is released.
+    _owner: Option<Arc<DatabaseOwner>>,
 }
 
 /// 级别以大写为规范形式：写入侧统一；查询侧仍保持大小写无关以兼容历史行。
@@ -506,6 +509,13 @@ fn normalize_level(level: &str) -> String {
 
 impl KernelLogHub {
     pub fn new(db_path: Option<&Path>) -> Result<Self, StorageError> {
+        Self::new_with_owner(db_path, None)
+    }
+
+    pub(crate) fn new_with_owner(
+        db_path: Option<&Path>,
+        owner: Option<Arc<DatabaseOwner>>,
+    ) -> Result<Self, StorageError> {
         let store = Arc::new(LogStore::new(db_path)?);
         Ok(Self {
             store,
@@ -513,6 +523,7 @@ impl KernelLogHub {
             recent_logs: Mutex::new(Vec::new()),
             active_progress: Mutex::new(HashMap::new()),
             console_enabled: AtomicBool::new(true),
+            _owner: owner,
         })
     }
 
