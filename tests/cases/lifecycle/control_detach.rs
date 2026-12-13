@@ -183,16 +183,38 @@ fn run_binary(args: &[&str], token: Option<&str>) -> std::process::Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("CLI timed out: {args:?}");
+    use std::io::Read;
+    let mut stdout = child.stdout.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    thread::scope(|scope| {
+        let stdout = scope.spawn(move || {
+            let mut bytes = Vec::new();
+            stdout.read_to_end(&mut bytes).unwrap();
+            bytes
+        });
+        let stderr = scope.spawn(move || {
+            let mut bytes = Vec::new();
+            stderr.read_to_end(&mut bytes).unwrap();
+            bytes
+        });
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("CLI timed out: {args:?}");
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        std::process::Output {
+            status,
+            stdout: stdout.join().unwrap(),
+            stderr: stderr.join().unwrap(),
         }
-        thread::sleep(Duration::from_millis(10));
-    }
-    child.wait_with_output().unwrap()
+    })
 }
 
 #[test]
@@ -368,7 +390,7 @@ asyncio.run(domain.run_async(on_start=start))
         updated["data"]["new_pid"]
     );
     assert_eq!(snapshot["data"]["routes"], json!(["worker.ping"]));
-    let discover = ["handlers", "--target", "worker.ping"];
+    let discover = ["handlers", "--target", "worker.ping", "--view", "full", "--json", "--scope", "business"];
     assert_eq!(cli(&discover, Some("incorrect"))["error"], "unauthorized");
     let discovery = cli(&discover, Some(&token));
     assert_eq!(discovery["data"]["routes"], json!(["worker.ping"]));
@@ -468,4 +490,164 @@ asyncio.run(domain.run_async(on_start=start))
     );
     assert_eq!(cli(&["list"], Some(&token))["data"]["domains"], json!([]));
     channel.stop();
+}
+
+
+#[test]
+fn discovery_cli_projects_the_same_contracts_offline_and_through_control() {
+    let k = Arc::new(AtelierKernel::new_in_memory().unwrap());
+    k.logger().set_console_enabled(false);
+    let token = "fixture-token";
+    let name = format!("atelier-help-{}", uuid::Uuid::new_v4().simple());
+    let channel = control::spawn(&k, &name, Some(token.into())).unwrap();
+
+    let cli = |args: &[&str], auth| {
+        let mut complete = vec!["control", "handlers", "--pipe", &name];
+        complete.extend_from_slice(args);
+        run_binary(&complete, auth)
+    };
+    let json_reply = |output: std::process::Output| {
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["ok"], output.status.success());
+        reply
+    };
+
+    let offline = run_binary(&["handlers","--builtin","--target","kernel.storage","--message-type","StorageQuery","--json"],None);
+    let offline = json_reply(offline);
+    let live = json_reply(cli(&["--scope","all","--target","kernel.storage","--message-type","StorageQuery","--json"],Some(token)));
+    assert_eq!(live["id"], 2);
+    assert_eq!(live["data"], offline["data"]);
+    assert_eq!(live["data"]["handlers"][0]["kind"], "builtin");
+    assert!(live["data"]["handlers"][0].get("instance_id").is_none());
+    assert!(k.router().active_routes().is_empty());
+
+    let directory = cli(&["--scope","all"], Some(token));
+    assert!(directory.status.success());
+    let directory = String::from_utf8(directory.stdout).unwrap();
+    assert!(directory.contains("kernel.supervisor") && !directory.contains("Result schema"));
+
+    let text = cli(&["--scope","builtin","--target","kernel.storage"], Some(token));
+    assert!(text.status.success());
+    let text = String::from_utf8(text.stdout).unwrap();
+    for section in ["StorageQuery","Params schema","Data schema","Result schema","Example","\"dependentRequired\"","\"then\""] {
+        assert!(text.contains(section), "{section}");
+    }
+
+    for (args, auth, id, code) in [
+        (&["--json"][..],None,1,"unauthorized"),
+        (&["--json","--view","other"],Some(token),2,"invalid_handler_view"),
+        (&["--json","--scope","other"],Some(token),2,"invalid_handler_scope"),
+    ] {
+        let failure = json_reply(cli(args,auth));
+        assert_eq!(failure["id"], id);
+        assert_eq!(failure["error"], code);
+    }
+
+    let snapshot = control::client::request(&name, Some(token), json!({"op":"snapshot"})).unwrap();
+    assert_eq!(snapshot["data"]["routes"], json!([]));
+    let empty = json_reply(cli(&["--json","--scope","all","--target","kernel.missing"],Some(token)));
+    assert_eq!(empty["data"],json!({"count":0,"routes":[],"handlers":[],"description":null}));
+    channel.stop();
+}
+
+
+#[test]
+fn raw_discovery_is_read_only_and_builtin_write_contracts_match_the_dispatchers() {
+    use atelier_kernel::{ContractStatus, KernelToDomainFrame};
+
+    let k = AtelierKernel::new_in_memory().unwrap();
+    k.logger().set_console_enabled(false);
+    let client = k.attach_domain("catalog_check");
+    let mut seq = 0;
+    let mut call = |target: &str, message: &str, params: Value, data: Value| {
+        seq += 1;
+        let line = json!({"frame_type":"send","seq":seq,"targets":[target],
+            "message_type":message,"params":params,"data":data});
+        k.router().handle_raw_pipe_line("catalog_check", &line.to_string());
+        loop {
+            if let KernelToDomainFrame::Receipt(receipt) =
+                client.recv_frame_timeout(Duration::from_secs(5)).unwrap()
+                && receipt.seq == seq && receipt.status.is_terminal()
+            {
+                return receipt;
+            }
+        }
+    };
+    let mut business = crate::handler_fixture::handler("read", &["Read"]);
+    business["purpose"] = json!("Returns fixture data");
+    assert_eq!(call("kernel.registry","RegisterHandlers",json!({"handlers":[business.clone()]}),json!({})).status,
+        ContractStatus::Completed);
+    let legacy = call("kernel.registry","QueryHandlers",json!({}),json!({})).data.unwrap();
+    let instance = k.router().domain_instance_id("catalog_check").unwrap();
+    assert_eq!(legacy, json!({"count":1,"routes":["catalog_check.read"],"description":"Returns fixture data",
+        "handlers":[{"target":"catalog_check.read","domain":"catalog_check","handler":"read",
+        "description":"Returns fixture data","contract":business,"instance_id":instance,"status":"active"}]}));
+
+    for (params, error) in [
+        (json!({"target":3}),"invalid_handler_filter"),
+        (json!({"scope":null}),"invalid_handler_scope"),
+        (json!({"view":"other"}),"invalid_handler_view"),
+    ] {
+        let invalid = call("kernel.registry","QueryHandlers",params,json!({}));
+        assert_eq!(invalid.status, ContractStatus::ContractInvalid);
+        assert_eq!(invalid.data.unwrap()["error"], error);
+    }
+
+    let query = |target| json!({"scope":"all","target":target});
+    let storage = call("kernel.registry","QueryHandlers",query("kernel.storage"),json!({})).data.unwrap();
+    let supervisor = call("kernel.registry","QueryHandlers",query("kernel.supervisor"),json!({})).data.unwrap();
+    assert_eq!(k.router().active_routes(), vec!["catalog_check.read"]);
+    assert!(k.supervisor().get_spec("worker").is_none());
+    let before = call("kernel.storage","StorageQuery",json!({}),json!({}));
+    assert_eq!(before.data.unwrap()["count"], 0);
+    assert!(!k.observer().snapshot().iter().any(|event| event.target == "catalog_check.read"));
+
+    let schema = |discovery: &Value, name: &str, field: &str, value: &Value| {
+        let contract = &discovery["handlers"][0]["contract"];
+        let message = contract["messages"].as_array().unwrap().iter()
+            .find(|message| message["message_type"] == name).unwrap();
+        jsonschema::draft202012::options().offline().build(&message[field]).unwrap().is_valid(value)
+    };
+    let result = |receipt: atelier_kernel::MessageReceipt| {
+        assert_eq!(receipt.status, ContractStatus::Completed, "{receipt:?}");
+        receipt.data.unwrap()
+    };
+
+    let item = json!({"record_id":"fixture-001","category":"integration"});
+    let output = result(call("kernel.storage","StorageInsert",item.clone(),json!({"marker":7})));
+    assert!(schema(&storage,"StorageInsert","params_schema",&item));
+    assert!(schema(&storage,"StorageInsert","result_schema",&output));
+    let page = json!({"page":true,"category":"integration","limit":1,"order_by":{"column":"created_at"}});
+    let output = result(call("kernel.storage","StorageQuery",page.clone(),json!({})));
+    assert!(schema(&storage,"StorageQuery","params_schema",&page));
+    assert!(schema(&storage,"StorageQuery","result_schema",&output));
+    assert_eq!(output["items"][0]["data"],json!({"marker":7}));
+    let invalid_page = json!({"page":true,"order_by":{"column":"params"}});
+    assert!(!schema(&storage,"StorageQuery","params_schema",&invalid_page));
+    let denied = call("kernel.storage","StorageQuery",invalid_page,json!({}));
+    assert_eq!(denied.status, ContractStatus::ContractInvalid);
+    assert_eq!(denied.data.unwrap()["error"], "invalid_storage_query");
+    let denied = call("kernel.storage","StorageDelete",json!({"record_id":"fixture-001","domain":"another"}),json!({}));
+    assert_eq!(denied.status, ContractStatus::ExecutionFailed);
+    let deleted = result(call("kernel.storage","StorageDelete",item,json!({})));
+    assert!(schema(&storage,"StorageDelete","result_schema",&deleted));
+    assert_eq!(deleted["deleted_count"], 1);
+
+    let (command,args) = sleeper_cmd();
+    let params = json!({"domain_id":"sandbox_worker","spec":{"domain_id":"sandbox_worker","command":command,
+        "args":args,"auto_restart":false}});
+    let started = result(call("kernel.supervisor","StartDomain",params.clone(),json!({})));
+    assert!(schema(&supervisor,"StartDomain","params_schema",&params));
+    assert!(schema(&supervisor,"StartDomain","result_schema",&started));
+    let pid = started["pid"].as_u64().unwrap() as u32;
+    assert_eq!(k.supervisor().get_pid("sandbox_worker"), Some(pid));
+    let denied = call("kernel.supervisor","StartDomain",json!({"domain":"unmade","spec":{"command":command}}),json!({}));
+    assert_eq!(denied.status, ContractStatus::ExecutionFailed);
+    assert_eq!(denied.data.unwrap()["error"], "invalid_spec");
+    assert!(k.supervisor().get_pid("unmade").is_none());
+    let stopped = result(call("kernel.supervisor","StopDomain",json!({}),json!({"domain":"sandbox_worker"})));
+    assert!(schema(&supervisor,"StopDomain","result_schema",&stopped));
+    assert_eq!(stopped["was_running"], true);
+    assert!(k.supervisor().get_pid("sandbox_worker").is_none());
 }

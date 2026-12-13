@@ -5,6 +5,7 @@ pub mod services;
 pub mod frontend;
 pub mod router;
 mod handler_contracts;
+pub mod handler_discovery;
 #[cfg(test)]
 #[path = "../tests/cases/handler_fixture.rs"]
 mod handler_fixture;

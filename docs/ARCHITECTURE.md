@@ -47,9 +47,10 @@
 | **结构化日志与游标查询** | `src/services/logs/` | 同步 WAL 缓冲 + 批量导入 `hub_logs`、游标分页查询、实时订阅推流。 |
 | **对外端口托管** | `src/services/ports.rs` | 独立薄 TCP 转发进程、代际后端切换、连接排空与故障恢复。 |
 | **契约校验与自动路由器** | `src/router.rs` | 维护 `<domain>.<handler>` 路由表、`TargetInvalid` 零盲发拦截、内置 8 大基础设施分发、系统流扇出与原子候选路由交接。 |
+| **处理器契约发现** | `src/handler_discovery.rs`、`src/handler_discovery/builtin.rs` | 对已发布业务契约与编译进内核的内置描述执行同一筛选、排序和有界投影。域 IPC、控制面和离线 CLI 共享描述，CLI 渲染文本。 |
 | **域宿主与代际生命周期** | `src/supervisor/mod.rs` | 创建端点并拉起子进程、物理绑定 `domain_id` 身份、代际隔离、崩溃自动恢复，以及候选注册就绪、路由切换与失败回滚。 |
 | **域的进程回收边界** | `src/supervisor/job.rs` · `src/supervisor/linux_guard.rs` | Windows 用 Job Object（`KILL_ON_JOB_CLOSE`，挂接失败或域指定 `windows_job: false` 时退回快照遍历），Unix 按代际建立和清理进程组。Linux 另有同会话、独立进程组的守护进程处理内核意外退出。详见 [进程回收](capabilities/process-reaping.md)。 |
-| **控制通道（运行期装配）** | `src/frontend/control.rs` | 命名管道上的行分隔 JSON 控制平面：`hello` / `attach` / `detach` / `update` / `list` / `snapshot` / `ping`。不属于域、不进账本、不产生回执；让内核能以**零域**启动并在运行期接入业务域。见 [control-plane.md](capabilities/control-plane.md)。 |
+| **控制通道（运行期装配）** | `src/frontend/control.rs` | 命名管道上的行分隔 JSON 控制平面：`hello` / `attach` / `detach` / `update` / `list` / `snapshot` / `handlers` / `ping`。不属于域、不进账本、不产生回执；让内核能以**零域**启动并在运行期接入业务域。见 [control-plane.md](capabilities/control-plane.md)。 |
 | **业务调用入口** | `src/frontend/invocation.rs` | HTTP 和单次本机 CLI 共用一个内核域客户端，经现有路由、投递与回执机制访问已注册的业务处理器。见 [调用业务处理器](VARIANT_GUIDE.md#调用业务处理器)。 |
 | **机器宪法与契约检查器** | `src/diag/discipline.rs` | 实现机器宪法（M1–M7）静态与启动期执法（`atelier-kernel --check`），校验配置显式性、表结构防漂移、行级损坏与多语言域源码纪律。 |
 
@@ -60,40 +61,28 @@
 内核内置目标不属于任何业务域，由内核路由器直接接管处理，不向外界暴露为业务路由：
 
 ### 1. `kernel.registry`（服务注册与元数据发现）
-- **接收消息类型**：`RegisterHandlers`, `UnregisterHandlers`, `QueryHandlers`
 - **说明**。域启动时通过 SDK 提交[处理器契约](SDK_CONTRACT.md#business-handler-contracts)。调用 `QueryHandlers` 可查询当前路由及其运行代际的契约。
-- **保护策略**：返回列表中严格排除所有 `kernel.*` 目标。
+- **发现范围**。默认返回完整业务契约，显式使用 `scope=builtin` 或 `scope=all` 可查看内置描述。拓扑列表及业务调用使用业务路由。完整协议以[发现接口](SDK_CONTRACT.md#handler-discovery)输出为准。
 
 ### 2. `kernel.storage`（按域隔离存储即消息）
-- **接收消息类型**：`StorageInsert`, `StorageQuery`, `StorageUpdate`, `StorageDelete`
 - **说明**：按域自动建立 `store_<domain_id>` SQLite 数据表。写入类操作只允许操作本域数据表；读取类操作通过 `params.domain` 支持安全的跨域只读查询。
 
 ### 3. `kernel.logger`（统一结构化日志与任务进度）
-- **接收消息类型**：`QueryLogs`, `QueryProgress`, `SubscribeLogs`, `UnsubscribeLogs`
-- **推流消息类型**：`LogEvent`（`DeliveryPolicy::Ephemeral`）
 - **说明**：各域通过专用 log 帧向内核输出日志，杜绝标准输出污染；支持分级过滤（`level`）与来源过滤（`source_domain`）；支持长任务进度双向追踪与实时监听。
 
 ### 4. `kernel.telemetry`（高频遥测指标与传感器流）
-- **接收消息类型**：`SubscribeTelemetry`, `UnsubscribeTelemetry`, 任意业务指标上报
-- **推流消息类型**：`TelemetryEvent`（`DeliveryPolicy::Ephemeral`）
 - **说明**：面向传感器数据、UI 刷新高频状态与系统性能指标，旁路推流，零 receipt 账单开销。
 
 ### 5. `kernel.notify`（系统告警通知与事件广播）
-- **接收消息类型**：`SubscribeNotify`, `UnsubscribeNotify`, 任意告警消息
-- **推流消息类型**：`NotifyEvent`（`DeliveryPolicy::Ephemeral`）
 - **说明**：支持各域广播通知或触发严重告警（`severity`：info / warning / error / critical），推送到所有已订阅观察者。
 
 ### 6. `kernel.runtime`（域运行态拓扑与装配查询）
-- **接收消息类型**：`QueryRuntime`, `QueryDomainAssembly`
 - **说明**：提供当前内核所有受托管域的活跃状态、当前代际 `instance_id`、已就绪的路由列表、OS 进程信息（PID、启动命令、工作目录、重启策略与已重启计数）。
 
 ### 7. `kernel.observer`（全局消息生命周期观察与快照）
-- **接收消息类型**：`QueryObserver`, `SubscribeObserver`, `UnsubscribeObserver`
-- **推流消息类型**：`ObservationEvent`（`DeliveryPolicy::Ephemeral`）
 - **说明**：允许审计与监控域检索内核全局消息最近的处理快照（支持按 `message_id`, `target`, `source_domain` 过滤）；支持实时流式监听全局消息状态变更事件，且在域异常断开时内核自动注销清理。
 
 ### 8. `kernel.supervisor`（域生命周期管理与平滑更新）
-- **接收消息类型**：`StartDomain`, `StopDomain`, `RestartDomain`, `UpdateDomain`
 - **说明**：提供对指定域的显式拉起、受控停止（显式停止不触发崩溃自动重启）和重启；`UpdateDomain` 无显式 spec 时重读来源启动文件；候选注册及应用启动握手后切换路由和已有端口后端，失败保留旧实例。
 
 ---

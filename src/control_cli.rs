@@ -7,6 +7,8 @@ use atelier_kernel::supervisor::config::{
 };
 use serde_json::{Value, json};
 
+use crate::discovery_cli;
+
 const TOKEN_ENV: &str = "ATELIER_CONTROL_TOKEN";
 
 struct Command {
@@ -61,9 +63,9 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         op: "handlers",
-        operands: " [--domain <DOMAIN>] [--target <DOMAIN.HANDLER>]",
-        summary: "Discover live business handler contracts.",
-        detail: "Returns the active generation, declared purpose, message types, schemas and examples.",
+        operands: " [FILTERS] [--scope business|builtin|all] [--include-inactive]",
+        summary: "Discover handler contracts through the local control pipe.",
+        detail: discovery_cli::DEFAULTS,
     },
 ];
 
@@ -83,6 +85,7 @@ pub fn run(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
     })?;
     let mut request = json!({"op": cmd.op});
     let (mut pipe, mut domain, mut spec, mut timeout) = (None, None, None, None);
+    let mut discovery = discovery_cli::Output::default();
     let mut args = args[1..].iter();
     while let Some(arg) = args.next() {
         // Match flags at argument boundaries only, not a consumed flag value.
@@ -98,9 +101,7 @@ pub fn run(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
             "--timeout-ms" if cmd.op == "update" && timeout.is_none() => {
                 timeout = Some(value(&mut args, arg)?);
             }
-            "--domain" | "--target" if cmd.op == "handlers" => {
-                request[&arg[2..]] = json!(value(&mut args, arg)?);
-            }
+            _ if cmd.op == "handlers" && discovery.option(arg, &mut args, &mut request, false)? => {}
             _ if matches!(cmd.op, "detach" | "update")
                 && domain.is_none()
                 && !arg.starts_with('-') =>
@@ -147,12 +148,17 @@ pub fn run(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
         Err(std::env::VarError::NotPresent) => None,
         Err(err) => return Err(err.into()),
     };
+    if cmd.op == "handlers" {
+        discovery.set_default_view(&mut request);
+        let reply = client::request(pipe, token.as_deref(), request)?;
+        return Ok(discovery.print(&reply)?);
+    }
     let reply = client::request(pipe, token.as_deref(), request)?;
     println!("{}", serde_json::to_string(&reply)?);
     Ok(reply["ok"] == true)
 }
 
-fn value<'a>(args: &mut std::slice::Iter<'a, String>, flag: &str) -> io::Result<&'a String> {
+pub(crate) fn value<'a>(args: &mut std::slice::Iter<'a, String>, flag: &str) -> io::Result<&'a String> {
     args.next()
         .filter(|arg| !arg.starts_with('-'))
         .ok_or_else(|| invalid(format!("{flag} requires a value")))
@@ -216,6 +222,9 @@ fn print_help(command: Option<&Command>) {
         if matches!(cmd.op, "attach" | "update") {
             print_spec_help();
         }
+        if cmd.op == "handlers" {
+            println!("\nDiscovery options  {}\nLegacy JSON  --view full --json --scope business", discovery_cli::OPTIONS);
+        }
         let example = match cmd.op {
             "attach" => " --spec ./worker.json",
             "detach" | "update" => " worker",
@@ -248,7 +257,7 @@ Set the token for the current shell (replace the placeholder):
   Windows PowerShell: $env:ATELIER_CONTROL_TOKEN = '<your-control-token>'
   Linux shell:        export ATELIER_CONTROL_TOKEN='<your-control-token>'
 
-Control replies (JSON on stdout):
+JSON replies (all operations except successful handlers text output):
   Success (list with no managed domains):
     {{"id":2,"ok":true,"data":{{"domains":[]}}}}
   Failure (hello rejected the token; the operation was not sent):

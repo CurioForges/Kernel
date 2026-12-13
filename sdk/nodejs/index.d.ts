@@ -10,6 +10,66 @@ export type StorageOrder = (
   | { column: "data" | "params"; key: string; type: "integer" | "string" }
 ) & { direction?: "asc" | "desc" };
 
+export interface HandlerQuery {
+  view?: "directory" | "full";
+  scope?: "business" | "builtin" | "all";
+  domain?: string;
+  target?: string;
+  handler?: string;
+  message_type?: string;
+  include_inactive?: boolean;
+}
+
+export interface HandlerAddress {
+  target: string;
+  domain: string;
+  handler: string;
+  description: string;
+}
+
+export interface BusinessHandlerGeneration {
+  instance_id: number;
+  status: "spawning" | "active" | "faulted" | "stopped";
+}
+
+export interface BusinessHandlerDetails extends HandlerAddress, BusinessHandlerGeneration {
+  kind?: "business";
+  contract: HandlerContract & { name: string };
+}
+
+export interface BuiltinHandlerDetails extends HandlerAddress {
+  kind: "builtin";
+  contract: {
+    name: string;
+    purpose: string;
+    version: number;
+    messages: {
+      message_type?: string;
+      message_type_mode?: "caller_defined";
+      frame_type?: string;
+      purpose: string;
+      protocol: "domain_message" | "domain_to_kernel_frame" | "kernel_to_domain_event";
+      reply: "completed_receipt" | "none";
+      params_schema?: Json | boolean;
+      data_schema: Json | boolean;
+      result_schema: Json | boolean | null;
+      example: { params?: JsonValue; data: JsonValue; result?: JsonValue };
+      [field: string]: unknown;
+    }[];
+  };
+}
+
+export type HandlerDirectoryEntry = HandlerAddress & { version: number; message_types: string[] } & (
+  { kind: "builtin" } | ({ kind: "business" } & BusinessHandlerGeneration)
+);
+
+export interface HandlerQueryResult<Row = HandlerDirectoryEntry | BusinessHandlerDetails | BuiltinHandlerDetails> {
+  count: number;
+  routes: string[];
+  handlers: Row[];
+  description: string | null;
+}
+
 export interface MessageReceipt {
   message_id: string;
   target: string;
@@ -125,7 +185,10 @@ export declare class AtelierDomain {
 
   // 9. queries
   queryLogs(params?: Json): Promise<Json>;
-  queryHandlers(params?: Json): Promise<Json>;
+  queryHandlers(params?: HandlerQuery & { view?: "full"; scope?: "business" }): Promise<HandlerQueryResult<BusinessHandlerDetails>>;
+  queryHandlers(params: HandlerQuery & { view: "directory" }): Promise<HandlerQueryResult<HandlerDirectoryEntry>>;
+  queryHandlers(params: HandlerQuery & { view?: "full"; scope: "builtin" }): Promise<HandlerQueryResult<BuiltinHandlerDetails>>;
+  queryHandlers(params: HandlerQuery): Promise<HandlerQueryResult>;
   queryRuntime(params?: Json): Promise<Json>;
   queryObserver(params?: Json): Promise<Json>;
   queryProgress(): Promise<Json>;

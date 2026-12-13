@@ -4,7 +4,7 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-mod builtin_handlers;
+mod discovery_cli;
 mod control_cli;
 #[cfg(windows)]
 mod shutdown;
@@ -258,7 +258,7 @@ fn print_help() {
     println!("USAGE:");
     println!("  atelier-kernel [OPTIONS]");
     println!("  atelier-kernel control <OP> [ARGS] --pipe <NAME>");
-    println!("  atelier-kernel handlers --builtin");
+    println!("  atelier-kernel handlers --builtin {}", discovery_cli::OPTIONS);
     println!("  atelier-kernel call <domain>.<handler> '<JSON>' [--config <path> | --db <path>] [--envelope]");
     println!("  atelier-kernel <domain>.<handler> '<JSON>' [--config <path> | --db <path>] [--envelope]");
     println!();
@@ -437,7 +437,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         Some("call") => return run_invocation(&args[2..]),
-        Some("handlers") => return Ok(builtin_handlers::run(&args[2..])?),
+        Some("handlers") => {
+            if !discovery_cli::run_offline(&args[2..])? {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
         Some(arg) if !arg.starts_with('-') => return run_invocation(&args[1..]),
         _ => {}
     }

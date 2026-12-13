@@ -158,7 +158,11 @@ await domain.subscribe_notify()                    # 真正向内核订阅
 # ... 用完要 await domain.unsubscribe_notify()
 ```
 
-### 3.5 C4 文件对象
+### 3.5 发现处理器
+
+控制面可用 `atelier-kernel control handlers --pipe NAME` 浏览目录，增加 `--target DOMAIN.HANDLER` 查看完整契约。脚本读取旧 JSON 时使用 `--view full --json --scope business`。无实例时用 `atelier-kernel handlers --builtin --target kernel.storage` 查看内置协议。SDK 默认查询完整业务契约，可显式选择 `view=directory` 或 `scope=all`。内置描述只能通过原生基础设施协议使用。查询帮助不会执行示例。
+
+### 3.6 C4 文件对象
 
 ```python
 domain.enable_file_interception()

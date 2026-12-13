@@ -68,7 +68,7 @@ UTF-8、一行一个 JSON、`\n` 分隔（`\r\n` 也接受）。
 | `update` | `domain`, `spec?`, `probe_handler?`, `timeout_ms?` | `{domain, status, new_pid, old_pid, instance_id}` | `supervisor.update_process_domain` |
 | `list` | — | `{domains:[{domain_id, pid, status, restarts}]}` | `list_specs` + router 状态 |
 | `snapshot` | — | `{domains, routes, messages, uptime_ms}` | `list_specs` + `all_domains` + observer 计数 |
-| `handlers` | `domain?`, `target?`, `handler?` | `{count, routes, handlers, description}` | registry 的同一份活跃代际契约 |
+| `handlers` | [发现参数](../SDK_CONTRACT.md#handler-discovery) | `{count, routes, handlers, description}` | registry 的共享描述和投影 |
 | `ping` | — | `{pong, uptime_ms}` | 存活探测 |
 
 ### 3.1 `attach` 的 `spec`
@@ -99,6 +99,25 @@ Windows 默认尝试把域及其后代纳入独立 Job Object。需要退出该�
 
 ---
 
+### 3.5 Handler discovery
+
+```text
+atelier-kernel control handlers --pipe NAME
+atelier-kernel control handlers --pipe NAME --target pipelines.video_term_add
+atelier-kernel control handlers --pipe NAME --scope all --view directory --json
+atelier-kernel handlers --builtin --target kernel.storage --message-type StorageQuery --json
+```
+
+`control handlers` 现在默认向 stdout 写文本。无 `--target` 返回目录，有 `--target` 返回详情。用 `--view directory|full` 覆盖粒度，用 `--json` 输出原有控制回包。服务端错误（包括鉴权失败）使用 JSON 错误回包和非零退出码；本地参数或连接错误写 stderr。控制协议本身及 SDK 缺省仍为完整业务契约。
+
+离线 `handlers --builtin` 无需实例或令牌。它支持相同的粒度、格式和 `--domain`、`--target`、`--handler`、`--message-type`。结果只包含内置描述，其 JSON envelope 的 `id` 为 null。运行实例上的内置发现沿用 Control Pipe 鉴权。查看帮助不会执行示例。
+
+**旧脚本迁移清单**
+
+- 解析 `control handlers` stdout 的脚本、CI 检查和服务封装追加 `--view full --json --scope business`，并保留现有域或目标过滤器。
+- 只需要地址或状态的 JSON 消费者可显式选择 `--view directory --json`。读取 `handlers[].contract` 的消费者需保留 `--view full`。
+- 直接发送控制面 JSON 或调用 SDK 的消费者保留现有参数即可。仓库内没有依赖旧 stdout 的脚本，控制 CLI 的集成测试已显式选择 JSON。
+
 ## 4. 错误码
 
 | code | 含义 | 调用方动作 |
@@ -110,7 +129,8 @@ Windows 默认尝试把域及其后代纳入独立 Job Object。需要退出该�
 | `spawn_failed` | 进程启动失败 | 报告；是否重试由调用方决定 |
 | `already_attached` | 该 id 已有活进程 | 改用 `update` |
 | `update_failed` | 滚动更新失败，旧代际仍存活 | 报告 |
-| `handler_discovery_limit` | 契约发现响应超过单帧预算 | 按域或目标过滤后查询 |
+| `handler_discovery_limit` | 契约发现响应超过预算 | 选择目录或缩小筛选范围 |
+| `invalid_handler_view` / `invalid_handler_scope` / `invalid_handler_filter` | 无效的发现参数 | 修正粒度、范围或过滤器类型 |
 | `unknown_domain` | `detach` / `update` 的目标不存在 | 视为已达成（幂等） |
 | `shutting_down` | 内核正在退出 | 终止 |
 

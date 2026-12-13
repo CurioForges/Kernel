@@ -15,6 +15,14 @@ import sys
 import threading
 import time
 import uuid
+from typing import Any, Dict, List, Optional, TypedDict, Union
+
+
+class HandlerQueryResult(TypedDict):
+    count: int
+    routes: List[str]
+    handlers: List[Dict[str, Any]]
+    description: Optional[str]
 
 
 def _open_endpoint(path, mode):
@@ -323,7 +331,10 @@ class AtelierDomain:
     async def query_logs(self, **params):
         return await self._query("kernel.logger", "QueryLogs", params)
 
-    async def query_handlers(self, **params):
+    async def query_handlers(self, **params: Union[str, bool]) -> HandlerQueryResult:
+        """Discover handlers with view, scope, domain, target, handler, message_type
+        or include_inactive. Defaults to full business contracts.
+        """
         return await self._query("kernel.registry", "QueryHandlers", params)
 
     async def query_runtime(self, **params):

@@ -371,14 +371,14 @@ fn builtin_handler_catalog_is_offline_and_does_not_enable_invocation() {
         ("kernel.observer", "SubscribeObserver"),
         ("kernel.supervisor", "UpdateDomain"),
     ] {
-        let (_, rest) = catalog.split_once(&format!("{target}:")).unwrap();
+        let (_, rest) = catalog.split_once(&format!("{target} [builtin]")).unwrap();
         let section = rest.split("\nkernel.").next().unwrap();
         assert!(section.contains(message), "{section}");
     }
     assert!(!catalog.contains("StorageObjectCommit"));
     let help = Command::new(BIN).args(["handlers", "--help"]).output().unwrap();
     assert!(help.status.success());
-    assert!(String::from_utf8_lossy(&help.stdout).contains("no kernel instance or token required"));
+    assert!(String::from_utf8_lossy(&help.stdout).contains("without a kernel instance or token"));
 
     let host = Host::start(false);
     let denied = Command::new(BIN)

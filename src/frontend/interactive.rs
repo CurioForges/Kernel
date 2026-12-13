@@ -203,10 +203,15 @@ impl<'a> InteractiveFrontendDomain<'a> {
             let status = self.kernel.router().domain_status(domain);
             println!("  • 域 [{domain:<10}] 生命周期状态: {status:?}");
         }
-        let routes = self.kernel.router().active_routes();
-        println!("  • 已挂载的 <域.消息处理器> 路由 ({} 条):", routes.len());
-        for r in routes {
-            println!("      - {r}");
+        match self.kernel.router().query_handlers(&json!({"view":"directory"})) {
+            Ok(result) => {
+                println!("  • 已挂载的 <域.消息处理器> 路由 ({} 条):", result["count"]);
+                for handler in result["handlers"].as_array().unwrap() {
+                    println!("      - {}  {}", handler["target"].as_str().unwrap(),
+                        handler["description"].as_str().unwrap());
+                }
+            }
+            Err(code) => println!("  • {code}: {}", crate::handler_discovery::error_message(code)),
         }
     }
 

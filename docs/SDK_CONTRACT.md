@@ -50,10 +50,8 @@ This is one entry of `params.handlers` for a handler with an empty `params` and 
   Each schema is limited to 16 KiB, 32 levels of schema depth and 512 expanded schema nodes, with
   bounded regex compilation and backtracking. Validation runs offline and uses draft-default format
   annotations.
-- `QueryHandlers` returns active routes. Each descriptor includes `instance_id` and the supplied
-  `contract`; `description` contains the declared purpose. An authenticated operator can run
-  `atelier-kernel control handlers --pipe <name> --target <domain>.<handler>`. Examples and purpose
-  text are visible to authorized discovery clients. Use example data suitable for sharing.
+- [Handler discovery](#handler-discovery) exposes the published contract and its active generation.
+  Examples and purpose text are visible to authorized discovery clients. Use example data suitable for sharing.
 - `contract_invalid` means registration was rejected or a business message failed admission.
   Admission errors apply per fan-out child and the rejected child is never delivered.
   `response_contract_invalid` means a handler reported success with a result that failed
@@ -65,16 +63,36 @@ Name-only registration and inferred descriptions are unsupported. Migrate produc
 as part of the same deployment. Built-in operations and kernel event subscriptions retain their
 own protocols.
 
+## Handler discovery
+
+Send `QueryHandlers` to `kernel.registry` using authenticated domain IPC, or use the `handlers` operation on the authenticated local control pipe. Python `query_handlers`, Node.js `queryHandlers` and Rust `query_handlers` forward the same parameters. All four paths default to `view=full` and `scope=business`.
+
+| Parameter | Meaning |
+| --- | --- |
+| `view` | `directory` returns summary rows with names, purpose, version, declared message types and business generation metadata. `full` returns the complete contract, including schemas and examples. |
+| `scope` | `business`, `builtin` or `all`. Built-ins are compiled into the kernel. |
+| `domain`, `target`, `handler` | Exact case-sensitive filters combined with AND. Empty strings are unset. |
+| `message_type` | Exact case-sensitive match on a declared literal type, including documented events. Caller-defined types and frames that lack a literal message type do not match this filter. A matching full row retains all messages in the contract. |
+| `include_inactive` | Optional boolean, default false. Includes inactive business entries whose contracts are still present. Candidate and draining contracts stay private. |
+
+The body has `count`, `routes`, `handlers` and `description`. Results sort by target; `routes` contains the selected target names and `description` contains the purpose of the sole match or null. An empty match has count zero. Each row has `target`, `domain`, `handler` and `description`. Business rows carry `status` and `instance_id`. Directory and mixed full rows identify `kind`; the full/business response preserves the historical business row shape. A full built-in row has `kind: "builtin"` and carries no generation or process state.
+
+Built-in messages identify their native protocol and whether they return a completed receipt. Caller-defined message types are marked explicitly, and one-way frames or events have no result. These schemas describe the native protocol. Business schema admission still applies only to business handlers. Discovery displays examples as data and never invokes them. Built-in names are accepted by their existing domain IPC dispatchers. The business call CLI and HTTP invocation continue to address business routes.
+
+Invalid view, scope and filter types return `invalid_handler_view`, `invalid_handler_scope` and `invalid_handler_filter`. When a projection exceeds the 3 MiB discovery budget, the kernel returns `handler_discovery_limit`; choose directory or narrow a filter. The existing full business size accounting and transport budgets still apply. No partial result is returned.
+
+For CLI usage and JSON migration see [Control Pipe handler discovery](capabilities/control-plane.md#35-handler-discovery).
+
 ## Native Infrastructure Facilities
 
 8 个内核内置目标（`kernel.*`）全部由**单层 `AtelierDomain` 上的方法**提供，没有 `domain.registry` / `domain.storage` / `domain.supervisor` 之类的门面子对象（见本节末尾的"已移除"清单）。
 
 | 内核目标 | 能力 | Python | Node.js |
 | :--- | :--- | :--- | :--- |
-| `kernel.registry` | 处理器发现（结果严格排除 `kernel.*`） | `query_handlers()` | `queryHandlers()` |
+| `kernel.registry` | 处理器发现（默认只返回业务契约） | `query_handlers()` | `queryHandlers()` |
 | `kernel.storage` | 按域持久化（写严格限本域），支持[可选分页](capabilities/storage-query-pagination.md) | `storage_insert` / `storage_update` / `storage_delete` / `storage_query` | `storageInsert` / `storageUpdate` / `storageDelete` / `storageQuery` |
 | `kernel.logger` | 结构化日志、进度、查询与订阅 | `logger.debug/info/warn/error`、`query_logs`、`query_progress`、`subscribe_logs` / `unsubscribe_logs` | `logger.debug/info/warn/error`、`queryLogs`、`queryProgress`、`subscribeLogs` / `unsubscribeLogs` |
-| `kernel.telemetry` | 高频遥测（仅订阅，内核侧发出） | `subscribe_telemetry` / `unsubscribe_telemetry`、`on_telemetry` | `subscribeTelemetry` / `unsubscribeTelemetry`、`onTelemetry` |
+| `kernel.telemetry` | 高频遥测（域可发布，内核向订阅者推送） | `subscribe_telemetry` / `unsubscribe_telemetry`、`on_telemetry` | `subscribeTelemetry` / `unsubscribeTelemetry`、`onTelemetry` |
 | `kernel.notify` | 告警广播 | `notify(level, message, title, details)`、`subscribe_notify` / `unsubscribe_notify` | `notify(...)`、`subscribeNotify` / `unsubscribeNotify` |
 | `kernel.runtime` | 运行态拓扑查询 | `query_runtime()` | `queryRuntime()` |
 | `kernel.observer` | 生命周期快照与事件流 | `query_observer()`、`subscribe_observer` / `unsubscribe_observer`、`on_observation` | `queryObserver()`、`subscribeObserver` / `unsubscribeObserver`、`onObservation` |
