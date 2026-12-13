@@ -39,10 +39,10 @@ cargo build --locked --release
 cargo test --locked
 ```
 
-Use `target/release/atelier-kernel` (or `atelier-kernel.exe` on Windows) and install the checkout's SDK with `python -m pip install ./sdk/python`. Repeat the init and check steps. `--smoke-test` boots the configured domains and verifies registration. With the generated demo, add `--smoke-probe sample_py.ping ping` to verify all four receipts and a fresh persisted log from the sample domain. Use a separate demo directory or select a probe whose example is safe for the configured environment. Use the [Python](sdk/python.md), [Node.js](sdk/nodejs.md) and [Rust](sdk/rust.md) guides to write your own domain.
+Use `target/release/atelier-kernel` (or `atelier-kernel.exe` on Windows) and install the checkout's SDK with `python -m pip install ./sdk/python`. Repeat the init and check steps. `--smoke-test` boots the configured domains and verifies registration. With the generated demo, add `--smoke-probe sample_py.ping ping "Received ping"` to verify all four receipts and the exact probe message persisted by the sample domain. Use a separate demo directory or select a probe whose example is safe for the configured environment. Use the [Python](sdk/python.md), [Node.js](sdk/nodejs.md) and [Rust](sdk/rust.md) guides to write your own domain.
 
 ## 中文
 
 从 [v0.0.6](https://github.com/CurioForges/Kernel/releases/tag/v0.0.6) 取对应系统和架构的运行包与 `.sha256` 文件，用上方命令核对 SHA-256 后解压。在解压目录执行相应平台的命令：先建 Python 虚拟环境并安装包内 SDK，再生成示例、检查配置、运行自检。自检会启动真实 Python 域并验证终态回执与结构化日志，完成后退出，不启动 HTTP 服务。
 
-从源码构建时使用支持 Rust 2024 edition 的工具链和本机 C 编译器，运行 `cargo build --locked --release`，并从 `sdk/python` 安装 SDK。按上方步骤生成并检查示例。源码版的 `--smoke-test` 启动配置中的域并验证注册。在独立示例目录追加 `--smoke-probe sample_py.ping ping`，可验证四阶段回执和该域的新持久日志。写自己的域请查看 [Python](sdk/python.md)、[Node.js](sdk/nodejs.md) 和 [Rust](sdk/rust.md) 指南。
+从源码构建时使用支持 Rust 2024 edition 的工具链和本机 C 编译器，运行 `cargo build --locked --release`，并从 `sdk/python` 安装 SDK。按上方步骤生成并检查示例。源码版的 `--smoke-test` 启动配置中的域并验证注册。在独立示例目录追加 `--smoke-probe sample_py.ping ping "Received ping"`，可验证四阶段回执和该域写入的指定探针日志。写自己的域请查看 [Python](sdk/python.md)、[Node.js](sdk/nodejs.md) 和 [Rust](sdk/rust.md) 指南。

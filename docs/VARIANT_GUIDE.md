@@ -210,7 +210,7 @@ my-product-variant/
 | `--init <dir>` | 在目标目录一键生成新变体配置模板与示例域脚手架 |
 | `--check <path>` | 机器宪法静态检查（M1–M7）+ 账本行级完整性；退出码非 0 表示有违规 |
 | `--smoke-test` | 启动配置中的域，等所有域就绪并注册处理器后退出 |
-| `--smoke-probe <domain.handler> <message-type>` | 配合 `--smoke-test`，执行指定消息的契约示例，校验四阶段回执和该域探针发出后写入的 `hub_logs` |
+| `--smoke-probe <domain.handler> <message-type> <expected-log>` | 配合 `--smoke-test`，执行指定消息的契约示例，校验四阶段回执和该域在探针发出后写入 `hub_logs` 的指定日志，不接受无关启动日志 |
 | `--web-ui` / `--dashboard` | 已移除：内核不再内置网页观察台，传入这两个参数没有任何效果 |
 | `--http-listen <IP:PORT>` | 为常驻内核启用 HTTP 业务调用入口，默认关闭。支持配置启动和运行期装配两种方式 |
 | `--headless` | 禁用 HTTP 监听 |

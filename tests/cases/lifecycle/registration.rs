@@ -79,21 +79,32 @@ asyncio.run(domain.run_async(on_start=start))
     assert!(!dir.join("First.called").exists());
     assert!(!dir.join("Selected.called").exists());
 
-    let (ok, stdout, stderr) = smoke(&["--smoke-probe", "", "Ordinary"]);
+    let (ok, stdout, stderr) =
+        smoke(&["--smoke-probe", "", "Ordinary", "selected smoke probe ran"]);
     assert!(
         !ok && stderr.contains("requires a <domain.handler> target"),
         "{stdout}\n{stderr}"
     );
     assert!(!dir.join("ordinary.called").exists());
 
-    let (ok, stdout, stderr) = smoke(&["--smoke-probe", "fixture.probe", "Missing"]);
+    let (ok, stdout, stderr) = smoke(&[
+        "--smoke-probe",
+        "fixture.probe",
+        "Missing",
+        "selected smoke probe ran",
+    ]);
     assert!(
         !ok && stderr.contains("does not declare message type"),
         "{stdout}\n{stderr}"
     );
     assert!(!dir.join("First.called").exists());
 
-    let (ok, stdout, stderr) = smoke(&["--smoke-probe", "fixture.probe", "Selected"]);
+    let (ok, stdout, stderr) = smoke(&[
+        "--smoke-probe",
+        "fixture.probe",
+        "Selected",
+        "selected smoke probe ran",
+    ]);
     assert!(
         ok && stdout.contains("completed all 4 receipt stages")
             && stdout.contains("Verified hub_logs persistence"),
@@ -103,7 +114,12 @@ asyncio.run(domain.run_async(on_start=start))
     assert!(!dir.join("ordinary.called").exists());
     assert!(!dir.join("First.called").exists());
 
-    let (ok, stdout, stderr) = smoke(&["--smoke-probe", "fixture.probe", "NoLog"]);
+    let (ok, stdout, stderr) = smoke(&[
+        "--smoke-probe",
+        "fixture.probe",
+        "NoLog",
+        "selected smoke probe ran",
+    ]);
     assert!(
         !ok && stderr.contains("No persisted log")
             && stdout.contains("completed all 4 receipt stages"),

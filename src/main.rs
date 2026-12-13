@@ -11,6 +11,7 @@ mod shutdown;
 
 use atelier_kernel::core::protocol::{now_secs_f64, parse_target_address};
 use atelier_kernel::frontend::invocation::{self, InvocationHost};
+use atelier_kernel::services::logs::logging::LogQuery;
 use atelier_kernel::{
     AtelierKernel, ContractStatus, DomainStatus, DomainStorageEngine, InteractiveFrontendDomain,
     KernelBootConfig, KernelToDomainFrame, check_constitution,
@@ -89,7 +90,7 @@ fn init_variant_skeleton(target_dir: &str) -> Result<(), Box<dyn std::error::Err
 fn run_variant_smoke_test(
     config_path: &str,
     boot_config: &KernelBootConfig,
-    probe: Option<(&str, &str)>,
+    probe: Option<(&str, &str, &str)>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("[SmokeTest] Booting variant from config: {}", config_path);
     let kernel =
@@ -139,8 +140,8 @@ fn run_variant_smoke_test(
         active_routes
     );
 
-    if let Some((target, message_type)) = probe {
-        run_smoke_probe(&kernel, target, message_type)?;
+    if let Some((target, message_type, expected_log)) = probe {
+        run_smoke_probe(&kernel, target, message_type, expected_log)?;
     }
 
     for spec in &boot_config.domains {
@@ -159,6 +160,7 @@ fn run_smoke_probe(
     kernel: &AtelierKernel,
     target: &str,
     message_type: &str,
+    expected_log: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (domain, _) =
         parse_target_address(target).ok_or("--smoke-probe requires a <domain.handler> target")?;
@@ -227,24 +229,21 @@ fn run_smoke_probe(
 
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let logs = kernel.logger().query_logs_filtered(
-            20,
-            None,
-            None,
-            None,
-            None,
-            Some(dispatched_at),
-            Some(domain),
-        )?;
-        if logs
-            .iter()
-            .any(|log| log.source_domain.as_deref() == Some(domain))
-        {
+        let logs = kernel.logger().query_logs_page(&LogQuery {
+            since_ts: Some(dispatched_at),
+            source_domain: Some(domain),
+            keyword: Some(expected_log),
+            ..LogQuery::default()
+        })?;
+        if logs.logs.iter().any(|log| log.message == expected_log) {
             println!("[SmokeTest] Verified hub_logs persistence for '{domain}'");
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err(format!("No persisted log from '{domain}' since probe dispatch").into());
+            return Err(format!(
+                "No persisted log matching {expected_log:?} from '{domain}' since probe dispatch"
+            )
+            .into());
         }
         thread::sleep(Duration::from_millis(25));
     }
@@ -286,9 +285,9 @@ fn print_help() {
     println!("  --headless        Run without an HTTP listener");
     println!("  --envelope        Send explicit message_type, params and data in a CLI call");
     println!("  --smoke-test      Boot variant, verify domain registration, and exit");
-    println!("  --smoke-probe <domain.handler> <message-type>");
+    println!("  --smoke-probe <domain.handler> <message-type> <expected-log>");
     println!(
-        "                    With --smoke-test, invoke the selected example and verify receipts and logs"
+        "                    With --smoke-test, invoke the selected example and verify receipts and the exact expected log"
     );
     println!("  --cli             Run interactive CLI REPL frontend domain");
     println!("  --auto, -a        Run automated 7-stage kernel verification suite and exit");
@@ -519,10 +518,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let smoke_probe = args.iter().position(|a| a == "--smoke-probe");
     if smoke_test {
         let probe = if let Some(pos) = smoke_probe {
-            let Some([target, message_type]) = args.get(pos + 1..pos + 3) else {
-                return Err("--smoke-probe requires <domain.handler> <message-type>".into());
+            let Some([target, message_type, expected_log]) = args.get(pos + 1..pos + 4) else {
+                return Err(
+                    "--smoke-probe requires <domain.handler> <message-type> <expected-log>".into(),
+                );
             };
-            Some((target.as_str(), message_type.as_str()))
+            if expected_log.trim().is_empty() || expected_log.starts_with("--") {
+                return Err("--smoke-probe requires a non-empty expected log message".into());
+            }
+            Some((
+                target.as_str(),
+                message_type.as_str(),
+                expected_log.as_str(),
+            ))
         } else {
             None
         };
