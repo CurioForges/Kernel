@@ -17,7 +17,7 @@ A caller can discover how to invoke a live business handler from its explicit, m
 
 ## External cutover inventory
 
-The repository's [showcase](../SHOWCASE.md) identifies two external applications. Their deployments
+The repository's [showcase](../../SHOWCASE.md) identifies two external applications. Their deployments
 need a coordinated Kernel, SDK, provider and caller cutover. Derive the exact process IDs and
 entry points from each deployment's boot specs and control attachments before scheduling it.
 

@@ -6,7 +6,7 @@
 
 <p align="center">一个用 Rust 编写的单机微内核，用来运行由独立业务进程组成的应用。</p>
 
-[English](README.md) · [快速开始](docs/QUICKSTART.md) · [文档索引](docs/INDEX.md) · [发行版](https://github.com/CurioForges/Kernel/releases)
+[English](README.md) · [快速开始](docs/versions/v0.0.9/operations/QUICKSTART.md) · [文档索引](docs/INDEX.md) · [发行版](https://github.com/CurioForges/Kernel/releases)
 
 ## 为什么用 Atelier Kernel？
 
@@ -18,17 +18,19 @@
 
 ## 快速开始
 
-从 [v0.0.6 发行页](https://github.com/CurioForges/Kernel/releases/tag/v0.0.6) 下载 Windows x64、Linux x64、Linux ARM64 或 macOS ARM64 的预编译包。下载无需 GitHub 或 Gitea 令牌。[快速开始](docs/QUICKSTART.md#中文)说明如何核对 SHA-256、安装包内的 Python SDK 并跑通一次真实消息来回；也说明如何用 `cargo build --locked --release` 从源码构建。
+从 [v0.0.9 发行页](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9) 下载 Windows x64、Linux x64、Linux ARM64 或 macOS ARM64 的预编译包。下载无需 GitHub 或 Gitea 令牌。[快速开始](docs/versions/v0.0.9/operations/QUICKSTART.md#中文)说明如何核对 SHA-256、安装包内的 Python SDK 并验证处理器注册；也可选择执行一次真实消息往返；也说明如何用 `cargo build --locked --release` 从源码构建。
+
+维护者请使用 [Gitea 与 GitHub 的手动发版入口](docs/versions/v0.0.9/operations/GITHUB_DISTRIBUTION.md#manual-release-entry-points)；合并与标签镜像不会自动发版。
 
 ## SDK
 
 | 语言 | 发行文件 | 指南 |
 | --- | --- | --- |
-| Python | `atelier_sdk-<version>-py3-none-any.whl` | [Python SDK](docs/sdk/python.md) |
-| Node.js | `atelier-sdk-<version>.tgz` | [Node.js SDK](docs/sdk/nodejs.md) |
-| Rust | `atelier-sdk-<version>.crate` | [Rust SDK](docs/sdk/rust.md) |
+| Python | `atelier_sdk-<version>-py3-none-any.whl` | [Python SDK](docs/versions/v0.0.9/sdk/python.md) |
+| Node.js | `atelier-sdk-<version>.tgz` | [Node.js SDK](docs/versions/v0.0.9/sdk/nodejs.md) |
+| Rust | `atelier-sdk-<version>.crate` | [Rust SDK](docs/versions/v0.0.9/sdk/rust.md) |
 
-使用和内核同版的 SDK。[SDK 契约](docs/SDK_CONTRACT.md)是共同参考；Rust 的显式虚拟文件 API 等语言差异见各自指南。
+使用和内核同版的 SDK。[SDK 契约](docs/versions/v0.0.9/protocol/SDK_CONTRACT.md)是共同参考；Rust 的显式虚拟文件 API 等语言差异见各自指南。
 
 ## 使用 Atelier Kernel 构建
 
@@ -38,6 +40,6 @@
 
 ## 设计与贡献
 
-以[最高宪法](docs/CONSTITUTION.md)为准：C1–C4 定义核心契约，M1–M7 由 `--check` 检查，B1–B6 规定行为边界。可从[架构图谱](docs/ARCHITECTURE.md)或[文档索引](docs/INDEX.md)开始。提交前请阅读[贡献指南](CONTRIBUTING.md)、[安全报告](SECURITY.md)、[社区行为规范](CODE_OF_CONDUCT.md)和[变更记录](CHANGELOG.md)。
+以[最高宪法](docs/versions/v0.0.9/architecture/CONSTITUTION.md)为准：C1–C4 定义核心契约，M1–M7 由 `--check` 检查，B1–B6 规定行为边界。可从[架构图谱](docs/versions/v0.0.9/architecture/ARCHITECTURE.md)或[文档索引](docs/INDEX.md)开始。提交前请阅读[贡献指南](CONTRIBUTING.md)、[安全报告](SECURITY.md)、[社区行为规范](CODE_OF_CONDUCT.md)和[变更记录](CHANGELOG.md)。
 
 Atelier Kernel 和三个 SDK 使用 [MIT 许可证](LICENSE)。第三方依赖保留其原授权，见[第三方说明](THIRD_PARTY_NOTICES.md)。

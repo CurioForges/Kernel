@@ -1,7 +1,7 @@
 # 域动态接入（Control Pipe）设计草案
 
 > 状态：**草案，未实施** ｜ 日期：2026-11-18 ｜ 影响：`core-kernel`（内核）+ `Atelier`（启动器）
-> 实施完成后，本文的规范性内容应并入 [CONSTITUTION.md](../CONSTITUTION.md) 与 [ARCHITECTURE.md](../ARCHITECTURE.md)，本文留作设计记录。
+> 实施完成后，本文的规范性内容应并入 [CONSTITUTION.md](../versions/v0.0.9/architecture/CONSTITUTION.md) 与 [ARCHITECTURE.md](../versions/v0.0.9/architecture/ARCHITECTURE.md)，本文留作设计记录。
 
 ---
 

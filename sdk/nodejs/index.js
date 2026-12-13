@@ -140,7 +140,7 @@ class AtelierDomain {
       const ids = await withTimeout(promise, timeout);
       return typeof targets === "string" ? ids[0] : ids;
     } catch (error) {
-      // 帧已在管道里：本地停止等待，但内核的回执仍会到来，保留它的归属。
+      // 本地已停止等待初始回执；有界地保留关联，不保证回执到达。
       const entry = this._pending.get(seq);
       if (entry) this._rememberOrphan(seq, entry);
       throw error;
@@ -711,8 +711,8 @@ class AtelierDomain {
     }
   }
 
-  // 传输死亡是内核已经给出结论的场景（在途消息会被内核收敛为 ExecutionFailed）。
-  // SDK 不能沉默：用本地 transport_closed 终结所有等待，绝不让调用方挂到自己的超时。
+  // transport_closed 结束本地等待，不证明内核已提交权威终态，也不证明远端没有副作用。
+  // 见 SDK_CONTRACT.md 的 Local Transport Safeguards。
   _onTransportClosed(reason) {
     if (this._transportClosed) return;
     this._transportClosed = true;

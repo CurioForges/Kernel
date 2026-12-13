@@ -17,7 +17,7 @@
 
 ### 已冻结的 wire 契约
 
-参数、错误码、游标和跨页语义以[能力文档](capabilities/storage-query-pagination.md)为准。GitHub 当前已发布内核与三套 SDK 的版本为 [v0.0.6](https://github.com/CurioForges/Kernel/releases/tag/v0.0.6)。分页实现采用 0.0.7 候选版本。域 IPC 帧上限为 16 MiB，分页回包采用与 QueryLogs 相同量级的 2 MiB 预算。
+参数、错误码、游标和跨页语义以[能力文档](../versions/v0.0.9/capabilities/storage-query-pagination.md)为准。GitHub 当前已发布内核与三套 SDK 的版本为 [v0.0.6](https://github.com/CurioForges/Kernel/releases/tag/v0.0.6)。分页实现采用 0.0.7 候选版本。域 IPC 帧上限为 16 MiB，分页回包采用与 QueryLogs 相同量级的 2 MiB 预算。
 
 ## 3. 实施工作包
 

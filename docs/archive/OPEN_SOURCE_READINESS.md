@@ -27,7 +27,7 @@ GitHub 社区健康文件是推荐实践，不等于平台强制规则。不得�
 
 ## 实施与验收记录
 
-- 授权：所有者已确认内核及 Python、Node.js、Rust SDK 统一采用 MIT，版权署名 CurioForges。四份 LICENSE 正文一致。第三方按锁定依赖的发布目标闭包保留上游说明，见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
+- 授权：所有者已确认内核及 Python、Node.js、Rust SDK 统一采用 MIT，版权署名 CurioForges。四份 LICENSE 正文一致。第三方按锁定依赖的发布目标闭包保留上游说明，见 [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md)。
 - 社区文件：核查 GitHub Community Profile，默认分支变更前没有贡献、行为规范、许可证、或 Issue/PR 模板被识别；账户级 `.github` 仓库查询未找到。已在仓库标准位置补齐，并通过 GitHub API 确认私密漏洞报告入口已启用。合并后才会刷新默认分支的社区健康列表。
 - 已发行附件：从公开 [v0.0.6](https://github.com/CurioForges/Kernel/releases/tag/v0.0.6) 匿名下载 4 个内核包、3 个 SDK 包、7 个独立校验文件与总表，15 个文件通过校验。macOS ARM64 来自同一提交的 Gitea 构建；该版本没有 GHCR 包。历史 tag 和附件均未修改。
 - 快速开始与 SDK：Windows x64 上用公开发行二进制和 wheel 运行 `--init`、`--check`、`--smoke-test`，通过真实注册、消息终态和结构化日志检查。Node.js tgz 已安装并导入，Rust crate 已作为路径依赖编译和运行。另有 91 项相对路径与锚点检查通过。

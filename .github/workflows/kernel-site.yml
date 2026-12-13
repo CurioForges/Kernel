@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'site/**'
+      - 'docs/**'
+      - 'scripts/check_docs.py'
       - '.github/workflows/kernel-site.yml'
   workflow_dispatch:
 permissions:
@@ -22,6 +24,7 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: site/package-lock.json
+      - run: python ../scripts/check_docs.py
       - run: npm ci --ignore-scripts
       - run: npm run build
       - run: node verify.mjs

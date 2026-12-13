@@ -6,7 +6,7 @@
 
 <p align="center">A single-host Rust microkernel for applications made of independent business processes.</p>
 
-[简体中文](README.zh-CN.md) · [Quickstart](docs/QUICKSTART.md) · [Documentation](docs/INDEX.md) · [Releases](https://github.com/CurioForges/Kernel/releases)
+[简体中文](README.zh-CN.md) · [Quickstart](docs/versions/v0.0.9/operations/QUICKSTART.md) · [Documentation](docs/INDEX.md) · [Releases](https://github.com/CurioForges/Kernel/releases)
 
 ## Why Atelier Kernel?
 
@@ -18,17 +18,19 @@ Use it when one host runs multiple independently evolving business domains, espe
 
 ## Quickstart
 
-[Download v0.0.6](https://github.com/CurioForges/Kernel/releases/tag/v0.0.6) for Windows x64, Linux x64, Linux ARM64 or macOS ARM64. The files are public; no GitHub or Gitea token is required. Follow the [quickstart](docs/QUICKSTART.md) to verify SHA-256, install the bundled Python SDK and run a live message round trip. The quickstart also covers building from source with `cargo build --locked --release`.
+[Download v0.0.9](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9) for Windows x64, Linux x64, Linux ARM64 or macOS ARM64. The files are public; no GitHub or Gitea token is required. Follow the [quickstart](docs/versions/v0.0.9/operations/QUICKSTART.md) to verify SHA-256, install the bundled Python SDK and verify handler registration and optionally run a real message round trip. The quickstart also covers building from source with `cargo build --locked --release`.
+
+Maintainers: [Gitea and GitHub release entry points](docs/versions/v0.0.9/operations/GITHUB_DISTRIBUTION.md#manual-release-entry-points) are manual; merges and tag mirroring do not start a formal release.
 
 ## SDKs
 
 | Language | Release artifact | Guide |
 | --- | --- | --- |
-| Python | `atelier_sdk-<version>-py3-none-any.whl` | [Python SDK](docs/sdk/python.md) |
-| Node.js | `atelier-sdk-<version>.tgz` | [Node.js SDK](docs/sdk/nodejs.md) |
-| Rust | `atelier-sdk-<version>.crate` | [Rust SDK](docs/sdk/rust.md) |
+| Python | `atelier_sdk-<version>-py3-none-any.whl` | [Python SDK](docs/versions/v0.0.9/sdk/python.md) |
+| Node.js | `atelier-sdk-<version>.tgz` | [Node.js SDK](docs/versions/v0.0.9/sdk/nodejs.md) |
+| Rust | `atelier-sdk-<version>.crate` | [Rust SDK](docs/versions/v0.0.9/sdk/rust.md) |
 
-Use the SDK released with your kernel. The [SDK contract](docs/SDK_CONTRACT.md) is the shared reference; language-specific differences, such as Rust's explicit virtual-file APIs, are documented in the SDK guides.
+Use the SDK released with your kernel. The [SDK contract](docs/versions/v0.0.9/protocol/SDK_CONTRACT.md) is the shared reference; language-specific differences, such as Rust's explicit virtual-file APIs, are documented in the SDK guides.
 
 ## Built with Atelier Kernel
 
@@ -38,6 +40,6 @@ Use the SDK released with your kernel. The [SDK contract](docs/SDK_CONTRACT.md) 
 
 ## Design and contribution
 
-The [Constitution](docs/CONSTITUTION.md) is authoritative: C1–C4 define core contracts, M1–M7 are checked by `--check`, and B1–B6 guide behavior. Start at the [architecture map](docs/ARCHITECTURE.md) or [documentation index](docs/INDEX.md). Read [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), the [Code of Conduct](CODE_OF_CONDUCT.md), and the [Changelog](CHANGELOG.md) for project policies and release history.
+The [Constitution](docs/versions/v0.0.9/architecture/CONSTITUTION.md) is authoritative: C1–C4 define core contracts, M1–M7 are checked by `--check`, and B1–B6 guide behavior. Start at the [architecture map](docs/versions/v0.0.9/architecture/ARCHITECTURE.md) or [documentation index](docs/INDEX.md). Read [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), the [Code of Conduct](CODE_OF_CONDUCT.md), and the [Changelog](CHANGELOG.md) for project policies and release history.
 
 Atelier Kernel and the three SDKs are licensed under [MIT](LICENSE). Third-party dependencies retain their original terms; see [Third-party notices](THIRD_PARTY_NOTICES.md).

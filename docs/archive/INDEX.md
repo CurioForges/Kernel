@@ -6,6 +6,8 @@
 
 ## 发版说明
 
+[旧发行说明目录](releases) 仅供追溯；当前发行见 [v0.0.9 文档](../versions/v0.0.9/README.md)。
+
 | 文档 | 内容 |
 | :--- | :--- |
 | [RELEASE_NOTES_v0.1.8.md](RELEASE_NOTES_v0.1.8.md) | v0.1.8 发版说明 |
@@ -24,8 +26,8 @@
 | [CORE_RELIABILITY_FIX_ACCEPTANCE.md](CORE_RELIABILITY_FIX_ACCEPTANCE.md) | 六项修复的验收记录 |
 | [RELIABILITY_STATUS.md](RELIABILITY_STATUS.md) | 当时的可靠性状态与已知边界 |
 | [PROCESS_REAPING_INVESTIGATION.md](PROCESS_REAPING_INVESTIGATION.md) | 进程回收状态提前清空的专项调查 |
-| [process-reaping-fix.md](process-reaping-fix.md) | 进程回收可见性的专项修复记录（缺陷证据、实现、回归）；当前契约见 [进程回收](../capabilities/process-reaping.md) |
-| [process-diagnostics-patch.md](process-diagnostics-patch.md) | 每代际进程诊断的本地补丁记录（基线、部署前置、当时的验证状态）；当前接口见 [进程诊断事件](../capabilities/process-diagnostics.md) |
+| [process-reaping-fix.md](process-reaping-fix.md) | 进程回收可见性的专项修复记录（缺陷证据、实现、回归）；当前契约见 [进程回收](../versions/v0.0.9/capabilities/process-reaping.md) |
+| [process-diagnostics-patch.md](process-diagnostics-patch.md) | 每代际进程诊断的本地补丁记录（基线、部署前置、当时的验证状态）；当前接口见 [进程诊断事件](../versions/v0.0.9/capabilities/process-diagnostics.md) |
 
 ## 重构与迁移方案
 
@@ -33,7 +35,7 @@
 | :--- | :--- | :--- |
 | [KERNEL_CONVERGENCE.md](KERNEL_CONVERGENCE.md) | 内核收敛重构基线（三表一入口） | 已落地 |
 | [ledger-core-rewrite.md](ledger-core-rewrite.md) | 账本换骨对照表 | 已终止；§8 记录 C3:54 的落地过程 |
-| [named-endpoint-migration.md](named-endpoint-migration.md) | 从 fd/HANDLE 迁移到命名端点 | 已落地，现行机制见 [capabilities/transport.md](../capabilities/transport.md) |
+| [named-endpoint-migration.md](named-endpoint-migration.md) | 从 fd/HANDLE 迁移到命名端点 | 已落地，现行机制见 [capabilities/transport.md](../versions/v0.0.9/capabilities/transport.md) |
 | [STORAGE_QUERY_PROJECTION_REVIEW.md](STORAGE_QUERY_PROJECTION_REVIEW.md) | StorageQuery 顶层字段投影契约审查 | 方案记录，未作为已实现能力 |
 
 ## SDK 分析
@@ -41,3 +43,8 @@
 | 文档 | 内容 |
 | :--- | :--- |
 | [SDK_ANATOMY.md](SDK_ANATOMY.md) | 旧 SDK 的能力、结构与耦合分析；"收敛为单层"的方向已落地为现行 15 能力单文件 SDK |
+
+## 已实施方案与专项审查
+
+- [严格处理器契约](STRICT_HANDLER_CONTRACTS_PLAN.md) · [统一处理器发现](UNIFIED_HANDLER_DISCOVERY_PLAN.md)
+- [原生查询分页](storage-query-pagination-plan.md) · [开源交付规范验收](OPEN_SOURCE_READINESS.md)

@@ -15,9 +15,6 @@ on:
       - 'docs/**'
       - 'README.md'
       - 'kernel_boot.json'
-  push:
-    tags:
-      - 'v*'
 
 permissions:
   contents: read
@@ -203,7 +200,7 @@ jobs:
 
   publish:
     needs: [sdk, distribution]
-    if: github.repository == 'CurioForges/Kernel' && github.ref_type == 'tag' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: github.repository == 'CurioForges/Kernel' && github.ref_type == 'tag' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

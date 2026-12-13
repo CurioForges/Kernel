@@ -1,20 +1,12 @@
 name: Kernel release
 
-# master 有提交就自动发版：
+# 仅从 master 手动发版：
 # 1. prepare：版本递增、打包三语言 SDK、创建 Tag 与草稿 Release
-# 2. build-runtime：编译四个平台的内核，上传运行时包到草稿
+# 2. build-runtime：编译 Gitea 支持的运行时，上传产物到草稿
 # 3. publish：核对产物清单并公开 Release
 # 4. notify-domains：按 topic 通知域仓库重建
 
 on:
-  push:
-    branches: [master]
-    paths-ignore:
-      - '.gitea/**'
-      - '.github/**'
-      - 'ci/**'
-      - 'docs/**'
-      - '**/*.md'
   workflow_dispatch:
     inputs:
       notify_tag:
@@ -37,7 +29,7 @@ concurrency:
 
 jobs:
   prepare:
-    if: github.ref_name == 'master' && !inputs.notify_tag && (github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'release:'))
+    if: github.ref_name == 'master' && !inputs.notify_tag
     runs-on: linux-x64
     timeout-minutes: 30
     outputs:
