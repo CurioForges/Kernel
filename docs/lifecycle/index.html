@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Unified runtime for independently developed software domains."><link rel="icon" href="/Kernel/assets/kernel.svg" type="image/svg+xml"><title>Domain lifecycle and control · Atelier Kernel</title><link rel="stylesheet" href="/Kernel/assets/theme.css"><script type="module" src="/Kernel/assets/ui.mjs"></script><body><a class="skip" href="#main">Skip to content</a><header class="nav"><a class="brand" href="/Kernel/"><img src="/Kernel/assets/kernel.svg" alt="" width="32" height="32"> Atelier <b>Kernel</b></a><div class="navlinks"><a href="/Kernel/docs/getting-started/">Docs</a><a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">Release</a><a href="https://github.com/CurioForges/Kernel">GitHub ↗</a></div></header><div class="docs-layout"><aside class="sidebar"><details open data-doc-nav><summary>Documentation</summary><label for="doc-search">Search documentation</label><input id="doc-search" type="search" autocomplete="off" placeholder="Search this version…" data-search="/Kernel/search.json"><div id="search-results" aria-live="polite"></div><nav aria-label="Documentation"><h3>Start</h3><a href="/Kernel/docs/getting-started/">Getting started</a><a href="/Kernel/docs/concepts/">Core concepts</a><h3>Guides</h3><a href="/Kernel/docs/domains/">Build a domain</a><a href="/Kernel/docs/storage/">Storage queries and paging</a><a href="/Kernel/docs/indexes/">Storage indexes</a><a href="/Kernel/docs/observation/">Observation and logs</a><a aria-current="page" href="/Kernel/docs/lifecycle/">Domain lifecycle and control</a><a href="/Kernel/docs/transport/">IPC transport</a><a href="/Kernel/docs/ports/">Managed port bindings</a><a href="/Kernel/docs/process-cleanup/">Process-tree cleanup</a><a href="/Kernel/docs/process-diagnostics/">Process diagnostics</a><a href="/Kernel/docs/backpressure/">Outbox backpressure</a><a href="/Kernel/docs/progress/">Task progress</a><a href="/Kernel/docs/log-paging/">Log queries and pagination</a><a href="/Kernel/docs/domain-state/">Domain state observation</a><h3>Reference</h3><a href="/Kernel/docs/python/">Python SDK</a><a href="/Kernel/docs/node/">Node.js SDK</a><a href="/Kernel/docs/rust/">Rust SDK</a><a href="/Kernel/docs/contract/">SDK and message contract</a><a href="/Kernel/docs/cli/">CLI and error handling</a><a href="/Kernel/docs/message-identity/">Message identity</a><h3>Internals</h3><a href="/Kernel/docs/architecture/">Architecture</a><a href="/Kernel/docs/boundaries/">Architectural boundaries</a><h3>Examples</h3><a href="/Kernel/docs/examples/">Examples</a><h3>Versions</h3><a href="/Kernel/docs/release-007/">Release v0.0.7</a></nav></details></aside><main id="main" class="doc"><div class="eyebrow">v0.0.7 / Guides</div><article><h1 id="控制通道control-pipe运行期域接入">控制通道（Control Pipe）：运行期域接入</h1>
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Unified runtime for independently developed software domains."><link rel="icon" href="/Kernel/assets/kernel.svg" type="image/svg+xml"><title>Domain lifecycle and control · Atelier Kernel</title><link rel="canonical" href="/Kernel/docs/v0.0.9/lifecycle/"><link rel="stylesheet" href="/Kernel/assets/theme.css"><script type="module" src="/Kernel/assets/ui.mjs"></script><body><a class="skip" href="#main">Skip to content</a><header class="nav"><a class="brand" href="/Kernel/"><img src="/Kernel/assets/kernel.svg" alt="" width="32" height="32"> Atelier <b>Kernel</b></a><div class="navlinks"><a href="/Kernel/docs/v0.0.9/getting-started/">Docs</a><a href="https://github.com/CurioForges/Kernel/releases/latest">Latest download</a><a href="https://github.com/CurioForges/Kernel">GitHub ↗</a></div></header><div class="docs-layout"><aside class="sidebar"><details open data-doc-nav><summary>Documentation</summary><label for="doc-search">Search documentation</label><input id="doc-search" type="search" autocomplete="off" placeholder="Search this version…" data-search="/Kernel/search.json"><div id="search-results" aria-live="polite"></div><nav aria-label="Documentation"><h3>Start</h3><a href="/Kernel/docs/v0.0.9/index/">Documentation index</a><a href="/Kernel/docs/v0.0.9/getting-started/">Getting started</a><a href="/Kernel/docs/v0.0.9/concepts/">Core concepts</a><h3>Guides</h3><a href="/Kernel/docs/v0.0.9/domains/">Build a domain</a><a href="/Kernel/docs/v0.0.9/capabilities/">Capabilities and contracts</a><a href="/Kernel/docs/v0.0.9/storage/">Storage queries and paging</a><a href="/Kernel/docs/v0.0.9/indexes/">Storage indexes</a><a href="/Kernel/docs/v0.0.9/observation/">Observation and logs</a><a aria-current="page" href="/Kernel/docs/v0.0.9/lifecycle/">Domain lifecycle and control</a><a href="/Kernel/docs/v0.0.9/transport/">IPC transport</a><a href="/Kernel/docs/v0.0.9/ports/">Managed port bindings</a><a href="/Kernel/docs/v0.0.9/process-cleanup/">Process-tree cleanup</a><a href="/Kernel/docs/v0.0.9/process-diagnostics/">Process diagnostics</a><a href="/Kernel/docs/v0.0.9/backpressure/">Outbox backpressure</a><a href="/Kernel/docs/v0.0.9/progress/">Task progress</a><a href="/Kernel/docs/v0.0.9/log-paging/">Log queries and pagination</a><a href="/Kernel/docs/v0.0.9/domain-state/">Domain state observation</a><h3>Reference</h3><a href="/Kernel/docs/v0.0.9/python/">Python SDK</a><a href="/Kernel/docs/v0.0.9/node/">Node.js SDK</a><a href="/Kernel/docs/v0.0.9/rust/">Rust SDK</a><a href="/Kernel/docs/v0.0.9/contract/">SDK and message contract</a><a href="/Kernel/docs/v0.0.9/cli/">CLI and error handling</a><a href="/Kernel/docs/v0.0.9/message-identity/">Message identity</a><h3>Internals</h3><a href="/Kernel/docs/v0.0.9/architecture/">Architecture</a><a href="/Kernel/docs/v0.0.9/boundaries/">Architectural boundaries</a><h3>Examples</h3><a href="/Kernel/docs/v0.0.9/examples/">Examples</a><h3>Version</h3><a href="/Kernel/docs/v0.0.9/release/">Release v0.0.9</a><a href="/Kernel/docs/v0.0.9/distribution/">Distribution and checksums</a></nav></details></aside><main id="main" class="doc"><div class="eyebrow">v0.0.9 / Guides</div><article><h1 id="控制通道control-pipe运行期域接入">控制通道（Control Pipe）：运行期域接入</h1>
 <p>内核以<strong>零域</strong>启动，业务域的装配在运行期由外部逐条接入。控制通道是这条路径上唯一的入口，也是内核起来之后、任何业务域起来之前就存在的观测入口。</p>
 <ul>
 <li>实现：<code>src/frontend/control.rs</code></li>
@@ -115,6 +115,12 @@
 <td style="text-align:left"><code>list_specs</code> + <code>all_domains</code> + observer 计数</td>
 </tr>
 <tr>
+<td style="text-align:left"><code>handlers</code></td>
+<td style="text-align:left"><a href="/Kernel/docs/v0.0.9/contract/#handler-discovery">发现参数</a></td>
+<td style="text-align:left"><code>{count, routes, handlers, description}</code></td>
+<td style="text-align:left">registry 的共享描述和投影</td>
+</tr>
+<tr>
 <td style="text-align:left"><code>ping</code></td>
 <td style="text-align:left">—</td>
 <td style="text-align:left"><code>{pong, uptime_ms}</code></td>
@@ -123,7 +129,8 @@
 </tbody>
 </table>
 <h3 id="31-attach-的-spec">3.1 <code>attach</code> 的 <code>spec</code></h3>
-<p>与配置文件里的域对象<strong>完全同构</strong>（<code>DomainProcessSpec</code>：<code>domain_id</code> / <code>command</code> / <code>args</code> / <code>env</code> / <code>ports</code> / <code>working_dir</code> / <code>auto_restart</code> / <code>max_restarts</code> / <code>restart_delay_ms</code>），并复用同一套校验：M1（<code>domain_id</code> 为 ASCII 字母数字下划线）、C1（<code>env</code> 不得含 <code>ATELIER_IPC_*</code> 等保留键）、M6（<code>ports</code> 名字唯一且端口非零、<code>working_dir</code> 必须真实存在）。</p>
+<p>与配置文件里的域对象<strong>完全同构</strong>（<code>DomainProcessSpec</code>：<code>domain_id</code> / <code>command</code> / <code>args</code> / <code>env</code> / <code>ports</code> / <code>working_dir</code> / <code>windows_job</code> / <code>auto_restart</code> / <code>max_restarts</code> / <code>restart_delay_ms</code>），并复用同一套校验：M1（<code>domain_id</code> 为 ASCII 字母数字下划线）、C1（<code>env</code> 不得含 <code>ATELIER_IPC_*</code> 等保留键）、M6（<code>ports</code> 名字唯一且端口非零、<code>working_dir</code> 必须真实存在）。</p>
+<p>Windows 默认尝试把域及其后代纳入独立 Job Object。需要退出该管理的域可在自己的启动或 attach/update 规格顶层设置 <code>&quot;windows_job&quot;: false</code>。设置随新进程代际生效。主动停域时内核按快照尽力清理后代，已脱离父子链的进程可能遗漏，内核崩溃时也无法保证自动回收。该选项不修改外层 Job 或系统设置，Unix 忽略此字段。</p>
 <blockquote>
 <p><strong><code>working_dir</code> 不补默认值。</strong> 配置文件里的域会被自动补成配置文件所在目录（<code>config.rs</code>），动态接入的 spec <strong>不会</strong>——写相对路径会按内核 cwd 解析。调用方必须写绝对路径。</p>
 </blockquote>
@@ -131,6 +138,7 @@
 <p>同一个 <code>domain_id</code> 已经有活进程时返回 <code>already_attached</code>，<strong>不会</strong>静默替换。</p>
 <p>理由：内核层面允许同 id 重连（那是端点身份的机制），但对装配方来说&quot;把活着的域换掉&quot;会丢掉全部在途状态。想让新产物生效请用 <code>update</code>——它是滚动更新，候选没就绪会自动回滚，旧代际不受影响。</p>
 <h3 id="33-update-不带-spec">3.3 <code>update</code> 不带 <code>spec</code></h3>
+<p>滚动更新期间旧代际继续服务。候选完成契约注册并报告应用启动成功后，内核切换业务路由、契约及已配置的端口。注册拒绝、启动报错、退出或就绪超时均导致更新失败，并保留原服务代际。详见 <a href="/Kernel/docs/v0.0.9/contract/#application-startup-handshake">SDK 启动握手</a>。</p>
 <ul>
 <li>该域<strong>来自启动文件</strong>（<code>--config</code> 起的内核）→ 重读启动文件，采用文件里的最新规格。文件里删掉了这个域，或文件读不出来 → 显式失败，旧代际保留。</li>
 <li>该域是<strong>运行期动态接入</strong>的（不在任何启动文件里）→ 用内存里的规格。</li>
@@ -139,6 +147,20 @@
 <h3 id="34-snapshot-与-list-的区别">3.4 <code>snapshot</code> 与 <code>list</code> 的区别</h3>
 <p><code>snapshot</code> 以 supervisor 的<strong>已知域</strong>为基准，刚 attach、还没 <code>register_handlers</code> 的域也在列表里（<code>status</code> 为 <code>spawning</code>）；<code>routes</code> 来自 router，所以未注册的域是空数组。<code>messages</code> 是观察流的事件计数（<code>emitted</code> / <code>dropped</code>），<strong>不是</strong>业务消息数——观察流有界且允许丢弃，所以两个数一起给。</p>
 <hr>
+<h3 id="35-handler-discovery">3.5 Handler discovery</h3>
+<pre><code class="language-text">atelier-kernel control handlers --pipe NAME
+atelier-kernel control handlers --pipe NAME --target pipelines.video_term_add
+atelier-kernel control handlers --pipe NAME --scope all --view directory --json
+atelier-kernel handlers --builtin --target kernel.storage --message-type StorageQuery --json
+</code></pre>
+<p><code>control handlers</code> 现在默认向 stdout 写文本。无 <code>--target</code> 返回目录，有 <code>--target</code> 返回详情。用 <code>--view directory|full</code> 覆盖粒度，用 <code>--json</code> 输出原有控制回包。服务端错误（包括鉴权失败）使用 JSON 错误回包和非零退出码；本地参数或连接错误写 stderr。控制协议本身及 SDK 缺省仍为完整业务契约。</p>
+<p>离线 <code>handlers --builtin</code> 无需实例或令牌。它支持相同的粒度、格式和 <code>--domain</code>、<code>--target</code>、<code>--handler</code>、<code>--message-type</code>。结果只包含内置描述，其 JSON envelope 的 <code>id</code> 为 null。运行实例上的内置发现沿用 Control Pipe 鉴权。详细文本将简单 Schema 显示为字段、类型、必填项和约束。组合、引用、条件等复杂 Schema 以 JSON 片段显示。查看帮助不会执行示例。</p>
+<p><strong>旧脚本迁移清单</strong></p>
+<ul>
+<li>解析 <code>control handlers</code> stdout 的脚本、CI 检查和服务封装追加 <code>--view full --json --scope business</code>，并保留现有域或目标过滤器。</li>
+<li>只需要地址或状态的 JSON 消费者可显式选择 <code>--view directory --json</code>。读取 <code>handlers[].contract</code> 的消费者需保留 <code>--view full</code>。</li>
+<li>直接发送控制面 JSON 或调用 SDK 的消费者保留现有参数即可。仓库内没有依赖旧 stdout 的脚本，控制 CLI 的集成测试已显式选择 JSON。</li>
+</ul>
 <h2 id="4-错误码">4. 错误码</h2>
 <table>
 <thead>
@@ -185,9 +207,19 @@
 <td style="text-align:left">报告</td>
 </tr>
 <tr>
+<td style="text-align:left"><code>handler_discovery_limit</code></td>
+<td style="text-align:left">契约发现响应超过预算</td>
+<td style="text-align:left">选择目录或缩小筛选范围</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>invalid_handler_view</code> / <code>invalid_handler_scope</code> / <code>invalid_handler_filter</code></td>
+<td style="text-align:left">无效的发现参数</td>
+<td style="text-align:left">修正粒度、范围或过滤器类型</td>
+</tr>
+<tr>
 <td style="text-align:left"><code>unknown_domain</code></td>
 <td style="text-align:left"><code>detach</code> / <code>update</code> 的目标不存在</td>
-<td style="text-align:left">视为已达成（幂等）</td>
+<td style="text-align:left">仅当 <code>detach</code> 的意图是确保域不存在时，可把业务目标视作已达成（回包仍是错误）；<code>update</code> 没有更新任何代际，报告失败</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>shutting_down</code></td>
@@ -247,5 +279,5 @@
 </tr>
 </tbody>
 </table>
-<p>设计过程与备选方案见 <a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/docs/archive/design-domain-attach.md">archive/design-domain-attach.md</a>。</p>
-</article><div class="source"><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/docs/capabilities/control-plane.md">View versioned source ↗</a></div><div class="pager"><a href="/Kernel/docs/observation/"><small>Previous</small>Observation and logs</a><a href="/Kernel/docs/python/"><small>Next</small>Python SDK</a></div></main><aside class="toc" aria-label="On this page"><h3>On this page</h3><a href="#1-%E4%BB%80%E4%B9%88%E6%97%B6%E5%80%99%E4%BC%9A%E6%9C%89%E6%8E%A7%E5%88%B6%E9%80%9A%E9%81%93">1. 什么时候会有控制通道</a><a href="#2-%E5%B8%A7%E6%A0%BC%E5%BC%8F">2. 帧格式</a><a href="#3-op-%E4%B8%80%E8%A7%88">3. op 一览</a><a href="#31-attach-%E7%9A%84-spec">3.1 attach 的 spec</a><a href="#32-%E9%87%8D%E5%A4%8D-attach-%E4%BC%9A%E8%A2%AB%E6%8B%92">3.2 重复 attach 会被拒</a><a href="#33-update-%E4%B8%8D%E5%B8%A6-spec">3.3 update 不带 spec</a><a href="#34-snapshot-%E4%B8%8E-list-%E7%9A%84%E5%8C%BA%E5%88%AB">3.4 snapshot 与 list 的区别</a><a href="#4-%E9%94%99%E8%AF%AF%E7%A0%81">4. 错误码</a><a href="#5-%E8%BF%9E%E6%8E%A5%E8%AF%AD%E4%B9%89">5. 连接语义</a><a href="#6-%E5%AE%89%E5%85%A8%E8%BE%B9%E7%95%8C">6. 安全边界</a><a href="#7-%E4%B8%8E%E6%97%A2%E6%9C%89%E5%A5%91%E7%BA%A6%E7%9A%84%E5%85%B3%E7%B3%BB">7. 与既有契约的关系</a></aside></div><footer><span>CurioForges / Atelier Kernel</span><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/LICENSE">MIT license</a><a href="https://github.com/CurioForges/Kernel/releases">Releases</a><a href="https://github.com/CurioForges/Kernel">Source ↗</a></footer></body></html>
+<p>设计过程与备选方案见 <a href="https://github.com/CurioForges/Kernel/blob/a117af6a546f7fbba76e6ad13a4e493142ca1c11/docs/archive/design-domain-attach.md">archive/design-domain-attach.md</a>。</p>
+</article><div class="source"><a href="https://github.com/CurioForges/Kernel/blob/a117af6a546f7fbba76e6ad13a4e493142ca1c11/docs/versions/v0.0.9/operations/control-plane.md">View source at this documentation revision ↗</a></div><div class="pager"><a href="/Kernel/docs/v0.0.9/observation/"><small>Previous</small>Observation and logs</a><a href="/Kernel/docs/v0.0.9/python/"><small>Next</small>Python SDK</a></div></main><aside class="toc" aria-label="On this page"><h3>On this page</h3><a href="#1-%E4%BB%80%E4%B9%88%E6%97%B6%E5%80%99%E4%BC%9A%E6%9C%89%E6%8E%A7%E5%88%B6%E9%80%9A%E9%81%93">1. 什么时候会有控制通道</a><a href="#2-%E5%B8%A7%E6%A0%BC%E5%BC%8F">2. 帧格式</a><a href="#3-op-%E4%B8%80%E8%A7%88">3. op 一览</a><a href="#31-attach-%E7%9A%84-spec">3.1 attach 的 spec</a><a href="#32-%E9%87%8D%E5%A4%8D-attach-%E4%BC%9A%E8%A2%AB%E6%8B%92">3.2 重复 attach 会被拒</a><a href="#33-update-%E4%B8%8D%E5%B8%A6-spec">3.3 update 不带 spec</a><a href="#34-snapshot-%E4%B8%8E-list-%E7%9A%84%E5%8C%BA%E5%88%AB">3.4 snapshot 与 list 的区别</a><a href="#35-handler-discovery">3.5 Handler discovery</a><a href="#4-%E9%94%99%E8%AF%AF%E7%A0%81">4. 错误码</a><a href="#5-%E8%BF%9E%E6%8E%A5%E8%AF%AD%E4%B9%89">5. 连接语义</a><a href="#6-%E5%AE%89%E5%85%A8%E8%BE%B9%E7%95%8C">6. 安全边界</a><a href="#7-%E4%B8%8E%E6%97%A2%E6%9C%89%E5%A5%91%E7%BA%A6%E7%9A%84%E5%85%B3%E7%B3%BB">7. 与既有契约的关系</a></aside></div><footer><span>CurioForges / Atelier Kernel</span><a href="https://github.com/CurioForges/Kernel/blob/v0.0.9/LICENSE">MIT license</a><a href="https://github.com/CurioForges/Kernel/releases">Releases</a><a href="https://github.com/CurioForges/Kernel">Source ↗</a></footer></body></html>

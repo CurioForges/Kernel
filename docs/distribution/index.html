@@ -1,0 +1,46 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Unified runtime for independently developed software domains."><link rel="icon" href="/Kernel/assets/kernel.svg" type="image/svg+xml"><title>Distribution and checksums · Atelier Kernel</title><link rel="canonical" href="/Kernel/docs/v0.0.9/distribution/"><link rel="stylesheet" href="/Kernel/assets/theme.css"><script type="module" src="/Kernel/assets/ui.mjs"></script><body><a class="skip" href="#main">Skip to content</a><header class="nav"><a class="brand" href="/Kernel/"><img src="/Kernel/assets/kernel.svg" alt="" width="32" height="32"> Atelier <b>Kernel</b></a><div class="navlinks"><a href="/Kernel/docs/v0.0.9/getting-started/">Docs</a><a href="https://github.com/CurioForges/Kernel/releases/latest">Latest download</a><a href="https://github.com/CurioForges/Kernel">GitHub ↗</a></div></header><div class="docs-layout"><aside class="sidebar"><details open data-doc-nav><summary>Documentation</summary><label for="doc-search">Search documentation</label><input id="doc-search" type="search" autocomplete="off" placeholder="Search this version…" data-search="/Kernel/search.json"><div id="search-results" aria-live="polite"></div><nav aria-label="Documentation"><h3>Start</h3><a href="/Kernel/docs/v0.0.9/index/">Documentation index</a><a href="/Kernel/docs/v0.0.9/getting-started/">Getting started</a><a href="/Kernel/docs/v0.0.9/concepts/">Core concepts</a><h3>Guides</h3><a href="/Kernel/docs/v0.0.9/domains/">Build a domain</a><a href="/Kernel/docs/v0.0.9/capabilities/">Capabilities and contracts</a><a href="/Kernel/docs/v0.0.9/storage/">Storage queries and paging</a><a href="/Kernel/docs/v0.0.9/indexes/">Storage indexes</a><a href="/Kernel/docs/v0.0.9/observation/">Observation and logs</a><a href="/Kernel/docs/v0.0.9/lifecycle/">Domain lifecycle and control</a><a href="/Kernel/docs/v0.0.9/transport/">IPC transport</a><a href="/Kernel/docs/v0.0.9/ports/">Managed port bindings</a><a href="/Kernel/docs/v0.0.9/process-cleanup/">Process-tree cleanup</a><a href="/Kernel/docs/v0.0.9/process-diagnostics/">Process diagnostics</a><a href="/Kernel/docs/v0.0.9/backpressure/">Outbox backpressure</a><a href="/Kernel/docs/v0.0.9/progress/">Task progress</a><a href="/Kernel/docs/v0.0.9/log-paging/">Log queries and pagination</a><a href="/Kernel/docs/v0.0.9/domain-state/">Domain state observation</a><h3>Reference</h3><a href="/Kernel/docs/v0.0.9/python/">Python SDK</a><a href="/Kernel/docs/v0.0.9/node/">Node.js SDK</a><a href="/Kernel/docs/v0.0.9/rust/">Rust SDK</a><a href="/Kernel/docs/v0.0.9/contract/">SDK and message contract</a><a href="/Kernel/docs/v0.0.9/cli/">CLI and error handling</a><a href="/Kernel/docs/v0.0.9/message-identity/">Message identity</a><h3>Internals</h3><a href="/Kernel/docs/v0.0.9/architecture/">Architecture</a><a href="/Kernel/docs/v0.0.9/boundaries/">Architectural boundaries</a><h3>Examples</h3><a href="/Kernel/docs/v0.0.9/examples/">Examples</a><h3>Version</h3><a href="/Kernel/docs/v0.0.9/release/">Release v0.0.9</a><a aria-current="page" href="/Kernel/docs/v0.0.9/distribution/">Distribution and checksums</a></nav></details></aside><main id="main" class="doc"><div class="eyebrow">v0.0.9 / Version</div><article><h1 id="github-distribution">GitHub distribution</h1>
+<h2 id="manual-release-entry-points">Manual release entry points</h2>
+<p>Gitea is the version authority. Merging a PR, pushing a branch, or mirroring a
+version tag does not start a formal release under these workflows.</p>
+<ul>
+<li><strong>Gitea:</strong> Run <strong>Kernel release</strong> manually from <code>master</code>. Choose <code>bump</code> for a
+new version, use <code>resume_tag</code> to resume from its existing version commit, or
+supply <code>notify_tag</code> to notify downstream repositories for an already published
+release without rebuilding it.</li>
+<li><strong>GitHub:</strong> After the Gitea release tag is mirrored, manually run <strong>Build Kernel
+and SDKs</strong> on that existing tag:
+<code>gh workflow run build-kernel.yml --ref vX.Y.Z --repo CurioForges/Kernel</code>.
+Select a tag that contains the workflow; historical tags retain their original
+workflow definitions. The tag, kernel and all three SDKs must agree on the
+version. GitHub creates neither version commits nor tags.</li>
+<li><strong>CI and mirrors:</strong> Pull requests and manual GitHub branch builds produce CI
+artifacts only. Website previews are unchanged. The CNB/GitLab mirror job
+copies already published Gitea releases; it does not choose or increment a new
+Kernel version.</li>
+</ul>
+<p>GitHub builds Linux x86_64 and AArch64, Windows x86_64, and macOS ARM64.
+The runtime archive names and root layout match Gitea. Each runtime archive
+contains the executable, boot template, docs and all three SDKs. The Python
+wheel, Node.js tarball and Rust crate are also available separately next to
+the runtime archives. Each file has a SHA-256 sidecar, plus a combined
+<code>SHA256SUMS.txt</code>.</p>
+<p><a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.9">GitHub Release v0.0.9</a> provides all four runtime archives, all three SDK packages and checksums. Gitea v0.0.9 publishes Windows and both Linux runtimes, but not the macOS runtime. Download macOS ARM64 from the GitHub release. Verify artifacts against the checksums from the same release host; independent builds do not have to be byte-identical. See the <a href="/Kernel/docs/v0.0.9/release/">v0.0.9 reference</a> for behavior and compatibility notes.</p>
+<p>Historical note: <a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.6">GitHub Release v0.0.6</a> has all four runtime archives, the three SDK packages and the checksum files. It is anonymously downloadable. Windows and Linux builds came from GitHub Actions; macOS ARM64 was mirrored from Gitea after verifying the same tagged commit and package checksum. No GHCR package was published for v0.0.6. The license payloads added by the open-source readiness change apply to future builds from this source; existing v0.0.6 artifacts were not rewritten.</p>
+<p>The publish workflow also supports distributing a full build as a versioned OCI package in GitHub Packages. Only run the following when the selected version is published there:</p>
+<pre><code class="language-sh">oras pull ghcr.io/curioforges/atelier-kernel:vX.Y.Z --output atelier-kernel
+cd atelier-kernel
+sha256sum -c SHA256SUMS.txt
+</code></pre>
+<p>This OCI package preserves the original SDK filenames and unscoped Node
+package name. It is not a PyPI or Cargo index, or an npm registry entry.
+Install the wheel with <code>pip install ./atelier_sdk-X.Y.Z-py3-none-any.whl</code>,
+the tarball with <code>npm install ./atelier-sdk-X.Y.Z.tgz</code>, or extract the crate
+and point Cargo at its extracted directory as a path dependency.</p>
+<p>GitHub initially makes newly published GHCR packages private by default.
+An owner can set the package to public after the first publish to allow
+anonymous ORAS pulls. Until then, use GitHub Releases or authenticate with a
+credential that has read access to the package. The workflow uses its repository
+<code>GITHUB_TOKEN</code>; no new PAT or Gitea secret is required. A rerun of a published
+version reuses the OCI artifact for the same commit and verifies Release assets
+against it, without overwriting them.</p>
+</article><div class="source"><a href="https://github.com/CurioForges/Kernel/blob/a117af6a546f7fbba76e6ad13a4e493142ca1c11/docs/versions/v0.0.9/operations/GITHUB_DISTRIBUTION.md">View source at this documentation revision ↗</a></div><div class="pager"><a href="/Kernel/docs/v0.0.9/release/"><small>Previous</small>Release v0.0.9</a><span></span></div></main><aside class="toc" aria-label="On this page"><h3>On this page</h3><a href="#manual-release-entry-points">Manual release entry points</a></aside></div><footer><span>CurioForges / Atelier Kernel</span><a href="https://github.com/CurioForges/Kernel/blob/v0.0.9/LICENSE">MIT license</a><a href="https://github.com/CurioForges/Kernel/releases">Releases</a><a href="https://github.com/CurioForges/Kernel">Source ↗</a></footer></body></html>

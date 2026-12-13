@@ -1,7 +1,4 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Unified runtime for independently developed software domains."><link rel="icon" href="/Kernel/assets/kernel.svg" type="image/svg+xml"><title>Build a domain · Atelier Kernel</title><link rel="stylesheet" href="/Kernel/assets/theme.css"><script type="module" src="/Kernel/assets/ui.mjs"></script><body><a class="skip" href="#main">Skip to content</a><header class="nav"><a class="brand" href="/Kernel/"><img src="/Kernel/assets/kernel.svg" alt="" width="32" height="32"> Atelier <b>Kernel</b></a><div class="navlinks"><a href="/Kernel/docs/getting-started/">Docs</a><a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">Release</a><a href="https://github.com/CurioForges/Kernel">GitHub ↗</a></div></header><div class="docs-layout"><aside class="sidebar"><details open data-doc-nav><summary>Documentation</summary><label for="doc-search">Search documentation</label><input id="doc-search" type="search" autocomplete="off" placeholder="Search this version…" data-search="/Kernel/search.json"><div id="search-results" aria-live="polite"></div><nav aria-label="Documentation"><h3>Start</h3><a href="/Kernel/docs/getting-started/">Getting started</a><a href="/Kernel/docs/concepts/">Core concepts</a><h3>Guides</h3><a aria-current="page" href="/Kernel/docs/domains/">Build a domain</a><a href="/Kernel/docs/storage/">Storage queries and paging</a><a href="/Kernel/docs/indexes/">Storage indexes</a><a href="/Kernel/docs/observation/">Observation and logs</a><a href="/Kernel/docs/lifecycle/">Domain lifecycle and control</a><a href="/Kernel/docs/transport/">IPC transport</a><a href="/Kernel/docs/ports/">Managed port bindings</a><a href="/Kernel/docs/process-cleanup/">Process-tree cleanup</a><a href="/Kernel/docs/process-diagnostics/">Process diagnostics</a><a href="/Kernel/docs/backpressure/">Outbox backpressure</a><a href="/Kernel/docs/progress/">Task progress</a><a href="/Kernel/docs/log-paging/">Log queries and pagination</a><a href="/Kernel/docs/domain-state/">Domain state observation</a><h3>Reference</h3><a href="/Kernel/docs/python/">Python SDK</a><a href="/Kernel/docs/node/">Node.js SDK</a><a href="/Kernel/docs/rust/">Rust SDK</a><a href="/Kernel/docs/contract/">SDK and message contract</a><a href="/Kernel/docs/cli/">CLI and error handling</a><a href="/Kernel/docs/message-identity/">Message identity</a><h3>Internals</h3><a href="/Kernel/docs/architecture/">Architecture</a><a href="/Kernel/docs/boundaries/">Architectural boundaries</a><h3>Examples</h3><a href="/Kernel/docs/examples/">Examples</a><h3>Versions</h3><a href="/Kernel/docs/release-007/">Release v0.0.7</a></nav></details></aside><main id="main" class="doc"><div class="eyebrow">v0.0.7 / Guides</div><article><h1 id="atelier-kernel-发布包与产品变体variant开发指南">Atelier Kernel 发布包与产品变体（Variant）开发指南</h1>
-<blockquote>
-<p><strong>v0.0.7 documentation erratum.</strong> The release workflow was renamed; the link below points to the workflow included in v0.0.7. <a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">Release and checksums</a>.</p>
-</blockquote>
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Unified runtime for independently developed software domains."><link rel="icon" href="/Kernel/assets/kernel.svg" type="image/svg+xml"><title>Build a domain · Atelier Kernel</title><link rel="canonical" href="/Kernel/docs/v0.0.9/domains/"><link rel="stylesheet" href="/Kernel/assets/theme.css"><script type="module" src="/Kernel/assets/ui.mjs"></script><body><a class="skip" href="#main">Skip to content</a><header class="nav"><a class="brand" href="/Kernel/"><img src="/Kernel/assets/kernel.svg" alt="" width="32" height="32"> Atelier <b>Kernel</b></a><div class="navlinks"><a href="/Kernel/docs/v0.0.9/getting-started/">Docs</a><a href="https://github.com/CurioForges/Kernel/releases/latest">Latest download</a><a href="https://github.com/CurioForges/Kernel">GitHub ↗</a></div></header><div class="docs-layout"><aside class="sidebar"><details open data-doc-nav><summary>Documentation</summary><label for="doc-search">Search documentation</label><input id="doc-search" type="search" autocomplete="off" placeholder="Search this version…" data-search="/Kernel/search.json"><div id="search-results" aria-live="polite"></div><nav aria-label="Documentation"><h3>Start</h3><a href="/Kernel/docs/v0.0.9/index/">Documentation index</a><a href="/Kernel/docs/v0.0.9/getting-started/">Getting started</a><a href="/Kernel/docs/v0.0.9/concepts/">Core concepts</a><h3>Guides</h3><a aria-current="page" href="/Kernel/docs/v0.0.9/domains/">Build a domain</a><a href="/Kernel/docs/v0.0.9/capabilities/">Capabilities and contracts</a><a href="/Kernel/docs/v0.0.9/storage/">Storage queries and paging</a><a href="/Kernel/docs/v0.0.9/indexes/">Storage indexes</a><a href="/Kernel/docs/v0.0.9/observation/">Observation and logs</a><a href="/Kernel/docs/v0.0.9/lifecycle/">Domain lifecycle and control</a><a href="/Kernel/docs/v0.0.9/transport/">IPC transport</a><a href="/Kernel/docs/v0.0.9/ports/">Managed port bindings</a><a href="/Kernel/docs/v0.0.9/process-cleanup/">Process-tree cleanup</a><a href="/Kernel/docs/v0.0.9/process-diagnostics/">Process diagnostics</a><a href="/Kernel/docs/v0.0.9/backpressure/">Outbox backpressure</a><a href="/Kernel/docs/v0.0.9/progress/">Task progress</a><a href="/Kernel/docs/v0.0.9/log-paging/">Log queries and pagination</a><a href="/Kernel/docs/v0.0.9/domain-state/">Domain state observation</a><h3>Reference</h3><a href="/Kernel/docs/v0.0.9/python/">Python SDK</a><a href="/Kernel/docs/v0.0.9/node/">Node.js SDK</a><a href="/Kernel/docs/v0.0.9/rust/">Rust SDK</a><a href="/Kernel/docs/v0.0.9/contract/">SDK and message contract</a><a href="/Kernel/docs/v0.0.9/cli/">CLI and error handling</a><a href="/Kernel/docs/v0.0.9/message-identity/">Message identity</a><h3>Internals</h3><a href="/Kernel/docs/v0.0.9/architecture/">Architecture</a><a href="/Kernel/docs/v0.0.9/boundaries/">Architectural boundaries</a><h3>Examples</h3><a href="/Kernel/docs/v0.0.9/examples/">Examples</a><h3>Version</h3><a href="/Kernel/docs/v0.0.9/release/">Release v0.0.9</a><a href="/Kernel/docs/v0.0.9/distribution/">Distribution and checksums</a></nav></details></aside><main id="main" class="doc"><div class="eyebrow">v0.0.9 / Guides</div><article><h1 id="atelier-kernel-发布包与产品变体variant开发指南">Atelier Kernel 发布包与产品变体（Variant）开发指南</h1>
 <p>Windows 无界面内核为宿主提供 <code>Local\\AtelierKernelShutdown-&lt;PID&gt;</code> 命名事件。启动器发送该事件后，内核退出主循环并执行已有的 Supervisor 关闭和进程回收；这会中断仍在执行的任务。停止完成以内核进程实际退出为准。该入口是宿主管理接口，不改变域消息或 SDK。</p>
 <p>本文档面向<strong>变体组装者</strong>与<strong>业务域开发者</strong>，说明如何直接使用 <strong>Atelier Kernel 预编译运行包</strong> 与 <strong>多语言 Domain SDK 安装包</strong> 构建新的产品变体，<strong>使用 Python/Node.js 域无需安装 Rust 编译环境，也无需修改内核源码</strong>；开发 Rust 域需要 Cargo，运行编译后的域不需要工具链。</p>
 <hr>
@@ -32,116 +29,13 @@
 <hr>
 <h3 id="第-2-步安装-domain-sdk-并编写业务域">第 2 步：安装 Domain SDK 并编写业务域</h3>
 <h4 id="方式-a开发-python-业务域">方式 A：开发 Python 业务域</h4>
-<ol>
-<li>
-<p><strong>安装 Python Wheel 包</strong>：</p>
-<pre><code class="language-bash">pip install ./sdk/atelier_sdk-&lt;version&gt;-py3-none-any.whl
-</code></pre>
-</li>
-<li>
-<p><strong>编写业务域代码（例如 <code>domains/billing_domain.py</code>）</strong>：
-只需导入 <code>AtelierDomain</code>，用 <code>@domain.handler(...)</code> 注册处理器，无需关心底层专用端点与四阶段回执细节：</p>
-<pre><code class="language-python">#!/usr/bin/env python3
-import asyncio
-
-from atelier_sdk import AtelierDomain, DomainExecutionFailed
-
-domain = AtelierDomain(&quot;billing&quot;)          # 必须等于 kernel_boot.json 里的 domain_id
-
-@domain.handler(&quot;charge&quot;)
-async def on_charge(msg):
-    order_id = msg.data.get(&quot;order_id&quot;, &quot;ORD-001&quot;)
-    amount = msg.data.get(&quot;amount&quot;, 0)
-    if amount &lt;= 0:
-        # 抛出 DomainExecutionFailed，SDK 自动向内核汇报 ExecutionFailed 回执
-        raise DomainExecutionFailed({&quot;error&quot;: &quot;invalid_amount&quot;, &quot;amount&quot;: amount})
-
-    # 1. 存储即消息：写入本域专属表 store_billing（写操作严格物理隔离）
-    await domain.storage_insert(
-        record_id=order_id,
-        category=&quot;invoice&quot;,
-        data={&quot;order_id&quot;: order_id, &quot;amount&quot;: amount, &quot;from&quot;: msg.source_domain},
-    )
-
-    # 2. 跨域读取：读取其他域（如 order 域）的表数据（只读共享）
-    await domain.storage_query(domain=&quot;order&quot;, record_id=order_id)
-
-    # 3. 跨域消息发送：调用其他域的处理器
-    await domain.send(
-        targets=[&quot;web_ui.push_alert&quot;],
-        message_type=&quot;BillingSuccess&quot;,
-        params={&quot;severity&quot;: &quot;info&quot;},
-        data={&quot;text&quot;: f&quot;订单 {order_id} 扣款成功: ¥{amount}&quot;},
-    )
-
-    # 4. 直接 return 字典，SDK 自动汇报 Completed 回执
-    return {&quot;ok&quot;: True, &quot;order_id&quot;: order_id, &quot;charged&quot;: amount}
-
-if __name__ == &quot;__main__&quot;:
-    asyncio.run(domain.run_async())
-</code></pre>
-</li>
-</ol>
-<hr>
+<p>使用与内核同版本的 wheel。先按 <a href="/Kernel/docs/v0.0.9/python/#%E5%AE%89%E8%A3%85">Python SDK</a> 安装，再用 <a href="/Kernel/docs/v0.0.9/examples/#run-a-two-domain-application">两域示例</a> 运行真实处理器直调与跨域转发，示例已给出所需的两个域和完整启动配置。</p>
 <h4 id="方式-b开发-nodejs--typescript-业务域">方式 B：开发 Node.js / TypeScript 业务域</h4>
-<ol>
-<li>
-<p><strong>安装 Node.js NPM 包（自带 TypeScript <code>.d.ts</code> 类型声明）</strong>：</p>
-<pre><code class="language-bash">npm install ./sdk/atelier-sdk-&lt;version&gt;.tgz
-</code></pre>
-</li>
-<li>
-<p><strong>编写业务域代码（例如 <code>domains/notify_domain.js</code>）</strong>：</p>
-<pre><code class="language-javascript">#!/usr/bin/env node
-const { AtelierDomain, DomainExecutionFailed } = require(&quot;atelier-sdk&quot;);
-
-const domain = new AtelierDomain();
-
-domain.handler(&quot;send_sms&quot;, async (msg) =&gt; {
-  const { phone, content } = msg.data;
-  if (!phone) {
-    throw new DomainExecutionFailed({ error: &quot;missing_phone&quot; });
-  }
-
-  // 写入本域专属存储表 store_notify
-  domain.storageInsert(`sms_${msg.message_id}`, &quot;sms_log&quot;, {
-    phone,
-    content,
-    requested_by: msg.source_domain,
-  });
-
-  return { delivered: true, phone };
-});
-
-domain.run();
-</code></pre>
-</li>
-</ol>
-<hr>
+<p>使用与内核同版本的 tgz。安装方式和带显式契约的最小处理器见 <a href="/Kernel/docs/v0.0.9/node/">Node.js SDK</a>。</p>
+<p>使用 Rust 时按 <a href="/Kernel/docs/v0.0.9/rust/">Rust SDK</a> 安装同版本 crate，编译域并把可执行文件设为启动配置中的 <code>command</code>。三语言差异见 <a href="/Kernel/docs/v0.0.9/contract/#api-semantics-and-naming-python-nodejs-and-rust">API 对照</a>。</p>
 <h3 id="第-3-步在-kernel_bootjson-中装配域并启动内核">第 3 步：在 <code>kernel_boot.json</code> 中装配域并启动内核</h3>
-<p>编辑变体目录下的 <code>kernel_boot.json</code>，将你的业务域加入 <code>domains</code> 列表：</p>
-<pre><code class="language-json">{
-  &quot;db_path&quot;: &quot;./data/atelier_kernel.db&quot;,
-  &quot;domains&quot;: [
-    {
-      &quot;domain_id&quot;: &quot;billing&quot;,
-      &quot;command&quot;: &quot;python3&quot;,
-      &quot;args&quot;: [&quot;-u&quot;, &quot;domains/billing_domain.py&quot;],
-      &quot;working_dir&quot;: null
-    },
-    {
-      &quot;domain_id&quot;: &quot;notify&quot;,
-      &quot;command&quot;: &quot;node&quot;,
-      &quot;args&quot;: [&quot;domains/notify_domain.js&quot;],
-      &quot;working_dir&quot;: null
-    }
-  ]
-}
-</code></pre>
-<p>然后启动内核：</p>
-<pre><code class="language-bash"># 启动微内核（HTTP 默认关闭）
-./atelier-kernel --config ./my-product-variant/kernel_boot.json
-</code></pre>
+<p>将域的入口、工作目录和运行参数写入变体根目录的 <code>kernel_boot.json</code>；发现有前置依赖时一并装配，不假定其他域已存在。可从 <a href="/Kernel/docs/v0.0.9/examples/#kernel_bootjson">两域示例的完整配置</a> 起步。按 <a href="/Kernel/docs/v0.0.9/getting-started/">快速开始</a> 检查并启动你的配置（默认不开 HTTP）。</p>
+<p><code>send</code> 返回消息 ID，不代表目标处理器已经执行或远端业务成功；要读终态回执，使用 <code>request</code>，或按同一 ID 等待结果。详见 <a href="/Kernel/docs/v0.0.9/message-identity/">消息与回执</a> 和下方 SDK 契约入口。</p>
 <blockquote>
 <p>内核内置的网页观察台已移除：<code>--web-ui</code> / <code>--dashboard</code> 不再有任何作用。既有配置里的 <code>web_ui_bind</code> / <code>web_ui_enabled</code> 仍会被接受但被忽略（仅为兼容 <code>deny_unknown_fields</code>，不要写进新配置）。</p>
 </blockquote>
@@ -185,7 +79,11 @@ domain.run();
 </tr>
 <tr>
 <td style="text-align:left"><code>--smoke-test</code></td>
-<td style="text-align:left">端到端自检：等所有域注册、向每个域的首个路由发探针、校验四阶段与 <code>hub_logs</code></td>
+<td style="text-align:left">启动配置中的域，等所有域就绪并注册处理器后退出</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>--smoke-probe &lt;domain.handler&gt; &lt;message-type&gt; &lt;expected-log&gt;</code></td>
+<td style="text-align:left">配合 <code>--smoke-test</code>，执行指定消息的契约示例，校验四阶段回执和该域在探针发出后写入 <code>hub_logs</code> 的指定日志，不接受无关启动日志</td>
 </tr>
 <tr>
 <td style="text-align:left"><code>--web-ui</code> / <code>--dashboard</code></td>
@@ -247,7 +145,7 @@ domain.run();
 </tr>
 </tbody>
 </table>
-<p>控制通道的协议、错误码与连接语义见 <a href="/Kernel/docs/lifecycle/">capabilities/control-plane.md</a>。</p>
+<p>控制通道的协议、错误码与连接语义见 <a href="/Kernel/docs/v0.0.9/lifecycle/">capabilities/control-plane.md</a>。</p>
 <h3 id="调用业务处理器">调用业务处理器</h3>
 <p>域在内核中注册处理器一次，IPC、HTTP 和 CLI 都按同一个 <code>&lt;domain&gt;.&lt;handler&gt;</code> 地址投递。单次 CLI 使用本机命名端点，默认通过当前目录的 <code>kernel_boot.json</code> 选择运行中的内核，也可在 JSON 参数之后指定 <code>--config &lt;path&gt;</code> 或 <code>--db &lt;path&gt;</code>。</p>
 <pre><code class="language-bash">./atelier-kernel sample_py.ping '{&quot;text&quot;:&quot;hello&quot;}' --config ./my-product-variant/kernel_boot.json
@@ -317,21 +215,20 @@ curl -H 'Content-Type: application/json' -d '{&quot;text&quot;:&quot;hello&quot;
 这些值按字面传入进程，不做 <code>$VAR</code>、<code>~</code>、shell 或相对路径展开；相对值由业务进程自行解释。
 手动启动、保存配置的重启、自动重启和候选域更新使用同一套进程启动逻辑；
 传入新 spec 的更新以新 spec 的完整 <code>env</code> 为准，省略 <code>env</code> 代表空覆盖映射而非合并旧 spec。
-不传 spec 的启动/更新复用已保存 spec，因此保留其环境设置。失败候选不替换旧 spec。</p>
+无 spec 的启动、重启和滚动更新不是同一项操作；按<a href="/Kernel/docs/v0.0.9/lifecycle/#33-update-%E4%B8%8D%E5%B8%A6-spec">控制面的规格来源规则</a>判断滚动更新使用文件规格还是动态域保存的规格。失败候选不替换旧规格。</p>
 <p><code>ATELIER_IPC_*</code>（不区分 ASCII 大小写）保留给内核，配置拒绝覆盖它。
 环境键不能是空字符串、不能含 <code>=</code> 或 NUL；值不能含 NUL；仅大小写不同的键同时出现会被拒绝。
 JSON 的 <code>env</code> 必须是字符串到字符串映射，不能用 null、数组或数值代替。
 运行态摘要显示真实 command/args，不返回 env 值；不要从该摘要重建完整 spec。
-对于已装配域，Python 使用 SDK <code>supervisor.start(domain)</code> / <code>restart(domain)</code>；Node 使用
-<code>supervisorStartAsync({domain})</code>（省略 spec）或 <code>supervisor.restart(domain)</code> 复用保存配置。</p>
+监督接口参见 <a href="/Kernel/docs/v0.0.9/contract/#api-semantics-and-naming-python-nodejs-and-rust">三语言 SDK 对照</a>，不要把 SDK 方法和控制面操作名混用。</p>
 <h3 id="1-三大出口three-sinks">1. 三大出口（Three Sinks）</h3>
 <ul>
-<li><strong>控制台（Console）</strong>：紧凑单行格式 <code>HH:MM:SS LEVEL [layer/component] message &lt;phase&gt;</code>，TTY 环境色彩高亮。</li>
-<li><strong>实时订阅流（Subscriber Stream / SSE）</strong>：基于事件流扇出至 Web 前端与观察者（<code>/api/logs/stream</code>），慢订阅丢帧绝不阻塞业务。</li>
-<li><strong>内核直管持久化表（SQLite <code>hub_logs</code>）</strong>：由内核独立后台写线程按 WAL 批处理异步落库，队列饱和丢帧，黑匣子绝不反噬被观察者。</li>
+<li><strong>控制台</strong>输出诊断文字。</li>
+<li><strong>实时订阅</strong>是有界的尽力交付，慢订阅者可能丢副本。业务 Web 可以将订阅桥接到 SSE；<code>/api/logs/stream</code> 是应用示例，不是内核原生路由。见<a href="/Kernel/docs/v0.0.9/observation/">观察能力</a>。</li>
+<li><strong>普通持久日志</strong>服从<a href="/Kernel/docs/v0.0.9/boundaries/#%E6%8C%81%E4%B9%85%E6%97%A5%E5%BF%97%E7%BC%93%E5%86%B2%E5%A5%91%E7%BA%A6%E5%90%8E%E7%BB%AD%E4%BF%AE%E5%A4%8D">宪法的持久日志缓冲契约</a>。实时丢副本不意味着丢弃已持久接收的记录；写入故障显式报告，也不保证同步接收零等待。已导入记录通过<a href="/Kernel/docs/v0.0.9/log-paging/">历史分页</a>读取。</li>
 </ul>
 <h3 id="2-多状态日志形态multi-state-log-patterns">2. 多状态日志形态（Multi-State Log Patterns）</h3>
-<p>日志只有四个方法：<code>logger.debug</code> / <code>info</code> / <code>warn</code> / <code>error</code>。多状态是通过<strong>关键字参数</strong>表达的——它们都是 <code>LogRecord</code> 字段，直接透传给内核。</p>
+<p>Python/Node 的常用日志方法：<code>logger.debug</code> / <code>info</code> / <code>warn</code> / <code>error</code>。多状态是通过<strong>关键字参数</strong>表达的——它们都是 <code>LogRecord</code> 字段，直接透传给内核。</p>
 <table>
 <thead>
 <tr>
@@ -345,37 +242,37 @@ JSON 的 <code>env</code> 必须是字符串到字符串映射，不能用 null�
 <tr>
 <td style="text-align:left"><strong>分级日志</strong></td>
 <td style="text-align:left"><code>logger.info(msg, layer=..., component=...)</code></td>
-<td style="text-align:left">控制台 + SSE + <code>hub_logs</code></td>
+<td style="text-align:left">控制台 + 实时订阅 + <code>hub_logs</code></td>
 <td style="text-align:left">记录事实与业务状态。</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>生命周期起止配对</strong></td>
 <td style="text-align:left"><code>logger.info(msg, phase=&quot;start&quot;)</code> / <code>phase=&quot;finish&quot;</code></td>
-<td style="text-align:left">控制台 + SSE + <code>hub_logs</code></td>
+<td style="text-align:left">控制台 + 实时订阅 + <code>hub_logs</code></td>
 <td style="text-align:left">结构化字段 <code>phase</code> 原生配对同一操作起止，无需靠正则猜文本前缀。</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>临时实时进度</strong></td>
 <td style="text-align:left"><code>logger.info(msg, ephemeral=True, key=..., frac=..., waiting=..., done=...)</code></td>
-<td style="text-align:left"><strong>仅 SSE 实时流</strong></td>
+<td style="text-align:left"><strong>仅实时订阅</strong></td>
 <td style="text-align:left">前端按 <code>key</code> 原地更新进度条，<code>frac</code>∈[0,1]，<code>waiting=True</code> 渲等待脉冲，<code>done=True</code> 清除。<strong>不落 <code>hub_logs</code></strong>，防止高频刷屏膨胀数据库。</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>显式进度终态</strong></td>
 <td style="text-align:left">同上再加 <code>state=&quot;completed&quot; | &quot;failed&quot; | &quot;cancelled&quot;</code></td>
-<td style="text-align:left"><strong>仅 SSE 实时流</strong></td>
-<td style="text-align:left">显式状态优先于 <code>done</code>；终态会把该 <code>key</code> 从活动进度表移除。见 <a href="/Kernel/docs/progress/">进度状态</a>。</td>
+<td style="text-align:left"><strong>仅实时订阅</strong></td>
+<td style="text-align:left">显式状态优先于 <code>done</code>；终态会把该 <code>key</code> 从活动进度表移除。见 <a href="/Kernel/docs/v0.0.9/progress/">进度状态</a>。</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>控制台刷屏过滤</strong></td>
 <td style="text-align:left"><code>logger.debug(msg, console_only=True)</code></td>
 <td style="text-align:left"><strong>仅终端控制台</strong></td>
-<td style="text-align:left">引擎心跳与高频调试，既不入库也不进 SSE。</td>
+<td style="text-align:left">引擎心跳与高频调试，既不入库也不推送。</td>
 </tr>
 <tr>
 <td style="text-align:left"><strong>子进程裸输出兜底</strong></td>
 <td style="text-align:left">域内第三方库裸 <code>print</code> 或未捕获 tracebacks</td>
-<td style="text-align:left">控制台 + SSE + <code>hub_logs</code></td>
+<td style="text-align:left">控制台 + 实时订阅 + <code>hub_logs</code></td>
 <td style="text-align:left">内核 supervisor 异步文本泵自动截获 <code>stderr</code>，标记为 <code>layer: &quot;SUBPROC&quot;</code> 并统一接管。</td>
 </tr>
 </tbody>
@@ -388,7 +285,7 @@ domain.logger.info(f&quot;开始生成订单 {order_id}&quot;, phase=&quot;start
 # 2. 事实日志
 domain.logger.info(&quot;订单数据已落库&quot;, order_id=order_id)
 
-# 3. 临时进度条（高频更新，只走 Web SSE 原地刷新，不污染 hub_logs）
+# 3. 临时进度条（高频更新，实时订阅可消费，不写入 hub_logs）
 domain.logger.info(&quot;正在下载模型分片 1/2&quot;, ephemeral=True, key=f&quot;dl_{order_id}&quot;, frac=0.50)
 domain.logger.info(&quot;分片下载完成&quot;, ephemeral=True, key=f&quot;dl_{order_id}&quot;, frac=1.00, done=True)
 
@@ -414,65 +311,16 @@ domain.logger.info(`库存 ${sku} 扣减完毕`, { phase: &quot;finish&quot; });
 </code></pre>
 <hr>
 <h2 id="六如何触发自动化构建与发布">六、如何触发自动化构建与发布</h2>
-<ol>
-<li>
-<p><strong>本地一键构建发布包</strong>：
-在仓库根目录执行：</p>
-<pre><code class="language-bash">./scripts/build_dist.sh
-</code></pre>
-<p>构建产物自动输出至 <code>dist/sdk/</code> 与 <code>dist/kernel-runtime/</code>。</p>
-</li>
-<li>
-<p><strong>GitHub Actions 的构建与发布</strong>（<a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/.github/workflows/build-kernel.yml"><code>.github/workflows/build-kernel.yml</code></a>）：</p>
-<table>
-<thead>
-<tr>
-<th style="text-align:left">触发</th>
-<th style="text-align:left">实际执行的 job</th>
-<th style="text-align:left">产物</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td style="text-align:left">推送到 <code>main</code></td>
-<td style="text-align:left">只在 Linux / Windows / macOS 跑 <code>ci-test</code></td>
-<td style="text-align:left"><strong>无产物</strong>，仅测试</td>
-</tr>
-<tr>
-<td style="text-align:left">推版本标签 <code>v*</code></td>
-<td style="text-align:left"><code>ci-test</code> + 构建 SDK + 构建三平台运行包 + 发布 Release</td>
-<td style="text-align:left">Wheel、npm 包、三平台 tar.gz，挂到 Release 页面</td>
-</tr>
-<tr>
-<td style="text-align:left">手动 <code>workflow_dispatch</code></td>
-<td style="text-align:left">同标签，但不创建 Release</td>
-<td style="text-align:left">上传到 Actions Artifacts</td>
-</tr>
-</tbody>
-</table>
-<p>发布正式版本：</p>
-<pre><code class="language-bash">git tag v0.3.1
-git push origin v0.3.1
-</code></pre>
-<p>注意：<strong>普通 push 不会产出任何安装包</strong>，需要 Artifacts 时手动触发 workflow。</p>
-</li>
-</ol>
-<h1 id="v012-unexpected-process-exit-recovery">v0.1.2: unexpected process exit recovery</h1>
-<p>Each external domain accepts <code>auto_restart</code> (default true), <code>max_restarts</code> (default 10, null means unlimited), and <code>restart_delay_ms</code> (default 500). Unexpected process exit fails in-flight deliveries, revokes old routes, and schedules a fresh process generation; the restarted domain must register its handlers again. Explicit supervisor stop disables restart until explicitly started. More than five seconds of process uptime resets the consecutive restart counter. Delay is fixed, not exponential. Automatic restart restores process availability; it does not replay failed business requests or repair application defects. If spawning a replacement fails, the current implementation logs the failure without scheduling another attempt.</p>
+<p>在仓库根目录执行 <code>./scripts/build_dist.sh</code> 可本地构建发布包，输出至 <code>dist/sdk/</code> 和 <code>dist/kernel-runtime/</code>。正式版本的触发条件、产物和校验见 <a href="/Kernel/docs/v0.0.9/distribution/">GitHub 分发</a>。Gitea 是版本权威；GitHub 不递增版本或创建标签。</p>
+<h1 id="异常退出与自动重启">异常退出与自动重启</h1>
+<p><code>auto_restart</code> 默认启用，<code>max_restarts</code> 默认 10（<code>null</code> 表示不限），<code>restart_delay_ms</code> 默认固定 500 ms。进程存活超过五秒后再退出会清零连续重启计数；自动拉起失败会记录故障并在预算允许时再次尝试。显式停止后不会被自动拉起，需显式启动。进程重新注册只是恢复可用，不重放旧业务消息；见<a href="/Kernel/docs/v0.0.9/boundaries/#%E6%A0%B8%E5%BF%83%E5%8F%AF%E9%9D%A0%E6%80%A7%E9%87%8D%E5%AE%9E%E7%8E%B0%E7%9A%84%E5%86%85%E9%83%A8%E8%BE%B9%E7%95%8C">宪法的故障收敛</a>。</p>
 <h1 id="async-sdk-contract">Async SDK contract</h1>
-<ul>
-<li>生命周期：Python <code>await domain.run_async(on_start=..., on_close=...)</code>，Node <code>await domain.runAsync({onStart, onClose})</code>。异步 handler 在 <code>await</code> 其他域时仍能继续收帧。</li>
-<li><code>send</code> / <code>request</code> / 存储方法全部是 async，需要 <code>await</code>。</li>
-<li><code>request(target, message_type, params, data, timeout=None)</code>：<strong>target 只接受单个字符串</strong>；成功返回<strong>整条终态回执</strong>，中间回执不会让它 resolve。<strong>不传 <code>timeout</code> 就没有超时</strong>——SDK 不替内核决定这条消息失败。</li>
-<li>终态不是 <code>completed</code> 时抛 <code>DomainRequestError</code>，带 <code>status</code> / <code>data</code> / <code>message_id</code>。除真实终态外还会出现 <code>unknown_message</code>（id 从未见过）、<code>local_backpressure</code>（端到端已关闭，帧从未写入内核，带 <code>submitted=false</code>）、<code>transport_closed</code>（读端点 EOF/错误，内核已把在途收敛为 <code>ExecutionFailed</code>）；显式传 <code>timeout</code> 才抛 <code>status=&quot;timeout&quot;</code>（Node）或 <code>asyncio.TimeoutError</code>（Python）。<strong>SDK 没有 <code>connection_closed</code> 这个状态，也不支持 AbortSignal</strong>。</li>
-<li>本地超时或取消只是停止本地等待，<strong>不取消内核侧的业务执行</strong>；之后仍可用 id 再 <code>wait_result</code>（SDK 保留有界的回执归属，迟到的回执照样能关联）。</li>
-<li>帧大小上限由<strong>内核</strong>执行（<code>MAX_IPC_FRAME</code> = 16 MiB，域→内核方向超限会被断连并记录诊断）。<strong>SDK 自己不设帧上限</strong>，也不代表任意大的消息都能过。</li>
-<li>阻塞式 Python 业务代码请用 <code>asyncio.to_thread</code> 跑，否则会占住该域事件循环。</li>
-</ul>
+<p>公开方法和语言差异以 <a href="/Kernel/docs/v0.0.9/contract/#api-semantics-and-naming-python-nodejs-and-rust">三语言 API 对照</a> 为准。<code>request</code> 等待一个目标的终态回执；受理或投递不等于业务完成。</p>
+<p><code>transport_closed</code> 只表示 SDK 观察到本地传输断开并结束等待。没有收到权威回执时，不能据此证明内核已记录终态，也不能证明远端未产生副作用。按 <a href="/Kernel/docs/v0.0.9/contract/#local-transport-safeguards">本地等待与内核终态</a> 和 <a href="/Kernel/docs/v0.0.9/message-identity/">消息身份与重启语义</a> 判断，不盲目重发。</p>
 <h1 id="waiting-by-id">Waiting by ID</h1>
-<p><code>send</code> 返回内核分配的 id：字符串 target 返回单个 id，列表 target 返回有序 id 列表。<code>wait_result</code> / <code>waitResult</code> 与 <code>wait_results</code> / <code>waitResults</code> 按 id 消费结果（后者只等待已存在的 id，绝不重新发送）。超时或取消的等待可以用 id 重试；未读取的结果槽有上限，也可以显式 <code>forget_result</code> 释放。</p>
+<p>需要在一次本地等待超时后继续读取同一个结果时，按 <a href="/Kernel/docs/v0.0.9/contract/#api-semantics-and-naming-python-nodejs-and-rust">SDK 的发送、等待与结果所有权</a> 选用接口。不要因超时换一个操作身份重发。</p>
 <h3 id="滚动更新重读启动配置">滚动更新重读启动配置</h3>
-<p>从文件加载的 KernelBootConfig 会携带仅供内核使用、不会写入 JSON 的来源路径。监督器启动装配时记住该路径。UpdateDomain 未提供 spec 时重新读取和校验该文件，采用目标域最新 command、args、working_dir、env 及监督配置；不会修改其他域或重开数据库。文件不可读、解析/校验失败、目标域缺失时返回错误，保留旧域运行，不静默回退旧配置。显式 spec 优先；没有文件来源的嵌入式宿主继续使用内存规格。自动重启及普通重启行为不因本项修改而改变。</p>
-<p>域端口托管配置与SDK启动示例见 <a href="/Kernel/docs/ports/">端口绑定</a>。公开端口只在启动配置的ports绑定中声明，域使用SDK分配的内部端点。</p>
-<p>Rust 域：解压 .crate，用 Cargo path 依赖引用，编译业务域，并将可执行文件配置为 command。详见 <a href="/Kernel/docs/rust/">Rust SDK</a>。</p>
-</article><div class="source"><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/docs/VARIANT_GUIDE.md">View versioned source ↗</a></div><div class="pager"><a href="/Kernel/docs/concepts/"><small>Previous</small>Core concepts</a><a href="/Kernel/docs/storage/"><small>Next</small>Storage queries and paging</a></div></main><aside class="toc" aria-label="On this page"><h3>On this page</h3><a href="#%E4%B8%80%E5%8F%91%E5%B8%83%E5%8C%85%E7%BB%84%E6%88%90%E7%BB%93%E6%9E%84">一、发布包组成结构</a><a href="#%E4%BA%8C3-%E6%AD%A5%E5%BF%AB%E9%80%9F%E5%88%9B%E5%BB%BA%E4%B8%80%E4%B8%AA%E6%96%B0%E4%BA%A7%E5%93%81%E5%8F%98%E4%BD%93variant">二、3 步快速创建一个新产品变体（Variant）</a><a href="#%E7%AC%AC-1-%E6%AD%A5%E4%B8%80%E9%94%AE%E5%88%9D%E5%A7%8B%E5%8C%96%E5%8F%98%E4%BD%93%E7%9B%AE%E5%BD%95%E8%84%9A%E6%89%8B%E6%9E%B6">第 1 步：一键初始化变体目录脚手架</a><a href="#%E7%AC%AC-2-%E6%AD%A5%E5%AE%89%E8%A3%85-domain-sdk-%E5%B9%B6%E7%BC%96%E5%86%99%E4%B8%9A%E5%8A%A1%E5%9F%9F">第 2 步：安装 Domain SDK 并编写业务域</a><a href="#%E6%96%B9%E5%BC%8F-a%E5%BC%80%E5%8F%91-python-%E4%B8%9A%E5%8A%A1%E5%9F%9F">方式 A：开发 Python 业务域</a><a href="#%E6%96%B9%E5%BC%8F-b%E5%BC%80%E5%8F%91-nodejs--typescript-%E4%B8%9A%E5%8A%A1%E5%9F%9F">方式 B：开发 Node.js / TypeScript 业务域</a><a href="#%E7%AC%AC-3-%E6%AD%A5%E5%9C%A8-kernel_bootjson-%E4%B8%AD%E8%A3%85%E9%85%8D%E5%9F%9F%E5%B9%B6%E5%90%AF%E5%8A%A8%E5%86%85%E6%A0%B8">第 3 步：在 kernel_boot.json 中装配域并启动内核</a><a href="#%E4%B8%89%E5%86%85%E6%A0%B8%E5%91%BD%E4%BB%A4%E8%A1%8C%E5%8F%82%E6%95%B0%E4%B8%80%E8%A7%88-atelier-kernel---help">三、内核命令行参数一览 (atelier-kernel --help)</a><a href="#%E4%B8%A4%E7%A7%8D%E8%A3%85%E9%85%8D%E6%96%B9%E5%BC%8F">两种装配方式</a><a href="#%E8%B0%83%E7%94%A8%E4%B8%9A%E5%8A%A1%E5%A4%84%E7%90%86%E5%99%A8">调用业务处理器</a><a href="#%E5%9B%9B%E5%AD%98%E5%82%A8%E6%9E%A2%E7%BA%BDkernelstorage%E6%9D%83%E9%99%90%E4%B8%8E-api-%E9%80%9F%E6%9F%A5">四、存储枢纽（kernel.storage）权限与 API 速查</a><a href="#%E4%BA%94%E5%86%85%E6%A0%B8%E7%BB%9F%E4%B8%80%E6%8E%A5%E7%AE%A1%E7%9A%84%E5%A4%9A%E8%AF%AD%E8%A8%80%E6%97%A5%E5%BF%97%E4%BD%93%E7%B3%BBunified-multi-state-logging">五、内核统一接管的多语言日志体系（Unified Multi-State Logging）</a><a href="#%E5%9F%9F%E7%9A%84%E7%8B%AC%E7%AB%8B%E7%8E%AF%E5%A2%83%E5%8F%98%E9%87%8F">域的独立环境变量</a><a href="#1-%E4%B8%89%E5%A4%A7%E5%87%BA%E5%8F%A3three-sinks">1. 三大出口（Three Sinks）</a><a href="#2-%E5%A4%9A%E7%8A%B6%E6%80%81%E6%97%A5%E5%BF%97%E5%BD%A2%E6%80%81multi-state-log-patterns">2. 多状态日志形态（Multi-State Log Patterns）</a><a href="#3-%E5%A4%9A%E8%AF%AD%E8%A8%80%E4%BD%BF%E7%94%A8%E7%A4%BA%E4%BE%8B">3. 多语言使用示例</a><a href="#python-%E5%9F%9F%E7%A4%BA%E4%BE%8B">Python 域示例：</a><a href="#nodejs-%E5%9F%9F%E7%A4%BA%E4%BE%8B">Node.js 域示例：</a><a href="#%E5%85%AD%E5%A6%82%E4%BD%95%E8%A7%A6%E5%8F%91%E8%87%AA%E5%8A%A8%E5%8C%96%E6%9E%84%E5%BB%BA%E4%B8%8E%E5%8F%91%E5%B8%83">六、如何触发自动化构建与发布</a><a href="#%E6%BB%9A%E5%8A%A8%E6%9B%B4%E6%96%B0%E9%87%8D%E8%AF%BB%E5%90%AF%E5%8A%A8%E9%85%8D%E7%BD%AE">滚动更新重读启动配置</a></aside></div><footer><span>CurioForges / Atelier Kernel</span><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/LICENSE">MIT license</a><a href="https://github.com/CurioForges/Kernel/releases">Releases</a><a href="https://github.com/CurioForges/Kernel">Source ↗</a></footer></body></html>
+<p>以<a href="/Kernel/docs/v0.0.9/lifecycle/#33-update-%E4%B8%8D%E5%B8%A6-spec">控制面无 spec 更新</a>为准：文件装配域重读来源文件，动态装配域复用内核保存的规格，显式 spec 优先。失败保留旧代际。</p>
+<p>域端口托管配置与SDK启动示例见 <a href="/Kernel/docs/v0.0.9/ports/">端口绑定</a>。公开端口只在启动配置的ports绑定中声明，域使用SDK分配的内部端点。</p>
+<p>Rust 域：解压 .crate，用 Cargo path 依赖引用，编译业务域，并将可执行文件配置为 command。详见 <a href="/Kernel/docs/v0.0.9/rust/">Rust SDK</a>。</p>
+</article><div class="source"><a href="https://github.com/CurioForges/Kernel/blob/a117af6a546f7fbba76e6ad13a4e493142ca1c11/docs/versions/v0.0.9/operations/VARIANT_GUIDE.md">View source at this documentation revision ↗</a></div><div class="pager"><a href="/Kernel/docs/v0.0.9/concepts/"><small>Previous</small>Core concepts</a><a href="/Kernel/docs/v0.0.9/capabilities/"><small>Next</small>Capabilities and contracts</a></div></main><aside class="toc" aria-label="On this page"><h3>On this page</h3><a href="#%E4%B8%80%E5%8F%91%E5%B8%83%E5%8C%85%E7%BB%84%E6%88%90%E7%BB%93%E6%9E%84">一、发布包组成结构</a><a href="#%E4%BA%8C3-%E6%AD%A5%E5%BF%AB%E9%80%9F%E5%88%9B%E5%BB%BA%E4%B8%80%E4%B8%AA%E6%96%B0%E4%BA%A7%E5%93%81%E5%8F%98%E4%BD%93variant">二、3 步快速创建一个新产品变体（Variant）</a><a href="#%E7%AC%AC-1-%E6%AD%A5%E4%B8%80%E9%94%AE%E5%88%9D%E5%A7%8B%E5%8C%96%E5%8F%98%E4%BD%93%E7%9B%AE%E5%BD%95%E8%84%9A%E6%89%8B%E6%9E%B6">第 1 步：一键初始化变体目录脚手架</a><a href="#%E7%AC%AC-2-%E6%AD%A5%E5%AE%89%E8%A3%85-domain-sdk-%E5%B9%B6%E7%BC%96%E5%86%99%E4%B8%9A%E5%8A%A1%E5%9F%9F">第 2 步：安装 Domain SDK 并编写业务域</a><a href="#%E6%96%B9%E5%BC%8F-a%E5%BC%80%E5%8F%91-python-%E4%B8%9A%E5%8A%A1%E5%9F%9F">方式 A：开发 Python 业务域</a><a href="#%E6%96%B9%E5%BC%8F-b%E5%BC%80%E5%8F%91-nodejs--typescript-%E4%B8%9A%E5%8A%A1%E5%9F%9F">方式 B：开发 Node.js / TypeScript 业务域</a><a href="#%E7%AC%AC-3-%E6%AD%A5%E5%9C%A8-kernel_bootjson-%E4%B8%AD%E8%A3%85%E9%85%8D%E5%9F%9F%E5%B9%B6%E5%90%AF%E5%8A%A8%E5%86%85%E6%A0%B8">第 3 步：在 kernel_boot.json 中装配域并启动内核</a><a href="#%E4%B8%89%E5%86%85%E6%A0%B8%E5%91%BD%E4%BB%A4%E8%A1%8C%E5%8F%82%E6%95%B0%E4%B8%80%E8%A7%88-atelier-kernel---help">三、内核命令行参数一览 (atelier-kernel --help)</a><a href="#%E4%B8%A4%E7%A7%8D%E8%A3%85%E9%85%8D%E6%96%B9%E5%BC%8F">两种装配方式</a><a href="#%E8%B0%83%E7%94%A8%E4%B8%9A%E5%8A%A1%E5%A4%84%E7%90%86%E5%99%A8">调用业务处理器</a><a href="#%E5%9B%9B%E5%AD%98%E5%82%A8%E6%9E%A2%E7%BA%BDkernelstorage%E6%9D%83%E9%99%90%E4%B8%8E-api-%E9%80%9F%E6%9F%A5">四、存储枢纽（kernel.storage）权限与 API 速查</a><a href="#%E4%BA%94%E5%86%85%E6%A0%B8%E7%BB%9F%E4%B8%80%E6%8E%A5%E7%AE%A1%E7%9A%84%E5%A4%9A%E8%AF%AD%E8%A8%80%E6%97%A5%E5%BF%97%E4%BD%93%E7%B3%BBunified-multi-state-logging">五、内核统一接管的多语言日志体系（Unified Multi-State Logging）</a><a href="#%E5%9F%9F%E7%9A%84%E7%8B%AC%E7%AB%8B%E7%8E%AF%E5%A2%83%E5%8F%98%E9%87%8F">域的独立环境变量</a><a href="#1-%E4%B8%89%E5%A4%A7%E5%87%BA%E5%8F%A3three-sinks">1. 三大出口（Three Sinks）</a><a href="#2-%E5%A4%9A%E7%8A%B6%E6%80%81%E6%97%A5%E5%BF%97%E5%BD%A2%E6%80%81multi-state-log-patterns">2. 多状态日志形态（Multi-State Log Patterns）</a><a href="#3-%E5%A4%9A%E8%AF%AD%E8%A8%80%E4%BD%BF%E7%94%A8%E7%A4%BA%E4%BE%8B">3. 多语言使用示例</a><a href="#python-%E5%9F%9F%E7%A4%BA%E4%BE%8B">Python 域示例：</a><a href="#nodejs-%E5%9F%9F%E7%A4%BA%E4%BE%8B">Node.js 域示例：</a><a href="#%E5%85%AD%E5%A6%82%E4%BD%95%E8%A7%A6%E5%8F%91%E8%87%AA%E5%8A%A8%E5%8C%96%E6%9E%84%E5%BB%BA%E4%B8%8E%E5%8F%91%E5%B8%83">六、如何触发自动化构建与发布</a><a href="#%E6%BB%9A%E5%8A%A8%E6%9B%B4%E6%96%B0%E9%87%8D%E8%AF%BB%E5%90%AF%E5%8A%A8%E9%85%8D%E7%BD%AE">滚动更新重读启动配置</a></aside></div><footer><span>CurioForges / Atelier Kernel</span><a href="https://github.com/CurioForges/Kernel/blob/v0.0.9/LICENSE">MIT license</a><a href="https://github.com/CurioForges/Kernel/releases">Releases</a><a href="https://github.com/CurioForges/Kernel">Source ↗</a></footer></body></html>

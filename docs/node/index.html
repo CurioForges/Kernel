@@ -1,21 +1,19 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Unified runtime for independently developed software domains."><link rel="icon" href="/Kernel/assets/kernel.svg" type="image/svg+xml"><title>Node.js SDK · Atelier Kernel</title><link rel="stylesheet" href="/Kernel/assets/theme.css"><script type="module" src="/Kernel/assets/ui.mjs"></script><body><a class="skip" href="#main">Skip to content</a><header class="nav"><a class="brand" href="/Kernel/"><img src="/Kernel/assets/kernel.svg" alt="" width="32" height="32"> Atelier <b>Kernel</b></a><div class="navlinks"><a href="/Kernel/docs/getting-started/">Docs</a><a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">Release</a><a href="https://github.com/CurioForges/Kernel">GitHub ↗</a></div></header><div class="docs-layout"><aside class="sidebar"><details open data-doc-nav><summary>Documentation</summary><label for="doc-search">Search documentation</label><input id="doc-search" type="search" autocomplete="off" placeholder="Search this version…" data-search="/Kernel/search.json"><div id="search-results" aria-live="polite"></div><nav aria-label="Documentation"><h3>Start</h3><a href="/Kernel/docs/getting-started/">Getting started</a><a href="/Kernel/docs/concepts/">Core concepts</a><h3>Guides</h3><a href="/Kernel/docs/domains/">Build a domain</a><a href="/Kernel/docs/storage/">Storage queries and paging</a><a href="/Kernel/docs/indexes/">Storage indexes</a><a href="/Kernel/docs/observation/">Observation and logs</a><a href="/Kernel/docs/lifecycle/">Domain lifecycle and control</a><a href="/Kernel/docs/transport/">IPC transport</a><a href="/Kernel/docs/ports/">Managed port bindings</a><a href="/Kernel/docs/process-cleanup/">Process-tree cleanup</a><a href="/Kernel/docs/process-diagnostics/">Process diagnostics</a><a href="/Kernel/docs/backpressure/">Outbox backpressure</a><a href="/Kernel/docs/progress/">Task progress</a><a href="/Kernel/docs/log-paging/">Log queries and pagination</a><a href="/Kernel/docs/domain-state/">Domain state observation</a><h3>Reference</h3><a href="/Kernel/docs/python/">Python SDK</a><a aria-current="page" href="/Kernel/docs/node/">Node.js SDK</a><a href="/Kernel/docs/rust/">Rust SDK</a><a href="/Kernel/docs/contract/">SDK and message contract</a><a href="/Kernel/docs/cli/">CLI and error handling</a><a href="/Kernel/docs/message-identity/">Message identity</a><h3>Internals</h3><a href="/Kernel/docs/architecture/">Architecture</a><a href="/Kernel/docs/boundaries/">Architectural boundaries</a><h3>Examples</h3><a href="/Kernel/docs/examples/">Examples</a><h3>Versions</h3><a href="/Kernel/docs/release-007/">Release v0.0.7</a></nav></details></aside><main id="main" class="doc"><div class="eyebrow">v0.0.7 / Reference</div><article><h1 id="nodejs-sdk">Node.js SDK</h1>
-<blockquote>
-<p><strong>v0.0.7 documentation erratum.</strong> Use the tgz from the formal v0.0.7 release; the tagged guide still named v0.0.6. <a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">Release and checksums</a>.</p>
-</blockquote>
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Unified runtime for independently developed software domains."><link rel="icon" href="/Kernel/assets/kernel.svg" type="image/svg+xml"><title>Node.js SDK · Atelier Kernel</title><link rel="canonical" href="/Kernel/docs/v0.0.9/node/"><link rel="stylesheet" href="/Kernel/assets/theme.css"><script type="module" src="/Kernel/assets/ui.mjs"></script><body><a class="skip" href="#main">Skip to content</a><header class="nav"><a class="brand" href="/Kernel/"><img src="/Kernel/assets/kernel.svg" alt="" width="32" height="32"> Atelier <b>Kernel</b></a><div class="navlinks"><a href="/Kernel/docs/v0.0.9/getting-started/">Docs</a><a href="https://github.com/CurioForges/Kernel/releases/latest">Latest download</a><a href="https://github.com/CurioForges/Kernel">GitHub ↗</a></div></header><div class="docs-layout"><aside class="sidebar"><details open data-doc-nav><summary>Documentation</summary><label for="doc-search">Search documentation</label><input id="doc-search" type="search" autocomplete="off" placeholder="Search this version…" data-search="/Kernel/search.json"><div id="search-results" aria-live="polite"></div><nav aria-label="Documentation"><h3>Start</h3><a href="/Kernel/docs/v0.0.9/index/">Documentation index</a><a href="/Kernel/docs/v0.0.9/getting-started/">Getting started</a><a href="/Kernel/docs/v0.0.9/concepts/">Core concepts</a><h3>Guides</h3><a href="/Kernel/docs/v0.0.9/domains/">Build a domain</a><a href="/Kernel/docs/v0.0.9/capabilities/">Capabilities and contracts</a><a href="/Kernel/docs/v0.0.9/storage/">Storage queries and paging</a><a href="/Kernel/docs/v0.0.9/indexes/">Storage indexes</a><a href="/Kernel/docs/v0.0.9/observation/">Observation and logs</a><a href="/Kernel/docs/v0.0.9/lifecycle/">Domain lifecycle and control</a><a href="/Kernel/docs/v0.0.9/transport/">IPC transport</a><a href="/Kernel/docs/v0.0.9/ports/">Managed port bindings</a><a href="/Kernel/docs/v0.0.9/process-cleanup/">Process-tree cleanup</a><a href="/Kernel/docs/v0.0.9/process-diagnostics/">Process diagnostics</a><a href="/Kernel/docs/v0.0.9/backpressure/">Outbox backpressure</a><a href="/Kernel/docs/v0.0.9/progress/">Task progress</a><a href="/Kernel/docs/v0.0.9/log-paging/">Log queries and pagination</a><a href="/Kernel/docs/v0.0.9/domain-state/">Domain state observation</a><h3>Reference</h3><a href="/Kernel/docs/v0.0.9/python/">Python SDK</a><a aria-current="page" href="/Kernel/docs/v0.0.9/node/">Node.js SDK</a><a href="/Kernel/docs/v0.0.9/rust/">Rust SDK</a><a href="/Kernel/docs/v0.0.9/contract/">SDK and message contract</a><a href="/Kernel/docs/v0.0.9/cli/">CLI and error handling</a><a href="/Kernel/docs/v0.0.9/message-identity/">Message identity</a><h3>Internals</h3><a href="/Kernel/docs/v0.0.9/architecture/">Architecture</a><a href="/Kernel/docs/v0.0.9/boundaries/">Architectural boundaries</a><h3>Examples</h3><a href="/Kernel/docs/v0.0.9/examples/">Examples</a><h3>Version</h3><a href="/Kernel/docs/v0.0.9/release/">Release v0.0.9</a><a href="/Kernel/docs/v0.0.9/distribution/">Distribution and checksums</a></nav></details></aside><main id="main" class="doc"><div class="eyebrow">v0.0.9 / Reference</div><article><h1 id="nodejs-sdk">Node.js SDK</h1>
 <p>Atelier Kernel 的官方 Node.js 域 SDK：<strong>单层 <code>AtelierDomain</code></strong>、全异步、15 项能力，无门面类、无遗留别名。</p>
-<p>包位置：<code>sdk/nodejs</code>（<code>atelier-sdk</code>）。Python 端见 <a href="/Kernel/docs/python/">python.md</a>，跨语言语义见 <a href="/Kernel/docs/contract/">../SDK_CONTRACT.md</a>。</p>
+<p>包位置：<code>sdk/nodejs</code>（<code>atelier-sdk</code>）。Python 端见 <a href="/Kernel/docs/v0.0.9/python/">python.md</a>，跨语言语义见 <a href="/Kernel/docs/v0.0.9/contract/">../SDK_CONTRACT.md</a>。</p>
 <h2 id="安装">安装</h2>
-<p>从 <a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.7">同版本发行页</a> 下载 tgz 并核对 SHA-256，再从业务项目目录安装。</p>
-<pre><code class="language-bash">npm install ./atelier-sdk-0.0.7.tgz
+<p>从 <a href="https://github.com/CurioForges/Kernel/releases/tag/v0.0.9">同版本发行页</a> 下载 tgz 并核对 SHA-256，再从业务项目目录安装。</p>
+<pre><code class="language-bash">npm install ./atelier-sdk-0.0.9.tgz
 </code></pre>
 <h2 id="存储查询分页">存储查询分页</h2>
-<p>查询返回本页 items 和 next_cursor。续页沿用相同查询参数，并将 next_cursor 原样传入 cursor。完整参数与错误语义见<a href="/Kernel/docs/storage/">排序与游标分页</a>。</p>
+<p>查询返回本页 items 和 next_cursor。续页沿用相同查询参数，并将 next_cursor 原样传入 cursor。完整参数与错误语义见<a href="/Kernel/docs/v0.0.9/storage/">排序与游标分页</a>。</p>
 <pre><code class="language-js">const page = await domain.storageQuery({
   category: &quot;jobs&quot;, limit: 20, page: true, cursor: null,
   order_by: { column: &quot;data&quot;, key: &quot;finished_at&quot;, type: &quot;integer&quot;, direction: &quot;desc&quot; },
 });
 </code></pre>
 <h2 id="最小示例">最小示例</h2>
+<p>以下示例使用包含处理器契约的内核和 SDK。</p>
 <pre><code class="language-js">const { AtelierDomain } = require(&quot;atelier-sdk&quot;);
 
 const domain = new AtelierDomain(&quot;order&quot;);
@@ -26,7 +24,17 @@ domain.handler(
     await domain.storageInsert(msg.data.id, &quot;sales_order&quot;, msg.data);
     return { ok: true };
   },
-  &quot;创建订单并写入本域存储&quot;
+  {
+    purpose: &quot;创建订单并写入本域存储&quot;,
+    version: 1,
+    messages: [{
+      message_type: &quot;CreateOrder&quot;,
+      params_schema: { const: {} },
+      data_schema: { type: &quot;object&quot;, required: [&quot;id&quot;], properties: { id: { type: &quot;string&quot; } } },
+      result_schema: { const: { ok: true } },
+      example: { params: {}, data: { id: &quot;demo-1&quot; }, result: { ok: true } },
+    }],
+  }
 );
 
 domain.run();
@@ -49,7 +57,7 @@ domain.run();
 <tr>
 <td style="text-align:left">2</td>
 <td style="text-align:left">注册处理器</td>
-<td style="text-align:left"><code>handler(name, fn, description?)</code></td>
+<td style="text-align:left"><code>handler(name, fn, contract)</code></td>
 </tr>
 <tr>
 <td style="text-align:left">3</td>
@@ -137,7 +145,8 @@ domain.run();
 </tr>
 </tbody>
 </table>
-<p>SDK 用 <code>net.createConnection(pipePath)</code> 连接（Windows 命名管道 / Unix domain socket），<strong>不需要任何桥接子进程</strong>。细节见 <a href="/Kernel/docs/transport/">命名端点传输</a>。</p>
+<p>SDK 用 <code>net.createConnection(pipePath)</code> 连接（Windows 命名管道 / Unix domain socket），<strong>不需要任何桥接子进程</strong>。细节见 <a href="/Kernel/docs/v0.0.9/transport/">命名端点传输</a>。</p>
+<p>在滚动更新或托管端口场景下，SDK 等待 <code>onStart</code> 完成再报告应用就绪。详见 <a href="/Kernel/docs/v0.0.9/contract/#application-startup-handshake">启动握手</a>。</p>
 <h2 id="c4-虚拟文件">C4 虚拟文件</h2>
 <pre><code class="language-js">domain.enableFileInterception();
 fs.writeFileSync(&quot;vfs://out/clip.mp4&quot;, payload);
@@ -149,5 +158,10 @@ const meta = await domain.getObject(&quot;out/clip.mp4&quot;);  // 文件对象�
 <code>node --import atelier-sdk/vfs-loader.mjs domain.mjs</code>，由 <code>vfs-shim.mjs</code> 代理到同一个命名空间。</li>
 </ul>
 <h2 id="版本">版本</h2>
-<p>SDK 与内核、Python SDK 同版本发布；<strong>跨语言行为一致性</strong>是硬要求，改动需同时更新 <a href="/Kernel/docs/contract/">../SDK_CONTRACT.md</a> 与 Python 端。</p>
-</article><div class="source"><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/docs/sdk/nodejs.md">View versioned source ↗</a></div><div class="pager"><a href="/Kernel/docs/python/"><small>Previous</small>Python SDK</a><a href="/Kernel/docs/rust/"><small>Next</small>Rust SDK</a></div></main><aside class="toc" aria-label="On this page"><h3>On this page</h3><a href="#%E5%AE%89%E8%A3%85">安装</a><a href="#%E5%AD%98%E5%82%A8%E6%9F%A5%E8%AF%A2%E5%88%86%E9%A1%B5">存储查询分页</a><a href="#%E6%9C%80%E5%B0%8F%E7%A4%BA%E4%BE%8B">最小示例</a><a href="#15-%E9%A1%B9%E8%83%BD%E5%8A%9B">15 项能力</a><a href="#%E4%BC%A0%E8%BE%93">传输</a><a href="#c4-%E8%99%9A%E6%8B%9F%E6%96%87%E4%BB%B6">C4 虚拟文件</a><a href="#%E7%89%88%E6%9C%AC">版本</a></aside></div><footer><span>CurioForges / Atelier Kernel</span><a href="https://github.com/CurioForges/Kernel/blob/v0.0.7/LICENSE">MIT license</a><a href="https://github.com/CurioForges/Kernel/releases">Releases</a><a href="https://github.com/CurioForges/Kernel">Source ↗</a></footer></body></html>
+<p>内核与三语言 SDK 同版发布；改动须核对 <a href="/Kernel/docs/v0.0.9/contract/">公共契约</a> 与 Python、Node.js、Rust 的实现。</p>
+<h2 id="handler-discovery">Handler discovery</h2>
+<p>The SDK defaults to full business contracts. To list summaries for both business and built-in targets:</p>
+<pre><code class="language-js">const directory = await domain.queryHandlers({ view: &quot;directory&quot;, scope: &quot;all&quot; });
+</code></pre>
+<p>Pass <code>target</code> for an exact address and <code>view: &quot;full&quot;</code> for its complete contract. Filters use the kernel field names, including <code>message_type</code> and <code>include_inactive</code>. See <a href="/Kernel/docs/v0.0.9/contract/#handler-discovery">query parameters, response shapes and errors</a>. Built-in descriptions refer to native SDK/IPC facilities. Discovery never runs examples.</p>
+</article><div class="source"><a href="https://github.com/CurioForges/Kernel/blob/a117af6a546f7fbba76e6ad13a4e493142ca1c11/docs/versions/v0.0.9/sdk/nodejs.md">View source at this documentation revision ↗</a></div><div class="pager"><a href="/Kernel/docs/v0.0.9/python/"><small>Previous</small>Python SDK</a><a href="/Kernel/docs/v0.0.9/rust/"><small>Next</small>Rust SDK</a></div></main><aside class="toc" aria-label="On this page"><h3>On this page</h3><a href="#%E5%AE%89%E8%A3%85">安装</a><a href="#%E5%AD%98%E5%82%A8%E6%9F%A5%E8%AF%A2%E5%88%86%E9%A1%B5">存储查询分页</a><a href="#%E6%9C%80%E5%B0%8F%E7%A4%BA%E4%BE%8B">最小示例</a><a href="#15-%E9%A1%B9%E8%83%BD%E5%8A%9B">15 项能力</a><a href="#%E4%BC%A0%E8%BE%93">传输</a><a href="#c4-%E8%99%9A%E6%8B%9F%E6%96%87%E4%BB%B6">C4 虚拟文件</a><a href="#%E7%89%88%E6%9C%AC">版本</a><a href="#handler-discovery">Handler discovery</a></aside></div><footer><span>CurioForges / Atelier Kernel</span><a href="https://github.com/CurioForges/Kernel/blob/v0.0.9/LICENSE">MIT license</a><a href="https://github.com/CurioForges/Kernel/releases">Releases</a><a href="https://github.com/CurioForges/Kernel">Source ↗</a></footer></body></html>
