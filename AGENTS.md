@@ -217,7 +217,7 @@ cargo build --release
 
 - 必须配 `--config`，且 `domains` 非空；
 - **每个已配置域都必须在 5 秒内启动并注册至少一个 handler**（否则报 `Timed out waiting for domains to register handlers`）；
-- 它会额外挂一个 `smoke_verifier` 探针域，使用每个域第一个路由声明的第一个消息示例，要求拿到 Completed 终态，然后核对 `hub_logs`；
+- 默认只验证域就绪和处理器注册。追加 `--smoke-probe <domain.handler> <message-type>` 才会执行所选契约示例，并验证四阶段回执和该域的新持久日志。请选择当前环境中可安全执行的示例，或使用独立的测试配置；
 - 需要域侧能连上端点（`PYTHONPATH` / `node_modules` 里要有对应 SDK）。
 
 Linux/macOS 的行为由 CI 覆盖（`cargo check --tests --target x86_64-unknown-linux-gnu` 在本机需要交叉 `cc`，通常只在 CI 跑）。

@@ -71,7 +71,11 @@ jobs:
         run: |
           cargo build --release --locked
           target/release/atelier-kernel --check kernel_boot.json
-          PYTHONPATH="$PWD/sdk/python" target/release/atelier-kernel --config kernel_boot.json --smoke-test
+          smoke=$(mktemp -d)
+          trap 'rm -rf -- "$smoke"' EXIT
+          target/release/atelier-kernel --init "$smoke"
+          PYTHONPATH="$PWD/sdk/python" target/release/atelier-kernel --config "$smoke/kernel_boot.json" \
+            --smoke-test --smoke-probe sample_py.ping ping
           cargo package --manifest-path sdk/rust/Cargo.toml
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
           test -f "sdk/rust/target/package/atelier-sdk-$version.crate"

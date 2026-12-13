@@ -394,12 +394,11 @@ impl AtelierDomain {
             }
             return;
         }
-        let kind = match frame["message_type"].as_str() {
-            Some("LogEvent") => Some("log"),
-            Some("NotifyEvent") => Some("notify"),
-            Some("ObservationEvent") => Some("observation"),
-            Some("TelemetryEvent") => Some("telemetry"),
-            Some("KernelStats") => Some("observation"),
+        let kind = match (frame["target"].as_str(), frame["message_type"].as_str()) {
+            (Some("kernel.logger"), Some("LogEvent")) => Some("log"),
+            (Some("kernel.notify"), Some("NotifyEvent")) => Some("notify"),
+            (Some("kernel.observer"), Some("ObservationEvent" | "KernelStats")) => Some("observation"),
+            (Some("kernel.telemetry"), Some("TelemetryEvent")) => Some("telemetry"),
             _ => None,
         };
         if let Some(kind) = kind { self.emit(kind, frame["data"].clone()); return; }

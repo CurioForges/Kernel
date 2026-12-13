@@ -18,6 +18,7 @@ config = json.loads(Path(sys.argv[1]).read_text())
 prefix = sys.argv[2]
 domain = AtelierDomain("fixture")
 calls = 0
+events = []
 
 async def exercise(msg):
     global calls
@@ -45,6 +46,15 @@ async def bridge(msg):
         return {"status": error.status, "result": error.data, "version": version}
 
 async def start():
+    if any(definition["name"] == "events" for definition in config["handlers"]):
+        for kind, on, subscribe in [
+            ("log", domain.on_log, domain.subscribe_logs),
+            ("notify", domain.on_notify, domain.subscribe_notify),
+            ("observation", domain.on_observation, domain.subscribe_observer),
+            ("telemetry", domain.on_telemetry, domain.subscribe_telemetry),
+        ]:
+            on(lambda payload, kind=kind: events.append([kind, payload]))
+            await subscribe()
     Path(prefix + ".started").touch()
     if config["gate_start"]:
         while not Path(prefix + ".release").exists():
@@ -54,6 +64,7 @@ for definition in config["handlers"]:
     name = definition["name"]
     domain.handler(name, definition)({
         "read": lambda msg: {"calls": calls}, "bridge": bridge, "scalar": lambda msg: msg.data,
+        "collision": lambda msg: msg.data, "events": lambda msg: list(events),
     }.get(name, exercise))
 asyncio.run(domain.run_async(on_start=start))
 "#;
@@ -66,6 +77,7 @@ const prefix = process.argv[3];
 const domain = new AtelierDomain("fixture");
 const delay = () => new Promise(resolve => setTimeout(resolve, 5));
 let calls = 0;
+const events = [];
 async function exercise(msg) {
     calls++;
     if (msg.data.action === "bad_result") return { secret_result: "fixture secret" };
@@ -87,11 +99,23 @@ async function bridge(msg) {
         return { status: error.status, result: error.data, version };
     }
 }
-const callbacks = { read: () => ({ calls }), bridge, scalar: msg => msg.data };
+const callbacks = {
+    read: () => ({ calls }), bridge, scalar: msg => msg.data,
+    collision: msg => msg.data, events: () => events.slice(),
+};
 for (const definition of config.handlers) {
     domain.handler(definition.name, callbacks[definition.name] || exercise, definition);
 }
 domain.runAsync({onStart: async () => {
+    if (config.handlers.some(definition => definition.name === "events")) {
+        for (const [kind, subscribe] of [
+            ["log", "subscribeLogs"], ["notify", "subscribeNotify"],
+            ["observation", "subscribeObserver"], ["telemetry", "subscribeTelemetry"],
+        ]) {
+            domain.on(kind, payload => events.push([kind, payload]));
+            await domain[subscribe]();
+        }
+    }
     fs.writeFileSync(prefix + ".started", "");
     if (config.gate_start) {
         while (!fs.existsSync(prefix + ".release")) await delay();
@@ -501,5 +525,131 @@ fn conformance(sdk: Sdk) {
 fn strict_contracts_across_three_sdk_processes() {
     for sdk in [Sdk::Python, Sdk::Node, Sdk::Rust] {
         conformance(sdk);
+    }
+}
+
+#[test]
+#[ignore = "requires built Rust SDK example and Python/Node runtimes; invoked by Rust SDK CI"]
+fn system_event_names_also_work_as_business_messages_in_all_sdks() {
+    let kinds = [
+        "LogEvent",
+        "NotifyEvent",
+        "ObservationEvent",
+        "TelemetryEvent",
+        "KernelStats",
+    ];
+    let messages: Vec<_> = kinds
+        .iter()
+        .map(|kind| {
+            json!({"message_type": kind, "params_schema": {"const": {}},
+               "data_schema": {"type": "object"}, "result_schema": {"type": "object"},
+               "example": {"params": {}, "data": {}, "result": {}}})
+        })
+        .collect();
+    let handlers = json!([
+        {"name": "collision", "purpose": "Echo business messages", "version": 1, "messages": messages},
+        {"name": "events", "purpose": "Read system callbacks", "version": 1, "messages": [{
+            "message_type": "ReadEvents", "params_schema": {"const": {}}, "data_schema": {"const": {}},
+            "result_schema": {"type": "array"}, "example": {"params": {}, "data": {}, "result": []}
+        }]},
+    ]);
+    for sdk in [Sdk::Python, Sdk::Node, Sdk::Rust] {
+        let dir = std::env::temp_dir().join(format!("sdk-event-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let k =
+            AtelierKernel::open_with_db_and_root(dir.join("test.db"), dir.join("files")).unwrap();
+        k.supervisor()
+            .spawn_process_domain(spec(sdk, &dir, "events", handlers.clone(), false))
+            .unwrap();
+        wait(|| {
+            dir.join("events.started").exists()
+                && k.router()
+                    .active_routes()
+                    .iter()
+                    .any(|route| route == "fixture.collision")
+        });
+        let client = k.attach_domain("caller");
+        for kind in kinds {
+            let data = json!({"fixture_business": kind});
+            let id = client.send_one(
+                vec!["fixture.collision".into()],
+                kind,
+                json!({}),
+                data.clone(),
+            );
+            for status in [
+                Status::Sent,
+                Status::Received,
+                Status::Started,
+                Status::Completed,
+            ] {
+                let KernelToDomainFrame::Receipt(r) = client
+                    .recv_frame_timeout(Duration::from_secs(5))
+                    .unwrap_or_else(|err| panic!("{sdk:?} {kind} {status:?}: {err}"))
+                else {
+                    panic!("expected business receipt")
+                };
+                assert_eq!(
+                    (r.message_id.as_str(), r.status),
+                    (id.as_str(), status),
+                    "{sdk:?} {kind}"
+                );
+                if status == Status::Completed {
+                    assert_eq!(r.data, Some(data.clone()), "{sdk:?} {kind}");
+                }
+            }
+        }
+        k.logger().info("TEST", "fixture", "SDK system log probe");
+        assert_eq!(
+            call(
+                &client,
+                "kernel.notify",
+                "SdkNotifyProbe",
+                json!({"message": "SDK system notification probe"})
+            )
+            .status,
+            Status::Completed
+        );
+        assert_eq!(
+            call(
+                &client,
+                "kernel.telemetry",
+                "SdkTelemetryProbe",
+                json!({"value": 42})
+            )
+            .status,
+            Status::Completed
+        );
+
+        wait(|| {
+            let response = call(&client, "fixture.events", "ReadEvents", json!({}));
+            assert_eq!(response.status, Status::Completed, "{sdk:?}: {response:?}");
+            let events = response.data.unwrap();
+            let events = events.as_array().unwrap();
+            assert!(
+                events
+                    .iter()
+                    .all(|event| event[1].get("fixture_business").is_none()),
+                "{sdk:?}"
+            );
+            events
+                .iter()
+                .any(|e| e[0] == "log" && e[1]["message"] == "SDK system log probe")
+                && events
+                    .iter()
+                    .any(|e| e[0] == "notify" && e[1]["message"] == "SDK system notification probe")
+                && events
+                    .iter()
+                    .any(|e| e[0] == "telemetry" && e[1]["metric_name"] == "SdkTelemetryProbe")
+                && events.iter().any(|e| {
+                    e[0] == "observation"
+                        && e[1]["target"] == "fixture.collision"
+                        && e[1]["status"] == "completed"
+                        && e[1]["stats"]["kernel_instance"].is_string()
+                })
+        });
+        drop(client);
+        drop(k);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

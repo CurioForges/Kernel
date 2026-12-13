@@ -10,7 +10,12 @@ const path = require("path");
 const TERMINAL = new Set(["completed", "execution_failed", "target_invalid", "contract_invalid", "response_contract_invalid"]);
 // 已停止等待、但帧已写入内核的提交，其回执归属最多保留这么多条；超出按先进先出丢弃并计数。
 const ORPHAN_LIMIT = 4096;
-const SYSTEM_EVENTS = { LogEvent: "log", NotifyEvent: "notify", ObservationEvent: "observation", TelemetryEvent: "telemetry" };
+const SYSTEM_EVENTS = new Map([
+  ["LogEvent", { target: "kernel.logger", kind: "log" }],
+  ["NotifyEvent", { target: "kernel.notify", kind: "notify" }],
+  ["ObservationEvent", { target: "kernel.observer", kind: "observation" }],
+  ["TelemetryEvent", { target: "kernel.telemetry", kind: "telemetry" }],
+]);
 
 class DomainRequestError extends Error {
   constructor(status, data = null, messageId = null) {
@@ -728,9 +733,9 @@ class AtelierDomain {
       this._emit("receipt", frame);
       return;
     }
-    const kind = SYSTEM_EVENTS[frame.message_type];
-    if (kind) {
-      this._emit(kind, frame.data || {});
+    const event = SYSTEM_EVENTS.get(frame.message_type);
+    if (event && frame.target === event.target) {
+      this._emit(event.kind, frame.data || {});
       return;
     }
     this._dispatch(frame).catch(() => {});

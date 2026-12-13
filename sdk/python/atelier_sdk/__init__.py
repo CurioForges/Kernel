@@ -784,7 +784,7 @@ class AtelierDomain:
             self._receive_result(frame)
             self._emit("receipt", frame)
             return
-        kind = SYSTEM_EVENTS.get(frame.get("message_type"))
+        kind = SYSTEM_EVENTS.get((frame.get("target"), frame.get("message_type")))
         if kind is not None:
             self._emit(kind, frame.get("data") or {})
             return
@@ -870,10 +870,10 @@ class AtelierDomain:
 
 
 SYSTEM_EVENTS = {
-    "LogEvent": "log",
-    "NotifyEvent": "notify",
-    "ObservationEvent": "observation",
-    "TelemetryEvent": "telemetry",
+    ("kernel.logger", "LogEvent"): "log",
+    ("kernel.notify", "NotifyEvent"): "notify",
+    ("kernel.observer", "ObservationEvent"): "observation",
+    ("kernel.telemetry", "TelemetryEvent"): "telemetry",
 }
 
 

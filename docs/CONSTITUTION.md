@@ -40,6 +40,7 @@
   3. **系统事件推流与零发布订阅约束**：
      - 域与域之间**严禁发布订阅强绑定**，只允许精准单目标 RPC 通信；
      - 仅有内核流（`LogEvent`、`TelemetryEvent`、`NotifyEvent`、`ObservationEvent`）由 SDK 原生方法监听，并强制采用 `DeliveryPolicy::Ephemeral` 瞬态直推（**零 Receipt 确认帧产生**，域断开或崩溃时内核自动解绑注销）。
+     - SDK 按内核投递帧的目标和消息类型识别系统事件。同名消息投递到业务路由时，按该路由的处理器契约执行并产生业务回执。
      - 观察流是允许丢失的尽力交付：内核内部限制历史字节数、订阅队列及向域管道转发的待写字节；慢消费者或过大事件可导致缺口，不阻塞业务消息。域退出时回收资源，限制和积压管理不暴露为订阅 API 参数。历史补查仅覆盖仍保留的窗口，非持久消息重放；本次不增加重连协议，现有 SDK 调用不变。**丢弃必须可观测**：每条转发的观察事件在 `data.stats` 中携带累计计数（`sent_total` / `terminal_total` / `emitted_total` / `dropped_total` / `kernel_instance`），`QueryRuntime` 亦返回 `observations.dropped_total`；订阅者不得把观察事件条数当作投递速率，只可用累计值的差值。
 
 ### C3 · 四阶段回执与零盲发契约

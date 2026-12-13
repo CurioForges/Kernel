@@ -81,7 +81,8 @@ SMOKE_DIR="${DIST_DIR}/_smoke_variant"
 rm -rf "${SMOKE_DIR}"
 "${RUNTIME_OUT}/atelier-kernel" --init "${SMOKE_DIR}"
 PYTHONPATH="${SDK_OUT}/atelier_sdk-${VERSION}-py3-none-any.whl" \
-  "${RUNTIME_OUT}/atelier-kernel" --config "${SMOKE_DIR}/kernel_boot.json" --smoke-test
+  "${RUNTIME_OUT}/atelier-kernel" --config "${SMOKE_DIR}/kernel_boot.json" \
+    --smoke-test --smoke-probe sample_py.ping ping
 rm -rf "${SMOKE_DIR}"
 
 echo ""

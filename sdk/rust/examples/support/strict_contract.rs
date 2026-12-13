@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::{
     path::Path,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -14,21 +14,33 @@ pub async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let prefix = &args[1];
     let domain = AtelierDomain::new("fixture");
     let count = Arc::new(AtomicUsize::new(0));
+    let events = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let record = |kind| {
+        let events = events.clone();
+        move |payload| events.lock().unwrap().push(json!([kind, payload]))
+    };
+    domain.on_log(record("log"));
+    domain.on_notify(record("notify"));
+    domain.on_observation(record("observation"));
+    domain.on_telemetry(record("telemetry"));
     for definition in config["handlers"].as_array().unwrap() {
         let name = definition["name"].as_str().unwrap();
         let count = count.clone();
         let domain_ref = domain.clone();
+        let events = events.clone();
         let reply_gate = format!("{prefix}.reply");
         let name_for_call = name.to_owned();
         domain.handler(name, definition.clone(), move |msg| {
             let count = count.clone();
             let domain = domain_ref.clone();
+            let events = events.clone();
             let reply_gate = reply_gate.clone();
             let name = name_for_call.clone();
             async move {
                 match name.as_str() {
                     "read" => Ok(json!({"calls": count.load(Ordering::Relaxed)})),
-                    "scalar" => Ok(msg.data),
+                    "scalar" | "collision" => Ok(msg.data),
+                    "events" => Ok(json!(*events.lock().unwrap())),
                     "bridge" => {
                         let discovery = domain.request("kernel.registry", "QueryHandlers",
                             json!({"target": "fixture.exercise"}), json!({}), None).await?;
@@ -68,6 +80,17 @@ pub async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     domain
         .run_with(
             || async {
+                if config["handlers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|handler| handler["name"] == "events")
+                {
+                    domain.subscribe_logs().await?;
+                    domain.subscribe_notify().await?;
+                    domain.subscribe_observer().await?;
+                    domain.subscribe_telemetry().await?;
+                }
                 std::fs::write(format!("{prefix}.started"), "").map_err(|error| {
                     DomainRequestError {
                         status: "fixture_startup_failed".into(),

@@ -5,6 +5,115 @@ use std::thread;
 use std::time::Duration;
 
 #[test]
+fn smoke_only_invokes_the_explicit_probe_and_checks_its_receipts_and_log() {
+    let dir = std::env::temp_dir().join(format!("kernel-smoke-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("domain.py"),
+        r#"
+import asyncio
+from pathlib import Path
+from atelier_sdk import AtelierDomain
+
+domain = AtelierDomain("fixture")
+
+def contract(*kinds):
+    return dict(purpose="Check smoke dispatch", version=1, messages=[
+        dict(message_type=kind, params_schema={"const": {}}, data_schema={"const": {"kind": kind}},
+             result_schema={"const": {"ok": True}},
+             example=dict(params={}, data={"kind": kind}, result={"ok": True}))
+        for kind in kinds
+    ])
+
+@domain.handler("ordinary", contract("Ordinary"))
+def ordinary(msg):
+    Path("ordinary.called").touch()
+    return {"ok": True}
+
+@domain.handler("probe", contract("First", "Selected", "NoLog"))
+def probe(msg):
+    Path(msg.data["kind"] + ".called").touch()
+    if msg.message_type == "Selected":
+        domain.logger.info("selected smoke probe ran")
+    return {"ok": True}
+
+async def start():
+    domain.logger.info("fixture started")
+
+asyncio.run(domain.run_async(on_start=start))
+"#,
+    )
+    .unwrap();
+    let config = dir.join("kernel_boot.json");
+    std::fs::write(
+        &config,
+        json!({"domains": [{
+            "domain_id": "fixture", "command": if cfg!(windows) { "python" } else { "python3" },
+            "args": ["domain.py"], "auto_restart": false,
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let smoke = |args: &[&str]| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_atelier-kernel"))
+            .args(["--smoke-test", "--config"])
+            .arg(&config)
+            .args(args)
+            .env(
+                "PYTHONPATH",
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python"),
+            )
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), stdout, stderr)
+    };
+
+    let (ok, stdout, stderr) = smoke(&[]);
+    assert!(
+        ok && stdout.contains("registration verified"),
+        "{stdout}\n{stderr}"
+    );
+    assert!(!dir.join("ordinary.called").exists());
+    assert!(!dir.join("First.called").exists());
+    assert!(!dir.join("Selected.called").exists());
+
+    let (ok, stdout, stderr) = smoke(&["--smoke-probe", "", "Ordinary"]);
+    assert!(
+        !ok && stderr.contains("requires a <domain.handler> target"),
+        "{stdout}\n{stderr}"
+    );
+    assert!(!dir.join("ordinary.called").exists());
+
+    let (ok, stdout, stderr) = smoke(&["--smoke-probe", "fixture.probe", "Missing"]);
+    assert!(
+        !ok && stderr.contains("does not declare message type"),
+        "{stdout}\n{stderr}"
+    );
+    assert!(!dir.join("First.called").exists());
+
+    let (ok, stdout, stderr) = smoke(&["--smoke-probe", "fixture.probe", "Selected"]);
+    assert!(
+        ok && stdout.contains("completed all 4 receipt stages")
+            && stdout.contains("Verified hub_logs persistence"),
+        "{stdout}\n{stderr}"
+    );
+    assert!(dir.join("Selected.called").exists());
+    assert!(!dir.join("ordinary.called").exists());
+    assert!(!dir.join("First.called").exists());
+
+    let (ok, stdout, stderr) = smoke(&["--smoke-probe", "fixture.probe", "NoLog"]);
+    assert!(
+        !ok && stderr.contains("No persisted log")
+            && stdout.contains("completed all 4 receipt stages"),
+        "{stdout}\n{stderr}"
+    );
+    assert!(dir.join("NoLog.called").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn legacy_process_receives_registration_error_and_cannot_publish_routes() {
     let kernel = AtelierKernel::new_in_memory().unwrap();
     let dir = std::env::temp_dir().join(format!("legacy-registration-{}", uuid::Uuid::new_v4()));

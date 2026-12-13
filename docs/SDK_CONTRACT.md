@@ -82,7 +82,16 @@ own protocols.
 
 ## Event Stream Delivery Contract
 
-System event streams (`LogEvent`, `TelemetryEvent`, `NotifyEvent`, `ObservationEvent`, `KernelStats`) delivered from kernel pipes to registered listeners use `DeliveryPolicy::Ephemeral`:
+The SDK identifies each system push by the delivery frame's `target` and `message_type` together. Business handlers may declare these same message types and receive them through the normal four-stage lifecycle.
+
+| Target | System event type |
+| --- | --- |
+| `kernel.logger` | `LogEvent` |
+| `kernel.telemetry` | `TelemetryEvent` |
+| `kernel.notify` | `NotifyEvent` |
+| `kernel.observer` | `ObservationEvent` (the Rust SDK also recognizes `KernelStats` here) |
+
+System pushes use `DeliveryPolicy::Ephemeral`.
 - Zero receipt frames: Domains never report receipt acknowledgements (`received`, `started`, `completed`) for system push events.
 - Explicit subscription: `on_log` / `onLog` and the other callbacks only register a **local** handler; they do not subscribe. A domain receives events only after it calls `subscribe_logs` / `subscribe_telemetry` / `subscribe_notify` / `subscribe_observer` (camelCase in Node), and should call the matching `unsubscribe_*` when done. There is no automatic subscription at `run` / `run_async` startup.
 - Automatic teardown: When a subscriber domain terminates or faults, the kernel automatically unregisters its subscriptions to prevent stale subscriptions or memory leaks.

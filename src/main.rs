@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -10,11 +9,12 @@ mod control_cli;
 #[cfg(windows)]
 mod shutdown;
 
+use atelier_kernel::core::protocol::{now_secs_f64, parse_target_address};
+use atelier_kernel::frontend::invocation::{self, InvocationHost};
 use atelier_kernel::{
     AtelierKernel, ContractStatus, DomainStatus, DomainStorageEngine, InteractiveFrontendDomain,
     KernelBootConfig, KernelToDomainFrame, check_constitution,
 };
-use atelier_kernel::frontend::invocation::{self, InvocationHost};
 
 const DEFAULT_TEMPLATE_JSON: &str = r#"{
   "db_path": "./data/atelier_kernel.db",
@@ -85,15 +85,15 @@ fn init_variant_skeleton(target_dir: &str) -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 
-/// Boots a variant configuration, verifies that all configured domains register their handlers,
-/// dispatches a live probe message to each domain, verifies the 4-stage receipt lifecycle
-/// (`Sent -> Received -> Started -> Completed`), and exits cleanly.
+/// Boots a variant and waits for registration. Dispatches only an explicitly selected probe.
 fn run_variant_smoke_test(
     config_path: &str,
     boot_config: &KernelBootConfig,
+    probe: Option<(&str, &str)>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("[SmokeTest] Booting variant from config: {}", config_path);
-    let kernel = AtelierKernel::open_with_db_and_root(&boot_config.db_path, &boot_config.project_root)?;
+    let kernel =
+        AtelierKernel::open_with_db_and_root(&boot_config.db_path, &boot_config.project_root)?;
 
     if boot_config.domains.is_empty() {
         return Err("No domains declared in boot configuration".into());
@@ -139,104 +139,115 @@ fn run_variant_smoke_test(
         active_routes
     );
 
-    // Run the first registered example for each configured domain.
-    let probe = kernel.attach_domain("smoke_verifier");
-    let mut target_routes = Vec::new();
-    let mut message_ids = HashSet::new();
-    for spec in &boot_config.domains {
-        let handlers = kernel.router().available_handlers(Some(&spec.domain_id), None, None, false);
-        let handler = handlers.first().ok_or("domain lost its registered handlers")?;
-        let message = &handler.contract["messages"][0];
-        let id = probe.send_one(
-            vec![handler.target.clone()],
-            message["message_type"].as_str().unwrap(),
-            message["example"]["params"].clone(),
-            message["example"]["data"].clone(),
-        );
-        println!("[SmokeTest] Sent example to '{}': {}", handler.target, id);
-        target_routes.push(handler.target.clone());
-        message_ids.insert(id);
-    }
-    let mut completed_targets = HashSet::new();
-    let mut seen_stages_per_target: std::collections::HashMap<String, Vec<ContractStatus>> =
-        std::collections::HashMap::new();
-
-    let msg_deadline = Instant::now() + Duration::from_secs(5);
-    while completed_targets.len() < target_routes.len() {
-        if Instant::now() >= msg_deadline {
-            return Err(format!(
-                "Timed out waiting for 4-stage receipts. Seen stages: {:?}",
-                seen_stages_per_target
-            )
-            .into());
-        }
-        for frame in probe.drain_frames() {
-            if let KernelToDomainFrame::Receipt(r) = frame
-                && message_ids.contains(&r.message_id)
-            {
-                if r.logical_id.is_empty() || r.logical_id == r.message_id {
-                    return Err("Receipt must carry distinct logical_id and message_id".into());
-                }
-                seen_stages_per_target
-                    .entry(r.target.clone())
-                    .or_default()
-                    .push(r.status);
-                if r.status == ContractStatus::Completed {
-                    println!(
-                        "[SmokeTest] Target '{}' completed with payload: {}",
-                        r.target,
-                        r.data.unwrap_or_default()
-                    );
-                    completed_targets.insert(r.target);
-                } else if r.status.is_terminal() {
-                    return Err(format!(
-                        "Probe failed for target '{}' with status {:?}: {:?}",
-                        r.target, r.status, r.data
-                    )
-                    .into());
-                }
-            }
-        }
-        thread::sleep(Duration::from_millis(25));
+    if let Some((target, message_type)) = probe {
+        run_smoke_probe(&kernel, target, message_type)?;
     }
 
-    // Verify every target went through Sent -> Received -> Started -> Completed
-    for route in &target_routes {
-        let stages = seen_stages_per_target
-            .get(route)
-            .cloned()
-            .unwrap_or_default();
-        if stages
-            != vec![
-                ContractStatus::Sent,
-                ContractStatus::Received,
-                ContractStatus::Started,
-                ContractStatus::Completed,
-            ]
-        {
-            return Err(format!("Unexpected receipt stages for '{}': {:?}", route, stages).into());
-        }
-    }
-
-    // Cleanly stop all domains
     for spec in &boot_config.domains {
         kernel.supervisor().stop_process_domain(&spec.domain_id);
     }
-
-    // Verify SQLite hub_logs persistence
-    thread::sleep(Duration::from_millis(250));
-    let persisted_logs = kernel
-        .logger()
-        .query_logs(20, None, None, None, None, None)?;
-    println!(
-        "[SmokeTest] Verified hub_logs persistence: recorded {} structured log entries in SQLite",
-        persisted_logs.len()
-    );
-
-    println!(
-        "[SmokeTest] Variant smoke test PASSED (registration + 4-stage messaging + unified hub_logs verified)!"
-    );
+    let checks = if probe.is_some() {
+        "registration + 4-stage messaging + hub_logs verified"
+    } else {
+        "registration verified"
+    };
+    println!("[SmokeTest] Variant smoke test PASSED ({checks})!");
     Ok(())
+}
+
+fn run_smoke_probe(
+    kernel: &AtelierKernel,
+    target: &str,
+    message_type: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (domain, _) =
+        parse_target_address(target).ok_or("--smoke-probe requires a <domain.handler> target")?;
+    let handler = kernel
+        .router()
+        .available_handlers(Some(domain), Some(target), None, false)
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("Smoke probe route is not registered: '{target}'"))?;
+    let message = handler.contract["messages"]
+        .as_array()
+        .expect("registered handler contract has a message list")
+        .iter()
+        .find(|message| message["message_type"] == message_type)
+        .ok_or_else(|| {
+            format!("Smoke probe '{target}' does not declare message type '{message_type}'")
+        })?;
+    let probe = kernel.attach_domain("smoke_verifier");
+    let dispatched_at = now_secs_f64();
+    let id = probe.send_one(
+        vec![handler.target],
+        message_type,
+        message["example"]["params"].clone(),
+        message["example"]["data"].clone(),
+    );
+    println!("[SmokeTest] Sent selected probe to '{target}': {id}");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut stages = Vec::new();
+    loop {
+        let frame = probe
+            .recv_frame_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|err| {
+                format!("Waiting for receipts from '{target}': {err}. Seen stages: {stages:?}")
+            })?;
+        if let KernelToDomainFrame::Receipt(receipt) = frame
+            && receipt.message_id == id
+        {
+            if receipt.logical_id.is_empty() || receipt.logical_id == receipt.message_id {
+                return Err("Receipt must carry distinct logical_id and message_id".into());
+            }
+            stages.push(receipt.status);
+            if receipt.status.is_terminal() {
+                if receipt.status != ContractStatus::Completed {
+                    return Err(format!(
+                        "Probe failed for '{target}' with status {:?}: {:?}",
+                        receipt.status, receipt.data
+                    )
+                    .into());
+                }
+                break;
+            }
+        }
+    }
+    if stages
+        != [
+            ContractStatus::Sent,
+            ContractStatus::Received,
+            ContractStatus::Started,
+            ContractStatus::Completed,
+        ]
+    {
+        return Err(format!("Unexpected receipt stages for '{target}': {stages:?}").into());
+    }
+    println!("[SmokeTest] '{target}' completed all 4 receipt stages");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let logs = kernel.logger().query_logs_filtered(
+            20,
+            None,
+            None,
+            None,
+            None,
+            Some(dispatched_at),
+            Some(domain),
+        )?;
+        if logs
+            .iter()
+            .any(|log| log.source_domain.as_deref() == Some(domain))
+        {
+            println!("[SmokeTest] Verified hub_logs persistence for '{domain}'");
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("No persisted log from '{domain}' since probe dispatch").into());
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
 }
 
 fn print_help() {
@@ -274,8 +285,10 @@ fn print_help() {
     );
     println!("  --headless        Run without an HTTP listener");
     println!("  --envelope        Send explicit message_type, params and data in a CLI call");
+    println!("  --smoke-test      Boot variant, verify domain registration, and exit");
+    println!("  --smoke-probe <domain.handler> <message-type>");
     println!(
-        "  --smoke-test      Boot variant, verify domain registration & 4-stage messaging, and exit"
+        "                    With --smoke-test, invoke the selected example and verify receipts and logs"
     );
     println!("  --cli             Run interactive CLI REPL frontend domain");
     println!("  --auto, -a        Run automated 7-stage kernel verification suite and exit");
@@ -502,8 +515,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    if args.iter().any(|a| a == "--smoke-test") {
-        return run_variant_smoke_test(config_path, &boot_config);
+    let smoke_test = args.iter().any(|a| a == "--smoke-test");
+    let smoke_probe = args.iter().position(|a| a == "--smoke-probe");
+    if smoke_test {
+        let probe = if let Some(pos) = smoke_probe {
+            let Some([target, message_type]) = args.get(pos + 1..pos + 3) else {
+                return Err("--smoke-probe requires <domain.handler> <message-type>".into());
+            };
+            Some((target.as_str(), message_type.as_str()))
+        } else {
+            None
+        };
+        return run_variant_smoke_test(config_path, &boot_config, probe);
+    }
+    if smoke_probe.is_some() {
+        return Err("--smoke-probe requires --smoke-test".into());
     }
 
     if args.iter().any(|a| a == "--auto" || a == "-a") {
