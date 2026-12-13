@@ -1,5 +1,6 @@
 use crate::services::outbox::PipeSender;
 use crate::handler_contracts::{self, Handlers};
+use crate::handler_discovery;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
@@ -185,7 +186,6 @@ pub struct KernelRouter {
     domains: Arc<RwLock<HashMap<String, DomainEntry>>>,
     /// `<domain>.<handler> -> domain` lookup table.
     routes: RwLock<HashMap<String, String>>,
-    ledger: Arc<KernelLedger>,
     observer: Arc<KernelObserver>,
     storage: Arc<DomainStorageEngine>,
     logger: Arc<KernelLogHub>,
@@ -209,6 +209,8 @@ pub struct KernelRouter {
     /// Optional back-reference to domain supervisor for runtime queries and domain control.
     supervisor: RwLock<Option<(Weak<crate::supervisor::DomainSupervisor>, Arc<AtomicBool>)>>,
     control_inflight: Arc<AtomicUsize>,
+    // The router can outlive the host. Drop its persistent components before the owner.
+    ledger: Arc<KernelLedger>,
 }
 
 impl KernelRouter {
@@ -372,7 +374,6 @@ impl KernelRouter {
             domain_gates: RwLock::new(HashMap::new()),
             domains,
             routes: RwLock::new(HashMap::new()),
-            ledger,
             observer,
             storage,
             logger,
@@ -387,6 +388,7 @@ impl KernelRouter {
             observer_pump_handle: Mutex::new(Some(observer_pump_handle)),
             supervisor: RwLock::new(None),
             control_inflight: Arc::new(AtomicUsize::new(0)),
+            ledger,
         }
     }
 
@@ -751,92 +753,53 @@ impl KernelRouter {
         handler_filter: Option<&str>,
         include_inactive: bool,
     ) -> Vec<HandlerDescriptor> {
-        self.handler_snapshot(domain_filter, target_filter, handler_filter, include_inactive, usize::MAX)
-            .expect("unbounded local handler snapshot")
+        let query = handler_discovery::Query::business(
+            domain_filter, target_filter, handler_filter, include_inactive,
+        );
+        let domains = self.domains.read();
+        let mut descriptors: Vec<_> = Self::handler_snapshot(&domains, &query)
+            .map(handler_discovery::Description::typed)
+            .collect();
+        descriptors.sort_unstable_by(|a, b| a.target.cmp(&b.target));
+        descriptors
     }
 
-    fn handler_snapshot(
-        &self,
-        domain_filter: Option<&str>,
-        target_filter: Option<&str>,
-        handler_filter: Option<&str>,
-        include_inactive: bool,
-        max_bytes: usize,
-    ) -> Result<Vec<HandlerDescriptor>, &'static str> {
-        let domains = self.domains.read();
-        let mut descriptors = Vec::new();
-        let mut bytes = 0;
-        for (domain_id, entry) in domains.iter() {
-            if domain_id == "kernel" {
-                continue;
-            }
-            if !include_inactive && entry.status != DomainStatus::Active {
-                continue;
-            }
-            if let Some(df) = domain_filter
-                && !df.is_empty()
-                && df != domain_id
-            {
-                continue;
-            }
-            for (handler, contract) in &entry.handlers {
-                let target = format!("{domain_id}.{handler}");
-                if let Some(tf) = target_filter
-                    && !tf.is_empty()
-                    && tf != target
-                {
-                    continue;
-                }
-                if let Some(hf) = handler_filter
-                    && !hf.is_empty()
-                    && hf != handler
-                {
-                    continue;
-                }
-                // Allow space for the descriptor and response envelope as well as the contract.
-                bytes += contract.bytes * 2 + target.len() * 4 + 256;
-                if bytes > max_bytes {
-                    return Err("handler_discovery_limit");
-                }
-                descriptors.push(HandlerDescriptor {
-                    target,
-                    domain: domain_id.clone(),
-                    handler: handler.clone(),
-                    description: contract.definition["purpose"].as_str().unwrap().into(),
-                    contract: contract.definition.clone(),
-                    instance_id: entry.instance_id,
-                    status: entry.status,
-                });
-            }
-        }
-        descriptors.sort_by(|a, b| a.target.cmp(&b.target));
-        Ok(descriptors)
+    fn handler_snapshot<'a>(
+        domains: &'a HashMap<String, DomainEntry>,
+        query: &'a handler_discovery::Query<'_>,
+    ) -> impl Iterator<Item = handler_discovery::Description<'a>> {
+        domains.iter().filter(move |(id, entry)| {
+            query.includes_business() && id.as_str() != "kernel" && query.matches_domain(id)
+                && (query.include_inactive || entry.status == DomainStatus::Active)
+        }).flat_map(move |(domain, entry)| {
+            entry.handlers.iter().filter_map(move |(handler, contract)| {
+                let target = format!("{domain}.{handler}");
+                handler_discovery::matches_address(query, &target, handler).then_some(
+                    handler_discovery::Description {
+                        target, domain, handler, contract: &contract.definition,
+                        bytes: contract.bytes, generation: Some((entry.instance_id, entry.status)),
+                    }
+                )
+            })
+        })
     }
 
     pub fn query_handlers(&self, params: &Value) -> Result<Value, &'static str> {
-        let descriptors = self.handler_snapshot(
-            params["domain"].as_str(),
-            params["target"].as_str(),
-            params["handler"].as_str(),
-            params["include_inactive"].as_bool().unwrap_or(false),
-            3 * 1024 * 1024,
-        )?;
-        let routes: Vec<_> = descriptors.iter().map(|d| &d.target).collect();
-        let description = (descriptors.len() == 1).then(|| &descriptors[0].description);
-        Ok(json!({
-            "count": descriptors.len(), "routes": routes,
-            "handlers": descriptors, "description": description,
-        }))
+        let query = handler_discovery::Query::parse(params)?;
+        if !query.includes_business() {
+            return handler_discovery::project(&query, std::iter::empty());
+        }
+        let domains = self.domains.read();
+        handler_discovery::project(&query, Self::handler_snapshot(&domains, &query))
     }
 
-    /// Looks up the human-readable description for a specific `<domain>.<handler>` target.
+    /// Looks up the human-readable description for a registered business target.
     pub fn handler_description(&self, target: &str) -> Option<String> {
         let (domain_id, handler) = parse_target_address(target)?;
         let domains = self.domains.read();
-        domains
-            .get(domain_id)
+        domains.get(domain_id)
             .and_then(|entry| entry.handlers.get(handler))
-            .map(|contract| contract.definition["purpose"].as_str().unwrap().to_owned())
+            .map(|contract| handler_discovery::purpose(&contract.definition).to_owned())
     }
 
     /// Processes a raw JSON line from a specific process generation `instance_id` of `authenticated_domain`.
@@ -1365,7 +1328,7 @@ impl KernelRouter {
                 let (status, data) = match self.query_handlers(&msg.params) {
                     Ok(data) => (ContractStatus::Completed, data),
                     Err(code) => (ContractStatus::ContractInvalid,
-                        json!({"error": code, "reason": "filter handler discovery by domain or target"})),
+                        json!({"error": code, "reason": handler_discovery::error_message(code)})),
                 };
                 self.complete_kernel_internal_target(
                     source_domain, msg, status, Some(data),
@@ -1902,7 +1865,7 @@ impl KernelRouter {
             .iter()
             .map(|(id, e)| {
                 let descriptions: HashMap<_, _> = e.handlers.iter()
-                    .map(|(name, contract)| (name.clone(), contract.definition["purpose"].as_str().unwrap().to_owned()))
+                    .map(|(name, contract)| (name.clone(), handler_discovery::purpose(&contract.definition).to_owned()))
                     .collect();
                 (id.clone(), e.status, e.instance_id, descriptions)
             })

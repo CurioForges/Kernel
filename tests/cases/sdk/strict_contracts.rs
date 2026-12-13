@@ -33,6 +33,12 @@ async def exercise(msg):
             await asyncio.sleep(0.005)
     return {"value": msg.data["value"]} if "value" in msg.data else {"text": msg.data["text"]}
 
+async def discover(msg):
+    try:
+        return await domain.query_handlers(**msg.data)
+    except DomainRequestError as error:
+        return {"status": error.status, "error": error.data["error"]}
+
 async def bridge(msg):
     query = await domain.query_handlers(target="fixture.exercise")
     version = query["handlers"][0]["contract"]["version"]
@@ -63,7 +69,7 @@ async def start():
 for definition in config["handlers"]:
     name = definition["name"]
     domain.handler(name, definition)({
-        "read": lambda msg: {"calls": calls}, "bridge": bridge, "scalar": lambda msg: msg.data,
+        "read": lambda msg: {"calls": calls}, "bridge": bridge, "discover": discover, "scalar": lambda msg: msg.data,
         "collision": lambda msg: msg.data, "events": lambda msg: list(events),
     }.get(name, exercise))
 asyncio.run(domain.run_async(on_start=start))
@@ -87,6 +93,13 @@ async function exercise(msg) {
     }
     return "value" in msg.data ? { value: msg.data.value } : { text: msg.data.text };
 }
+async function discover(msg) {
+    try {
+        return await domain.queryHandlers(msg.data);
+    } catch (error) {
+        return { status: error.status, error: error.data.error };
+    }
+}
 async function bridge(msg) {
     const query = await domain.queryHandlers({ target: "fixture.exercise" });
     const version = query.handlers[0].contract.version;
@@ -100,7 +113,7 @@ async function bridge(msg) {
     }
 }
 const callbacks = {
-    read: () => ({ calls }), bridge, scalar: msg => msg.data,
+    read: () => ({ calls }), bridge, discover, scalar: msg => msg.data,
     collision: msg => msg.data, events: () => events.slice(),
 };
 for (const definition of config.handlers) {
@@ -244,6 +257,22 @@ fn call(client: &DomainPipeClient, target: &str, kind: &str, data: Value) -> Mes
     receipt(client, &id, None)
 }
 
+fn discovery_definitions(version: u64) -> Value {
+    let mut handlers = definitions(version);
+    let input = &mut handlers[0]["messages"][0]["data_schema"];
+    input["oneOf"] = json!([{"required":["action"]},{"not":{"required":["action"]}}]);
+    input["if"] = json!({"required":["action"]});
+    input["then"] = json!({"minProperties":2});
+    handlers.as_array_mut().unwrap().push(json!({
+        "name": "discover", "purpose": "Forward discovery through the actual SDK", "version": 1,
+        "messages": [{
+            "message_type": "Discover", "params_schema": {"const": {}}, "data_schema": {"type": "object"},
+            "result_schema": {"type": "object"}, "example": {"params": {}, "data": {}, "result": {}},
+        }]
+    }));
+    handlers
+}
+
 fn conformance(sdk: Sdk) {
     let dir: PathBuf =
         std::env::temp_dir().join(format!("strict-contract-{}", uuid::Uuid::new_v4()));
@@ -274,7 +303,7 @@ fn conformance(sdk: Sdk) {
         assert!(k.router().active_routes().is_empty());
     }
 
-    let mut bad = definitions(1);
+    let mut bad = discovery_definitions(1);
     bad[1]["messages"][0]["data_schema"] = json!({"type": "broken"});
     k.supervisor()
         .spawn_process_domain(spec(sdk, &dir, "startup_rejected", bad.clone(), false))
@@ -290,7 +319,7 @@ fn conformance(sdk: Sdk) {
     }));
 
     k.supervisor()
-        .spawn_process_domain(spec(sdk, &dir, "old", definitions(1), false))
+        .spawn_process_domain(spec(sdk, &dir, "old", discovery_definitions(1), false))
         .unwrap();
     wait(|| dir.join("old.started").exists());
     let get = || {
@@ -300,7 +329,31 @@ fn conformance(sdk: Sdk) {
             .clone()
     };
     let old = get();
-    assert_eq!(old["contract"], definitions(1)[0]);
+    assert_eq!(old["contract"], discovery_definitions(1)[0]);
+    let directory = json!({"scope":"all","view":"directory","handler":"exercise","message_type":"Exercise"});
+    let discover = |params| {
+        let result = call(&client, "fixture.discover", "Discover", params);
+        assert_eq!(result.status, Status::Completed, "{sdk:?}: {result:?}");
+        result.data.unwrap()
+    };
+    let old_directory = discover(directory.clone());
+    assert_eq!(old_directory, k.router().query_handlers(&directory).unwrap());
+    assert_eq!(old_directory["handlers"][0]["version"], 1);
+    assert_eq!(old_directory["handlers"][0]["instance_id"], old["instance_id"]);
+    assert!(old_directory["handlers"][0].get("contract").is_none());
+    assert_eq!(discover(json!({})), k.router().query_handlers(&json!({})).unwrap());
+    let native_directory = discover(json!({"scope":"builtin","view":"directory"}));
+    let builtin = |target: &str| {
+        native_directory["handlers"].as_array().unwrap().iter()
+            .find(|row| row["target"] == target).unwrap()
+    };
+    assert_eq!(builtin("kernel.logger")["frame_types"], json!(["log"]));
+    assert_eq!(builtin("kernel.telemetry")["caller_defined_message_types"], true);
+    assert_eq!(builtin("kernel.notify")["caller_defined_message_types"], true);
+    assert_eq!(discover(json!({"scope":"builtin","target":"kernel.storage","message_type":"StorageQuery"})),
+        atelier_kernel::handler_discovery::query_builtin_handlers(&json!({"target":"kernel.storage","message_type":"StorageQuery"})).unwrap());
+    assert_eq!(discover(json!({"view":"wrong"})),json!({"status":"contract_invalid","error":"invalid_handler_view"}));
+    assert_eq!(discover(json!({"target":"fixture.missing"}))["count"], 0);
     assert_eq!(
         call(&client, "fixture.read", "Read", json!({}))
             .data
@@ -430,7 +483,7 @@ fn conformance(sdk: Sdk) {
         let mut definitions = if tag == "bad_schema" {
             bad.clone()
         } else {
-            definitions(2)
+            discovery_definitions(2)
         };
         match tag {
             "bad_example" => {
@@ -464,6 +517,7 @@ fn conformance(sdk: Sdk) {
         assert!(error.to_string().contains(code), "{sdk:?} {tag}: {error}");
         assert!(!dir.join(format!("{tag}.started")).exists());
         assert_eq!(get(), old, "{sdk:?} {tag}");
+        assert_eq!(discover(directory.clone()), old_directory, "{sdk:?} {tag}");
     }
 
     let holding = client.send_one(
@@ -474,7 +528,7 @@ fn conformance(sdk: Sdk) {
     );
     receipt(&client, &holding, Some(Status::Started));
     thread::scope(|scope| {
-        let candidate = spec(sdk, &dir, "new", definitions(2), true);
+        let candidate = spec(sdk, &dir, "new", discovery_definitions(2), true);
         let pending = scope.spawn(|| {
             k.supervisor().update_process_domain(
                 "fixture",
@@ -485,6 +539,9 @@ fn conformance(sdk: Sdk) {
         });
         wait(|| dir.join("new.started").exists());
         assert_eq!(get(), old);
+        let mut with_inactive = directory.clone();
+        with_inactive["include_inactive"] = json!(true);
+        assert_eq!(discover(with_inactive), old_directory);
         assert_eq!(
             call(&client, "fixture.exercise", "Exercise", json!({"value": 6})).status,
             Status::Completed
@@ -497,6 +554,9 @@ fn conformance(sdk: Sdk) {
         assert_eq!(old_result.data.unwrap(), json!({"value": 5}));
         let updated = pending.join().unwrap().unwrap();
         assert_eq!(get()["instance_id"], updated.instance_id);
+        let visible = discover(directory.clone());
+        assert_eq!(visible["handlers"][0]["version"], 2);
+        assert_eq!(visible["handlers"][0]["instance_id"], updated.instance_id);
     });
     assert_eq!(
         call(&client, "fixture.exercise", "Exercise", json!({"value": 4})).status,
@@ -519,6 +579,147 @@ fn conformance(sdk: Sdk) {
     drop(k);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn registration_byte_budget_is_inclusive_and_atomic() {
+    const LIMIT: usize = 1024 * 1024;
+    let dir = std::env::temp_dir().join(format!("contract-budget-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let k = AtelierKernel::open_with_db_and_root(dir.join("test.db"), dir.join("files")).unwrap();
+    let single = k.attach_domain("single");
+    let split = k.attach_domain("split");
+
+    let mut batch = definitions(1);
+    let initial_bytes = serde_json::to_vec(&batch).unwrap().len();
+    let purpose = batch[0]["purpose"].as_str().unwrap().to_owned();
+    batch[0]["purpose"] = json!(purpose + &"x".repeat(LIMIT - initial_bytes));
+    assert_eq!(serde_json::to_vec(&batch).unwrap().len(), LIMIT);
+    let register = |client: &DomainPipeClient, handlers: Value| {
+        let id = client.send_one(
+            vec!["kernel.registry".into()],
+            "RegisterHandlers",
+            json!({"handlers": handlers}),
+            json!({}),
+        );
+        receipt(client, &id, None)
+    };
+
+    assert_eq!(register(&single, batch.clone()).status, Status::Completed);
+    let single_routes = k.router().active_routes();
+    assert_eq!(single_routes.len(), 4);
+    let mut too_large = batch.clone();
+    let purpose = too_large[0]["purpose"].as_str().unwrap().to_owned();
+    too_large[0]["purpose"] = json!(purpose + "x");
+    too_large[0]["name"] = json!("oversize");
+    assert_eq!(serde_json::to_vec(&too_large).unwrap().len(), LIMIT + 1);
+    let rejected = register(&single, too_large);
+    assert_eq!(rejected.status, Status::ContractInvalid);
+    assert_eq!(rejected.data.unwrap()["error"], "handler_contract_limit");
+    assert_eq!(k.router().active_routes(), single_routes);
+
+    let entries = batch.as_array().unwrap();
+    assert_eq!(register(&split, json!(&entries[..1])).status, Status::Completed);
+    assert_eq!(register(&split, json!(&entries[1..])).status, Status::Completed);
+    let both_routes = k.router().active_routes();
+    assert_eq!(both_routes.len(), 8);
+    let mut extra = entries[1].clone();
+    extra["name"] = json!("extra");
+    let rejected = register(&split, json!([extra]));
+    assert_eq!(rejected.status, Status::ContractInvalid);
+    assert_eq!(rejected.data.unwrap()["error"], "handler_contract_limit");
+    assert_eq!(k.router().active_routes(), both_routes);
+
+    let mut oversized_schema = entries[1].clone();
+    oversized_schema["name"] = json!("schema_limit");
+    oversized_schema["messages"][0]["data_schema"]["description"] =
+        json!("x".repeat(16 * 1024));
+    let rejected = register(&split, json!([oversized_schema]));
+    assert_eq!(rejected.status, Status::ContractInvalid);
+    assert_eq!(rejected.data.unwrap()["error"], "unsupported_handler_schema");
+    assert_eq!(k.router().active_routes(), both_routes);
+
+    drop(split);
+    drop(single);
+    drop(k);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+
+#[test]
+fn near_limit_contracts_roll_over_through_hosted_ipc() {
+    const TARGET: usize = 1024 * 1024 - 1024;
+    let batch = |version| {
+        let mut handlers = definitions(version);
+        let mut extra = handlers[0].clone();
+        let base = serde_json::to_vec(&handlers).unwrap().len();
+        let count = 96;
+        extra["name"] = json!("fixture_000");
+        let per_handler = serde_json::to_vec(&extra).unwrap().len() + 1;
+        let padding = "x".repeat((TARGET - base - per_handler * count) / count - 17);
+        extra["messages"][0]["data_schema"]["description"] = json!(padding);
+        for i in 0..count {
+            extra["name"] = json!(format!("fixture_{i:03}"));
+            handlers.as_array_mut().unwrap().push(extra.clone());
+        }
+        let bytes = serde_json::to_vec(&handlers).unwrap().len();
+        assert!((TARGET - count..=TARGET).contains(&bytes), "bytes={bytes}");
+        (handlers, bytes)
+    };
+
+    let dir = std::env::temp_dir().join(format!("contract-rollover-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let k = AtelierKernel::open_with_db_and_root(dir.join("test.db"), dir.join("files")).unwrap();
+    let caller = k.attach_domain("caller");
+    let (old, old_bytes) = batch(1);
+    let (new, new_bytes) = batch(2);
+    let active = || {
+        k.router()
+            .query_handlers(&json!({"target": "fixture.exercise"}))
+            .unwrap()["handlers"][0]["contract"]["version"]
+            .as_u64()
+    };
+    let start = Instant::now();
+    k.supervisor()
+        .spawn_process_domain(spec(Sdk::Python, &dir, "old", old, false))
+        .unwrap();
+    wait(|| dir.join("old.started").exists() && active() == Some(1));
+    let initial = start.elapsed();
+    let candidate = spec(Sdk::Python, &dir, "new", new, true);
+    let update = Instant::now();
+    let overlap = thread::scope(|scope| {
+        let pending = scope.spawn(|| {
+            k.supervisor().update_process_domain(
+                "fixture",
+                Some(candidate),
+                None,
+                Duration::from_secs(15),
+            )
+        });
+        wait(|| dir.join("new.started").exists());
+        let overlap = update.elapsed();
+        assert_eq!(active(), Some(1));
+        assert_eq!(
+            call(&caller, "fixture.exercise", "Exercise", json!({"value": 6})).status,
+            Status::Completed
+        );
+        std::fs::write(dir.join("new.release"), "").unwrap();
+        pending.join().unwrap().unwrap();
+        overlap
+    });
+    assert_eq!(active(), Some(2));
+    assert_eq!(
+        call(&caller, "fixture.exercise", "Exercise", json!({"text": "new"})).status,
+        Status::Completed
+    );
+    eprintln!(
+        "hosted bytes old={old_bytes} new={new_bytes}; initial={initial:?}; candidate_ready={overlap:?}; rollover={:?}",
+        update.elapsed()
+    );
+    drop(caller);
+    drop(k);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 
 #[test]
 #[ignore = "requires built Rust SDK example and Python/Node runtimes; invoked by Rust SDK CI"]

@@ -82,6 +82,7 @@ def publish():
     release_id = os.environ["RELEASE_ID"]
     tag = os.environ["TAG"]
     version = tag[1:]
+    # Gitea builds Windows and Linux. macOS is built and published on GitHub.
     expected = {
         f"atelier_sdk-{version}-py3-none-any.whl",
         f"atelier-sdk-{version}.tgz",
@@ -89,7 +90,6 @@ def publish():
         f"Atelier-Kernel-runtime-linux-x86_64-{tag}.tar.gz",
         f"Atelier-Kernel-runtime-linux-aarch64-{tag}.tar.gz",
         f"Atelier-Kernel-runtime-windows-x86_64-{tag}.zip",
-        f"Atelier-Kernel-runtime-darwin-arm64-{tag}.tar.gz",
     }
     expected |= {name + ".sha256" for name in expected}
     release = request("GET", f"/releases/{release_id}")

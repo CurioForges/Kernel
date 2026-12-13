@@ -1,0 +1,779 @@
+//! Descriptions of the native domain protocols. These schemas document the
+//! dispatcher behavior and are not part of business message admission.
+use std::sync::LazyLock;
+
+use serde_json::{Value, json};
+
+use crate::core::protocol::*;
+use crate::services::logs::logging::LOG_PAGE_MAX_ROWS;
+use crate::services::objects::file_type_for;
+
+pub(super) fn catalog() -> &'static [(&'static str, Value, usize)] {
+    static CATALOG: LazyLock<Vec<(&str, Value, usize)>> = LazyLock::new(|| {
+        [
+            (
+                KERNEL_REGISTRY_TARGET,
+                "Handler registration and discovery",
+                registry(),
+            ),
+            (
+                KERNEL_STORAGE_TARGET,
+                "Domain records and C4 file objects",
+                storage(),
+            ),
+            (
+                KERNEL_LOGGER_TARGET,
+                "Structured logs and live progress",
+                logger(),
+            ),
+            (
+                KERNEL_TELEMETRY_TARGET,
+                "Live domain telemetry",
+                stream(KERNEL_TELEMETRY_TARGET),
+            ),
+            (
+                KERNEL_NOTIFY_TARGET,
+                "Domain notifications and alerts",
+                stream(KERNEL_NOTIFY_TARGET),
+            ),
+            (
+                KERNEL_RUNTIME_TARGET,
+                "Runtime topology and diagnostics",
+                runtime(),
+            ),
+            (
+                KERNEL_OBSERVER_TARGET,
+                "Message and domain lifecycle observation",
+                observer(),
+            ),
+            (
+                KERNEL_SUPERVISOR_TARGET,
+                "Managed process lifecycle",
+                supervisor(),
+            ),
+        ]
+        .into_iter()
+        .map(|(target, purpose, messages)| {
+            let (_, name) = parse_target_address(target).unwrap();
+            let contract =
+                json!({"name": name, "purpose": purpose, "version": 1, "messages": messages});
+            let bytes = serde_json::to_vec(&contract).unwrap().len() + 1;
+            (target, contract, bytes)
+        })
+        .collect()
+    });
+    &CATALOG
+}
+
+fn object(required: &[&str], properties: Value) -> Value {
+    json!({"type": "object", "required": required, "properties": properties})
+}
+
+fn string() -> Value {
+    json!({"type": "string"})
+}
+fn integer() -> Value {
+    json!({"type": "integer"})
+}
+fn count() -> Value {
+    json!({"type": "integer", "minimum": 0})
+}
+fn boolean() -> Value {
+    json!({"type": "boolean"})
+}
+fn array(items: Value) -> Value {
+    json!({"type": "array", "items": items})
+}
+fn exact(value: Value) -> Value {
+    json!({"const": value})
+}
+
+fn example(params: Value, data: Value, result: Value) -> Value {
+    json!({"params": params, "data": data, "result": result})
+}
+
+fn message(
+    name: &str,
+    purpose: &str,
+    params: Value,
+    data: Value,
+    result: Value,
+    example: Value,
+) -> Value {
+    json!({
+        "message_type": name, "purpose": purpose, "protocol": "domain_message",
+        "reply": "completed_receipt", "params_schema": params, "data_schema": data,
+        "result_schema": result, "example": example,
+    })
+}
+
+fn query(
+    name: &str,
+    purpose: &str,
+    params: Value,
+    result: Value,
+    input: Value,
+    output: Value,
+) -> Value {
+    message(
+        name,
+        purpose,
+        params,
+        json!(true),
+        result,
+        example(input, json!({}), output),
+    )
+}
+
+fn subscription(target: &str, name: &str, status: &str, purpose: &str, params: Value) -> Value {
+    let result = json!({"status": status, "target": target});
+    query(
+        name,
+        purpose,
+        params,
+        exact(result.clone()),
+        json!({}),
+        result,
+    )
+}
+
+fn event(
+    name: &str,
+    purpose: &str,
+    params: Value,
+    data: Value,
+    sample_params: Value,
+    sample_data: Value,
+) -> Value {
+    json!({
+        "message_type": name, "purpose": purpose, "protocol": "kernel_to_domain_event",
+        "reply": "none", "params_schema": params, "data_schema": data,
+        "result_schema": null, "example": {"params": sample_params, "data": sample_data},
+    })
+}
+
+fn registry() -> Vec<Value> {
+    let summary = object(
+        &["target", "domain", "handler", "description"],
+        json!({
+            "target": string(), "domain": string(), "handler": string(), "description": string(),
+            "instance_id": count(), "status": string(), "kind": {"enum":["builtin","business"]},
+            "version": count(), "message_types": array(string()), "frame_types": array(string()),
+            "caller_defined_message_types": {"const":true}, "accepts_other_message_types": {"const":true},
+            "contract": object(&["name","purpose","version","messages"], json!({
+                "name":string(),"purpose":string(),"version":count(),"messages":array(json!({"type":"object"}))
+            })),
+        }),
+    );
+    vec![
+        query(
+            MSG_REGISTER_HANDLERS,
+            "Compile a nonempty batch of strict business contracts and publish it atomically for the calling generation. Candidate routes stay private until cutover. Schemas use JSON Schema 2020-12 with bounded local references. Each example must validate.",
+            object(
+                &["handlers"],
+                json!({"handlers": {
+                    "type":"array","minItems":1,"maxItems":128,"items":object(
+                        &["name","purpose","version","messages"], json!({
+                        "name":{"type":"string","minLength":1,"pattern":"^[^.]+$"},
+                        "purpose":{"type":"string","pattern":"\\S"},
+                        "version":{"type":"integer","minimum":1},
+                        "messages":{"type":"array","minItems":1,"maxItems":32,"items":object(
+                            &["message_type","params_schema","data_schema","result_schema","example"], json!({
+                            "message_type":{"type":"string","minLength":1},
+                            "params_schema":{"type":["object","boolean"]},
+                            "data_schema":{"type":["object","boolean"]},
+                            "result_schema":{"type":["object","boolean"]},
+                            "example":object(&["params","data","result"],json!({})),
+                        }))},
+                    }))
+                }}),
+            ),
+            object(
+                &["domain", "status", "registered_routes", "handlers"],
+                json!({
+                    "domain":string(),"status":{"enum":["active","candidate_ready"]},
+                    "registered_routes":array(string()),"handlers":array(summary.clone()),
+                }),
+            ),
+            json!({"handlers":[{"name":"ping","purpose":"Health probe","version":1,"messages":[{
+                "message_type":"Ping","params_schema":{"const":{}},"data_schema":{"const":{}},
+                "result_schema":{"const":{"ok":true}},"example":{"params":{},"data":{},"result":{"ok":true}}
+            }]}]}),
+            json!({"domain":"worker","status":"active","registered_routes":["worker.ping"],
+                "handlers":[{"target":"worker.ping","domain":"worker","handler":"ping","description":"Health probe"}]}),
+        ),
+        query(
+            MSG_UNREGISTER_HANDLERS,
+            "Remove the active calling generation's registered handlers.",
+            json!(true),
+            object(
+                &["domain", "unregistered_routes"],
+                json!({"domain":string(),"unregistered_routes":array(string())}),
+            ),
+            json!({}),
+            json!({"domain":"worker","unregistered_routes":["worker.ping"]}),
+        ),
+        query(
+            MSG_QUERY_HANDLERS,
+            "Describe registered business and built-in handlers. Default full/business preserves the legacy response. Candidate generations are private. Empty string filters are unset; message_type selects targets declaring that literal type, preserving each matching contract in full.",
+            object(
+                &[],
+                json!({"view":{"enum":["directory","full"],"default":"full"},
+                "scope":{"enum":["business","builtin","all"],"default":"business"},
+                "domain":string(),"target":string(),"handler":string(),"message_type":string(),
+                "include_inactive":{"type":"boolean","default":false}}),
+            ),
+            object(
+                &["count", "routes", "handlers", "description"],
+                json!({"count":count(),"routes":array(string()),
+                "handlers":array(summary),"description":{"type":["string","null"]}}),
+            ),
+            json!({"view":"directory","scope":"all","target":"worker.missing"}),
+            json!({"count":0,"routes":[],"handlers":[],"description":null}),
+        ),
+    ]
+}
+
+fn storage() -> Vec<Value> {
+    let record = object(
+        &[
+            "record_id",
+            "message_id",
+            "category",
+            "message_type",
+            "params",
+            "data",
+            "created_at",
+            "updated_at",
+        ],
+        json!({
+            "record_id":string(),"message_id":string(),"category":string(),"message_type":string(),
+            "params":true,"data":true,"created_at":integer(),"updated_at":integer(),
+        }),
+    );
+    let file = object(
+        &[
+            "owner",
+            "virtual_path",
+            "physical_path",
+            "size",
+            "file_type",
+            "created_at",
+            "updated_at",
+        ],
+        json!({
+            "owner":string(),"virtual_path":string(),"physical_path":string(),"size":count(),
+            "file_type":{"type":"string","description":"MIME type inferred from virtual_path."},"created_at":integer(),"updated_at":integer(),
+        }),
+    );
+    let file_example = json!({"owner":"worker","virtual_path":"out/clip.bin","physical_path":"/project/worker/object-id",
+        "size":3,"file_type":file_type_for("out/clip.bin"),"created_at":1700000000000_i64,"updated_at":1700000000000_i64});
+    let id = json!({"type":"string","pattern":"\\S"});
+    let owner_path = object(
+        &["virtual_path"],
+        json!({"owner":string(),"virtual_path":string()}),
+    );
+    let page_order = json!({
+        "type":"object","additionalProperties":false,"required":["column"],
+        "properties":{"column":{"enum":["created_at","updated_at","data","params"]},"key":string(),
+            "type":{"enum":["integer","string"]},"direction":{"enum":["asc","desc"],"default":"asc"}},
+        "if":{"properties":{"column":{"enum":["data","params"]}}},
+        "then":{"required":["key","type"]},
+        "else":{"not":{"anyOf":[{"required":["key"]},{"required":["type"]}]}}
+    });
+    let query_params = json!({
+        "type":"object",
+        "properties":{"domain":string(),"target_domain":string(),"record_id":string(),
+            "category":string(),"filter":{"type":"object"},"page":boolean(),"limit":{"type":"integer","minimum":0,"default":500},
+            "order_by":page_order,"cursor":{"type":["string","null"]}},
+        "if":{"required":["page"],"properties":{"page":{"const":true}}},
+        "then":{"properties":{"limit":{"minimum":1,"maximum":2000},"domain":{"pattern":"\\S"},"target_domain":{"pattern":"\\S"}}},
+        "else":{"not":{"anyOf":[{"required":["order_by"]},{"required":["cursor"]}]}}
+    });
+    vec![
+        message(
+            MSG_STORAGE_INSERT,
+            "Insert in the calling domain's store. A missing or blank record_id/category uses the message ID/type. An existing record_id is an idempotent replay when its stored message_id matches the incoming message_id. A different message_id for that record_id yields storage_execution_failed (DuplicateRecord) unless upsert=true, which replaces the stored record.",
+            object(
+                &[],
+                json!({"domain":string(),"target_domain":string(),"record_id":string(),"category":string(),"upsert":{"type":"boolean","default":false}}),
+            ),
+            json!(true),
+            json!({"type":"object","required":["domain","record_id","inserted"],"properties":{
+                "domain":string(),"record_id":string(),"inserted":boolean(),"category":string(),
+                "upserted":{"const":true},"idempotent_replay":{"const":true}},
+                "oneOf":[{"required":["category"],"properties":{"inserted":{"const":true}}},
+                    {"required":["upserted"],"properties":{"inserted":{"const":false}}},
+                    {"required":["idempotent_replay"],"properties":{"inserted":{"const":false}}}]}),
+            example(
+                json!({"record_id":"r1","category":"jobs"}),
+                json!({"state":"ready"}),
+                json!({"domain":"worker","record_id":"r1","category":"jobs","inserted":true}),
+            ),
+        ),
+        query(
+            MSG_STORAGE_QUERY,
+            "Query the calling or selected domain's store. Filter keys match data or params. Without paging, returns items in created_at/record_id order; paging supports signed cursors, selected ordering and a 2 MiB page budget.",
+            query_params,
+            json!({"type":"object","required":["domain","count","items"],"properties":{
+                "domain":string(),"count":count(),"items":array(record),"has_more":boolean(),"next_cursor":{"type":["null","string"]}},
+                "dependentRequired":{"has_more":["next_cursor"],"next_cursor":["has_more"]}}),
+            json!({"domain":"worker","category":"jobs","page":true,"limit":20}),
+            json!({"domain":"worker","count":0,"items":[],"has_more":false,"next_cursor":null}),
+        ),
+        message(
+            MSG_STORAGE_UPDATE,
+            "Patch data recursively by default, or replace it with patch=false. Writes stay in the calling domain.",
+            object(
+                &["record_id"],
+                json!({"domain":string(),"target_domain":string(),"record_id":id,"patch":{"type":"boolean","default":true}}),
+            ),
+            json!(true),
+            json!({"type":"object","required":["record_id","updated_count"],"properties":{
+                "record_id":string(),"updated_count":{"enum":[0,1]},"data":true},
+                "if":{"properties":{"updated_count":{"const":1}}},"then":{"required":["data"]}}),
+            example(
+                json!({"record_id":"r1"}),
+                json!({"state":"done"}),
+                json!({"record_id":"r1","updated_count":1,"data":{"state":"done"}}),
+            ),
+        ),
+        query(
+            MSG_STORAGE_DELETE,
+            "Delete matching records from the calling domain; record_id takes precedence over category.",
+            json!({"type":"object","anyOf":[{"required":["record_id"]},{"required":["category"]}],
+                "properties":{"domain":string(),"target_domain":string(),"record_id":string(),"category":string()}}),
+            object(&["deleted_count"], json!({"deleted_count":count()})),
+            json!({"record_id":"r1"}),
+            json!({"deleted_count":1}),
+        ),
+        query(
+            MSG_STORAGE_OBJECT_PUT,
+            "Publish a file staged below <project_root>/.staging/<caller>/ under the calling domain's virtual path. Creates or replaces the object.",
+            object(
+                &["virtual_path", "staging_path"],
+                json!({"virtual_path":string(),"staging_path":string()}),
+            ),
+            file.clone(),
+            json!({"virtual_path":"out/clip.bin","staging_path":"/project/.staging/worker/clip.bin"}),
+            file_example.clone(),
+        ),
+        query(
+            MSG_STORAGE_OBJECT_GET,
+            "Look up an object by virtual path; owner defaults to the caller and may identify another domain.",
+            owner_path.clone(),
+            file.clone(),
+            json!({"virtual_path":"out/clip.bin"}),
+            file_example.clone(),
+        ),
+        query(
+            MSG_STORAGE_OBJECT_DELETE,
+            "Delete the indexed file and its entry; owner defaults to the caller. A missing object returns deleted=false.",
+            owner_path,
+            json!({"oneOf":[{"const":{"deleted":true}},{"const":{"deleted":false,"reason":"object_not_found"}}]}),
+            json!({"virtual_path":"out/clip.bin"}),
+            json!({"deleted":true}),
+        ),
+        query(
+            MSG_STORAGE_OBJECT_LIST,
+            "List file objects for the caller or selected owner.",
+            object(&[], json!({"owner":string()})),
+            object(&["objects"], json!({"objects":array(file)})),
+            json!({"owner":"worker"}),
+            json!({"objects":[file_example]}),
+        ),
+    ]
+}
+
+fn logger() -> Vec<Value> {
+    let properties = json!({
+        "source_domain":{"type":["string","null"]},"id":{"type":["integer","null"]},
+        "ts":{"type":"number"},"level":string(),"layer":string(),"component":string(),
+        "message":string(),"phase":string(),"console_only":boolean(),"ephemeral":boolean(),
+        "key":{"type":["string","null"]},"frac":{"type":["number","null"]},
+        "waiting":boolean(),"done":boolean(),
+        "state":{"enum":["running","completed","failed","cancelled",null]},
+    });
+    let record = object(
+        &[
+            "source_domain",
+            "id",
+            "ts",
+            "level",
+            "layer",
+            "component",
+            "message",
+            "phase",
+            "console_only",
+            "ephemeral",
+            "key",
+            "frac",
+            "waiting",
+            "done",
+        ],
+        properties.clone(),
+    );
+    let record_example = json!({"source_domain":"worker","id":null,"ts":1700000000.0,"level":"INFO",
+        "layer":"worker","component":"worker","message":"Ready","phase":"","console_only":false,
+        "ephemeral":false,"key":null,"frac":null,"waiting":false,"done":false});
+    vec![
+        query(
+            MSG_QUERY_LOGS,
+            "Read persisted logs newest-first. before_id is an exclusive cursor. Limit defaults to 200 and is clamped to the maximum. domain_id, domain and source_domain are aliases; keyword/query match message text.",
+            object(
+                &[],
+                json!({"limit":{"type":"integer","minimum":1,"default":200,
+                "description":format!("Clamped to {LOG_PAGE_MAX_ROWS}")},
+                "before_id":{"type":["integer","null"],"minimum":1},"layer":string(),"level":string(),
+                "component":string(),"phase":string(),"since_ts":{"type":["number","null"]},
+                "domain_id":string(),"domain":string(),"source_domain":string(),"keyword":string(),"query":string()}),
+            ),
+            object(
+                &["logs", "total", "has_more", "next_before_id"],
+                json!({"logs":array(record.clone()),
+                "total":count(),"has_more":boolean(),"next_before_id":{"type":["integer","null"]}}),
+            ),
+            json!({"level":"ERROR","limit":20}),
+            json!({"logs":[],"total":0,"has_more":false,"next_before_id":null}),
+        ),
+        query(
+            MSG_QUERY_PROGRESS,
+            "Read currently active progress records.",
+            json!(true),
+            object(
+                &["progress", "count"],
+                json!({"progress":array(record.clone()),"count":count()}),
+            ),
+            json!({}),
+            json!({"progress":[],"count":0}),
+        ),
+        subscription(
+            KERNEL_LOGGER_TARGET,
+            MSG_SUBSCRIBE_LOGS,
+            "subscribed",
+            "Subscribe to live log and progress records.",
+            object(
+                &[],
+                json!({"level":{"type":"string","description":"Minimum severity; ALL disables filtering."},
+                "source_domain":string(),"domain":string()}),
+            ),
+        ),
+        subscription(
+            KERNEL_LOGGER_TARGET,
+            MSG_UNSUBSCRIBE_LOGS,
+            "unsubscribed",
+            "Stop receiving live logs and progress.",
+            json!(true),
+        ),
+        json!({
+            "frame_type":"log","purpose":"Submit a structured log or progress update. The kernel binds source_domain to the pipe identity.",
+            "protocol":"domain_to_kernel_frame","reply":"none",
+            "data_schema":{"anyOf":[object(&["record"],json!({"record":object(&[],properties.clone())})),
+                object(&[],properties)]},
+            "result_schema":null,"example":{"data":{"record":{"level":"INFO","message":"Ready"}}},
+        }),
+        event(
+            MSG_SYSTEM_LOG_EVENT,
+            "Live log or progress record delivered to subscribers.",
+            exact(json!({})),
+            record,
+            json!({}),
+            record_example,
+        ),
+    ]
+}
+
+fn stream(target: &str) -> Vec<Value> {
+    let (
+        subscribe,
+        unsubscribe,
+        event_type,
+        publish,
+        params,
+        result,
+        sample_result,
+        data,
+        sample_data,
+    ) = if target == KERNEL_TELEMETRY_TARGET {
+        (
+            MSG_SUBSCRIBE_TELEMETRY,
+            MSG_UNSUBSCRIBE_TELEMETRY,
+            MSG_SYSTEM_TELEMETRY_EVENT,
+            "Record telemetry under a caller-selected type. Nonempty object data is forwarded with missing metric_name/source_domain filled in; other values are wrapped with the original params and data.",
+            json!(true),
+            object(
+                &["status", "telemetry_type", "source"],
+                json!({"status":{"const":"recorded"},"telemetry_type":string(),"source":string()}),
+            ),
+            json!({"status":"recorded","telemetry_type":"BuildMetric","source":"worker"}),
+            object(
+                &["metric_name", "source_domain"],
+                json!({"metric_name":true,"source_domain":true,"params":true,"data":true}),
+            ),
+            json!({"metric_name":"BuildMetric","source_domain":"worker","value":1}),
+        )
+    } else {
+        (
+            MSG_SUBSCRIBE_NOTIFY,
+            MSG_UNSUBSCRIBE_NOTIFY,
+            MSG_SYSTEM_NOTIFY_EVENT,
+            "Send a notification under a caller-selected type. severity (alias level) defaults to info. The first of text, greeting or message supplies the log text, with message type as fallback.",
+            object(&[], json!({"severity":string(),"level":string()})),
+            object(
+                &["status", "notification_type", "source"],
+                json!({"status":{"const":"delivered"},"notification_type":string(),"source":string()}),
+            ),
+            json!({"status":"delivered","notification_type":"BuildNotice","source":"worker"}),
+            object(
+                &[
+                    "notification_type",
+                    "source_domain",
+                    "severity",
+                    "message",
+                    "details",
+                    "params",
+                ],
+                json!({
+                    "notification_type":string(),"source_domain":string(),"severity":string(),"message":string(),
+                    "details":true,"params":true,
+                }),
+            ),
+            json!({"notification_type":"BuildNotice","source_domain":"worker","severity":"info",
+                    "message":"BuildNotice","details":{},"params":{}}),
+        )
+    };
+    vec![
+        subscription(
+            target,
+            subscribe,
+            "subscribed",
+            "Subscribe to live events on this target.",
+            json!(true),
+        ),
+        subscription(
+            target,
+            unsubscribe,
+            "unsubscribed",
+            "Stop receiving live events on this target.",
+            json!(true),
+        ),
+        json!({
+            "message_type_mode":"caller_defined","except_message_types":[subscribe,unsubscribe],
+            "example_message_type":sample_result.get("telemetry_type").or_else(|| sample_result.get("notification_type")).unwrap(),
+            "purpose":publish,"protocol":"domain_message","reply":"completed_receipt",
+            "params_schema":params,"data_schema":true,"result_schema":result,
+            "example":example(json!({}), if target == KERNEL_TELEMETRY_TARGET { json!({"value":1}) } else { json!({}) }, sample_result),
+        }),
+        event(
+            event_type,
+            "Live event delivered to subscribers with the publisher's params.",
+            json!(true),
+            data,
+            json!({}),
+            sample_data,
+        ),
+    ]
+}
+
+fn domain_selector() -> Value {
+    object(&[], json!({"domain":string(),"domain_id":string()}))
+}
+
+fn runtime() -> Vec<Value> {
+    let process = json!({"type":["object","null"],"properties":{
+        "pid":{"type":["integer","null"]},"in_process":boolean(),"command":string(),"args":array(string()),
+        "working_dir":{"type":["string","null"]},"ports":{"type":"array"},"windows_job":boolean(),
+        "auto_restart":boolean(),"max_restarts":{"type":["integer","null"]},"restart_delay_ms":count(),
+        "restart_count":count(),"is_stopped":boolean(),
+    }});
+    let domain = object(
+        &[
+            "domain_id",
+            "status",
+            "instance_id",
+            "routes",
+            "handlers",
+            "process",
+        ],
+        json!({
+            "domain_id":string(),"status":{"enum":["Spawning","Active","Faulted","Stopped"]},"instance_id":count(),
+            "routes":array(string()),"handlers":{"type":"object","additionalProperties":string()},"process":process,
+        }),
+    );
+    let result = object(
+        &[
+            "count",
+            "domains",
+            "domain",
+            "ledger",
+            "observations",
+            "logging",
+        ],
+        json!({
+            "count":count(),"domains":array(domain.clone()),"domain":{"oneOf":[domain,{"type":"null"}]},
+            "ledger":{"type":"object"},"observations":object(&["dropped_total"],json!({"dropped_total":count()})),
+            "logging":object(&["persistence_error"],json!({"persistence_error":{"type":["string","null"]}})),
+        }),
+    );
+    let output = json!({"count":0,"domains":[],"domain":null,"ledger":{
+        "sent_total":1,"terminal_total":0,"resident_records":1,"record_capacity":1,
+        "durable_records":0,"volatile_records":0,"ephemeral_inflight":1,"nonpersistent_evicted":0,
+        "submissions":1,"submission_capacity":65536,"logical_groups":1,"logical_capacity":1,
+        "child_links":1,"child_capacity":1
+    },"observations":{"dropped_total":0},
+        "logging":{"persistence_error":null}});
+    [MSG_QUERY_RUNTIME, MSG_QUERY_DOMAIN_ASSEMBLY].into_iter().map(|name| {
+        message(name,"Read the topology, process state and runtime counts. domain/domain_id can be supplied in params or data.",
+            domain_selector(), json!({"description":"Optional fallback domain/domain_id object; other data is ignored."}),
+            result.clone(), example(json!({"domain":"missing"}),json!({}),output.clone()))
+    }).collect()
+}
+
+fn observer() -> Vec<Value> {
+    let observed = object(
+        &[
+            "logical_id",
+            "event_id",
+            "timestamp",
+            "source_domain",
+            "target",
+            "message_id",
+            "seq",
+            "message_type",
+            "status",
+            "details",
+        ],
+        json!({
+            "logical_id":string(),"event_id":count(),"timestamp":integer(),"source_domain":string(),
+            "target":string(),"message_id":string(),"seq":count(),"message_type":string(),"status":string(),"details":true,
+        }),
+    );
+    let mut read = query(
+        MSG_QUERY_OBSERVER,
+        "Read recent observation events. The limit defaults to 100 and is clamped to 1000. Other inbound types on this target behave as QueryObserver, except the two subscription commands.",
+        object(
+            &[],
+            json!({"message_id":string(),"target":string(),"source_domain":string(),
+            "limit":{"type":"integer","minimum":0,"default":100,"description":"Clamped to 1000"}}),
+        ),
+        object(
+            &["count", "events"],
+            json!({"count":count(),"events":array(observed.clone())}),
+        ),
+        json!({"limit":0}),
+        json!({"count":0,"events":[]}),
+    );
+    read["accepts_other_message_types"] = json!(true);
+    read["except_message_types"] = json!([MSG_SUBSCRIBE_OBSERVER, MSG_UNSUBSCRIBE_OBSERVER]);
+    vec![
+        read,
+        subscription(
+            KERNEL_OBSERVER_TARGET,
+            MSG_SUBSCRIBE_OBSERVER,
+            "subscribed",
+            "Subscribe to observation events and receive the current domain state snapshot.",
+            json!(true),
+        ),
+        subscription(
+            KERNEL_OBSERVER_TARGET,
+            MSG_UNSUBSCRIBE_OBSERVER,
+            "unsubscribed",
+            "Stop receiving observations.",
+            json!(true),
+        ),
+        event(
+            MSG_SYSTEM_OBSERVER_EVENT,
+            "A message observation or domain lifecycle state event.",
+            exact(json!({})),
+            observed,
+            json!({}),
+            json!({"logical_id":"logical_1","event_id":1,"timestamp":1700000000000_i64,
+            "source_domain":"worker","target":"service.run","message_id":"msg_1","seq":2,
+            "message_type":"Run","status":"sent","details":null}),
+        ),
+    ]
+}
+
+fn supervisor() -> Vec<Value> {
+    let spec = json!({
+        "type":"object","additionalProperties":false,"required":["domain_id","command"],
+        "properties":{"domain_id":string(),"command":string(),"args":array(string()),
+            "env":{"type":"object","additionalProperties":string()},
+            "ports":array(object(&["name","listen"],json!({"name":string(),"listen":string()}))),
+            "working_dir":{"type":["string","null"]},"windows_job":boolean(),"auto_restart":boolean(),
+            "max_restarts":{"type":["integer","null"],"minimum":0},"restart_delay_ms":count()},
+    });
+    [
+        (MSG_START_DOMAIN,"Start a managed domain with a supplied spec or its saved spec.","started"),
+        (MSG_STOP_DOMAIN,"Stop the domain and retain its saved spec.","stopped"),
+        (MSG_RESTART_DOMAIN,"Respawn a managed domain using its saved spec.","restarted"),
+        (MSG_UPDATE_DOMAIN,"Roll to a ready candidate generation; preserve the active generation on failure. Without spec, file-backed domains reread their configuration. probe_handler is accepted for compatibility and ignored.","updated"),
+    ].into_iter().map(|(name,purpose,status)| {
+        let mut fields = json!({"domain":string(),"domain_id":string()});
+        if matches!(name, MSG_START_DOMAIN | MSG_UPDATE_DOMAIN) {
+            fields["spec"] = spec.clone();
+        }
+        if name == MSG_UPDATE_DOMAIN {
+            fields["timeout_ms"] = json!({"type":"integer","minimum":0,"default":5000});
+            fields["probe_handler"] = string();
+        }
+        let (result, output) = match name {
+            MSG_STOP_DOMAIN => (
+                object(&["domain_id","status","was_running"],json!({"domain_id":string(),"status":{"const":status},"was_running":boolean()})),
+                json!({"domain_id":"worker","status":status,"was_running":true})),
+            MSG_UPDATE_DOMAIN => (
+                object(&["domain_id","status","new_pid","old_pid","instance_id"],json!({"domain_id":string(),
+                    "status":{"const":status},"new_pid":count(),"old_pid":{"type":["integer","null"]},"instance_id":count()})),
+                json!({"domain_id":"worker","status":status,"new_pid":7001,"old_pid":7000,"instance_id":2})),
+            _ => (object(&["domain_id","status","pid"],json!({"domain_id":string(),"status":{"const":status},"pid":count()})),
+                json!({"domain_id":"worker","status":status,"pid":7000})),
+        };
+        let mut description = message(name,purpose,object(&[],fields.clone()),object(&[],fields),result,
+            example(json!({"domain":"worker"}),json!({}),output));
+        description["input_constraints"] = json!("Supply domain or domain_id in params or data. Params take precedence. A supplied spec's domain_id is overwritten by the selected domain. Existing process configuration and port rules apply.");
+        description
+    }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_examples_are_valid_descriptions_without_executing_messages() {
+        for (target, contract, _) in catalog() {
+            for message in contract["messages"].as_array().unwrap() {
+                let name = message
+                    .get("message_type")
+                    .or_else(|| message.get("frame_type"))
+                    .or_else(|| message.get("message_type_mode"))
+                    .unwrap();
+                for (field, schema) in [
+                    ("params", "params_schema"),
+                    ("data", "data_schema"),
+                    ("result", "result_schema"),
+                ] {
+                    if message[schema].is_null() {
+                        assert!(
+                            message["example"].get(field).is_none(),
+                            "{target} {name} {field}"
+                        );
+                        continue;
+                    }
+                    let validator = jsonschema::draft202012::options()
+                        .offline()
+                        .build(&message[schema])
+                        .unwrap_or_else(|error| panic!("{target} {name} {schema}: {error}"));
+                    assert!(message["example"].get(field).is_some());
+                    if let Err(error) = validator.validate(&message["example"][field]) {
+                        panic!("{target} {name} {field}: {error}");
+                    }
+                }
+                if message["protocol"] != "domain_message" {
+                    assert_eq!(message["reply"], "none");
+                    assert!(message["result_schema"].is_null());
+                }
+            }
+        }
+    }
+}

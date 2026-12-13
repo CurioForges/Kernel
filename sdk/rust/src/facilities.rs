@@ -14,7 +14,14 @@ impl AtelierDomain {
     pub async fn storage_delete(&self,params:Value)->Result<Value>{self.call("kernel.storage","StorageDelete",params,json!({})).await}
     pub async fn storage_query(&self,params:Value)->Result<Value>{self.call("kernel.storage","StorageQuery",params,json!({})).await}
     pub async fn query_logs(&self,params:Value)->Result<Value>{self.call("kernel.logger","QueryLogs",params,json!({})).await}
-    pub async fn query_handlers(&self,params:Value)->Result<Value>{self.call("kernel.registry","QueryHandlers",params,json!({})).await}
+    /// Queries the shared handler catalog. An empty object returns full business contracts.
+    /// Supports view, scope, domain, target, handler, message_type and include_inactive.
+    /// Returns the kernel's count/routes/handlers/description JSON object.
+    /// Directory rows report literal message_types and may include frame_types,
+    /// caller_defined_message_types or accepts_other_message_types.
+    pub async fn query_handlers(&self, params: Value) -> Result<Value> {
+        self.call("kernel.registry", "QueryHandlers", params, json!({})).await
+    }
     pub async fn query_runtime(&self,params:Value)->Result<Value>{self.call("kernel.runtime","QueryRuntime",params,json!({})).await}
     pub async fn query_observer(&self,params:Value)->Result<Value>{self.call("kernel.observer","QueryObserver",params,json!({})).await}
     pub async fn query_progress(&self)->Result<Value>{self.call("kernel.logger","QueryProgress",json!({}),json!({})).await}

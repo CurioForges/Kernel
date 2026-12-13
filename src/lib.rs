@@ -5,6 +5,7 @@ pub mod services;
 pub mod frontend;
 pub mod router;
 mod handler_contracts;
+pub mod handler_discovery;
 #[cfg(test)]
 #[path = "../tests/cases/handler_fixture.rs"]
 mod handler_fixture;
@@ -55,13 +56,14 @@ pub use supervisor::config::{
 /// 5. Domain Storage Engine (Per-domain SQLite table creation & message-driven CRUD)
 /// 6. Kernel Logger & LogStore (Structured multi-state logging, ephemeral progress & SQLite hub_logs)
 pub struct AtelierKernel {
-    ledger: Arc<KernelLedger>,
     observer: Arc<KernelObserver>,
     storage: Arc<DomainStorageEngine>,
     logger: Arc<KernelLogHub>,
     router: Arc<KernelRouter>,
     supervisor: Arc<DomainSupervisor>,
     object_hub: Arc<Mutex<ObjectHub>>,
+    // Drop the ledger (and its owner) after the other persistent components.
+    ledger: Arc<KernelLedger>,
 }
 
 impl AtelierKernel {
@@ -96,17 +98,24 @@ impl AtelierKernel {
     ) -> Result<Self, StorageError> {
         let ledger = Arc::new(KernelLedger::open_with_db(Some(db_path.as_ref()))?);
         let path = ledger.database_path().expect("file-backed database path");
-        let storage = Arc::new(DomainStorageEngine::open_file(&path)?);
-        let logger = Arc::new(KernelLogHub::new(Some(&path))?);
+        let storage = Arc::new(DomainStorageEngine::open_file_with_owner(
+            &path,
+            ledger.database_owner(),
+        )?);
+        let logger = Arc::new(KernelLogHub::new_with_owner(
+            Some(&path),
+            ledger.database_owner(),
+        )?);
         // 未显式给项目根时默认取数据库所在目录（db_path 默认 ./data/atelier_kernel.db → ./data）。
         let project_root = project_root.unwrap_or_else(|| {
             path.parent()
                 .map(|p| p.to_path_buf())
                 .unwrap_or_else(|| std::path::PathBuf::from("."))
         });
-        let object_hub = Arc::new(Mutex::new(ObjectHub::with_db(
+        let object_hub = Arc::new(Mutex::new(ObjectHub::with_db_and_owner(
             project_root,
             ledger.db_conn.as_ref().unwrap().clone(),
+            ledger.database_owner(),
         )?));
         Ok(Self::from_components(ledger, storage, logger, object_hub))
     }
@@ -129,13 +138,13 @@ impl AtelierKernel {
         router.set_supervisor(Arc::downgrade(&supervisor));
 
         Self {
-            ledger,
             observer,
             storage,
             logger,
             router,
             supervisor,
             object_hub,
+            ledger,
         }
     }
 

@@ -55,3 +55,13 @@ atelier-kernel --check <domain目录> 扫描 Rust AST（排除 SDK、测试、�
 
 ## 验收
 [v0.0.7](https://github.com/CurioForges/Kernel/releases/tag/v0.0.7) 已公开发行 SDK crate 和校验文件。支持的运行包平台见[分发指南](../GITHUB_DISTRIBUTION.md)；实机测试范围以对应验收记录为准。
+
+## Handler discovery
+
+The SDK defaults to full business contracts. To list summaries for both business and built-in targets:
+
+```rust
+let directory = domain.query_handlers(json!({"view":"directory","scope":"all"})).await?;
+```
+
+Pass `target` for an exact address and `view: "full"` for its complete contract. Filters use the kernel field names, including `message_type` and `include_inactive`. See [query parameters, response shapes and errors](../SDK_CONTRACT.md#handler-discovery). Built-in descriptions refer to native SDK/IPC facilities. Discovery never runs examples.

@@ -127,7 +127,8 @@ jobs:
           subject = git("log", "-1", "--pretty=%s", notes_head)
           body = git("log", "-1", "--pretty=%b", notes_head)
           changes = git("log", "--pretty=- %s (%h)", f"{latest}..{notes_head}") if tags else ""
-          notes = "\n".join([subject, "", body, "", f"### Changes since {latest}", changes]).strip()
+          platform_note = "The macOS ARM64 runtime is built and published by GitHub Actions. Get it from the matching GitHub Release: https://github.com/CurioForges/Kernel/releases/tag/" + tag
+          notes = "\n".join([subject, "", body, "", platform_note, "", f"### Changes since {latest}", changes]).strip()
           with open("release-notes.md", "w", encoding="utf-8") as f:
               f.write(notes + "\n")
 
@@ -250,10 +251,6 @@ jobs:
             platform: windows-x86_64
             python_shell: "python {0}"
             ext: zip
-          - runner: macos-arm64
-            platform: darwin-arm64
-            python_shell: "python3 {0}"
-            ext: tar.gz
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
@@ -272,8 +269,8 @@ jobs:
           ref: ${{ needs.prepare.outputs.commit_sha }}
           fetch-depth: 0
 
-      - name: Set up Rust for Unix runtime builds
-        if: startsWith(matrix.platform, 'linux-') || matrix.platform == 'darwin-arm64'
+      - name: Set up Rust for Linux runtime builds
+        if: startsWith(matrix.platform, 'linux-')
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
@@ -303,15 +300,6 @@ jobs:
           $env:RUSTUP_TOOLCHAIN = $toolchain
           Invoke-Checked cargo build --release --locked
 
-      - name: Build macOS ARM64 kernel
-        if: matrix.platform == 'darwin-arm64'
-        shell: bash
-        run: |
-          set -euo pipefail
-          rustup target add --toolchain stable aarch64-apple-darwin
-          cargo +stable build --release --locked --target aarch64-apple-darwin
-          file target/aarch64-apple-darwin/release/atelier-kernel | grep -Eq 'Mach-O.*arm64'
-
       - name: Assemble and upload runtime bundle
         shell: ${{ matrix.python_shell }}
         run: |
@@ -330,8 +318,7 @@ jobs:
           tok = os.environ["GITEA_TOKEN"]
 
           exe = "atelier-kernel.exe" if platform.startswith("windows") else "atelier-kernel"
-          target = "target/aarch64-apple-darwin" if platform == "darwin-arm64" else "target"
-          bin_path = pathlib.Path(target) / "release" / exe
+          bin_path = pathlib.Path("target") / "release" / exe
           if not bin_path.exists():
               raise RuntimeError(f"kernel binary missing: {bin_path}")
 

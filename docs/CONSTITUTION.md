@@ -29,7 +29,7 @@
      - `Volatile`：仅进入内存账本与实时观察器（`KernelObserver`），**不写持久业务账本**；
      - `Ephemeral`：瞬态流式投递，不写持久业务账本，仅在途（In-Flight）驻留内存账本以完成四阶段回执，到达终态后立即自动从内存账本驱逐（不随已完成数量增长）。
   2. **内核 8 大内置基础设施（`target = "kernel.*"`，SDK 原生方法调用，不对外作为业务路由暴露）**：
-     - `kernel.registry`：`RegisterHandlers`、`UnregisterHandlers`、`QueryHandlers`（元数据发现，严格排除 `kernel.*`）；
+     - `kernel.registry`：`RegisterHandlers`、`UnregisterHandlers`、`QueryHandlers`（元数据发现，默认返回业务契约，可显式包含内置描述）；
      - `kernel.storage`：`StorageInsert`、`StorageQuery`、`StorageUpdate`、`StorageDelete`（按域隔离存储）；
      - `kernel.logger`：`QueryLogs`、`QueryProgress`、`SubscribeLogs`、`UnsubscribeLogs`（日志与进度查询/监听）；
      - `kernel.telemetry`：`SubscribeTelemetry`、`UnsubscribeTelemetry`（高频遥测指标）；
@@ -115,6 +115,12 @@ atelier-kernel --check .
 - **B5 契约同步律**：协议、宪法或 SDK 行为发生变更时，必须同步更新本文档与 Python / Node.js / Rust SDK（Rust 语言差异见 SDK_CONTRACT.md）。
 - **B6 Handler 异步与幂等律**：Handler 保持非阻塞响应（耗时计算或排队交由域内异步任务或自有执行队列处理），并基于内核分配的 `message_id` 保障幂等。
 
+### 处理器契约发现
+
+- 内核从生产者已发布的业务契约与编译进内核的八项目标描述生成统一的目录和完整详情。查询不执行示例或发布路由。候选和排空代际的契约不进入发现结果。
+- SDK、原始域 IPC 和本地控制面共享投影规则。缺省返回业务域完整契约并保留旧回包。授权沿用域端点和控制面握手。内置描述没有进程代际，业务调用和 HTTP 的目标仍是业务路由。
+- 目录只投影摘要，完整详情保留 Schema 和例子。超出预算显式失败。详细参数和回包见 [SDK 契约](SDK_CONTRACT.md#handler-discovery)。
+
 ### 持久日志缓冲契约（后续修复）
 
 普通持久日志先同步提交至独立的日志缓冲 SQLite WAL，再由内核批量导入 hub_logs。入库事务与导入游标原子提交，成功后才清除缓冲记录；重启重试不能重复插入。独立缓冲用于避免业务数据库写锁导致日志丢弃，容量限制不得静默丢日志；磁盘/缓冲写入故障显式报告。同步持久接收必须等待本地存储，不承诺零耗时或永久故障下仍接收成功。实时订阅仍允许丢副本。console_only/ephemeral 保持原有不入库语义；SDK 日志调用不变。flush 确认调用前已接收记录的实际导入进度，超时或故障显式失败。仅文件数据库模式保证跨进程恢复，内存模式仅用于测试。
@@ -123,7 +129,7 @@ atelier-kernel --check .
 消息账本及完整 Durable 信封接收必须同一事务提交；管道 flush 不等于目标 Received 或执行完成，未终态信封的清理由账本终态事务决定。宿主重启后所有旧进程代际非终态明确收敛为 ExecutionFailed（执行结果可能未知），不得悬挂或盲目重放。Durable 终态结果及历史身份按需从 SQLite 读取，不全量恢复到内存。消息自身状态和回执发布按消息串行，不持全局路由/发布锁等待存储。进程、管道及工作线程以 Supervisor 所有权闭环回收，不以后台强引用维持已释放宿主。上述均为内部实现约束，不增加 SDK API、协议状态或业务域责任。
 ### 最终复审修复约束
 
-- 同一文件数据库只允许一个持久内核所有者；必须在恢复性写入前取得 OS 自动释放的独占所有权。内核内部多连接不重复争抢宿主所有权，等价软链接路径使用同一规范路径。
+- 同一文件数据库只允许一个持久内核所有者；必须在恢复性写入前取得 OS 自动释放的独占所有权。等价软链接路径使用同一规范路径。内核创建的持久化组件共享同一所有权，最后一个持有者在完成持久化清理并释放连接后才解锁。
 - 域存储 params/data JSON 损坏必须明确报错；patch 不得将损坏原文当 null 覆盖。合法 JSON null、显式整体替换与 upsert 保留既有语义。
 - 管道绑定撤销与入站准入共用来源串行边界；已撤销代际不能发送或注册。Spawning/candidate/draining 的有效绑定仍可收发，退出排空不得丢弃故障前已写回执。故障收敛不得在持来源锁时递归获取来源锁或获取另一个来源锁。
 - 内部未持久化故障的保留与出口分类由内核可信状态决定，不解释业务 data.persisted/error 字段为隐藏控制指令。
