@@ -26,7 +26,7 @@ function href(href,source){
 }
 md.renderer.rules.link_open=(t,i,o,e,self)=>{t[i].attrSet('href',href(t[i].attrGet('href'),e.source));return oldLink(t,i,o,e,self)};
 md.renderer.rules.image=(t,i,o,e,self)=>{t[i].attrSet('src',href(t[i].attrGet('src'),e.source));return oldImage(t,i,o,e,self)};
-const nav='<a class="brand" href="'+base+'"><img src="'+base+'assets/kernel.svg" alt="" width="32" height="32"> Atelier <b>Kernel</b></a><div class="navlinks"><a href="'+dest('getting-started')+'">Docs</a><a href="'+repo+'/releases/tag/'+release+'">Release</a><a href="'+repo+'">GitHub ↗</a></div>';
+const nav='<a class="brand" href="'+base+'"><img src="'+base+'assets/kernel.svg" alt="" width="32" height="32"> Atelier <b>Kernel</b></a><div class="navlinks"><a href="'+dest('getting-started')+'">Docs</a><a href="'+repo+'/releases/latest">Latest download</a><a href="'+repo+'">GitHub ↗</a></div>';
 function frame(title,body,desc='Unified runtime for independently developed software domains.',extraHead=''){
  return '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="'+esc(desc)+'"><link rel="icon" href="'+base+'assets/kernel.svg" type="image/svg+xml"><title>'+esc(title)+'</title><link rel="stylesheet" href="'+base+'assets/theme.css">'+extraHead+'<script type="module" src="'+base+'assets/ui.mjs"></script><body><a class="skip" href="#main">Skip to content</a><header class="nav">'+nav+'</header>'+body+'<footer><span>CurioForges / Atelier Kernel</span><a href="'+repo+'/blob/'+release+'/LICENSE">MIT license</a><a href="'+repo+'/releases">Releases</a><a href="'+repo+'">Source ↗</a></footer></body></html>';
 }

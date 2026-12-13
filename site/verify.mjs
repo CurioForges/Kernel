@@ -50,7 +50,10 @@ for(const [file,content] of html){
 }
 const docs=JSON.parse(fs.readFileSync(path.join(dist,'search.json'),'utf8'));
 assert.equal(docs.length,manifest.length);
-assert(html.get(path.join(dist,'index.html'))?.includes('ATELIER KERNEL / '+release),'homepage release mismatch');
+const homepage=html.get(path.join(dist,'index.html'));
+assert(homepage?.includes('ATELIER KERNEL DOCS / '+release),'homepage documentation version mismatch');
+assert(homepage.includes('href="'+base+'docs/'+release+'/getting-started/"'),'homepage quickstart is not pinned to the documentation version');
+assert(homepage.includes('href="'+repo+'/releases/latest">Latest download</a>'),'latest download must follow GitHub Releases independently of the docs version');
 assert(!html.get(path.join(dist,'index.html')).includes('{{release}}'),'unexpanded homepage release');
 assert(fs.existsSync(path.join(repoRoot,'docs','INDEX.md')),'missing bundled documentation entry');
 const versionDir=path.join(dist,'docs',release);
