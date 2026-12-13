@@ -2,7 +2,19 @@
 
 The entries below refer to repository tags, not to the historical architecture documents' own version numbers. Gitea remains the tag authority.
 
-## Unreleased
+## [0.0.9](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9)
+
+- Unify built-in and business handler discovery; default the discovery CLI to human-readable output.
+- Raise the per-generation handler declaration budget to 1 MiB; retain per-schema limits.
+- Release the database owner lock after final persistent cleanup and connection release.
+
+## [0.0.8](https://github.com/CurioForges/Kernel/releases/tag/v0.0.8)
+
+- Require explicit business handler contracts and validate requests and successful results against their execution generation.
+- Verify readiness and registration by default in smoke tests; support a separate, explicit safe probe.
+- Wait for rolling-candidate application readiness and strengthen managed Linux process-group cleanup.
+
+## [0.0.7](https://github.com/CurioForges/Kernel/releases/tag/v0.0.7)
 
 - Add opt-in StorageQuery ordering and keyset pagination, with signed cursors and offline sorting indexes.
 - Expose paging through the existing Python, Node.js, and Rust SDK methods.

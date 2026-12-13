@@ -43,14 +43,14 @@ Managed port listeners must be bound inside run_with(on_start, on_close); ready 
 Download `atelier-sdk-<version>.crate` from the [same release as your kernel](https://github.com/CurioForges/Kernel/releases) and check its SHA-256 sidecar. From your Cargo project:
 
 ```sh
-tar -xzf atelier-sdk-0.0.6.crate
+tar -xzf atelier-sdk-0.0.9.crate
 ```
 
 Then add to `Cargo.toml`:
 
 ```toml
 [dependencies]
-atelier-sdk = { path = "atelier-sdk-0.0.6" }
+atelier-sdk = { path = "atelier-sdk-0.0.9" }
 ```
 
 See the [Rust SDK guide](https://github.com/CurioForges/Kernel/blob/master/docs/sdk/rust.md) and the packaged `examples/domain.rs`. The Rust SDK is offered under the [MIT license](https://github.com/CurioForges/Kernel/blob/master/LICENSE).

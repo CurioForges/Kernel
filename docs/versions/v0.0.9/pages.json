@@ -1,0 +1,152 @@
+[
+  [
+    "Start",
+    "getting-started",
+    "Getting started",
+    "docs/QUICKSTART.md"
+  ],
+  [
+    "Start",
+    "concepts",
+    "Core concepts",
+    "docs/versions/v0.0.9/concepts.md"
+  ],
+  [
+    "Guides",
+    "domains",
+    "Build a domain",
+    "docs/VARIANT_GUIDE.md"
+  ],
+  [
+    "Guides",
+    "storage",
+    "Storage queries and paging",
+    "docs/capabilities/storage-query-pagination.md"
+  ],
+  [
+    "Guides",
+    "indexes",
+    "Storage indexes",
+    "docs/capabilities/storage-indexes.md"
+  ],
+  [
+    "Guides",
+    "observation",
+    "Observation and logs",
+    "docs/capabilities/observation.md"
+  ],
+  [
+    "Guides",
+    "lifecycle",
+    "Domain lifecycle and control",
+    "docs/capabilities/control-plane.md"
+  ],
+  [
+    "Reference",
+    "python",
+    "Python SDK",
+    "docs/sdk/python.md"
+  ],
+  [
+    "Reference",
+    "node",
+    "Node.js SDK",
+    "docs/sdk/nodejs.md"
+  ],
+  [
+    "Reference",
+    "rust",
+    "Rust SDK",
+    "docs/sdk/rust.md"
+  ],
+  [
+    "Reference",
+    "contract",
+    "SDK and message contract",
+    "docs/SDK_CONTRACT.md"
+  ],
+  [
+    "Reference",
+    "cli",
+    "CLI and error handling",
+    "docs/versions/v0.0.9/cli.md"
+  ],
+  [
+    "Internals",
+    "architecture",
+    "Architecture",
+    "docs/ARCHITECTURE.md"
+  ],
+  [
+    "Internals",
+    "boundaries",
+    "Architectural boundaries",
+    "docs/CONSTITUTION.md"
+  ],
+  [
+    "Examples",
+    "examples",
+    "Examples",
+    "docs/versions/v0.0.9/examples.md"
+  ],
+  [
+    "Guides",
+    "transport",
+    "IPC transport",
+    "docs/capabilities/transport.md"
+  ],
+  [
+    "Guides",
+    "ports",
+    "Managed port bindings",
+    "docs/capabilities/port-bindings.md"
+  ],
+  [
+    "Guides",
+    "process-cleanup",
+    "Process-tree cleanup",
+    "docs/capabilities/process-reaping.md"
+  ],
+  [
+    "Guides",
+    "process-diagnostics",
+    "Process diagnostics",
+    "docs/capabilities/process-diagnostics.md"
+  ],
+  [
+    "Guides",
+    "backpressure",
+    "Outbox backpressure",
+    "docs/capabilities/outbox-overflow.md"
+  ],
+  [
+    "Guides",
+    "progress",
+    "Task progress",
+    "docs/capabilities/progress.md"
+  ],
+  [
+    "Guides",
+    "log-paging",
+    "Log queries and pagination",
+    "docs/capabilities/log-query-pagination.md"
+  ],
+  [
+    "Guides",
+    "domain-state",
+    "Domain state observation",
+    "docs/capabilities/domain-state-observation.md"
+  ],
+  [
+    "Reference",
+    "message-identity",
+    "Message identity",
+    "docs/MESSAGE_IDENTITY.md"
+  ],
+  [
+    "Version",
+    "release",
+    "Release v0.0.9",
+    "docs/versions/v0.0.9/README.md"
+  ]
+]

@@ -14,6 +14,11 @@ Business semantics, authorization, error payload shape, concurrency, task queues
 orchestration belong to domains or product assembly. The kernel checks the declared JSON structure at
 the message boundary. `DomainExecutionFailed` passes the domain's own error payload through.
 
+The producer owns the correctness of the facts it publishes. A consumer uses facts received
+through the declared contract without repeating the producer's business checks, deriving a
+replacement fact, or creating another authoritative copy. This does not replace the producer's
+validation of untrusted input or the kernel's source identity and wire validation.
+
 ## Business handler contracts
 
 Pass the explicit contract to `handler(name, contract)` in Python, `handler(name, fn, contract)`
@@ -94,7 +99,7 @@ For CLI usage and JSON migration see [Control Pipe handler discovery](capabiliti
 | `kernel.registry` | 处理器发现（默认只返回业务契约） | `query_handlers()` | `queryHandlers()` |
 | `kernel.storage` | 按域持久化（写严格限本域），支持[可选分页](capabilities/storage-query-pagination.md) | `storage_insert` / `storage_update` / `storage_delete` / `storage_query` | `storageInsert` / `storageUpdate` / `storageDelete` / `storageQuery` |
 | `kernel.logger` | 结构化日志、进度、查询与订阅 | `logger.debug/info/warn/error`、`query_logs`、`query_progress`、`subscribe_logs` / `unsubscribe_logs` | `logger.debug/info/warn/error`、`queryLogs`、`queryProgress`、`subscribeLogs` / `unsubscribeLogs` |
-| `kernel.telemetry` | 高频遥测（域可发布，内核向订阅者推送） | `subscribe_telemetry` / `unsubscribe_telemetry`、`on_telemetry` | `subscribeTelemetry` / `unsubscribeTelemetry`、`onTelemetry` |
+| `kernel.telemetry` | 高频遥测（SDK 提供订阅与回调） | `subscribe_telemetry` / `unsubscribe_telemetry`、`on_telemetry` | `subscribeTelemetry` / `unsubscribeTelemetry`、`onTelemetry` |
 | `kernel.notify` | 告警广播 | `notify(level, message, title, details)`、`subscribe_notify` / `unsubscribe_notify` | `notify(...)`、`subscribeNotify` / `unsubscribeNotify` |
 | `kernel.runtime` | 运行态拓扑查询 | `query_runtime()` | `queryRuntime()` |
 | `kernel.observer` | 生命周期快照与事件流 | `query_observer()`、`subscribe_observer` / `unsubscribe_observer`、`on_observation` | `queryObserver()`、`subscribeObserver` / `unsubscribeObserver`、`onObservation` |

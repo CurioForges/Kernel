@@ -18,7 +18,7 @@ Use it when one host runs multiple independently evolving business domains, espe
 
 ## Quickstart
 
-[Download v0.0.6](https://github.com/CurioForges/Kernel/releases/tag/v0.0.6) for Windows x64, Linux x64, Linux ARM64 or macOS ARM64. The files are public; no GitHub or Gitea token is required. Follow the [quickstart](docs/QUICKSTART.md) to verify SHA-256, install the bundled Python SDK and run a live message round trip. The quickstart also covers building from source with `cargo build --locked --release`.
+[Download v0.0.9](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9) for Windows x64, Linux x64, Linux ARM64 or macOS ARM64. The files are public; no GitHub or Gitea token is required. Follow the [quickstart](docs/QUICKSTART.md) to verify SHA-256, install the bundled Python SDK and verify handler registration and optionally run a real message round trip. The quickstart also covers building from source with `cargo build --locked --release`.
 
 ## SDKs
 

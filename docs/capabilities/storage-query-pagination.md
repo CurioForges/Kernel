@@ -1,6 +1,6 @@
 # StorageQuery 排序与游标分页
 
-通过现有的 kernel.storage / StorageQuery 使用分页。旧调用继续按 created_at、record_id 升序查询，保留原有的 limit、过滤行为和 domain/count/items 回包。新功能需要支持该契约的内核（发布候选版本 0.0.7），以及支持对应参数的 Python 和 Node.js SDK。Rust SDK 的 Value 接口可直接传入新参数。
+通过现有的 kernel.storage / StorageQuery 使用分页。旧调用继续按 created_at、record_id 升序查询，保留原有的 limit、过滤行为和 domain/count/items 回包。新功能自 v0.0.7 正式发布起可用，需要支持该契约的内核，以及支持对应参数的 Python 和 Node.js SDK。Rust SDK 的 Value 接口可直接传入新参数。
 
 ## 请求和返回
 

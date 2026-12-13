@@ -2,6 +2,8 @@
 
 内核只有**一份**根文档：[README.md](../README.md)。它给出内核定位、最高准则与最高宪法入口；具体契约、能力与 SDK 用法都在这份索引里往下展开。
 
+当前维护版本：[v0.0.9 文档入口](versions/v0.0.9/README.md) · [版本化文档规范](versions/README.md)
+
 ## 开始使用
 
 - [快速开始](QUICKSTART.md)：发行包、源码构建与真实消息自检。
@@ -53,8 +55,8 @@
 
 | 文档 | 内容 |
 | :--- | :--- |
-| [releases/RELEASE_0.0.7.md](releases/RELEASE_0.0.7.md) | 发布候选：StorageQuery 排序与游标分页 |
-| [releases/RELEASE_0.5.2.md](releases/RELEASE_0.5.2.md) | 当前版本：域进程实例退出时回收 active progress |
+| [v0.0.9](versions/v0.0.9/README.md) | 当前发布：统一处理器发现、1 MiB 注册预算、数据库所有权修复 |
+| [releases/RELEASE_0.5.2.md](releases/RELEASE_0.5.2.md) | 旧发布记录：域进程实例退出时回收 active progress |
 | [releases/RELEASE_0.5.1.md](releases/RELEASE_0.5.1.md) | 上一版：C4 对象 id 改为 UUID |
 | [releases/RELEASE_0.5.0.md](releases/RELEASE_0.5.0.md) | 上一版：C4 文件对象收敛为 4 个操作 |
 | [releases/RELEASE_0.4.0.md](releases/RELEASE_0.4.0.md) | 上一版：内核契约与能力分层 |

@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'site/**'
+      - 'docs/**'
       - '.github/workflows/kernel-site.yml'
   workflow_dispatch:
 permissions:
