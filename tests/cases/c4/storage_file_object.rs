@@ -42,7 +42,15 @@ def find_file(value):
         return value
     return None
 
-@domain.handler("check")
+
+def contract(*types):
+    return dict(purpose="Exercise SDK integration", version=1, messages=[
+        dict(message_type=kind, params_schema=dict(type="object"), data_schema=True, result_schema=True,
+             example=dict(params=dict(), data=dict(), result=dict()))
+        for kind in types
+    ])
+
+@domain.handler("check", contract("Check"))
 async def check(msg):
     domain.enable_file_interception()
     with open("vfs://out/payload.bin", "wb") as f:

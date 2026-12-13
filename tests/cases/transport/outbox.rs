@@ -19,7 +19,7 @@ fn invalid_target_is_terminal_and_never_becomes_pending_work() {
     );
     assert!(sender.drain_frames().iter().any(|f|matches!(f,Frame::Receipt(r) if r.message_id==ids[0] && r.status==ContractStatus::TargetInvalid)));
     let new = k.attach_domain("absent");
-    new.register_handlers(&["run"]);
+    new.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
     assert!(
         !new.drain_frames()
             .iter()
@@ -28,10 +28,10 @@ fn invalid_target_is_terminal_and_never_becomes_pending_work() {
 }
 
 #[cfg(target_os = "linux")]
-fn slow_domain(k: &AtelierKernel, id: &str) {
+fn slow_domain(k: &AtelierKernel, id: &str, message_type: &str) {
     let register = serde_json::to_string(
         &json!({"frame_type":"send","seq":1,"targets":["kernel.registry"],
-        "message_type":"RegisterHandlers","params":{"handlers":["run"]},"data":{}}),
+        "message_type":"RegisterHandlers","params":{"handlers":[crate::handler_fixture::handler("run", &[message_type])]},"data":{}}),
     )
     .unwrap();
     let script = r#"
@@ -59,7 +59,7 @@ fn unread_real_process_spools_durable_work_without_blocking_other_domains() {
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join(format!("{}.db", uuid::Uuid::new_v4()));
     let k = AtelierKernel::open_with_db(&path).unwrap();
-    slow_domain(&k, "slow");
+    slow_domain(&k, "slow", "Durable");
     struct Stop<'a>(&'a AtelierKernel);
     impl Drop for Stop<'_> {
         fn drop(&mut self) {
@@ -69,7 +69,7 @@ fn unread_real_process_spools_durable_work_without_blocking_other_domains() {
     let _stop = Stop(&k);
     let sender = k.attach_domain("sender");
     let fast = k.attach_domain("fast");
-    fast.register_handlers(&["run"]);
+    fast.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]);
     fast.drain_frames();
     let before = std::fs::read_to_string("/proc/self/status").unwrap();
     let start = Instant::now();
@@ -133,7 +133,7 @@ fn transient_backlog_preserves_delivery_without_persistent_ledger_upgrade() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let sender = k.attach_domain("sender");
     let slow = k.attach_domain("slow");
-    slow.register_handlers(&["run"]);
+    slow.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile"])]);
     slow.drain_frames();
     let mut ids = Vec::new();
     for _ in 0..100 {
@@ -164,7 +164,7 @@ fn transient_backlog_preserves_delivery_without_persistent_ledger_upgrade() {
 #[test]
 fn real_transient_backlog_keeps_generation_alive() {
     let k = AtelierKernel::new_in_memory().unwrap();
-    slow_domain(&k, "slow_budget");
+    slow_domain(&k, "slow_budget", "Volatile");
     struct Stop<'a>(&'a AtelierKernel);
     impl Drop for Stop<'_> {
         fn drop(&mut self) {
@@ -190,7 +190,7 @@ fn real_transient_backlog_keeps_generation_alive() {
         Some(DomainStatus::Active)
     );
     let fast = k.attach_domain("fast");
-    fast.register_handlers(&["run"]);
+    fast.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]);
     fast.drain_frames();
     sender.send(vec!["fast.run".into()], "Ephemeral", json!({}), json!({}));
     assert!(
@@ -206,7 +206,7 @@ fn abrupt_exit_fixture() {
     let path = std::env::var("ATELIER_OUTBOX_CRASH_FIXTURE").unwrap();
     let k = AtelierKernel::open_with_db(&path).unwrap();
     let worker = k.attach_domain("worker");
-    worker.register_handlers(&["run"]);
+    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
     worker.drain_frames();
     let sender = k.attach_domain("sender");
     let ids = sender.send(
@@ -240,7 +240,7 @@ fn actual_host_restart_preserves_failure_record_without_replaying_old_generation
         "kernel_restarted_with_inflight_delivery"
     );
     let worker = k.attach_domain("worker");
-    worker.register_handlers(&["run"]);
+    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
     assert!(
         !worker
             .drain_frames()

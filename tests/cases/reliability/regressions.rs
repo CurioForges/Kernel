@@ -51,7 +51,7 @@ fn exclusive_database_owner_releases_after_exit_and_clears_old_terminal_rows() {
     let k = AtelierKernel::open_with_db(&path).unwrap();
     let s = k.attach_domain("sender");
     let w = k.attach_domain("worker");
-    w.register_handlers(&["run"]);
+    w.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
     w.drain_frames();
     let id = s.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));
     w.drain_frames();
@@ -279,7 +279,7 @@ fn revoked_source_cannot_submit_register_or_mutate_storage() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let old = k.attach_domain("source");
     let w = k.attach_domain("worker");
-    w.register_handlers(&["run"]);
+    w.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
     w.drain_frames();
     k.router().mark_domain_faulted("source", "revoked");
     assert!(
@@ -290,12 +290,12 @@ fn revoked_source_cannot_submit_register_or_mutate_storage() {
         old.send(vec!["worker.run".into()], "Durable", json!({}), json!({}))
             .is_empty()
     );
-    old.register_handlers(&["ghost"]);
+    old.register_handlers(&[crate::handler_fixture::handler("ghost", &["Durable"])]);
     old.storage_insert(json!({"record_id":"bad"}), json!({}));
     assert!(w.drain_frames().is_empty());
     assert!(!k.router().active_routes().contains(&"source.ghost".into()));
     let replacement = k.attach_domain("source");
-    replacement.register_handlers(&["valid"]);
+    replacement.register_handlers(&[crate::handler_fixture::handler("valid", &["Durable"])]);
     assert!(k.router().active_routes().contains(&"source.valid".into()));
 }
 #[test]
@@ -303,7 +303,7 @@ fn user_failure_shaped_payloads_do_not_control_terminal_retention() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let s = k.attach_domain("source");
     let w = k.attach_domain("worker");
-    w.register_handlers(&["run"]);
+    w.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
     w.drain_frames();
     let baseline = k.ledger().retention_counts();
     for status in [S::Completed, S::ExecutionFailed] {
@@ -410,7 +410,7 @@ fn revoke_serializes_with_existing_source_frame_without_resurrecting_binding() {
     let path = dir().join("kernel.db");
     let k = AtelierKernel::open_with_db(&path).unwrap();
     let source = Arc::new(k.attach_domain("source"));
-    source.register_handlers(&["run"]);
+    source.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
     source.drain_frames();
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch("BEGIN IMMEDIATE;").unwrap();
@@ -443,7 +443,7 @@ fn revoke_serializes_with_existing_source_frame_without_resurrecting_binding() {
         "binding was revoked while its admitted frame was still executing"
     );
     assert!(finished.recv().unwrap());
-    source.register_handlers(&["ghost"]);
+    source.register_handlers(&[crate::handler_fixture::handler("ghost", &["Durable"])]);
     assert!(!k.router().active_routes().contains(&"source.ghost".into()));
 }
 

@@ -18,7 +18,7 @@ fn i2_stage_monotonic_single_terminal() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let sender = k.attach_domain("i2_sender");
     let worker = k.attach_domain("i2_worker");
-    worker.register_handlers(&["run"]);
+    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
     worker.drain_frames();
 
     let id = sender.send_one(vec!["i2_worker.run".into()], "Durable", json!({}), json!({}));
@@ -59,7 +59,7 @@ fn i1_durable_result_unique_and_queryable() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let sender = k.attach_domain("i1_sender");
     let worker = k.attach_domain("i1_worker");
-    worker.register_handlers(&["run"]);
+    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
     worker.drain_frames();
 
     let before = k.ledger().retention_counts();
@@ -87,7 +87,7 @@ fn sdk_declared_policy_overrides_string_inference() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let sender = k.attach_domain("decl_sender");
     let worker = k.attach_domain("decl_worker");
-    worker.register_handlers(&["run"]);
+    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Run"])]);
     worker.drain_frames();
 
     // message_type "Run" 会被字符串推断为 Durable；SDK 声明 Volatile 必须覆盖它。
@@ -132,7 +132,7 @@ fn i3_nondurable_terminal_leaves_no_resident_state() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let sender = k.attach_domain("i3_sender");
     let worker = k.attach_domain("i3_worker");
-    worker.register_handlers(&["run"]);
+    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile"])]);
     worker.drain_frames();
 
     for seq in 1..=100u64 {
@@ -178,7 +178,7 @@ fn i1_live_and_historical_rows_never_coexist_on_disk() {
         let k = AtelierKernel::open_with_db(&path).unwrap();
         let sender = k.attach_domain("i1_disk_sender");
         let worker = k.attach_domain("i1_disk_worker");
-        worker.register_handlers(&["run"]);
+        worker.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile", "Run"])]);
         worker.drain_frames();
         id = sender.send_one_with_seq(
             1,

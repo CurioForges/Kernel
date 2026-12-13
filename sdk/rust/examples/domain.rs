@@ -1,11 +1,35 @@
 use atelier_sdk::AtelierDomain;
-use serde_json::json;
+use serde_json::{Value, json};
+
+#[path = "support/strict_contract.rs"]
+mod strict_contract;
+
+fn contract(purpose: &str, types: &[&str], data: (Value, Value), result: (Value, Value)) -> Value {
+    let messages: Vec<_> = types.iter().map(|message_type| json!({
+        "message_type": message_type,
+        "params_schema": {"const": {}},
+        "data_schema": data.0,
+        "result_schema": result.0,
+        "example": {"params": {}, "data": data.1, "result": result.1},
+    })).collect();
+    json!({"purpose": purpose, "version": 1, "messages": messages})
+}
+
+fn opaque_json() -> (Value, Value) { (json!(true), json!({"text": "hello"})) }
+fn empty() -> (Value, Value) { (json!({"const": {}}), json!({})) }
+fn object(example: Value) -> (Value, Value) { (json!({"type": "object"}), example) }
+
+
 #[tokio::main]
 async fn main() -> Result<(),Box<dyn std::error::Error>>{
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--strict-contract-fixture") {
+        return strict_contract::run(args.collect()).await;
+    }
     let domain=AtelierDomain::new("rust_sdk_test");
-    domain.handler("echo","Echo opaque JSON",|msg|async move{Ok(msg.data)});
+    domain.handler("echo", contract("Echo opaque JSON", &["echo", "Echo", "IntegrationTest"], opaque_json(), opaque_json()),|msg|async move{Ok(msg.data)});
     let d=domain.clone();
-    domain.handler("storage","Storage roundtrip",move|msg|{
+    domain.handler("storage", contract("Storage roundtrip", &["IntegrationTest"], empty(), object(json!({"items": [{"data": {"value": 2}}], "count": 1}))),move|msg|{
         let d=d.clone();
         async move{
             let id=msg.message_id;
@@ -17,7 +41,7 @@ async fn main() -> Result<(),Box<dyn std::error::Error>>{
         }
     });
     let d = domain.clone();
-    domain.handler("storage_page", "StorageQuery page and receipt", move |msg| {
+    domain.handler("storage_page", contract("StorageQuery page and receipt", &["IntegrationTest"], object(json!({"limit": 1, "page": true})), object(json!({"items": [], "count": 0, "has_more": false}))), move |msg| {
         let d = d.clone();
         async move {
             Ok(match d.storage_query(msg.data).await {
@@ -27,22 +51,22 @@ async fn main() -> Result<(),Box<dyn std::error::Error>>{
         }
     });
     let d=domain.clone();
-    domain.handler("rpc","Nested SDK request",move|msg|{
+    domain.handler("rpc", contract("Nested SDK request", &["IntegrationTest"], opaque_json(), opaque_json()),move|msg|{
         let d=d.clone();async move{
             Ok(d.request("rust_sdk_test.echo","Echo",json!({}),msg.data,None).await?.data)
         }
     });
     let d=domain.clone();
-    domain.handler("cross_language","Call a peer domain",move|msg|{
+    domain.handler("cross_language", contract("Call a peer domain", &["IntegrationTest"], (json!({"type": "object", "required": ["target", "payload"], "properties": {"target": {"type": "string"}}}), json!({"target": "rust_sdk_test.echo", "payload": {"text": "hello"}})), opaque_json()),move|msg|{
         let d=d.clone();
         async move {
             let target=msg.data["target"].as_str().ok_or_else(||atelier_sdk::DomainExecutionFailed(json!({"error":"missing target"})))?;
             Ok(d.request(target,"Echo",json!({}),msg.data["payload"].clone(),None).await?.data)
         }
     });
-    domain.handler("fail","Return opaque application error",|_|async{Err(atelier_sdk::DomainExecutionFailed(json!({"error":{"code":"demo","retryable":false}})))});
+    domain.handler("fail", contract("Return opaque application error", &["IntegrationTest"], empty(), (json!({"const": {"ok": true}}), json!({"ok": true}))),|_|async{Err(atelier_sdk::DomainExecutionFailed(json!({"error":{"code":"demo","retryable":false}})))});
     let d=domain.clone();
-    domain.handler("file_write","C4 write and reference",move|msg|{
+    domain.handler("file_write", contract("C4 write and reference", &["IntegrationTest"], object(json!({"path": "out/rust.bin", "text": "hello"})), object(json!({"meta": {"size": 5}, "file": {"__atelier_file__": {"owner": "rust_sdk_test", "virtual_path": "out/rust.bin"}}}))),move|msg|{
         let d=d.clone();async move{
             let path=msg.data["path"].as_str().unwrap_or("out/rust.bin");
             let bytes=msg.data["text"].as_str().unwrap_or("").as_bytes();
@@ -51,7 +75,7 @@ async fn main() -> Result<(),Box<dyn std::error::Error>>{
         }
     });
     let d=domain.clone();
-    domain.handler("file_read","C4 explicit file resolution",move|msg|{
+    domain.handler("file_read", contract("C4 explicit file resolution", &["IntegrationTest"], (json!({"type": "object", "required": ["file"], "properties": {"file": {"type": "object"}}}), json!({"file": {"__atelier_file__": {"owner": "rust_sdk_test", "virtual_path": "out/rust.bin"}}})), object(json!({"text": "hello"}))),move|msg|{
         let d=d.clone();async move{
             use tokio::io::AsyncReadExt;
             let mut f=d.open_file_reference(&msg.data["file"]).await?;
@@ -61,11 +85,11 @@ async fn main() -> Result<(),Box<dyn std::error::Error>>{
         }
     });
     let d=domain.clone();
-    domain.handler("file_delete","C4 delete",move|msg|{
+    domain.handler("file_delete", contract("C4 delete", &["IntegrationTest"], (json!({"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}}}), json!({"path": "out/rust.bin"})), object(json!({"deleted": true}))),move|msg|{
         let d=d.clone();async move{Ok(d.delete_object(msg.data["path"].as_str().unwrap(),None).await?)}
     });
     let d=domain.clone();
-    domain.handler("log","Log frame",move|_|{let d=d.clone();async move{d.log("info","rust sdk e2e",json!({})).await?;Ok(json!({"ok":true}))}});
+    domain.handler("log", contract("Log frame", &["IntegrationTest"], empty(), (json!({"const": {"ok": true}}), json!({"ok": true}))),move|_|{let d=d.clone();async move{d.log("info","rust sdk e2e",json!({})).await?;Ok(json!({"ok":true}))}});
     let d=domain.clone();
     let mode=std::env::args().nth(1).unwrap_or_default();
     let delay=std::env::args().nth(2).and_then(|v|v.parse::<u64>().ok()).unwrap_or(0);

@@ -4,7 +4,7 @@
 ## 安装
 从 [v0.0.7 发行页](https://github.com/CurioForges/Kernel/releases/tag/v0.0.7) 下载 `atelier-sdk-0.0.7.crate` 并核对 SHA-256。在域的 Cargo 项目中执行 `tar -xzf atelier-sdk-0.0.7.crate`，再声明 `atelier-sdk = { path = "atelier-sdk-0.0.7" }`。路径相对于使用方的 Cargo.toml。这不是 crates.io 安装项。开发时需要 Rust/Cargo，运行编译后的业务域无需额外语言运行时；kernel_boot.json 的 command 指向可执行文件。
 
-此示例另需 `serde_json = "1"` 和 `tokio = { version = "1", features = ["macros", "rt-multi-thread"] }`。
+以下示例使用包含处理器契约的内核和 SDK，另需 `serde_json = "1"` 和 `tokio = { version = "1", features = ["macros", "rt-multi-thread"] }`。
 
 ```rust
 use atelier_sdk::AtelierDomain;
@@ -12,7 +12,17 @@ use serde_json::json;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let d = AtelierDomain::new("order");
-    d.handler("echo", "Echo JSON", |msg| async move { Ok(json!({"echo":msg.data})) });
+    d.handler("echo", json!({
+        "purpose": "Echo JSON",
+        "version": 1,
+        "messages": [{
+            "message_type": "echo",
+            "params_schema": {"const": {}},
+            "data_schema": true,
+            "result_schema": {"type": "object", "required": ["echo"]},
+            "example": {"params": {}, "data": {"text": "hello"}, "result": {"echo": {"text": "hello"}}}
+        }]
+    }), |msg| async move { Ok(json!({"echo": msg.data})) });
     d.run().await?;
     Ok(())
 }
@@ -31,7 +41,7 @@ let page = domain.storage_query(serde_json::json!({
 ~~~
 
 ## API
-run/run_with/shutdown/bindings；handler；send/send_many/request；wait_result/wait_results/forget_result/report_receipt；on_*；storage_*；query_*；supervisor_*；subscribe_*/unsubscribe_*；notify/log；stats。request 返回完整 Receipt；基础设施方法返回 data；Option<Duration> 的 None 不设置默认超时；DomainExecutionFailed(Value) 原样传递业务失败。
+run/run_with/shutdown/bindings；handler(name, contract, f)；send/send_many/request；wait_result/wait_results/forget_result/report_receipt；on_*；storage_*；query_*；supervisor_*；subscribe_*/unsubscribe_*；notify/log；stats。request 返回完整 Receipt；基础设施方法返回 data；Option<Duration> 的 None 不设置默认超时；DomainExecutionFailed(Value) 原样传递业务失败。
 
 在滚动更新或托管端口场景下，`run_with` 等待 `on_start` 完成再报告应用就绪。无需初始化时可用 `run`。详见 [启动握手](../SDK_CONTRACT.md#application-startup-handshake)。
 

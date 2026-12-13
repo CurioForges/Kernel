@@ -248,13 +248,14 @@ impl PipeSender {
         ledger: &crate::services::ledger::KernelLedger,
         msg: &crate::core::protocol::KernelMessage,
         seq: u64,
+        contract: Arc<crate::handler_contracts::MessageContract>,
     ) -> Result<(crate::services::ledger::DeliveryRecord, bool), QueueError> {
         let mut state = self.0.state.lock();
         if state.closed {
             return Err(QueueError("domain output disconnected".into()));
         }
         let channel_seq = state.business_seq;
-        let (record, created) = ledger.record_delivery(msg, seq, &self.0.channel, channel_seq);
+        let (record, created) = ledger.record_delivery(msg, seq, &self.0.channel, channel_seq, contract);
         if created {
             state.business_seq += 1;
             if msg.delivery == DeliveryPolicy::Durable {
@@ -770,7 +771,7 @@ mod tests {
         let kernel = AtelierKernel::new_in_memory().unwrap();
         let sender = kernel.attach_domain("sender");
         let worker = kernel.attach_domain("worker");
-        worker.register_handlers(&["run"]);
+        worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
         worker.drain_frames();
         let ids = sender.send(
             vec!["worker.run".into()],
@@ -779,7 +780,7 @@ mod tests {
             json!({"secret":"original"}),
         );
         let replacement = kernel.attach_domain("worker");
-        replacement.register_handlers(&["run"]);
+        replacement.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
         assert!(
             !replacement
                 .drain_frames()

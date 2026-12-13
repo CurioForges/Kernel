@@ -303,7 +303,17 @@ import asyncio, os, sys
 from pathlib import Path
 from atelier_sdk import AtelierDomain
 domain = AtelierDomain("worker")
-@domain.handler("ping")
+@domain.handler("ping", {
+    "purpose": "Report the serving process ID",
+    "version": 1,
+    "messages": [{
+        "message_type": "ping",
+        "params_schema": {"const": {}},
+        "data_schema": {"const": {}},
+        "result_schema": {"type": "object", "properties": {"pid": {"type": "integer"}}, "required": ["pid"]},
+        "example": {"params": {}, "data": {}, "result": {"pid": 1}},
+    }],
+})
 async def ping(msg):
     return {"pid": os.getpid()}
 
@@ -358,6 +368,13 @@ asyncio.run(domain.run_async(on_start=start))
         updated["data"]["new_pid"]
     );
     assert_eq!(snapshot["data"]["routes"], json!(["worker.ping"]));
+    let discover = ["handlers", "--target", "worker.ping"];
+    assert_eq!(cli(&discover, Some("incorrect"))["error"], "unauthorized");
+    let discovery = cli(&discover, Some(&token));
+    assert_eq!(discovery["data"]["routes"], json!(["worker.ping"]));
+    let live = &discovery["data"]["handlers"][0];
+    assert_eq!(live["instance_id"], updated["data"]["instance_id"]);
+    assert_eq!(live["contract"]["messages"][0]["example"]["result"], json!({"pid": 1}));
 
     let db = dir.0.join("kernel.db");
     std::fs::File::create(&db).unwrap();

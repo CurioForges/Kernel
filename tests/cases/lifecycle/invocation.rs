@@ -17,7 +17,15 @@ from atelier_sdk import AtelierDomain, DomainExecutionFailed
 
 domain = AtelierDomain("probe")
 
-@domain.handler("echo")
+
+def contract(*types):
+    return dict(purpose="Exercise SDK integration", version=1, messages=[
+        dict(message_type=kind, params_schema=dict(type="object"), data_schema=True, result_schema=True,
+             example=dict(params=dict(), data=dict(), result=dict()))
+        for kind in types
+    ])
+
+@domain.handler("echo", contract("echo", "Probe"))
 async def echo(msg):
     if isinstance(msg.data, dict):
         if msg.data.get("fail"):
@@ -25,7 +33,7 @@ async def echo(msg):
         await asyncio.sleep(msg.data.get("delay", 0))
     return {"type": msg.message_type, "params": msg.params, "data": msg.data}
 
-@domain.handler("回显")
+@domain.handler("回显", contract("回显"))
 def echo_unicode(msg):
     return {"type": msg.message_type, "params": msg.params, "data": msg.data}
 

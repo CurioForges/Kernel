@@ -1,4 +1,5 @@
 use crate::services::outbox::PipeSender;
+use crate::handler_contracts::{self, Handlers};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
@@ -122,7 +123,7 @@ impl LogSubscriptionFilter {
 pub struct CandidateEntry {
     pub instance_id: u64,
     pub pipe_tx: PipeSender,
-    pub handlers: HashMap<String, String>,
+    pub(crate) handlers: Handlers,
     pub ready: bool,
 }
 
@@ -166,8 +167,7 @@ struct DomainEntry {
     instance_id: u64,
     status: DomainStatus,
     pipe_tx: Option<PipeSender>,
-    /// Maps `handler_name -> description`.
-    handlers: HashMap<String, String>,
+    handlers: Handlers,
     candidate: Option<CandidateEntry>,
     draining: Vec<DrainingEntry>,
 }
@@ -576,7 +576,7 @@ impl KernelRouter {
             if entry
                 .candidate
                 .as_ref()
-                .is_some_and(|c| c.instance_id == candidate_instance_id)
+                .is_some_and(|c| c.instance_id == candidate_instance_id && c.ready)
             {
                 if let Some(candidate) = entry.candidate.take() {
                     if let Some(old_pipe) = entry.pipe_tx.take() {
@@ -751,9 +751,25 @@ impl KernelRouter {
         handler_filter: Option<&str>,
         include_inactive: bool,
     ) -> Vec<HandlerDescriptor> {
+        self.handler_snapshot(domain_filter, target_filter, handler_filter, include_inactive, usize::MAX)
+            .expect("unbounded local handler snapshot")
+    }
+
+    fn handler_snapshot(
+        &self,
+        domain_filter: Option<&str>,
+        target_filter: Option<&str>,
+        handler_filter: Option<&str>,
+        include_inactive: bool,
+        max_bytes: usize,
+    ) -> Result<Vec<HandlerDescriptor>, &'static str> {
         let domains = self.domains.read();
         let mut descriptors = Vec::new();
+        let mut bytes = 0;
         for (domain_id, entry) in domains.iter() {
+            if domain_id == "kernel" {
+                continue;
+            }
             if !include_inactive && entry.status != DomainStatus::Active {
                 continue;
             }
@@ -763,7 +779,7 @@ impl KernelRouter {
             {
                 continue;
             }
-            for (handler, desc) in &entry.handlers {
+            for (handler, contract) in &entry.handlers {
                 let target = format!("{domain_id}.{handler}");
                 if let Some(tf) = target_filter
                     && !tf.is_empty()
@@ -777,17 +793,40 @@ impl KernelRouter {
                 {
                     continue;
                 }
+                // Allow space for the descriptor and response envelope as well as the contract.
+                bytes += contract.bytes * 2 + target.len() * 4 + 256;
+                if bytes > max_bytes {
+                    return Err("handler_discovery_limit");
+                }
                 descriptors.push(HandlerDescriptor {
                     target,
                     domain: domain_id.clone(),
                     handler: handler.clone(),
-                    description: desc.clone(),
+                    description: contract.definition["purpose"].as_str().unwrap().into(),
+                    contract: contract.definition.clone(),
+                    instance_id: entry.instance_id,
                     status: entry.status,
                 });
             }
         }
         descriptors.sort_by(|a, b| a.target.cmp(&b.target));
-        descriptors
+        Ok(descriptors)
+    }
+
+    pub fn query_handlers(&self, params: &Value) -> Result<Value, &'static str> {
+        let descriptors = self.handler_snapshot(
+            params["domain"].as_str(),
+            params["target"].as_str(),
+            params["handler"].as_str(),
+            params["include_inactive"].as_bool().unwrap_or(false),
+            3 * 1024 * 1024,
+        )?;
+        let routes: Vec<_> = descriptors.iter().map(|d| &d.target).collect();
+        let description = (descriptors.len() == 1).then(|| &descriptors[0].description);
+        Ok(json!({
+            "count": descriptors.len(), "routes": routes,
+            "handlers": descriptors, "description": description,
+        }))
     }
 
     /// Looks up the human-readable description for a specific `<domain>.<handler>` target.
@@ -796,7 +835,8 @@ impl KernelRouter {
         let domains = self.domains.read();
         domains
             .get(domain_id)
-            .and_then(|entry| entry.handlers.get(handler).cloned())
+            .and_then(|entry| entry.handlers.get(handler))
+            .map(|contract| contract.definition["purpose"].as_str().unwrap().to_owned())
     }
 
     /// Processes a raw JSON line from a specific process generation `instance_id` of `authenticated_domain`.
@@ -956,12 +996,18 @@ impl KernelRouter {
         instance_id: u64,
         outbound: OutboundMessage,
     ) -> Vec<String> {
-        let invalid = outbound.targets.is_empty()
-            || outbound.message_type.trim().is_empty()
-            || !outbound.params.is_object()
-            || outbound.targets.len() > 1024;
+        let invalid_targets = outbound.targets.is_empty() || outbound.targets.len() > 1024;
+        let invalid_field = if invalid_targets {
+            Some("targets")
+        } else if outbound.message_type.trim().is_empty() {
+            Some("message_type")
+        } else if !outbound.params.is_object() {
+            Some("params")
+        } else {
+            None
+        };
         let mut seen = HashSet::new();
-        let targets: Vec<String> = if invalid {
+        let targets: Vec<String> = if invalid_targets {
             vec!["kernel.contract".into()]
         } else {
             outbound
@@ -1088,10 +1134,10 @@ impl KernelRouter {
                 timestamp: ingress_ts,
                 data: outbound.data.clone(),
             };
-            if invalid {
-                let data = Some(
-                    json!({"error":"contract_validation_failed","reason":"targets must be non-empty, message_type must be non-empty, and params must be a JSON object"}),
-                );
+            if let Some(field) = invalid_field {
+                let data = Some(handler_contracts::error(
+                    "contract_validation_failed", target, Some(&outbound.message_type), field, "",
+                ));
                 let (record, _) = self.ledger.record_initial_target_state_locked(
                     message_id,
                     &kernel_msg.logical_id,
@@ -1206,198 +1252,85 @@ impl KernelRouter {
 
         match msg.message_type.as_str() {
             MSG_REGISTER_HANDLERS => {
-                let desc_map = msg.params.get("descriptions").and_then(Value::as_object);
-                let handlers_opt =
-                    msg.params
-                        .get("handlers")
-                        .and_then(Value::as_array)
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|item| {
-                                    if let Some(name) = item.as_str() {
-                                        let trimmed = name.trim();
-                                        if trimmed.is_empty() || trimmed.contains('.') {
-                                            return None;
-                                        }
-                                        let desc = desc_map
-                                            .and_then(|m| m.get(trimmed))
-                                            .and_then(Value::as_str)
-                                            .unwrap_or("")
-                                            .trim()
-                                            .to_string();
-                                        Some((trimmed.to_string(), desc))
-                                    } else if let Some(obj) = item.as_object() {
-                                        let name = obj
-                                            .get("name")
-                                            .or_else(|| obj.get("handler"))
-                                            .and_then(Value::as_str)?
-                                            .trim();
-                                        if name.is_empty() || name.contains('.') {
-                                            return None;
-                                        }
-                                        let desc = obj
-                                            .get("description")
-                                            .or_else(|| obj.get("doc"))
-                                            .and_then(Value::as_str)
-                                            .or_else(|| {
-                                                desc_map
-                                                    .and_then(|m| m.get(name))
-                                                    .and_then(Value::as_str)
-                                            })
-                                            .unwrap_or("")
-                                            .trim()
-                                            .to_string();
-                                        Some((name.to_string(), desc))
-                                    } else {
-                                        None
-                                    }
-                                })
-                                .collect::<Vec<(String, String)>>()
-                        });
-
-                let Some(handlers) = handlers_opt.filter(|h| !h.is_empty()) else {
-                    self.complete_kernel_internal_target(
-                        source_domain,
-                        msg,
-                        ContractStatus::ExecutionFailed,
-                        Some(json!({
-                            "error": "invalid_handlers_param",
-                            "reason": "params.handlers must be a non-empty array of handler names",
-                        })),
-                    );
-                    return;
+                let handlers = match handler_contracts::compile(source_domain, &msg.params["handlers"]) {
+                    Ok(handlers) => handlers,
+                    Err(error) => {
+                        let origin = self.ledger.source_instance(&msg.message_id);
+                        if let Some(candidate) = self.domains.write().get_mut(source_domain)
+                            .and_then(|entry| entry.candidate.as_mut())
+                            .filter(|candidate| Some(candidate.instance_id) == origin)
+                        {
+                            candidate.ready = false;
+                        }
+                        self.complete_kernel_internal_target(
+                            source_domain, msg, ContractStatus::ContractInvalid, Some(error),
+                        );
+                        return;
+                    }
                 };
-
                 if let Err(error) = self.storage.ensure_domain_table(source_domain) {
                     self.complete_kernel_internal_target(source_domain,msg,ContractStatus::ExecutionFailed,Some(json!({"error":"domain_storage_unavailable","reason":error.to_string()})));
                     return;
                 }
-
-                let mut registered_routes = Vec::new();
-                let mut registered_handlers = Vec::new();
-                let mut candidate_pipe_opt = None;
-                {
+                let origin = self.ledger.source_instance(&msg.message_id);
+                let mut registered_routes: Vec<_> = handlers.keys()
+                    .map(|name| format!("{source_domain}.{name}")).collect();
+                registered_routes.sort();
+                let registered_handlers: Vec<_> = registered_routes.iter().map(|target| {
+                    let (_, name) = parse_target_address(target).unwrap();
+                    json!({
+                        "target": target, "domain": source_domain, "handler": name,
+                        "description": handlers[name].definition["purpose"],
+                    })
+                }).collect();
+                let registration = {
                     let mut domains = self.domains.write();
-                    if let Some(entry) = domains.get_mut(source_domain) {
-                        if let Some(cand) = &mut entry.candidate {
-                            if Some(cand.instance_id)
-                                == self.ledger.source_instance(&msg.message_id)
-                            {
-                                cand.handlers.clear();
-                                for (h, desc) in &handlers {
-                                    let full_route = format!("{source_domain}.{h}");
-                                    cand.handlers.insert(h.clone(), desc.clone());
-                                    registered_routes.push(full_route.clone());
-                                    registered_handlers.push(json!({
-                                        "target": full_route,
-                                        "domain": source_domain,
-                                        "handler": h,
-                                        "description": desc,
-                                    }));
-                                }
-                                cand.ready = true;
-                                candidate_pipe_opt = Some(cand.pipe_tx.clone());
+                    let entry = domains.entry(source_domain.to_string()).or_insert_with(|| DomainEntry {
+                        instance_id: self.next_instance_id.fetch_add(1, Ordering::Relaxed),
+                        status: DomainStatus::Spawning,
+                        pipe_tx: None,
+                        handlers: HashMap::new(),
+                        candidate: None,
+                        draining: Vec::new(),
+                    });
+                    if let Some(candidate) = entry.candidate.as_mut()
+                        .filter(|candidate| Some(candidate.instance_id) == origin)
+                    {
+                        candidate.handlers = handlers;
+                        candidate.ready = true;
+                        Ok("candidate_ready")
+                    } else if origin.is_some_and(|id| id != 0 && id != entry.instance_id) {
+                        Err("stale_generation_registration")
+                    } else {
+                        let retained = entry.handlers.iter()
+                            .filter(|(name, _)| !handlers.contains_key(*name));
+                        let count = retained.clone().count() + handlers.len();
+                        let bytes = retained.map(|(_, value)| value.bytes)
+                            .chain(handlers.values().map(|value| value.bytes))
+                            .sum::<usize>() + 1;
+                        if count > handler_contracts::MAX_HANDLERS || bytes > handler_contracts::MAX_REGISTRATION_BYTES {
+                            Err("handler_contract_limit")
+                        } else {
+                            let mut routes = self.routes.write();
+                            entry.handlers.extend(handlers);
+                            entry.status = DomainStatus::Active;
+                            for target in &registered_routes {
+                                routes.insert(target.clone(), source_domain.to_string());
                             }
+                            self.observer.record_domain_state(source_domain, entry.instance_id, DomainStatus::Active, None);
+                            Ok("active")
                         }
                     }
-                }
-
-                if let Some(cand_pipe) = candidate_pipe_opt {
-                    if let ReceiptTransition::Advanced { receipt, .. } =
-                        self.ledger.advance_status_locked(
-                            "kernel",
-                            &msg.message_id,
-                            &msg.target,
-                            ContractStatus::Completed,
-                            Some(json!({
-                                "domain": source_domain,
-                                "status": "candidate_ready",
-                                "registered_routes": registered_routes,
-                                "handlers": registered_handlers,
-                            })),
-                        )
-                    {
-                        self.observer.emit(
-                            source_domain,
-                            &msg.target,
-                            &msg.message_id,
-                            &msg.logical_id,
-                            receipt.seq,
-                            &msg.message_type,
-                            ContractStatus::Completed,
-                            receipt.data.clone(),
-                        );
-                        let _ = cand_pipe; // All receipt stages use the same authenticated origin path.
-                        self.send_to_domain_pipe(
-                            source_domain,
-                            KernelToDomainFrame::Receipt(receipt),
-                        );
-                    }
-                    return;
-                }
-
-                {
-                    let mut domains = self.domains.write();
-                    let mut routes = self.routes.write();
-                    let entry =
-                        domains
-                            .entry(source_domain.to_string())
-                            .or_insert_with(|| DomainEntry {
-                                instance_id: self.next_instance_id.fetch_add(1, Ordering::Relaxed),
-                                status: DomainStatus::Active,
-                                pipe_tx: None,
-                                handlers: HashMap::new(),
-                                candidate: None,
-                                draining: Vec::new(),
-                            });
-                    if self
-                        .ledger
-                        .source_instance(&msg.message_id)
-                        .is_some_and(|origin| origin != 0 && origin != entry.instance_id)
-                    {
-                        drop(routes);
-                        drop(domains);
-                        self.complete_kernel_internal_target(
-                            source_domain,
-                            msg,
-                            ContractStatus::ExecutionFailed,
-                            Some(json!({"error":"stale_generation_registration"})),
-                        );
-                        return;
-                    }
-                    entry.status = DomainStatus::Active;
-                    self.observer.record_domain_state(
-                        source_domain,
-                        entry.instance_id,
-                        DomainStatus::Active,
-                        None,
-                    );
-
-                    for (h, desc) in handlers {
-                        let full_route = format!("{source_domain}.{h}");
-                        entry.handlers.insert(h.clone(), desc.clone());
-                        routes.insert(full_route.clone(), source_domain.to_string());
-                        registered_routes.push(full_route.clone());
-                        registered_handlers.push(json!({
-                            "target": full_route,
-                            "domain": source_domain,
-                            "handler": h,
-                            "description": desc,
-                        }));
-                    }
-                }
-
-                self.complete_kernel_internal_target(
-                    source_domain,
-                    msg,
-                    ContractStatus::Completed,
-                    Some(json!({
-                        "domain": source_domain,
-                        "status": "active",
-                        "registered_routes": registered_routes,
+                };
+                let (status, data) = match registration {
+                    Ok(status) => (ContractStatus::Completed, json!({
+                        "domain": source_domain, "status": status, "registered_routes": registered_routes,
                         "handlers": registered_handlers,
                     })),
-                );
+                    Err(code) => (ContractStatus::ContractInvalid,
+                        handler_contracts::error(code, source_domain, None, "handlers", "")),
+                };
+                self.complete_kernel_internal_target(source_domain, msg, status, Some(data));
             }
             MSG_UNREGISTER_HANDLERS => {
                 let mut removed_routes = Vec::new();
@@ -1429,38 +1362,13 @@ impl KernelRouter {
                 );
             }
             MSG_QUERY_HANDLERS => {
-                let domain_filter = msg.params.get("domain").and_then(Value::as_str);
-                let target_filter = msg.params.get("target").and_then(Value::as_str);
-                let handler_filter = msg.params.get("handler").and_then(Value::as_str);
-                let include_inactive = msg
-                    .params
-                    .get("include_inactive")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-
-                let descriptors = self.available_handlers(
-                    domain_filter,
-                    target_filter,
-                    handler_filter,
-                    include_inactive,
-                );
-                let routes: Vec<String> = descriptors.iter().map(|d| d.target.clone()).collect();
-                let single_description = if descriptors.len() == 1 {
-                    Some(descriptors[0].description.clone())
-                } else {
-                    target_filter.and_then(|tf| self.handler_description(tf))
+                let (status, data) = match self.query_handlers(&msg.params) {
+                    Ok(data) => (ContractStatus::Completed, data),
+                    Err(code) => (ContractStatus::ContractInvalid,
+                        json!({"error": code, "reason": "filter handler discovery by domain or target"})),
                 };
-
                 self.complete_kernel_internal_target(
-                    source_domain,
-                    msg,
-                    ContractStatus::Completed,
-                    Some(json!({
-                        "count": descriptors.len(),
-                        "routes": routes,
-                        "handlers": descriptors,
-                        "description": single_description,
-                    })),
+                    source_domain, msg, status, Some(data),
                 );
             }
             other => {
@@ -1992,7 +1900,12 @@ impl KernelRouter {
             .domains
             .read()
             .iter()
-            .map(|(id, e)| (id.clone(), e.status, e.instance_id, e.handlers.clone()))
+            .map(|(id, e)| {
+                let descriptions: HashMap<_, _> = e.handlers.iter()
+                    .map(|(name, contract)| (name.clone(), contract.definition["purpose"].as_str().unwrap().to_owned()))
+                    .collect();
+                (id.clone(), e.status, e.instance_id, descriptions)
+            })
             .collect();
         let supervisor_opt = self.supervisor();
 
@@ -2546,59 +2459,58 @@ impl KernelRouter {
         let _publication = gate.lock();
         let target = msg.target.clone();
 
-        // Check route table and target domain active pipe along with its generation `instance_id`.
-        let target_pipe_opt = {
+        // Snapshot the pipe and contract under the same locks as registration and cutover.
+        let route = {
             let domains = self.domains.read();
             let routes = self.routes.read();
-            routes.get(&target).and_then(|target_domain| {
-                domains.get(target_domain).and_then(|entry| {
-                    if entry.status == DomainStatus::Active {
-                        entry.pipe_tx.clone().map(|tx| (entry.instance_id, tx))
-                    } else {
-                        None
-                    }
-                })
+            routes.get(&target).and_then(|domain| {
+                let entry = domains.get(domain)?;
+                let (_, handler) = parse_target_address(&target)?;
+                if entry.status != DomainStatus::Active {
+                    return None;
+                }
+                let contract = entry.handlers.get(handler)?.messages.get(&msg.message_type).cloned();
+                Some((entry.pipe_tx.clone()?, contract))
             })
         };
-
-        let Some((_target_instance_id, target_pipe)) = target_pipe_opt else {
-            // Core Rule: Target does not exist or is not ready -> DO NOT SEND, return `TargetInvalid`.
-            let err_data = Some(json!({
-                "error": "target_not_found_or_inactive",
-                "target": target,
-            }));
-            let (rec, created) = self.ledger.record_initial_target_state_locked(
-                &msg.message_id,
-                &msg.logical_id,
-                seq,
-                source_domain,
-                &target,
-                &msg.message_type,
-                msg.delivery,
-                ContractStatus::TargetInvalid,
-                err_data.clone(),
-            );
-            if created || rec.status == ContractStatus::ExecutionFailed {
-                self.observer.emit(
-                    source_domain,
-                    &target,
-                    &msg.message_id,
-                    &msg.logical_id,
-                    seq,
-                    &msg.message_type,
-                    rec.status,
-                    rec.data.clone(),
-                );
-                self.send_to_domain_pipe(
-                    source_domain,
-                    KernelToDomainFrame::Receipt(rec.to_receipt()),
-                );
+        let validate = || {
+            let Some((pipe, contract)) = route else {
+                return Err((ContractStatus::TargetInvalid, json!({
+                    "error": "target_not_found_or_inactive", "target": target,
+                })));
+            };
+            let invalid = |code, field, path| (ContractStatus::ContractInvalid,
+                handler_contracts::error(code, &target, Some(&msg.message_type), field, path));
+            let contract = contract.ok_or_else(|| invalid("unsupported_handler_message_type", "message_type", ""))?;
+            for (field, validator, payload) in [
+                ("params", &contract.params, &msg.params), ("data", &contract.data, &msg.data),
+            ] {
+                if let Err(e) = validator.validate(payload) {
+                    return Err(invalid("invalid_handler_input", field, &e.schema_path().to_string()));
+                }
             }
-            return;
+            Ok((pipe, contract))
+        };
+        let (target_pipe, contract) = match validate() {
+            Ok(route) => route,
+            Err((status, error)) => {
+                let (rec, created) = self.ledger.record_initial_target_state_locked(
+                    &msg.message_id, &msg.logical_id, seq, source_domain, &target,
+                    &msg.message_type, msg.delivery, status, Some(error),
+                );
+                if created || rec.status == ContractStatus::ExecutionFailed {
+                    self.observer.emit(
+                        source_domain, &target, &msg.message_id, &msg.logical_id, seq,
+                        &msg.message_type, rec.status, rec.data.clone(),
+                    );
+                    self.send_to_domain_pipe(source_domain, KernelToDomainFrame::Receipt(rec.to_receipt()));
+                }
+                return;
+            }
         };
 
         // Reliable admission commits the record and complete envelope in the same transaction.
-        let (sent_rec, created) = match target_pipe.accept(&self.ledger, &msg, seq) {
+        let (sent_rec, created) = match target_pipe.accept(&self.ledger, &msg, seq, contract) {
             Ok(result) => result,
             Err(error) => {
                 let (mut failed, _) = self.ledger.record_initial_target_state_locked(
@@ -3121,7 +3033,7 @@ mod generation_acceptance_tests {
                     targets: vec![KERNEL_REGISTRY_TARGET.into()],
                     message_type: MSG_REGISTER_HANDLERS.into(),
                     delivery: None,
-                    params: json!({"handlers":[name]}),
+                    params: json!({"handlers":[crate::handler_fixture::handler(name, &["Durable"])]}),
                     data: json!({}),
                 }),
             )
@@ -3131,7 +3043,7 @@ mod generation_acceptance_tests {
     fn candidate_sequence_registration_and_receipts_are_isolated_from_old_generation() {
         let k = crate::AtelierKernel::new_in_memory().unwrap();
         let old = k.attach_domain("worker");
-        old.register_handlers(&["old"]);
+        old.register_handlers(&[crate::handler_fixture::handler("old", &["Durable"])]);
         old.drain_frames();
         let sender = k.attach_domain("sender");
         let pending = sender.send_one(
@@ -3222,7 +3134,7 @@ mod generation_acceptance_tests {
     fn candidate_eof_removes_candidate_readiness_without_revoking_active_routes() {
         let k = crate::AtelierKernel::new_in_memory().unwrap();
         let old = k.attach_domain("worker");
-        old.register_handlers(&["old"]);
+        old.register_handlers(&[crate::handler_fixture::handler("old", &["Durable"])]);
         old.drain_frames();
         let (tx, _rx) = crate::services::outbox::channel(k.ledger().db_conn.as_ref().unwrap().clone());
         let candidate = k.router().attach_candidate_pipe("worker", tx);
@@ -3250,7 +3162,7 @@ mod receipt_publication_failure_tests {
         let k = crate::AtelierKernel::new_in_memory().unwrap();
         let sender = k.attach_domain("sender");
         let worker = k.attach_domain("worker");
-        worker.register_handlers(&["run"]);
+        worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
         worker.drain_frames();
         let id = sender.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));
         worker.drain_frames();

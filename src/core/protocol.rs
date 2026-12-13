@@ -213,8 +213,10 @@ pub struct HandlerDescriptor {
     pub domain: String,
     /// Handler name within the domain.
     pub handler: String,
-    /// Human/developer-readable description extracted from function docstring or comments.
+    /// Explicit producer-declared purpose.
     pub description: String,
+    pub contract: Value,
+    pub instance_id: u64,
     /// Current lifecycle status of the owning domain.
     pub status: DomainStatus,
 }
@@ -312,6 +314,8 @@ pub enum ContractStatus {
     TargetInvalid,
     /// Malformed frame or invalid contract metadata.
     ContractInvalid,
+    /// A handler reported success, but its result failed its declared schema.
+    ResponseContractInvalid,
     /// Target handler returned an error, crashed mid-flight, or timed out.
     ExecutionFailed,
 }
@@ -326,6 +330,7 @@ impl ContractStatus {
             ContractStatus::Completed
             | ContractStatus::TargetInvalid
             | ContractStatus::ContractInvalid
+            | ContractStatus::ResponseContractInvalid
             | ContractStatus::ExecutionFailed => 4,
         }
     }
@@ -337,6 +342,7 @@ impl ContractStatus {
             ContractStatus::Completed
                 | ContractStatus::TargetInvalid
                 | ContractStatus::ContractInvalid
+                | ContractStatus::ResponseContractInvalid
                 | ContractStatus::ExecutionFailed
         )
     }

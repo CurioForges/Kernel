@@ -68,6 +68,7 @@ UTF-8、一行一个 JSON、`\n` 分隔（`\r\n` 也接受）。
 | `update` | `domain`, `spec?`, `probe_handler?`, `timeout_ms?` | `{domain, status, new_pid, old_pid, instance_id}` | `supervisor.update_process_domain` |
 | `list` | — | `{domains:[{domain_id, pid, status, restarts}]}` | `list_specs` + router 状态 |
 | `snapshot` | — | `{domains, routes, messages, uptime_ms}` | `list_specs` + `all_domains` + observer 计数 |
+| `handlers` | `domain?`, `target?`, `handler?` | `{count, routes, handlers, description}` | registry 的同一份活跃代际契约 |
 | `ping` | — | `{pong, uptime_ms}` | 存活探测 |
 
 ### 3.1 `attach` 的 `spec`
@@ -86,7 +87,7 @@ Windows 默认尝试把域及其后代纳入独立 Job Object。需要退出该�
 
 ### 3.3 `update` 不带 `spec`
 
-滚动更新期间旧代际继续服务。候选完成处理器注册并报告应用启动成功后，内核才切换业务路由及已配置的端口。候选启动报错、退出或就绪超时会返回 `update_failed`，并保留旧代际。自定义客户端和旧 SDK 的就绪帧要求见 [SDK 启动握手](../SDK_CONTRACT.md#application-startup-handshake)。
+滚动更新期间旧代际继续服务。候选完成契约注册并报告应用启动成功后，内核切换业务路由、契约及已配置的端口。注册拒绝、启动报错、退出或就绪超时均导致更新失败，并保留原服务代际。详见 [SDK 启动握手](../SDK_CONTRACT.md#application-startup-handshake)。
 
 - 该域**来自启动文件**（`--config` 起的内核）→ 重读启动文件，采用文件里的最新规格。文件里删掉了这个域，或文件读不出来 → 显式失败，旧代际保留。
 - 该域是**运行期动态接入**的（不在任何启动文件里）→ 用内存里的规格。
@@ -109,6 +110,7 @@ Windows 默认尝试把域及其后代纳入独立 Job Object。需要退出该�
 | `spawn_failed` | 进程启动失败 | 报告；是否重试由调用方决定 |
 | `already_attached` | 该 id 已有活进程 | 改用 `update` |
 | `update_failed` | 滚动更新失败，旧代际仍存活 | 报告 |
+| `handler_discovery_limit` | 契约发现响应超过单帧预算 | 按域或目标过滤后查询 |
 | `unknown_domain` | `detach` / `update` 的目标不存在 | 视为已达成（幂等） |
 | `shutting_down` | 内核正在退出 | 终止 |
 

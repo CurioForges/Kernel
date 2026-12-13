@@ -63,7 +63,22 @@ my-product-variant/
 
    domain = AtelierDomain("billing")          # 必须等于 kernel_boot.json 里的 domain_id
 
-   @domain.handler("charge")
+   @domain.handler("charge", {
+       "purpose": "按订单记账并发布计费通知",
+       "version": 1,
+       "messages": [{
+           "message_type": "Charge",
+           "params_schema": {"const": {}},
+           "data_schema": {"type": "object", "required": ["order_id", "amount"], "properties": {
+               "order_id": {"type": "string"}, "amount": {"type": "number"},
+           }},
+           "result_schema": {"type": "object", "required": ["ok", "order_id", "charged"], "properties": {
+               "ok": {"const": True}, "order_id": {"type": "string"}, "charged": {"type": "number"},
+           }},
+           "example": {"params": {}, "data": {"order_id": "demo-1", "amount": 12},
+                       "result": {"ok": True, "order_id": "demo-1", "charged": 12}},
+       }],
+   })
    async def on_charge(msg):
        order_id = msg.data.get("order_id", "ORD-001")
        amount = msg.data.get("amount", 0)
@@ -110,7 +125,7 @@ my-product-variant/
    #!/usr/bin/env node
    const { AtelierDomain, DomainExecutionFailed } = require("atelier-sdk");
 
-   const domain = new AtelierDomain();
+   const domain = new AtelierDomain("notify");
 
    domain.handler("send_sms", async (msg) => {
      const { phone, content } = msg.data;
@@ -119,13 +134,28 @@ my-product-variant/
      }
 
      // 写入本域专属存储表 store_notify
-     domain.storageInsert(`sms_${msg.message_id}`, "sms_log", {
+     await domain.storageInsert(`sms_${msg.message_id}`, "sms_log", {
        phone,
        content,
        requested_by: msg.source_domain,
      });
 
      return { delivered: true, phone };
+   }, {
+     purpose: "记录示例短信提交结果",
+     version: 1,
+     messages: [{
+       message_type: "SendSms",
+       params_schema: { const: {} },
+       data_schema: { type: "object", required: ["phone", "content"], properties: {
+         phone: { type: "string" }, content: { type: "string" },
+       } },
+       result_schema: { type: "object", required: ["delivered", "phone"], properties: {
+         delivered: { const: true }, phone: { type: "string" },
+       } },
+       example: { params: {}, data: { phone: "+15550100100", content: "demo" },
+                  result: { delivered: true, phone: "+15550100100" } },
+     }],
    });
 
    domain.run();
@@ -179,7 +209,8 @@ my-product-variant/
 | `--root <path>` | 控制通道模式下的 C4 项目根（**必填**）；同上 |
 | `--init <dir>` | 在目标目录一键生成新变体配置模板与示例域脚手架 |
 | `--check <path>` | 机器宪法静态检查（M1–M7）+ 账本行级完整性；退出码非 0 表示有违规 |
-| `--smoke-test` | 端到端自检：等所有域注册、向每个域的首个路由发探针、校验四阶段与 `hub_logs` |
+| `--smoke-test` | 启动配置中的域，等所有域就绪并注册处理器后退出 |
+| `--smoke-probe <domain.handler> <message-type> <expected-log>` | 配合 `--smoke-test`，执行指定消息的契约示例，校验四阶段回执和该域在探针发出后写入 `hub_logs` 的指定日志，不接受无关启动日志 |
 | `--web-ui` / `--dashboard` | 已移除：内核不再内置网页观察台，传入这两个参数没有任何效果 |
 | `--http-listen <IP:PORT>` | 为常驻内核启用 HTTP 业务调用入口，默认关闭。支持配置启动和运行期装配两种方式 |
 | `--headless` | 禁用 HTTP 监听 |

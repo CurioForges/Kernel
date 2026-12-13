@@ -1,4 +1,7 @@
 //! Explicit integration suite: build SDK example before running this test.
+#[path = "cases/sdk/strict_contracts.rs"]
+mod strict_contracts;
+
 use atelier_kernel::{AtelierKernel, ContractStatus, DomainPipeClient, DomainProcessSpec, KernelBootConfig, KernelToDomainFrame as F};
 use serde_json::{json,Value};
 use std::{path::PathBuf,time::{Duration,Instant}};
@@ -33,23 +36,31 @@ fn rust_python_node_roundtrip(){
 import asyncio
 from atelier_sdk import AtelierDomain, DomainRequestError
 d=AtelierDomain("py_peer")
-@d.handler("echo")
+
+def contract(*types):
+    return dict(purpose="Exercise SDK integration", version=1, messages=[
+        dict(message_type=kind, params_schema=dict(type="object"), data_schema=True, result_schema=True,
+             example=dict(params=dict(), data=dict(), result=dict()))
+        for kind in types
+    ])
+
+@d.handler("echo", contract("IntegrationTest", "Echo"))
 async def echo(msg):
     return msg.data
-@d.handler("call_rust")
+@d.handler("call_rust", contract("IntegrationTest"))
 async def call_rust(msg):
     return (await d.request("rust_sdk_test.echo","Echo",{},msg.data))["data"]
-@d.handler("storage_page")
+@d.handler("storage_page", contract("IntegrationTest"))
 async def storage_page(msg):
     try:
         return await d.storage_query(**msg.data)
     except DomainRequestError as error:
         return {"status": error.status, "data": error.data}
-@d.handler("file_read")
+@d.handler("file_read", contract("IntegrationTest"))
 async def file_read(msg):
     with msg.data["file"] as f:
         return {"text":f.read().decode("utf-8")}
-@d.handler("file_write")
+@d.handler("file_write", contract("IntegrationTest"))
 async def file_write(msg):
     d.enable_file_interception()
     with open("vfs://out/python.bin","wb") as f:
@@ -63,17 +74,23 @@ asyncio.run(d.run_async())
     let script=format!(r#"
 const {{ AtelierDomain }} = require({});
 const d = new AtelierDomain("node_peer");
-d.handler("echo", msg => msg.data);
+function contract(...types) {{
+  return {{ purpose: "Exercise SDK integration", version: 1, messages: types.map(message_type => ({{
+    message_type, params_schema: {{ type: "object" }}, data_schema: true, result_schema: true,
+    example: {{ params: {{}}, data: {{}}, result: {{}} }},
+  }})) }};
+}}
+d.handler("echo", msg => msg.data, contract("IntegrationTest", "Echo"));
 d.handler("storage_page", async msg => {{
     try {{
         return await d.storageQuery(msg.data);
     }} catch (error) {{
         return {{status: error.status, data: error.data}};
     }}
-}});
-d.handler("call_rust", async msg => (await d.request("rust_sdk_test.echo","Echo",{{}},msg.data)).data);
-d.handler("file_read",async msg=>{{const f=msg.data.file;try{{return {{text:(await f.readFile()).toString("utf8")}};}}finally{{await f.close();}}}});
-d.handler("file_write",async ()=>{{d.enableFileInterception();await require("fs/promises").writeFile("vfs://out/node.bin","from node");return {{file:{{__atelier_file__:{{owner:"node_peer",virtual_path:"out/node.bin"}}}}}};}});
+}}, contract("IntegrationTest"));
+d.handler("call_rust", async msg => (await d.request("rust_sdk_test.echo","Echo",{{}},msg.data)).data, contract("IntegrationTest"));
+d.handler("file_read",async msg=>{{const f=msg.data.file;try{{return {{text:(await f.readFile()).toString("utf8")}};}}finally{{await f.close();}}}}, contract("IntegrationTest"));
+d.handler("file_write",async ()=>{{d.enableFileInterception();await require("fs/promises").writeFile("vfs://out/node.bin","from node");return {{file:{{__atelier_file__:{{owner:"node_peer",virtual_path:"out/node.bin"}}}}}};}}, contract("IntegrationTest"));
 d.run();
 "#,serde_json::to_string(&sdk.join("nodejs").to_string_lossy()).unwrap());
     let node=DomainProcessSpec::new("node_peer","node",vec!["-e".into(),script]);

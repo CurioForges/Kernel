@@ -2,6 +2,9 @@
 //!
 //! 这一层不拉起任何子进程，全部在内存 / SQLite 上直接验证核的语义。
 
+#[path = "cases/handler_fixture.rs"]
+mod handler_fixture;
+
 #[path = "cases/unit/invariants.rs"]
 mod invariants;
 #[path = "cases/unit/identity.rs"]

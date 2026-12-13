@@ -23,7 +23,18 @@ impl<'a> InteractiveFrontendDomain<'a> {
     /// and boots the external Python (`order`) and Node.js (`inventory`) domains.
     pub fn attach_and_boot(kernel: &'a AtelierKernel) -> Self {
         let client = kernel.attach_domain("frontend");
-        client.register_handlers(&["notify", "render"]);
+        let handlers = [
+            ("notify", "Display a callback notification", "UiCallback"),
+            ("render", "Display a preview payload", "Render"),
+        ].map(|(name, purpose, message_type)| json!({
+            "name": name, "purpose": purpose, "version": 1,
+            "messages": [{
+                "message_type": message_type, "params_schema": {"type": "object"}, "data_schema": true,
+                "result_schema": {"const": {"displayed_on_frontend": true}},
+                "example": {"params": {}, "data": {"text": "preview"}, "result": {"displayed_on_frontend": true}},
+            }],
+        }));
+        client.register_handlers(&handlers);
         let _ = client.drain_frames();
 
         let slf = Self { kernel, client };

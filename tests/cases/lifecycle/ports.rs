@@ -57,7 +57,7 @@ fn exercise(node: bool) {
     let py = r#"import asyncio,socketserver,threading,sys
 from atelier_sdk import AtelierDomain
 d=AtelierDomain('service')
-@d.handler('ping')
+@d.handler('ping', dict(purpose="Read fixture health", version=1, messages=[dict(message_type="Ping", params_schema=dict(const=dict()), data_schema=dict(const=dict()), result_schema=dict(type="object"), example=dict(params=dict(), data=dict(), result=dict()))]))
 def ping(m):return {'ok':True}
 class H(socketserver.StreamRequestHandler):
  def handle(self):
@@ -75,7 +75,7 @@ d.run(on_start=start)
         "d.run(on_start=start)",
         "asyncio.run(d.run_async(on_start=start))",
     );
-    let js = r#"const {AtelierDomain}=require(process.argv[1]);const net=require('node:net');const d=new AtelierDomain('service');d.handler('ping',()=>({ok:true}));d.runAsync({onStart:async()=>{if(process.argv[2]==='bad')throw Error('intentional startup failure');await new Promise(r=>setTimeout(r,Number(process.argv[3])*1000));for(const ep of Object.values(d.bindings)){await new Promise((resolve,reject)=>{const server=net.createServer(c=>{c.on('data',()=>c.write(process.argv[2]+'\n'));});server.once('error',reject);server.listen(ep.port,ep.host,resolve);});}}}).catch(()=>{process.exitCode=1;});"#;
+    let js = r#"const {AtelierDomain}=require(process.argv[1]);const net=require('node:net');const d=new AtelierDomain('service');d.handler('ping',()=>({ok:true}),{purpose:"Read fixture health", version:1, messages:[{message_type:"Ping", params_schema:{const:{}}, data_schema:{const:{}}, result_schema:{type:"object"}, example:{params:{},data:{},result:{ok:true}}}]});d.runAsync({onStart:async()=>{if(process.argv[2]==='bad')throw Error('intentional startup failure');await new Promise(r=>setTimeout(r,Number(process.argv[3])*1000));for(const ep of Object.values(d.bindings)){await new Promise((resolve,reject)=>{const server=net.createServer(c=>{c.on('data',()=>c.write(process.argv[2]+'\n'));});server.once('error',reject);server.listen(ep.port,ep.host,resolve);});}}}).catch(()=>{process.exitCode=1;});"#;
     let make = |version: &str, delay: &str| -> DomainProcessSpec {
         let args = if node {
             vec![

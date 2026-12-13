@@ -2,7 +2,7 @@
 
 ## Run a two-domain application
 
-Use the released runtime and Python SDK from [Getting started](../getting-started/). From one working directory, create the two scripts and boot configuration below. Keep the SDK's virtual environment first on PATH.
+Use a kernel built from this checkout and install the Python SDK from the same checkout. From one working directory, create the two scripts and boot configuration below. Keep the SDK's virtual environment first on PATH.
 
 ### worker.py
 
@@ -12,7 +12,17 @@ from atelier_sdk import AtelierDomain
 
 domain = AtelierDomain("worker")
 
-@domain.handler("echo")
+@domain.handler("echo", {
+    "purpose": "Echo the request data",
+    "version": 1,
+    "messages": [{
+        "message_type": kind,
+        "params_schema": {"const": {}},
+        "data_schema": {"type": "object"},
+        "result_schema": {"type": "object", "required": ["echo"]},
+        "example": {"params": {}, "data": {"text": "hello"}, "result": {"echo": {"text": "hello"}}},
+    } for kind in ("echo", "Echo")],
+})
 async def echo(msg):
     return {"echo": msg.data}
 
@@ -28,7 +38,17 @@ from atelier_sdk import AtelierDomain
 
 client = AtelierDomain("client")
 
-@client.handler("forward")
+@client.handler("forward", {
+    "purpose": "Forward the request to worker.echo",
+    "version": 1,
+    "messages": [{
+        "message_type": kind,
+        "params_schema": {"const": {}},
+        "data_schema": {"type": "object"},
+        "result_schema": {"type": "object", "required": ["echo"]},
+        "example": {"params": {}, "data": {"text": "hello"}, "result": {"echo": {"text": "hello"}}},
+    } for kind in ("forward",)],
+})
 async def forward(msg):
     receipt = await client.request("worker.echo", "Echo", {}, msg.data)
     return receipt["data"]
@@ -56,6 +76,6 @@ atelier-kernel call worker.echo '{"text":"hello"}' --db ./data/atelier_kernel.db
 atelier-kernel call client.forward '{"text":"hello"}' --db ./data/atelier_kernel.db
 ```
 
-The second call travels from the CLI to `client.forward`, then from that domain to `worker.echo`. The CLI prints the **complete terminal receipt JSON**; for these calls, the business payload in `data` is `{"echo":{"text":"hello"}}`. A `completed` receipt exits with code 0; other terminal receipts exit nonzero. CLI argument or IPC failures may exit without a receipt. See the [v0.0.7 implementation](https://github.com/CurioForges/Kernel/blob/v0.0.7/src/main.rs#L414-L419) and the [CLI reference](../cli/#cli-and-error-handling).
+The second call travels from the CLI to `client.forward`, then from that domain to `worker.echo`. The CLI prints the **complete terminal receipt JSON**; for these calls, the business payload in `data` is `{"echo":{"text":"hello"}}`. A `completed` receipt exits with code 0; other terminal receipts exit nonzero. CLI argument or IPC failures may exit without a receipt. See the [CLI reference](../cli/#cli-and-error-handling).
 
 See [the Python SDK guide](../python/) for the SDK and [the domain guide](../domains/) for configuration details. For a production-scale public example, see [RunnerMeld](https://github.com/CurioForges/RunnerMeld).

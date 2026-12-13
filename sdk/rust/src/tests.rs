@@ -20,7 +20,7 @@ async fn push(w:&mut tokio::io::WriteHalf<DuplexStream>,v:Value){
 async fn request_and_nested_handler(){
     let d=AtelierDomain::new("a");
     let (mut r,mut w)=connect_mock(&d);
-    d.handler("echo","",|msg|async move{Ok(msg.data)});
+    d.handler("echo",json!({"purpose":"Echo JSON", "version":1, "messages":[{"message_type":"Echo", "params_schema":{"const":{}}, "data_schema":true, "result_schema":true, "example":{"params":{},"data":{},"result":{}}}]}),|msg|async move{Ok(msg.data)});
     let clone=d.clone();
     let job=tokio::spawn(async move{clone.request("b.echo","Echo",json!({}),json!({"n":7}),None).await.unwrap()});
     let f=next(&mut r).await;
@@ -83,8 +83,10 @@ async fn events_have_no_receipts(){
     let (mut r,mut w)=connect_mock(&d);
     let (tx,mut rx)=mpsc::unbounded_channel();
     d.on_observation(move|v|{let _=tx.send(v);});
-    push(&mut w,json!({"message_type":"ObservationEvent","data":{"revision":3}})).await;
-    assert_eq!(tokio::time::timeout(Duration::from_secs(1),rx.recv()).await.unwrap().unwrap()["revision"],3);
+    for event in ["ObservationEvent", "KernelStats"] {
+        push(&mut w, json!({"frame_type":"deliver", "target":"kernel.observer", "message_type":event, "data":{"revision":3}})).await;
+        assert_eq!(tokio::time::timeout(Duration::from_secs(1),rx.recv()).await.unwrap().unwrap()["revision"],3);
+    }
     let mut s=String::new();
     assert!(tokio::time::timeout(Duration::from_millis(30),r.read_line(&mut s)).await.is_err());
     d.shutdown();
@@ -200,7 +202,7 @@ async fn many_concurrent_large_frames_keep_correlation(){
 async fn partial_line_at_eof_never_dispatches(){
     let d=AtelierDomain::new("a");let (r,mut w)=connect_mock(&d);
     let (tx,mut rx)=mpsc::unbounded_channel();d.on_observation(move|v|{let _=tx.send(v);});
-    w.write_all(br#"{"message_type":"ObservationEvent","data":{"revision":3}}"#).await.unwrap();
+    w.write_all(br#"{"frame_type":"deliver","target":"kernel.observer","message_type":"ObservationEvent","data":{"revision":3}}"#).await.unwrap();
     drop(w);drop(r);
     for _ in 0..100{if d.stats().transport_closed{break;}tokio::time::sleep(Duration::from_millis(5)).await;}
     assert!(d.stats().transport_closed);assert_eq!(d.stats().malformed_frames,1);assert!(rx.try_recv().is_err());
