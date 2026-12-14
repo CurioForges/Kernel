@@ -151,7 +151,7 @@ pub fn run(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
     if cmd.op == "handlers" {
         discovery.set_default_view(&mut request);
         let reply = client::request(pipe, token.as_deref(), request)?;
-        return Ok(discovery.print(&reply)?);
+        return Ok(discovery.print(reply)?);
     }
     let reply = client::request(pipe, token.as_deref(), request)?;
     println!("{}", serde_json::to_string(&reply)?);

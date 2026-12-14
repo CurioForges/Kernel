@@ -12,6 +12,7 @@ Use --view to select the level of detail and --json for a JSON envelope.";
 #[derive(Default)]
 pub struct Output {
     json: bool,
+    message_type: Option<String>,
 }
 
 impl Output {
@@ -39,7 +40,11 @@ impl Output {
             }
             _ => return Ok(false),
         };
-        params[field] = json!(super::control_cli::value(args, flag)?);
+        let value = super::control_cli::value(args, flag)?;
+        if field == "message_type" {
+            self.message_type = (!value.is_empty()).then(|| value.clone());
+        }
+        params[field] = json!(value);
         Ok(true)
     }
 
@@ -55,10 +60,31 @@ impl Output {
         }
     }
 
-    pub fn print(&self, reply: &Value) -> Result<bool, serde_json::Error> {
+    pub fn print(&self, mut reply: Value) -> Result<bool, serde_json::Error> {
         let ok = reply["ok"] == true;
+        if let Some(kind) = self.message_type.as_deref().filter(|_| ok) {
+            for handler in reply["data"]["handlers"].as_array_mut().unwrap() {
+                if let Some(types) = handler
+                    .get_mut("message_types")
+                    .and_then(Value::as_array_mut)
+                {
+                    types.retain(|name| name == kind);
+                }
+                if let Some(messages) = handler
+                    .get_mut("contract")
+                    .and_then(|contract| contract["messages"].as_array_mut())
+                {
+                    // Native frames and caller-defined operations describe target capabilities.
+                    messages.retain(|message| {
+                        message["message_type"]
+                            .as_str()
+                            .is_none_or(|name| name == kind)
+                    });
+                }
+            }
+        }
         if self.json || !ok {
-            println!("{}", serde_json::to_string(reply)?);
+            println!("{}", serde_json::to_string(&reply)?);
         } else {
             print_text(&reply["data"])?;
         }
@@ -102,7 +128,7 @@ pub fn run_offline(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> 
         Ok(data) => json!({"id":null,"ok":true,"data":data}),
         Err(code) => json!({"id":null,"ok":false,"error":code,"message":error_message(code)}),
     };
-    Ok(output.print(&reply)?)
+    Ok(output.print(reply)?)
 }
 
 fn print_help() {
@@ -176,6 +202,9 @@ fn print_text(data: &Value) -> Result<(), serde_json::Error> {
                 }
                 if let Some(example) = message.get("example") {
                     print_json("    Example", example)?;
+                    if !builtin {
+                        print_invocation(handler["target"].as_str().unwrap(), name, example)?;
+                    }
                 }
                 for (name, value) in message.as_object().unwrap() {
                     if !matches!(
@@ -199,6 +228,47 @@ fn print_text(data: &Value) -> Result<(), serde_json::Error> {
             }
         }
     }
+    Ok(())
+}
+
+fn print_invocation(
+    target: &str,
+    message_type: &str,
+    example: &Value,
+) -> Result<(), serde_json::Error> {
+    let envelope = serde_json::to_string(&json!({
+        "message_type": message_type,
+        "params": example["params"],
+        "data": example["data"],
+    }))?;
+    let posix = |value: &str| format!("'{}'", value.replace('\'', "'\"'\"'"));
+    let powershell = |value: &str| {
+        let mut quoted = String::new();
+        for c in value.chars() {
+            if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+                quoted.push(c);
+            }
+            quoted.push(c);
+        }
+        format!("'{quoted}'")
+    };
+    println!("    CLI request envelope");
+    println!("      {envelope}");
+    println!(
+        "    Replace KERNEL_DB with the running instance's ledger path, or use --config with its boot config."
+    );
+    println!("    POSIX shell");
+    println!(
+        "      atelier-kernel call {} {} --envelope --db 'KERNEL_DB'",
+        posix(target),
+        posix(&envelope)
+    );
+    println!("    PowerShell 7.3+ (Standard or Windows native argument passing)");
+    println!(
+        "      atelier-kernel call {} {} --envelope --db 'KERNEL_DB'",
+        powershell(target),
+        powershell(&envelope)
+    );
     Ok(())
 }
 

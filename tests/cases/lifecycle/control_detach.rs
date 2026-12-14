@@ -521,7 +521,99 @@ fn discovery_cli_projects_the_same_contracts_offline_and_through_control() {
     assert_eq!(live["id"], 2);
     assert_eq!(live["data"], offline["data"]);
     assert_eq!(live["data"]["handlers"][0]["kind"], "builtin");
-    assert!(live["data"]["handlers"][0].get("instance_id").is_none());
+    let row = &live["data"]["handlers"][0];
+    let messages = row["contract"]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["message_type"], "StorageQuery");
+    assert!(row.get("instance_id").is_none());
+    assert!(row.get("message_types").is_none());
+
+    for (command, auth, id) in [
+        (vec!["handlers", "--builtin"], None, Value::Null),
+        (
+            vec![
+                "control",
+                "handlers",
+                "--pipe",
+                name.as_str(),
+                "--scope",
+                "builtin",
+            ],
+            Some(token),
+            json!(2),
+        ),
+    ] {
+        let run = |args: &[&str]| {
+            let mut full_args = command.clone();
+            full_args.extend_from_slice(args);
+            run_binary(&full_args, auth)
+        };
+        let full = json_reply(run(&["--target", "kernel.storage", "--json"]));
+        assert_eq!(
+            full["data"]["handlers"][0]["contract"]["messages"]
+                .as_array()
+                .unwrap()
+                .len(),
+            8
+        );
+        let text = run(&[
+            "--target",
+            "kernel.storage",
+            "--message-type",
+            "StorageQuery",
+        ]);
+        assert!(text.status.success());
+        let text = String::from_utf8(text.stdout).unwrap();
+        assert!(text.contains("  StorageQuery\n"), "{text}");
+        assert!(!text.contains("  StorageInsert\n"), "{text}");
+        assert!(!text.contains("--envelope"), "{text}");
+
+        let mismatch = [
+            "--target",
+            "kernel.storage",
+            "--message-type",
+            "storagequery",
+        ];
+        let none = run(&mismatch);
+        assert!(none.status.success());
+        assert_eq!(
+            String::from_utf8(none.stdout).unwrap().trim(),
+            "No matching handlers."
+        );
+        let mut mismatch_json = mismatch.to_vec();
+        mismatch_json.push("--json");
+        let none = json_reply(run(&mismatch_json));
+        assert_eq!(none["data"]["count"], 0);
+        assert_eq!(none["data"]["handlers"], json!([]));
+
+        let directory = json_reply(run(&[
+            "--target",
+            "kernel.notify",
+            "--view",
+            "directory",
+            "--message-type",
+            "SubscribeNotify",
+            "--json",
+        ]));
+        let row = &directory["data"]["handlers"][0];
+        assert_eq!(row["message_types"], json!(["SubscribeNotify"]));
+        assert_eq!(row["caller_defined_message_types"], true);
+        assert!(row.get("contract").is_none());
+        let fallback = json_reply(run(&[
+            "--target",
+            "kernel.observer",
+            "--view",
+            "directory",
+            "--message-type",
+            "SubscribeObserver",
+            "--json",
+        ]));
+        assert_eq!(
+            fallback["data"]["handlers"][0]["accepts_other_message_types"],
+            true
+        );
+        assert_eq!(none["id"], id);
+    }
     assert!(k.router().active_routes().is_empty());
 
     let directory = cli(&["--scope","all"], Some(token));

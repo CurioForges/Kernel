@@ -113,6 +113,10 @@ impl Forwarder {
         std::mem::swap(&mut *self.control.lock(), &mut *replacement.control.lock());
         Ok(())
     }
+    pub(crate) fn forwards_to(&self, backend: SocketAddr) -> bool {
+        *self.backend.lock() == Some(backend)
+    }
+
     pub fn connections(&self, backend: SocketAddr) -> io::Result<u64> {
         let v = self.request(serde_json::json!({"count":backend.to_string()}))?;
         Ok(v["count"].as_u64().unwrap_or(0))

@@ -1890,6 +1890,11 @@ impl KernelRouter {
                         "args": spec.args,
                         "working_dir": spec.working_dir,
                         "ports": spec.ports,
+                        "active_managed_ports": if *status == DomainStatus::Active {
+                            sup.active_managed_ports(d_id, *instance_id)
+                        } else {
+                            Vec::new()
+                        },
                         "windows_job": spec.windows_job,
                         "auto_restart": spec.auto_restart,
                         "max_restarts": spec.max_restarts,

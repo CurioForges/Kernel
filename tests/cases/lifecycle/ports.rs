@@ -1,6 +1,6 @@
 //! Real sockets and real SDK processes: stable public ingress across generations.
-use atelier_kernel::{AtelierKernel, DomainProcessSpec};
-use serde_json::json;
+use atelier_kernel::{AtelierKernel, ContractStatus, DomainProcessSpec, KernelToDomainFrame};
+use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
     net::{TcpListener, TcpStream},
@@ -91,12 +91,51 @@ d.run(on_start=start)
         serde_json::from_value(json!({"domain_id":"service","command":if node{"node"}else if cfg!(windows){"python"}else{"python3"},"args":args,"env":{"PYTHONPATH":root.join("sdk/python").to_string_lossy()},"auto_restart":false,"ports":[{"name":"http","listen":public},{"name":"other","listen":second}]})).unwrap()
     };
     let k = AtelierKernel::new_in_memory().unwrap();
+    let reader = k.attach_domain("reader");
+    let runtime = || {
+        let id = reader.send_one(
+            vec!["kernel.runtime".into()],
+            "QueryDomainAssembly",
+            json!({"domain":"service"}),
+            json!({}),
+        );
+        reader
+            .drain_frames()
+            .into_iter()
+            .find_map(|frame| match frame {
+                KernelToDomainFrame::Receipt(r)
+                    if r.message_id == id && r.status == ContractStatus::Completed =>
+                {
+                    Some(r.data.unwrap()["domain"].clone())
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let addresses = |view: &Value| {
+        let ports = view["process"]["active_managed_ports"].as_array().unwrap();
+        assert_eq!(ports.len(), 2, "{view}");
+        let mut internal = Vec::new();
+        for (port, (name, listen)) in ports.iter().zip([("http", &public), ("other", &second)]) {
+            assert_eq!(port["name"], name);
+            assert_eq!(port["service_listen"], listen.as_str());
+            let bind = port["internal_bind"].as_str().unwrap();
+            assert!(bind.starts_with("127.0.0.1:"));
+            assert_ne!(bind, listen);
+            internal.push(bind.to_owned());
+        }
+        internal
+    };
     k.supervisor()
-        .spawn_process_domain(make("old", "0"))
+        .spawn_process_domain(make("old", "0.25"))
         .unwrap();
     let old = k.supervisor().get_pid("service").unwrap();
+    assert_eq!(runtime()["process"]["active_managed_ports"], json!([]));
     let mut held = connect(&public, "old");
     let _ = connect(&second, "old");
+    let old_view = runtime();
+    let old_bindings = addresses(&old_view);
+    let _ = connect(&old_bindings[0], "old");
     std::thread::scope(|scope| {
         let spec = make("new", "0.5");
         let update = scope.spawn(|| {
@@ -107,10 +146,16 @@ d.run(on_start=start)
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(line(&mut held), "old");
         let _ = connect(&public, "old");
+        assert_eq!(runtime()["instance_id"], old_view["instance_id"]);
         let result = update.join().unwrap();
         assert_ne!(result.new_pid, old);
     });
     let mut fresh = connect(&public, "new");
+    let new_view = runtime();
+    let new_bindings = addresses(&new_view);
+    assert_ne!(new_view["instance_id"], old_view["instance_id"]);
+    assert_ne!(new_bindings, old_bindings);
+    let _ = connect(&new_bindings[0], "new");
     assert_eq!(
         line(&mut held),
         "old",
@@ -169,6 +214,10 @@ d.run(on_start=start)
         "old generation was not drained/reaped"
     );
     k.supervisor().stop_process_domain("service");
+    let stopped = runtime();
+    assert_eq!(stopped["status"], "Stopped");
+    assert_eq!(stopped["process"]["active_managed_ports"], json!([]));
+    assert_eq!(stopped["process"]["ports"].as_array().unwrap().len(), 2);
     drop(k);
     assert!(
         TcpListener::bind(&public).is_ok(),
