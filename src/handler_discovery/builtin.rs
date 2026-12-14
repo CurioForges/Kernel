@@ -583,6 +583,11 @@ fn runtime() -> Vec<Value> {
     let process = json!({"type":["object","null"],"properties":{
         "pid":{"type":["integer","null"]},"in_process":boolean(),"command":string(),"args":array(string()),
         "working_dir":{"type":["string","null"]},"ports":{"type":"array"},"windows_job":boolean(),
+        "active_managed_ports":array(object(&["name","service_listen","internal_bind"],json!({
+            "name":string(),
+            "service_listen":{"type":"string","description":"Kernel-managed service listener (socket address)."},
+            "internal_bind":{"type":"string","description":"Current business process internal loopback bind (socket address)."},
+        }))),
         "auto_restart":boolean(),"max_restarts":{"type":["integer","null"]},"restart_delay_ms":count(),
         "restart_count":count(),"is_stopped":boolean(),
     }});

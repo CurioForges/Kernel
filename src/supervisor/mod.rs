@@ -1124,6 +1124,35 @@ impl DomainSupervisor {
     pub fn get_spec(&self, id: &str) -> Option<DomainProcessSpec> {
         self.inner.control(id).map(|c| c.state.lock().spec.clone())
     }
+    pub(crate) fn active_managed_ports(&self, id: &str, instance_id: u64) -> Vec<Value> {
+        let Some(control) = self.inner.control(id) else {
+            return Vec::new();
+        };
+        let state = control.state.lock();
+        let Some(process) = state
+            .process
+            .as_ref()
+            .filter(|process| !state.stopped && process.instance_id == instance_id)
+        else {
+            return Vec::new();
+        };
+        // launch builds the process bindings in the order of the installed spec.
+        state
+            .spec
+            .ports
+            .iter()
+            .zip(&process.bindings)
+            .filter(|(_, (relay, backend))| relay.forwards_to(*backend))
+            .map(|(binding, (_, backend))| {
+                json!({
+                    "name": binding.name,
+                    "service_listen": binding.listen,
+                    "internal_bind": backend,
+                })
+            })
+            .collect()
+    }
+
     pub fn list_specs(&self) -> Vec<DomainProcessSpec> {
         let controls: Vec<_> = self.inner.domains.read().values().cloned().collect();
         let mut specs: Vec<_> = controls

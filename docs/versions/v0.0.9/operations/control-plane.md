@@ -112,6 +112,10 @@ atelier-kernel handlers --builtin --target kernel.storage --message-type Storage
 
 离线 `handlers --builtin` 无需实例或令牌。它支持相同的粒度、格式和 `--domain`、`--target`、`--handler`、`--message-type`。结果只包含内置描述，其 JSON envelope 的 `id` 为 null。运行实例上的内置发现沿用 Control Pipe 鉴权。详细文本将简单 Schema 显示为字段、类型、必填项和约束。组合、引用、条件等复杂 Schema 以 JSON 片段显示。查看帮助不会执行示例。
 
+Both discovery CLIs use an exact, case-sensitive `--message-type` filter. On matching targets, the directory lists only the selected literal type and the full view shows only that literal operation alongside any non-literal native frames or caller-defined operations. Directory capability flags remain visible. Other types do not select a target through a dispatcher fallback. Direct Control Pipe and SDK queries still return all operations of a matching contract.
+
+Full business text includes a request envelope built from the registered example and a command template for POSIX shells and PowerShell 7.3+ with Standard or Windows native argument passing. Replace `KERNEL_DB` with the selected running kernel's ledger path, or use `--config` with that instance's boot configuration. The same request can be built in JSON tools from the selected `contract.messages[]` entry's `message_type`, `example.params` and `example.data`. Review the operation before running the template. Built-in protocols have examples but have no business CLI invocation template.
+
 **旧脚本迁移清单**
 
 - 解析 `control handlers` stdout 的脚本、CI 检查和服务封装追加 `--view full --json --scope business`，并保留现有域或目标过滤器。
