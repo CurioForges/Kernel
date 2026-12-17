@@ -4,6 +4,8 @@ Atelier Kernel 的官方 Python 域 SDK：**单层 `AtelierDomain`**、全异步
 
 包位置：`sdk/python`（`atelier_sdk`）。Node 端见 [nodejs.md](nodejs.md)，跨语言语义见 [../SDK_CONTRACT.md](../protocol/SDK_CONTRACT.md)。
 
+开发分支的 `atelier-kernel --check` 使用内置 Ruff AST 检查 Python 导入、专用环境键和已知文件调用，并报告解析失败。详见[域源码静态检查](../operations/cli.md#域源码静态检查开发分支未随-v009-发布)。
+
 ## 安装
 
 从 [同版本发行页](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9) 下载 wheel 并核对 SHA-256。源码安装可在仓库根目录运行 `python -m pip install ./sdk/python`。

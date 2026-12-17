@@ -195,7 +195,7 @@ Rules:
 - `put` is index-first: a file never appears in the domain root without an index row. Overwrites reuse the same `object_id` / `physical_path`.
 - `get` refreshes `size/file_mtime` with one `stat`; no content reads, no hashes, no implicit index cleanup.
 - Creation is owner-scoped; `get`/`list`/`delete` accept an `owner` argument for cross-domain access. Deleting an object removes the physical file.
-- `atelier-kernel --check` statically fails file operations whose string-literal path lacks `vfs://`; third-party libraries are not scanned.
+- `atelier-kernel --check` flags recognized Python and Node.js file calls with literal paths outside `vfs://`, subject to C4 native asset declarations. See [domain source checks](../operations/cli.md#域源码静态检查开发分支未随-v009-发布) for coverage and the Rust rule.
 
 ## API semantics and naming (Python, Node.js, and Rust)
 
@@ -255,7 +255,7 @@ The Rust crate at [sdk/rust](../../../../sdk/rust/README.md) uses the same wire 
 
 The Rust SDK is published as a version-matched crate in [v0.0.9](../release/README.md). Published platform archives do not by themselves verify every example; see the release notes and tests for evidence.
 
-Rust static checking includes .rs domain source using syn AST: explicit database/kernel imports/paths, literal IPC names, source inclusion outside domain, recognised native file APIs with literal paths (even vfs://). Native exemptions never waive Rust M4/M5. Not whole-program analysis or Cargo dependency resolution. The release workflow packages the Rust crate alongside wheel/tgz, checks version alignment, and runs the same four-platform matrix as the kernel.
+The release workflow packages the Rust crate alongside the wheel and tgz, checks version alignment, and runs the same four-platform matrix as the kernel.
 ## Application startup handshake
 
 The kernel sets `ATELIER_MANAGED_READY=1` for rolling-update candidates and

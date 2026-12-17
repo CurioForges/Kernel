@@ -22,3 +22,17 @@ atelier-kernel handlers --builtin --target kernel.storage
 With no target, the CLI prints a directory. With a target, it prints schemas and examples. Scripts that parsed the former JSON default can append `--view full --json --scope business`. The offline catalog works without a kernel or token. Online queries use the existing control handshake. Help displays examples without running them. Run the installed binary's handler help for its supported filters and output options.
 
 Check the control reply's `ok` flag; read its error information when false. For a processor call, inspect the receipt status before consuming its business `data`. Refer to the [SDK and message contract](../protocol/SDK_CONTRACT.md) for envelopes and errors. Storage and process supervision options on unmerged branches are not part of this reference.
+
+## 域源码静态检查（开发分支，未随 v0.0.9 发布）
+
+`atelier-kernel --check <路径>` 接受启动配置、变体目录、域目录或单个域源码文件。内核内置三种解析器，检查源码时无需启动域进程或安装 Node.js、Python。目录扫描沿用现有范围，跳过 SDK 副本、依赖、构建和测试目录及已有测试文件命名。扫描扩展名为 `.py`、`.js`、`.mjs`、`.cjs` 和 `.rs`。Node SDK 随包提供的 TypeScript 类型声明和业务 `.ts` 源码均不属于此扫描范围。
+
+| 规则 | Python（Ruff） | Node.js（Oxc） | Rust（syn） |
+| --- | --- | --- | --- |
+| M4 域边界 | 越出域根的相对导入、显式 `sqlite3` 导入及常见字面量动态导入 | 越出域根的字面量相对加载，覆盖 `require`、`import`、`import()` 与再导出。识别 `sqlite3`、`better-sqlite3` 和 `node:sqlite` | 显式 SQLite 或内核 crate 导入和路径、越域的字面量 `include` 和 `#[path]` |
+| M5 专用 IPC | `os.environ`、`os.environb` 及已知 `os` 环境 API 的字面量保留键 | `process.env` 的静态属性访问及常见解构，包含从 `node:process` 的直接导入 | AST 中 `ATELIER_IPC_` 开头的字符串字面量及 `env!`、`option_env!` 的显式键 |
+| C4 文件操作 | `open`、常见 `os` 文件操作和直接 `Path("…")` 文件调用的字面量路径须使用 `vfs://` | 已知 `fs` / `fs.promises` 文件操作的字面量路径须使用 `vfs://`。识别直接导入、别名及常见解构 | 已知 `std::fs` / `tokio::fs`、`File` 和 `OpenOptions` 的字面量路径须改走 SDK 或声明原生用途，即使写成 `vfs://` 也不会被 Rust SDK 自动接管 |
+
+合法原生资产可在域根的 `.atelier-c4-native` 中按**源码相对路径**声明，也可在操作所在行附 `native-file:` 注释。声明只豁免 C4。源码读取或解析失败会给出 `M6` 诊断，源码诊断包含文件和行号。有诊断时退出码为 `1`，已执行的各项检查未发现违规时为 `0`。
+
+`.mjs` 按 ES 模块解析，`.cjs` 按 CommonJS 解析，`.js` 支持两类模块语法。源码检查不读取包的模块配置或解析依赖。变量路径、间接调用、复杂别名、跨文件数据流和 Rust 宏展开需要另行审查。退出码 `0` 只表示已执行的检查未发现违规。

@@ -1,0 +1,271 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+struct Variant(PathBuf);
+
+impl Variant {
+    fn new() -> Self {
+        Self(std::env::temp_dir().join(format!("atelier-check-{}", uuid::Uuid::new_v4())))
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.0.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn check(&self, target: &str) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_atelier-kernel"))
+            .arg("--check")
+            .arg(self.0.join(target))
+            .env("PATH", "")
+            .output()
+            .unwrap()
+    }
+}
+
+impl Drop for Variant {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn location(stderr: &str, rule: &str, relative: &str, line: usize) {
+    let file = Path::new(relative).file_name().unwrap().to_str().unwrap();
+    assert!(
+        stderr.lines().any(|row| {
+            row.contains(&format!("[{rule}]")) && row.contains(&format!("{file}:{line}:"))
+        }),
+        "missing {rule} at {file}:{line}\n{stderr}"
+    );
+}
+
+#[test]
+fn source_check_accepts_normal_business_and_honors_scan_scope() {
+    let variant = Variant::new();
+    variant.write(
+        "domains/catalog/main.mjs",
+        r#"import disk from 'node:fs';
+import { AtelierDomain } from '../atelier_sdk.js';
+/* require('sqlite3'); process.env.ATELIER_IPC_IN; disk.openSync('scratch'); */
+const docs = "fs.openSync('scratch'); process.env.ATELIER_IPC_OUT";
+const matcher = /fs\.openSync\('scratch'\)/;
+const domain = new AtelierDomain('catalog');
+domain.enableFileInterception();
+await disk.promises.writeFile(`vfs://items/report`, docs);
+disk.readFileSync('settings.json'); // native-file: packaged static config
+function profile(disk, process, require) {
+  return [disk.readFileSync('label'), process.env.ATELIER_IPC_IN, require('sqlite3')];
+}
+"#,
+    );
+    variant.write(
+        "domains/catalog/legacy.cjs",
+        "#!/usr/bin/env node\nreturn;\n",
+    );
+    variant.write("domains/catalog/common.js", "return;\n");
+    variant.write(
+        "domains/catalog/lib/esm.js",
+        "export { build } from '../build.js';\n",
+    );
+    variant.write("domains/catalog/build.js", "export const build = 1;\n");
+    variant.write(
+        "domains/catalog/assets/read.cjs",
+        "const { readFileSync } = require('fs'); readFileSync('logo.png');\n",
+    );
+    variant.write(
+        "domains/catalog/.atelier-c4-native",
+        "# packaged resources\nassets/**\n",
+    );
+    variant.write(
+        "domains/order/worker.py",
+        r#"from atelier_sdk import AtelierDomain
+from pathlib import Path
+# os.getenv("ATELIER_IPC_IN")
+docs = '''open("scratch"); os.environ["ATELIER_IPC_OUT"]'''
+with open(file="vfs://orders/report", mode="w") as report:
+    report.write(docs)
+with open("settings.json") as config:  # native-file: packaged static config
+    settings = config.read()
+text = load_path().read_text("utf-8")
+"#,
+    );
+    variant.write("domains/order/pkg/parse.py", "from .. import worker\n");
+    variant.write(
+        "domains/billing/src/main.rs",
+        r#"use std::fs;
+use atelier_sdk::AtelierDomain;
+async fn record(domain: AtelierDomain) {
+    let _ = domain.write_vfs("vfs://billing/report", b"data").await;
+    let config = fs::read("settings.json"); // native-file: packaged static config
+    let _ = billing::File::open("monthly report");
+}
+"#,
+    );
+
+    for skipped in [
+        "sdk",
+        "tests",
+        "dist",
+        "target",
+        "node_modules",
+        "tmp",
+        ".hidden",
+    ] {
+        variant.write(&format!("domains/catalog/{skipped}/bad.js"), "const = ;");
+    }
+    variant.write("domains/catalog/atelier_sdk.js", "const = ;");
+    variant.write("domains/catalog/routes.spec.mjs", "const = ;");
+    variant.write("domains/catalog/contract.ts", "const order: Order = ;");
+
+    let output = variant.check("domains");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("files=9"), "{stdout}");
+    assert!(stdout.contains("PASSED"), "{stdout}");
+}
+
+#[test]
+fn source_check_reports_rules_and_literal_lines_in_all_three_languages() {
+    let variant = Variant::new();
+    variant.write(
+        "domains/catalog/handler.mjs",
+        r#"import 'node:sqlite';
+export { order } from '../other/private.js';
+export * from './local/../../other/private.js';
+const later = import(`../other/lazy.js`);
+import { rename as move, writeFile } from 'node:fs/promises';
+await writeFile(
+  'orders.json', 'native-file: this is data');
+await move('vfs://incoming/order.json', 'orders.json');
+const pipe = process.env['ATELIER_IPC_' + 'IN']; // computed at runtime
+const source = process.env.ATELIER_IPC_OUT;
+const { ATELIER_IPC_HANDLE_MODE: mode } = process.env;
+delete process.env['ATELIER_IPC_PIPE'];
+"#,
+    );
+    variant.write(
+        "domains/catalog/native.cjs",
+        r#"const db = require (
+ 'better-sqlite3'
+);
+const env = require('node:process').env;
+const source = env['ATELIER_IPC_READ_FD']; // native-file: unrelated C4 declaration
+const fs = require('node:fs');
+const asset = fs.readFileSync('logo.png');
+const internal = module.require('../other/private.cjs');
+"#,
+    );
+    variant.write("domains/catalog/.atelier-c4-native", "native.cjs\n");
+    variant.write(
+        "domains/order/worker.py",
+        r#"from ..billing import private
+from sqlite3 import connect
+import os
+from pathlib import Path
+key = os.environ[b"ATELIER_IPC_PIPE"]
+os.putenv("ATELIER_IPC_HANDLE_MODE", "0")
+with open(
+    file="orders.json", mode="w"
+) as report:
+    report.write("native-file: order")
+Path("orders.json").read_text(encoding="utf-8")
+os.rename("vfs://incoming/order.json", "orders.json")
+from os import environ as settings, getenv as setting
+pipe = settings["ATELIER_IPC_OUT"]
+out = setting("ATELIER_IPC_READ_FD")
+"#,
+    );
+    variant.write(
+        "domains/order/asset.py",
+        "import sqlite3\nopen('logo.png')\n",
+    );
+    variant.write("domains/order/.atelier-c4-native", "asset.py\n");
+    variant.write(
+        "domains/billing/src/main.rs",
+        r#"use std::fs::{self as disk, File};
+use rusqlite::Connection;
+fn record() {
+    let _ = env!("ATELIER_IPC_OUT", "missing endpoint");
+    let _ = include_str!("../../other/private.txt",);
+    let _ = disk::rename("in.json", "out.json");
+    let _ = File::options().write(true).open("vfs://billing/report");
+}
+"#,
+    );
+
+    let output = variant.check("domains");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let expected = [
+        ("handler.mjs", "M4", &[1, 2, 3, 4][..]),
+        ("handler.mjs", "C4", &[7, 8]),
+        ("handler.mjs", "M5", &[10, 11, 12]),
+        ("native.cjs", "M4", &[2, 8]),
+        ("native.cjs", "M5", &[5]),
+        ("worker.py", "M4", &[1, 2]),
+        ("worker.py", "M5", &[5, 6, 14, 15]),
+        ("worker.py", "C4", &[8, 11, 12]),
+        ("asset.py", "M4", &[1]),
+        ("main.rs", "M4", &[2, 5]),
+        ("main.rs", "M5", &[4]),
+        ("main.rs", "C4", &[6, 7]),
+    ];
+    for (file, rule, lines) in expected {
+        for line in lines {
+            location(&stderr, rule, file, *line);
+        }
+    }
+    // Rust de-duplicates the two literal arguments on the same line.
+    assert_eq!(
+        stderr
+            .lines()
+            .filter(|line| line.starts_with("  - ["))
+            .count(),
+        expected
+            .iter()
+            .map(|(_, _, lines)| lines.len())
+            .sum::<usize>(),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn source_check_reports_parse_errors_even_in_declared_native_files() {
+    let variant = Variant::new();
+    variant.write(
+        "domains/orders/.atelier-c4-native",
+        "broken.mjs\nbroken.py\n",
+    );
+    variant.write("domains/orders/broken.mjs", "// α\r\nconst value = ;\r\n");
+    variant.write("domains/orders/broken.py", "# α\nreturn = 2\n");
+    variant.write("domains/orders/broken.rs", "// α\nfn broken(\n");
+    variant.write(
+        "domains/orders/wrong_mode.cjs",
+        "export const result = 2;\n",
+    );
+
+    let output = variant.check("domains/orders");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for (file, line) in [
+        ("broken.mjs", 2),
+        ("broken.py", 2),
+        ("broken.rs", 2),
+        ("wrong_mode.cjs", 1),
+    ] {
+        location(&stderr, "M6", file, line);
+    }
+    for language in ["JavaScript", "Python", "Rust"] {
+        assert!(
+            stderr.contains(&format!("{language} parse error")),
+            "{stderr}"
+        );
+    }
+}

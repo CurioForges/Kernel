@@ -4,6 +4,8 @@ Atelier Kernel 的官方 Node.js 域 SDK：**单层 `AtelierDomain`**、全异�
 
 包位置：`sdk/nodejs`（`atelier-sdk`）。Python 端见 [python.md](python.md)，跨语言语义见 [../SDK_CONTRACT.md](../protocol/SDK_CONTRACT.md)。
 
+开发分支的 `atelier-kernel --check` 使用内置 JavaScript AST 检查 `.js`、`.mjs` 和 `.cjs` 域源码。适用规则、原生资产声明和分析边界见[域源码静态检查](../operations/cli.md#域源码静态检查开发分支未随-v009-发布)。
+
 ## 安装
 
 从 [同版本发行页](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9) 下载 tgz 并核对 SHA-256，再从业务项目目录安装。

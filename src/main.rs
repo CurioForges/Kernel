@@ -497,7 +497,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             report.target, report.checked_configs, report.checked_files, report.checked_tables
         );
         if report.is_ok() {
-            println!("[ConstitutionCheck] PASSED — 0 violations found (M1–M7 compliant).");
+            println!("[ConstitutionCheck] PASSED — 0 violations found by the configured checks.");
             return Ok(());
         } else {
             eprintln!(

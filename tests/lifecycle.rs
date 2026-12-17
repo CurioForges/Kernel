@@ -15,6 +15,8 @@ mod state_observation;
 mod ports;
 #[path = "cases/lifecycle/diagnostics.rs"]
 mod diagnostics;
+#[path = "cases/lifecycle/constitution.rs"]
+mod constitution;
 #[path = "cases/lifecycle/process_tree.rs"]
 mod process_tree;
 #[path = "cases/lifecycle/control_detach.rs"]
