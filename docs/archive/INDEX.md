@@ -37,6 +37,7 @@
 | [ledger-core-rewrite.md](ledger-core-rewrite.md) | 账本换骨对照表 | 已终止；§8 记录 C3:54 的落地过程 |
 | [named-endpoint-migration.md](named-endpoint-migration.md) | 从 fd/HANDLE 迁移到命名端点 | 已落地，现行机制见 [capabilities/transport.md](../versions/v0.0.9/capabilities/transport.md) |
 | [STORAGE_QUERY_PROJECTION_REVIEW.md](STORAGE_QUERY_PROJECTION_REVIEW.md) | StorageQuery 顶层字段投影契约审查 | 方案记录，未作为已实现能力 |
+| [storage-query-aggregates-plan.md](storage-query-aggregates-plan.md) | StorageQuery 精确计数、存在性查询与索引路径改进 | 待实施，不是发行能力 |
 
 ## SDK 分析
 
