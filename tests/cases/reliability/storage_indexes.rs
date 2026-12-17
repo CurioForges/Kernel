@@ -617,6 +617,9 @@ fn storage_pages_keep_exact_json_matches_and_ties_before_and_after_maintenance()
     let params_options = json!({"page":true,"limit":3,"domain":"pages","category":"work",
         "order_by":{"column":"params","key":"tag","type":"string","direction":"desc"}});
     let expected = ["max", "tie_f", "tie_e", "tie_c", "tie_b", "tie_a", "min"];
+    let mut continuation = options.clone();
+    let first;
+    let second;
     {
         let kernel = AtelierKernel::open_with_db(&path).unwrap();
         let writer = kernel.attach_domain("pages");
@@ -650,6 +653,10 @@ fn storage_pages_keep_exact_json_matches_and_ties_before_and_after_maintenance()
         reader.storage_delete(json!({"domain":"pages","record_id":"max"}));
         assert_eq!(terminal(reader.drain_frames()).status, ContractStatus::ExecutionFailed);
 
+        first = query(&reader, &options);
+        continuation["cursor"] = first["next_cursor"].clone();
+        second = query(&reader, &continuation);
+        assert_eq!(ids(&second), ["tie_e", "tie_c"]);
         assert_eq!(all_ids(&reader, options.clone()), expected);
         assert_eq!(all_ids(&reader, string_options.clone()), ["empty_str","nul_a","nul_b","lower_a","params_match"]);
         assert_eq!(all_ids(&reader, params_options.clone()).len(), 17);
@@ -661,6 +668,8 @@ fn storage_pages_keep_exact_json_matches_and_ties_before_and_after_maintenance()
     {
         let kernel = AtelierKernel::open_with_db(&path).unwrap();
         let reader = kernel.attach_domain("reader");
+        assert_eq!(query(&reader, &options), first);
+        assert_eq!(query(&reader, &continuation), second);
         assert_eq!(all_ids(&reader, options.clone()), expected);
         let mut asc = options.clone();
         asc["order_by"]["direction"] = json!("asc");
@@ -670,7 +679,7 @@ fn storage_pages_keep_exact_json_matches_and_ties_before_and_after_maintenance()
         let empty = query(&reader, &json!({"page":true,"record_id":"absent","domain":"pages"}));
         assert_eq!(empty, json!({"domain":"pages","count":0,"items":[],"has_more":false,"next_cursor":null}));
         let fallback = json!({"page":true,"limit":1, "domain":"pages","category":"work","filter":{"flag":1}});
-        // Missing ordered index restores existing filter-index candidate selection (integer 1 also finds true).
+        // The same equality candidates must work without the ordering index.
         let db = Connection::open(&path).unwrap();
         let dropped: String = db.query_row(
             "SELECT name FROM sqlite_schema WHERE name GLOB 'idx_storage_order_*' AND sql LIKE '%(category, created_at,%'",
@@ -943,6 +952,155 @@ fn percentile(samples: &mut [f64], percent: usize) -> f64 {
 }
 
 #[test]
+#[ignore = "release-mode comparison of ordered and equality index paths"]
+fn storage_page_index_paths() {
+    use std::time::Instant;
+
+    let (path, config) = fixture();
+    let base = json!({"page":true,"limit":20,"category":"work",
+        "order_by":{"column":"data","key":"rank","type":"integer","direction":"desc"}});
+    {
+        let kernel = AtelierKernel::open_with_db(&path).unwrap();
+        query(&kernel.attach_domain("bench"), &base);
+    }
+    let db = Connection::open(&path).unwrap();
+    // All values share one field index and therefore the same sqlite_stat1 average.
+    db.execute_batch(
+        "WITH RECURSIVE rows(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM rows WHERE i<100000)
+         INSERT INTO store_bench SELECT printf('%06d',i),'m','work','StorageInsert','{}',
+         json_object('rank',i/8,'state',CASE WHEN i%1000=0 THEN 1 WHEN i%10<>0 THEN 2
+             WHEN i%50=10 THEN 4 WHEN i%200=20 THEN 5 ELSE 3 END),
+         i,i FROM rows;",
+    )
+    .unwrap();
+    assert!(rebuild(&config).status.success());
+    let index = |pattern: &str| -> String {
+        db.query_row(
+            "SELECT name FROM sqlite_schema WHERE type='index' AND sql LIKE ?",
+            [pattern],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    let order = index("CREATE INDEX idx_storage_order_%");
+    let equality = index("CREATE INDEX idx_storage_json_%json_extract(data,%state%");
+    let rank = index("CREATE INDEX idx_storage_json_%json_extract(data,%rank%");
+    let stat: String = db
+        .query_row(
+            "SELECT stat FROM sqlite_stat1 WHERE idx=?",
+            [&equality],
+            |row| row.get(0),
+        )
+        .unwrap();
+    println!("state sqlite_stat1={stat}");
+    let mut reference = Vec::new();
+    // Keep the same rows, timestamps and cursor signing key across all three runs.
+    for path_kind in ["ordered", "equality", "both"] {
+        if path_kind != "ordered" {
+            assert!(rebuild(&config).status.success());
+        }
+        match path_kind {
+            "ordered" => db.execute_batch(&format!("DROP INDEX {equality}")).unwrap(),
+            // The single-field rank index can also provide a partial sort.
+            "equality" => db
+                .execute_batch(&format!("DROP INDEX {order}; DROP INDEX {rank}"))
+                .unwrap(),
+            _ => {}
+        }
+        let kernel = AtelierKernel::open_with_db(&path).unwrap();
+        let client = kernel.attach_domain("bench");
+        let mut pages = Vec::new();
+        for state in [1, 5, 4, 2, 0] {
+            let mut options = base.clone();
+            options["filter"] = json!({"state":state});
+            let matches = |i: i64| match state {
+                1 => i % 1000 == 0,
+                2 => i % 10 != 0,
+                4 => i % 50 == 10,
+                5 => i % 200 == 20,
+                _ => false,
+            };
+            let expected: Vec<_> = (1..=100_000).rev().filter(|&i| matches(i)).collect();
+            // Replay each isolated first-page SELECT through the lookahead row.
+            // With both indexes the timed kernel chooses its own plan.
+            if path_kind != "both" {
+                let (hint, condition) = if path_kind == "ordered" {
+                    (format!("INDEXED BY {order}"), "")
+                } else {
+                    (
+                        String::new(),
+                        r#"AND json_type(data,'$."state"') IS NOT NULL
+                        AND json_extract(data,'$."state"') IS ?2"#,
+                    )
+                };
+                let sql = format!(
+                    r#"SELECT record_id,message_id,category,message_type,params,data,
+                    created_at,updated_at,json_extract(data,'$."rank"')
+                    FROM store_bench {hint} WHERE category=?1
+                    AND json_type(data,'$."rank"')='integer'
+                    AND typeof(json_extract(data,'$."rank"'))='integer' {condition}
+                    ORDER BY json_extract(data,'$."rank"') DESC,record_id DESC"#
+                );
+                let mut bindings: Vec<&dyn rusqlite::ToSql> = vec![&"work"];
+                if path_kind == "equality" {
+                    bindings.push(&state);
+                }
+                let plan = selection_plan(&db, &sql, &bindings);
+                let mut stmt = db.prepare(&sql).unwrap();
+                let mut rows = stmt.query(bindings.as_slice()).unwrap();
+                let mut examined = 0;
+                let mut found = 0;
+                while let Some(row) = rows.next().unwrap() {
+                    examined += 1;
+                    if matches(row.get(6).unwrap()) {
+                        found += 1;
+                        if found == 21 {
+                            break;
+                        }
+                    }
+                }
+                drop(rows);
+                println!(
+                    "{path_kind} state={state} plan={plan:?} rows_to_rust={examined} vm_steps={}",
+                    stmt.get_status(rusqlite::StatementStatus::VmStep)
+                );
+            }
+            for offset in [0, 20] {
+                let page = query(&client, &options);
+                let actual: Vec<i64> = ids(&page).iter().map(|id| id.parse().unwrap()).collect();
+                assert_eq!(actual, expected[offset..(offset + 20).min(expected.len())]);
+                assert_eq!(page["has_more"], expected.len() > offset + 20);
+                let mut times = Vec::new();
+                for _ in 0..9 {
+                    let start = Instant::now();
+                    let result = query(&client, &options);
+                    times.push(start.elapsed().as_secs_f64() * 1000.0);
+                    assert_eq!(result, page);
+                }
+                let p50 = percentile(&mut times, 50);
+                println!(
+                    "{path_kind} state={state} offset={offset} matches={} bytes={} p50_ms={p50:.3}",
+                    expected.len(),
+                    serde_json::to_vec(&page).unwrap().len()
+                );
+                options["cursor"] = page["next_cursor"].clone();
+                pages.push(page);
+                if options["cursor"].is_null() {
+                    break;
+                }
+            }
+        }
+        if path_kind == "ordered" {
+            reference = pages;
+        } else {
+            assert_eq!(pages, reference, "{path_kind} page or cursor drift");
+        }
+    }
+    drop(db);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
 #[ignore = "manual StorageQuery benchmark; run this test in release mode"]
 fn storage_page_benchmark() {
     use std::time::Instant;
@@ -1052,11 +1210,14 @@ fn storage_page_benchmark() {
                         }
                         let first_candidate = if offset == 0 { n } else { expected[offset-1] - 1 };
                         let last_candidate = *expected.get(end).unwrap_or(&1);
-                        let examined = (first_candidate - last_candidate + 1).max(0);
+                        // This span is the ordered-path reference, not a count of SQLite visits.
+                        let ordered_span = (first_candidate - last_candidate + 1).max(0);
                         let precise = end - offset + usize::from(end < expected.len());
                         let p50 = percentile(&mut samples,50);
                         let p95 = percentile(&mut samples,95);
-                        println!("page,{n},{field},{label},{size},{offset},{p50:.3},{p95:.3},{bytes},{examined},{precise}");
+                        println!(
+                            "page,{n},{field},{label},{size},{offset},{p50:.3},{p95:.3},{bytes},{ordered_span},{precise}"
+                        );
                     }
                 }
             }

@@ -11,6 +11,9 @@ use super::{DomainStorageEngine, StorageError, pagination::SortIndex};
 
 const PAGE_ORDER: &str = "page_order";
 const MAX_PENDING_ORDERS: i64 = 64;
+// With a usable ordering index, sorting 500 equality hits still won in the
+// release benchmark, while sorting 2,000 already cost more than an ordered seek.
+const SMALL_SORT_CANDIDATES: usize = 500;
 
 pub(super) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS kernel_storage_index_fields (
@@ -345,6 +348,7 @@ pub(super) fn candidate(
     table: &str,
     filter: &Map<String, Value>,
     parameter: usize,
+    has_order_index: bool,
 ) -> Result<Option<(String, SqlValue)>, StorageError> {
     if filter.is_empty() || !is_backfilled(conn, table)? {
         return Ok(None);
@@ -359,7 +363,7 @@ pub(super) fn candidate(
     } else {
         HashMap::new()
     };
-    let mut best: Option<(u64, String, SqlValue)> = None;
+    let mut best = None;
     'keys: for (key, expected) in filter {
         let binding = match expected {
             Value::Null => SqlValue::Null,
@@ -387,11 +391,12 @@ pub(super) fn candidate(
                 Some(true) => {
                     estimate =
                         estimate.saturating_add(estimates.get(&name).copied().unwrap_or(u64::MAX));
-                    terms.push(format!(
+                    let condition = format!(
                         "({} AND {} IS ?{parameter})",
                         column.present(key),
                         column.expression(key),
-                    ));
+                    );
+                    terms.push((name, condition));
                 }
             }
         }
@@ -400,11 +405,32 @@ pub(super) fn candidate(
                 .as_ref()
                 .is_none_or(|(previous, _, _)| estimate < *previous)
         {
-            best = Some((estimate, format!("({})", terms.join(" OR ")), binding));
+            best = Some((estimate, terms, binding));
             if estimates.is_empty() || estimate == 1 {
                 break;
             }
         }
     }
-    Ok(best.map(|(_, condition, binding)| (condition, binding)))
+    let Some((_, terms, binding)) = best else {
+        return Ok(None);
+    };
+    if has_order_index {
+        // sqlite_stat1 averages cannot distinguish rare and frequent values of
+        // the same field. Probe only index entries, stopping at the first one
+        // beyond the small-sort range measured by storage_page_index_paths.
+        // UNION ALL may overestimate dual hits, which only favors ordered traversal.
+        let probes = terms
+            .iter()
+            .map(|(index, term)| format!("SELECT 1 FROM {table} INDEXED BY {index} WHERE {term}"))
+            .collect::<Vec<_>>()
+            .join(" UNION ALL ");
+        let mut stmt =
+            conn.prepare_cached(&format!("{probes} LIMIT 1 OFFSET {SMALL_SORT_CANDIDATES}"))?;
+        stmt.raw_bind_parameter(parameter, &binding)?;
+        if stmt.raw_query().next()?.is_some() {
+            return Ok(None);
+        }
+    }
+    let conditions: Vec<_> = terms.into_iter().map(|(_, term)| term).collect();
+    Ok(Some((format!("({})", conditions.join(" OR ")), binding)))
 }

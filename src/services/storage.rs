@@ -465,14 +465,19 @@ impl DomainStorageEngine {
         } else {
             None
         };
-        // An ordered index can stop at the first lookahead match. Without it the
-        // existing JSON candidate selection can narrow the rows SQLite must sort.
-        if index_hint.is_empty()
-            && record_id.is_none()
+        if record_id.is_none()
             && let Some(filter) = filter
-            && let Some((candidate, binding)) =
-                indexes::candidate(db, table, filter, bindings.len() + 1)?
+            && let Some((candidate, binding)) = indexes::candidate(
+                db,
+                table,
+                filter,
+                bindings.len() + 1,
+                !index_hint.is_empty(),
+            )?
         {
+            // Keep the seek ranges, but let SQLite choose between ordered traversal
+            // and sorting the equality candidates using the bound value's statistics.
+            index_hint.clear();
             conditions.push(candidate);
             bindings.push(binding);
         }
