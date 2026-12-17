@@ -13,6 +13,14 @@ npm install ./atelier-sdk-0.0.9.tgz
 ```
 
 
+## 存储聚合（开发分支，未随 v0.0.9 发布）
+
+使用配套开发版内核和 SDK，沿用现有查询入口。聚合时 SDK 省略默认 limit。显式传入的分页参数由内核拒绝。见[精确聚合](../capabilities/storage-query-pagination.md#精确聚合开发分支未发布)。
+
+~~~js
+const result = await domain.storageQuery({ domain: "verifier", record_id: "a", aggregate: "exists" });
+~~~
+
 ## 存储查询分页
 
 查询返回本页 items 和 next_cursor。续页沿用相同查询参数，并将 next_cursor 原样传入 cursor。完整参数与错误语义见[排序与游标分页](../capabilities/storage-query-pagination.md)。

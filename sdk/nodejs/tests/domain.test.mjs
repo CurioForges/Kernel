@@ -110,6 +110,15 @@ test("storageInsert routes to kernel.storage", async () => {
   assert.equal(frame.params.category, "cat");
 });
 
+test("storageQuery defaults only list and page limits and forwards explicit conflicts", async () => {
+  const domain = makeDomain();
+  for (const options of [{}, { page: true }, { aggregate: "count" }, { aggregate: "exists", limit: 500 }]) {
+    const frame = await capture(domain, domain.storageQuery(options));
+    assert.equal(frame.message_type, "StorageQuery");
+    assert.deepEqual(frame.params, options.aggregate ? options : { limit: 500, ...options });
+  }
+});
+
 test("queryLogs routes to kernel.logger", async () => {
   const domain = makeDomain();
   const frame = await capture(domain, domain.queryLogs({ limit: 5 }));

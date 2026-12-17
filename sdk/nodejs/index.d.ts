@@ -5,6 +5,10 @@
 export type Json = Record<string, any>;
 export type JsonValue = null | boolean | number | string | JsonValue[] | Json;
 
+export interface StorageSelectors {
+  domain?: string; record_id?: string; category?: string; filter?: Json;
+}
+
 export type StorageOrder = (
   | { column: "created_at" | "updated_at" }
   | { column: "data" | "params"; key: string; type: "integer" | "string" }
@@ -183,8 +187,10 @@ export declare class AtelierDomain {
   storageInsert(recordId: string, category: string, data: Json, upsert?: boolean): Promise<Json>;
   storageUpdate(recordId: string, data: Json, patch?: boolean): Promise<Json>;
   storageDelete(recordId?: string, category?: string): Promise<Json>;
-  storageQuery(options?: {
-    domain?: string; record_id?: string; category?: string; filter?: Json; limit?: number;
+  storageQuery(options: StorageSelectors & { aggregate: "count" }): Promise<{ domain: string; count: number }>;
+  storageQuery(options: StorageSelectors & { aggregate: "exists" }): Promise<{ domain: string; exists: boolean }>;
+  storageQuery(options?: StorageSelectors & {
+    limit?: number;
     page?: boolean; order_by?: StorageOrder; cursor?: string | null;
   }): Promise<Json>;
 

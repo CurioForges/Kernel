@@ -53,6 +53,10 @@ async function main(): Promise<void> {
   await domain.storageInsert("r1", "sales_order", { v: 1 });
   await domain.storageUpdate("r1", { v: 2 });
   await domain.storageQuery({ record_id: "r1", limit: 10 });
+  const jobCount: number = (await domain.storageQuery({ aggregate: "count", category: "jobs" })).count;
+  const exists: boolean = (await domain.storageQuery({ aggregate: "exists", record_id: "r1" })).exists;
+  void jobCount;
+  void exists;
   await domain.storageQuery({
     page: true, cursor: null, order_by: { column: "data", key: "rank", type: "integer", direction: "desc" },
   });

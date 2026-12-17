@@ -2,6 +2,21 @@
 
 通过现有的 kernel.storage / StorageQuery 使用分页。旧调用继续按 created_at、record_id 升序查询，保留原有的 limit、过滤行为和 domain/count/items 回包。新功能自 v0.0.7 正式发布起可用，需要支持该契约的内核，以及支持对应参数的 Python 和 Node.js SDK。Rust SDK 的 Value 接口可直接传入新参数。
 
+## 精确聚合（开发分支，未发布）
+
+**v0.0.9 发行包未提供此功能。** 使用支持聚合的内核和配套 SDK。先通过目标实例的处理器发现查看 `kernel.storage` 的 `StorageQuery` 参数是否声明 `aggregate`。旧版本可能忽略新参数，普通列表或分页响应的 `count` 只代表本次返回的记录数。
+
+沿用同一只读入口和目标域规则。省略 `domain` 查询本域，可选 `record_id`、`category`、`filter` 同时生效。每个过滤键须在 `data` 或 `params` 中精确匹配，双列命中只计一条。显式 null 与缺失键不同，布尔值与整数不同。
+
+| 请求参数示例 | 返回示例 |
+| --- | --- |
+| `{"domain":"verifier","category":"page","filter":{"rank":10},"aggregate":"count"}` | `{"domain":"verifier","count":2}` |
+| `{"domain":"verifier","record_id":"a","aggregate":"exists"}` | `{"domain":"verifier","exists":true}` |
+
+`count` 统计一次读取视图中的全部匹配，`exists` 在首次精确命中时可结束。无匹配返回 0 或 false。两者都不返回记录、分页标志或游标，不受分页行数和响应字节预算截断。计数可能扫描全部候选。一次查询不锁定后续写入，也不提供跨请求的原子准入。
+
+指定 `aggregate` 时省略 `limit`、`page`、`order_by` 和 `cursor`，即使值为 500、false 或 null 也不能同时传入。非法组合或未知模式由内核返回 `contract_invalid` 和 `invalid_storage_query`。读取失败不能当作零匹配。
+
 ## 请求和返回
 
 ~~~json
@@ -30,6 +45,8 @@
 每页使用同一 SQLite 读取视图。跨页请求各自读取当时的数据。排序值和过滤成员关系稳定时，分页会完整遍历静态结果。DESC 下追加到已读区间的记录需要从第一页刷新。删除会让该记录从续页消失，修改排序值或过滤字段可能使记录跨过边界并造成漏读或重复。历史列表应选用业务写入后保持稳定的排序键。SDK 停止等待时，已经提交的 SQLite 查询仍按现有消息生命周期执行。
 
 ## 索引维护
+
+开发分支（未随 v0.0.9 发布）在排序索引可用时，也会对已有 JSON 等值索引做有界探测。候选较少时允许 SQLite 先缩小范围再排序。临界区间按记录去重，并考虑类别、排序类型和游标边界。原始索引命中过多时保留有序扫描，大量其他类别或游标外的命中仍可能使查询变慢。探测上限只影响路径选择，不截断查询结果。
 
 已发现字段需要的排序索引缺失时，内核登记排序需求并提示维护。预期存在的索引丢失时同样提示，每个索引在单次内核运行期间最多提示一次。使用已有的 --rebuild-storage-indexes，在维护窗口构建登记的排序索引。尚未发现的 JSON 字段先保留有限的待处理请求，字段出现后可在维护时构建。详见[存储索引维护](storage-indexes.md)。
 

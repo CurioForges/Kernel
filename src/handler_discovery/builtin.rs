@@ -284,8 +284,9 @@ fn storage() -> Vec<Value> {
     let query_params = json!({
         "type":"object",
         "properties":{"domain":string(),"target_domain":string(),"record_id":string(),
-            "category":string(),"filter":{"type":"object"},"page":boolean(),"limit":{"type":"integer","minimum":0,"default":500},
+            "category":string(),"filter":{"type":"object"},"page":boolean(),"limit":{"type":"integer","minimum":0,"description":"Defaults to 500 for lists and pages only."},
             "order_by":page_order,"cursor":{"type":["string","null"]},"aggregate":{"enum":["count","exists"]}},
+        "examples":[{"category":"jobs","aggregate":"count"},{"record_id":"r1","aggregate":"exists"}],
         "dependentSchemas":{"aggregate":{"properties":{
             "domain":{"pattern":"\\S"},"target_domain":{"pattern":"\\S"},
             "limit":false,"page":false,"order_by":false,"cursor":false}}},
@@ -316,11 +317,12 @@ fn storage() -> Vec<Value> {
         ),
         query(
             MSG_STORAGE_QUERY,
-            "Query the calling or selected domain's store. Filter keys match data or params. Lists use created_at/record_id order by default. Paging supports signed cursors, selected ordering and a 2 MiB page budget. Set aggregate to count or exists for an exact result without items. Invalid modes or combinations with limit, page, order_by or cursor yield invalid_storage_query.",
+            "Query the calling or selected domain's store. Filter keys match data or params. Lists use created_at/record_id order by default. Paging supports signed cursors, selected ordering and a 2 MiB page budget. List and page count is the number of returned items. Aggregate count or exists returns only domain and the requested field for all matches in one read snapshot. Invalid modes or combinations with limit, page, order_by or cursor yield invalid_storage_query.",
             query_params,
             json!({"type":"object","required":["domain"],"properties":{
                 "domain":string(),"count":count(),"exists":boolean(),"items":array(record),"has_more":boolean(),"next_cursor":{"type":["null","string"]}},
                 "oneOf":[{"required":["count"]},{"required":["exists"]}],
+                "examples":[{"domain":"worker","count":2},{"domain":"worker","exists":true}],
                 "dependentRequired":{"items":["count"],"has_more":["items","next_cursor"],"next_cursor":["items","has_more"]}}),
             json!({"domain":"worker","category":"jobs","page":true,"limit":20}),
             json!({"domain":"worker","count":0,"items":[],"has_more":false,"next_cursor":null}),
