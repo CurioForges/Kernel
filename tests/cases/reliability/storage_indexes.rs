@@ -953,17 +953,37 @@ fn percentile(samples: &mut [f64], percent: usize) -> f64 {
 
 #[test]
 fn storage_page_scope_keeps_order_and_cursor_across_probe_boundary() {
-    check_page_scope(1_000, 0);
+    check_page_scope(1_000, 0, false);
+}
+
+#[test]
+fn storage_page_scope_supports_existing_without_rowid_table() {
+    check_page_scope(1_000, 0, true);
 }
 
 #[test]
 #[ignore = "release-mode comparison of irrelevant equality hits at the probe boundary"]
 fn storage_page_scope_at_probe_boundary() {
-    check_page_scope(100_000, 9);
+    for without_rowid in [false, true] {
+        println!("without_rowid={without_rowid}");
+        check_page_scope(100_000, 9, without_rowid);
+    }
 }
 
-fn check_page_scope(rows: i64, samples_per_case: usize) {
+fn check_page_scope(rows: i64, samples_per_case: usize, without_rowid: bool) {
     let (path, config) = fixture();
+    if without_rowid {
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE store_bench (
+                    record_id TEXT PRIMARY KEY, message_id TEXT NOT NULL, category TEXT NOT NULL,
+                    message_type TEXT NOT NULL, params TEXT NOT NULL, data TEXT NOT NULL,
+                    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+                ) WITHOUT ROWID;",
+            )
+            .unwrap();
+    }
     let base = json!({"page":true,"limit":20,"category":"work","filter":{"state":1},
         "order_by":{"column":"data","key":"rank","type":"integer","direction":"desc"}});
     {
@@ -978,7 +998,14 @@ fn check_page_scope(rows: i64, samples_per_case: usize) {
         [rows],
     )
     .unwrap();
-    let mut reference = None;
+    let mut continuation = base.clone();
+    let (reference, second) = {
+        let kernel = AtelierKernel::open_with_db(&path).unwrap();
+        let client = kernel.attach_domain("bench");
+        let first = query(&client, &base);
+        continuation["cursor"] = first["next_cursor"].clone();
+        (first, query(&client, &continuation))
+    };
     for (label, change) in [
         ("base", ""),
         (
@@ -1043,8 +1070,17 @@ fn check_page_scope(rows: i64, samples_per_case: usize) {
         }
         let page = query(&client, &options);
         assert_eq!(ids(&page)[0], "000500");
-        assert_eq!(&page, reference.get_or_insert_with(|| page.clone()));
+        assert_eq!(page, reference);
+        if label == "base" || label == "category" {
+            assert_eq!(query(&client, &continuation), second);
+        }
         if samples_per_case == 0 {
+            assert_aggregates(
+                &client,
+                json!({"category":"work","filter":{"state":1}}),
+                "bench",
+                if label == "cursor" { 501 } else { 500 },
+            );
             let expected: Vec<_> = (1..=500).rev().map(|i| format!("{i:06}")).collect();
             assert_eq!(all_ids(&client, options), expected, "{label}");
             continue;

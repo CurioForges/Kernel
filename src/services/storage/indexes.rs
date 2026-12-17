@@ -420,16 +420,21 @@ pub(super) fn candidate(
         // One record can contribute two equality hits. Bound raw index work
         // before applying category, sort eligibility or cursor predicates.
         const OVERFLOW: i64 = SMALL_SORT_CANDIDATES + 1;
-        let probes = terms
-            .iter()
-            .map(|(index, term)| {
-                format!("SELECT rowid AS hit FROM {table} INDEXED BY {index} WHERE {term}")
-            })
-            .collect::<Vec<_>>()
-            .join(" UNION ALL ");
+        let probes = |projection: &str| {
+            terms
+                .iter()
+                .map(|(index, term)| {
+                    format!(
+                        "SELECT {projection} AS hit FROM {table} INDEXED BY {index} WHERE {term}"
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" UNION ALL ")
+        };
         let excess: i64 = conn
             .prepare_cached(&format!(
-                "SELECT count(*) FROM ({probes} LIMIT {OVERFLOW} OFFSET {SMALL_SORT_CANDIDATES})"
+                "SELECT count(*) FROM ({probes} LIMIT {OVERFLOW} OFFSET {SMALL_SORT_CANDIDATES})",
+                probes = probes("1"),
             ))?
             .query_row(
                 rusqlite::params_from_iter(bindings.iter().chain([&binding])),
@@ -439,8 +444,8 @@ pub(super) fn candidate(
             return Ok(None);
         }
         if excess > 0 {
-            // Only the ambiguous band needs table lookups. Drive those by
-            // distinct rowids from the same bounded set in this read snapshot.
+            // Only the ambiguous band needs record identities. The primary key
+            // also works for existing WITHOUT ROWID stores.
             let mut predicates = conditions.to_vec();
             let bounds: Vec<_> = ranges
                 .iter()
@@ -457,8 +462,9 @@ pub(super) fn candidate(
             };
             let sql = format!(
                 "SELECT 1 FROM (SELECT DISTINCT hit FROM ({probes} LIMIT {max_hits})) AS hits
-                 CROSS JOIN {table} ON {table}.rowid = hits.hit
+                 CROSS JOIN {table} ON {table}.record_id = hits.hit
                  {scope} LIMIT 1 OFFSET {SMALL_SORT_CANDIDATES}",
+                probes = probes("record_id"),
                 max_hits = 2 * SMALL_SORT_CANDIDATES,
             );
             let values = bindings
