@@ -239,6 +239,113 @@ fn storage_index_discovery_and_record_changes_roll_back_together() {
     assert_built(&config, 3);
 }
 
+fn assert_aggregates(
+    reader: &atelier_kernel::DomainPipeClient,
+    mut selectors: Value,
+    domain: &str,
+    count: usize,
+) {
+    for (mode, expected) in [
+        ("count", json!({"domain": domain, "count": count})),
+        ("exists", json!({"domain": domain, "exists": count != 0})),
+    ] {
+        selectors["aggregate"] = json!(mode);
+        let id = reader.storage_query(selectors.clone());
+        let receipts: Vec<_> = reader
+            .drain_frames()
+            .into_iter()
+            .filter_map(|frame| match frame {
+                KernelToDomainFrame::Receipt(r) => Some(r),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            receipts.iter().all(
+                |r| r.message_id == id && r.policy == atelier_kernel::DeliveryPolicy::Ephemeral
+            )
+        );
+        assert_eq!(
+            receipts.iter().map(|r| r.status).collect::<Vec<_>>(),
+            [
+                ContractStatus::Sent,
+                ContractStatus::Received,
+                ContractStatus::Started,
+                ContractStatus::Completed
+            ],
+            "{selectors}: {receipts:?}"
+        );
+        assert_eq!(receipts[3].data.as_ref(), Some(&expected), "{selectors}");
+    }
+}
+
+#[test]
+fn storage_aggregates_exceed_page_rows_and_bytes_in_one_query() {
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let owner = kernel.attach_domain("history");
+    let reader = kernel.attach_domain("reader");
+    assert_aggregates(&owner, json!({}), "history", 0);
+    let payload = "x".repeat(1100);
+    for n in 1..=2001 {
+        insert(
+            &owner,
+            &format!("r{n:04}"),
+            "jobs",
+            json!({"payload":payload,"n":n}),
+        );
+    }
+    let page = query(&owner, &json!({"page":true,"limit":2000}));
+    assert_eq!(page["has_more"], true);
+    assert!(ids(&page).len() < 2000);
+    assert_eq!(ids(&query(&owner, &json!({}))).len(), 500);
+    assert_aggregates(&reader, json!({}), "reader", 0);
+    assert_aggregates(
+        &reader,
+        json!({"domain":"history","category":"jobs","filter":{"tag":"in_params"}}),
+        "history",
+        2001,
+    );
+    assert_aggregates(
+        &reader,
+        json!({"target_domain":"history","filter":{"n":2001}}),
+        "history",
+        1,
+    );
+    let selectors =
+        json!({"record_id":"r2001","category":"jobs","filter":{"n":2001,"tag":"in_params"}});
+    assert_aggregates(&owner, selectors.clone(), "history", 1);
+    for n in [0, 2001] {
+        owner.storage_update(json!({"record_id":"r2001"}), json!({"n":n}));
+        completed(owner.drain_frames());
+        assert_aggregates(&owner, selectors.clone(), "history", usize::from(n == 2001));
+    }
+    owner.storage_delete(json!({"record_id":"r2001"}));
+    completed(owner.drain_frames());
+    assert_aggregates(&owner, selectors, "history", 0);
+    assert_aggregates(&owner, json!({}), "history", 2000);
+}
+
+#[test]
+fn storage_aggregates_reject_invalid_modes_and_incompatible_selectors() {
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let reader = kernel.attach_domain("reader");
+    for invalid in [
+        json!({"aggregate":"sum"}),
+        json!({"aggregate":null}),
+        json!({"aggregate":true}),
+        json!({"aggregate":"count","page":false}),
+        json!({"aggregate":"exists","limit":1}),
+        json!({"aggregate":"count","order_by":{"column":"created_at"}}),
+        json!({"aggregate":"exists","cursor":null}),
+        json!({"aggregate":"count","filter":[]}),
+        json!({"aggregate":"exists","domain":"bad.name"}),
+    ] {
+        reader.storage_query(invalid.clone());
+        let error = terminal(reader.drain_frames());
+        assert_eq!(error.status, ContractStatus::ContractInvalid, "{invalid}");
+        assert_eq!(error.data.unwrap()["error"], "invalid_storage_query");
+    }
+}
+
 fn query_ids(db: &Path, queries: &[Value]) -> Vec<Vec<String>> {
     let kernel = AtelierKernel::open_with_db(db).unwrap();
     let reader = kernel.attach_domain("reader");
@@ -246,12 +353,17 @@ fn query_ids(db: &Path, queries: &[Value]) -> Vec<Vec<String>> {
         .iter()
         .map(|query| {
             reader.storage_query(query.clone());
-            completed(reader.drain_frames())["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|item| item["record_id"].as_str().unwrap().to_owned())
-                .collect()
+            let list = completed(reader.drain_frames());
+            let matches = ids(&list);
+            if query.get("limit").is_none() {
+                assert_aggregates(
+                    &reader,
+                    query.clone(),
+                    query["domain"].as_str().unwrap(),
+                    matches.len(),
+                );
+            }
+            matches.into_iter().map(str::to_owned).collect()
         })
         .collect()
 }
@@ -453,8 +565,12 @@ fn storage_index_candidates_fall_back_when_a_column_is_pending_or_an_index_is_mi
     db.execute_batch(&format!("DROP INDEX {params_status}"))
         .unwrap();
     drop(db);
-    assert_eq!(query_ids(&path, &[query]), [vec!["second"]]);
+    assert_eq!(
+        query_ids(&path, std::slice::from_ref(&query)),
+        [vec!["second"]]
+    );
     assert_built(&config, 1);
+    assert_eq!(query_ids(&path, &[query]), [vec!["second"]]);
 }
 
 fn insert(domain: &atelier_kernel::DomainPipeClient, id: &str, category: &str, value: Value) {
@@ -796,6 +912,7 @@ fn storage_page_budget_keeps_the_unreturned_record_at_the_next_boundary() {
     for (id, rank, bytes) in [("a",1,1_100_000),("b",2,1_100_000),("c",3,2_200_000)] {
         insert(&domain, id, "work", json!({"rank":rank,"text":"x".repeat(bytes)}));
     }
+    assert_aggregates(&domain, json!({"record_id":"c"}), "pages", 1);
     let mut options = json!({"page":true,"limit":20,"order_by":{"column":"data","key":"rank","type":"integer"}});
     for id in ["a","b"] {
         let page = query(&domain, &options);
