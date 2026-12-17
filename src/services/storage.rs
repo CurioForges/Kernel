@@ -424,7 +424,7 @@ impl DomainStorageEngine {
         let mut bindings = Vec::new();
         for (column, value) in [("record_id", record_id), ("category", category)] {
             if let Some(value) = value {
-                conditions.push(format!("{column} = ?"));
+                conditions.push(format!("{column} = ?{}", bindings.len() + 1));
                 bindings.push(SqlValue::Text(value.to_owned()));
             }
         }
@@ -471,8 +471,9 @@ impl DomainStorageEngine {
                 db,
                 table,
                 filter,
-                bindings.len() + 1,
-                !index_hint.is_empty(),
+                &bindings,
+                &conditions,
+                ranges.as_deref().filter(|_| !index_hint.is_empty()),
             )?
         {
             // Keep the seek ranges, but let SQLite choose between ordered traversal

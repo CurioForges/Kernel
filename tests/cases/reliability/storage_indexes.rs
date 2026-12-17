@@ -952,6 +952,117 @@ fn percentile(samples: &mut [f64], percent: usize) -> f64 {
 }
 
 #[test]
+fn storage_page_scope_keeps_order_and_cursor_across_probe_boundary() {
+    check_page_scope(1_000, 0);
+}
+
+#[test]
+#[ignore = "release-mode comparison of irrelevant equality hits at the probe boundary"]
+fn storage_page_scope_at_probe_boundary() {
+    check_page_scope(100_000, 9);
+}
+
+fn check_page_scope(rows: i64, samples_per_case: usize) {
+    let (path, config) = fixture();
+    let base = json!({"page":true,"limit":20,"category":"work","filter":{"state":1},
+        "order_by":{"column":"data","key":"rank","type":"integer","direction":"desc"}});
+    {
+        let kernel = AtelierKernel::open_with_db(&path).unwrap();
+        query(&kernel.attach_domain("bench"), &base);
+    }
+    let db = Connection::open(&path).unwrap();
+    db.execute(
+        "WITH RECURSIVE rows(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM rows WHERE i<?)
+         INSERT INTO store_bench SELECT printf('%06d',i),'m','work','StorageInsert','{}',
+         json_object('rank',i/8,'state',i<=500),i,i FROM rows;",
+        [rows],
+    )
+    .unwrap();
+    let mut reference = None;
+    for (label, change) in [
+        ("base", ""),
+        (
+            "category",
+            "INSERT INTO store_bench VALUES('100001','m','other','StorageInsert','{}',
+             json_object('rank',12500,'state',1),100001,100001)",
+        ),
+        (
+            "cursor",
+            "UPDATE store_bench SET category='work' WHERE record_id='100001'",
+        ),
+        (
+            "duplicate",
+            "DELETE FROM store_bench WHERE record_id='100001';
+             UPDATE store_bench SET params=json_object('state',1) WHERE record_id='000001'",
+        ),
+        (
+            "dual",
+            "UPDATE store_bench SET params=json_object('state',1) WHERE created_at<=480",
+        ),
+        (
+            "raw1000",
+            "INSERT INTO store_bench SELECT 'y'||record_id,'m','other','StorageInsert',
+             '{}',data,created_at,updated_at FROM store_bench WHERE created_at<=20",
+        ),
+        (
+            "raw1001",
+            "UPDATE store_bench SET params=json_object('state',1) WHERE record_id='seed'",
+        ),
+        (
+            "overflow",
+            "DELETE FROM store_bench WHERE record_id LIKE 'y%';
+             UPDATE store_bench SET params=json_object('state',0) WHERE record_id='seed';
+             INSERT INTO store_bench SELECT 'x'||record_id,'m','other','StorageInsert',
+             json_object('state',1),data,created_at,updated_at FROM store_bench WHERE created_at>500",
+        ),
+    ] {
+        if label == "duplicate" {
+            // Discover the second column through a normal write after backfill.
+            let kernel = AtelierKernel::open_with_db(&path).unwrap();
+            let writer = kernel.attach_domain("bench");
+            writer.storage_insert(
+                json!({"record_id":"seed","category":"other","state":0}),
+                json!({}),
+            );
+            assert_eq!(
+                terminal(writer.drain_frames()).status,
+                ContractStatus::Completed
+            );
+        }
+        db.execute_batch(change).unwrap();
+        assert!(rebuild(&config).status.success());
+        let kernel = AtelierKernel::open_with_db(&path).unwrap();
+        let client = kernel.attach_domain("bench");
+        let mut options = base.clone();
+        if label == "cursor" {
+            options["limit"] = json!(1);
+            let anchor = query(&client, &options);
+            assert_eq!(ids(&anchor), ["100001"]);
+            options["cursor"] = anchor["next_cursor"].clone();
+            options["limit"] = json!(20);
+        }
+        let page = query(&client, &options);
+        assert_eq!(ids(&page)[0], "000500");
+        assert_eq!(&page, reference.get_or_insert_with(|| page.clone()));
+        if samples_per_case == 0 {
+            let expected: Vec<_> = (1..=500).rev().map(|i| format!("{i:06}")).collect();
+            assert_eq!(all_ids(&client, options), expected, "{label}");
+            continue;
+        }
+        let mut samples = Vec::new();
+        for _ in 0..samples_per_case {
+            let start = std::time::Instant::now();
+            let result = query(&client, &options);
+            samples.push(start.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(result, page);
+        }
+        println!("scope {label} p50_ms={:.3}", percentile(&mut samples, 50));
+    }
+    drop(db);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
 #[ignore = "release-mode comparison of ordered and equality index paths"]
 fn storage_page_index_paths() {
     use std::time::Instant;

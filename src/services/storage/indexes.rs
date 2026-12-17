@@ -13,7 +13,7 @@ const PAGE_ORDER: &str = "page_order";
 const MAX_PENDING_ORDERS: i64 = 64;
 // With a usable ordering index, sorting 500 equality hits still won in the
 // release benchmark, while sorting 2,000 already cost more than an ordered seek.
-const SMALL_SORT_CANDIDATES: usize = 500;
+const SMALL_SORT_CANDIDATES: i64 = 500;
 
 pub(super) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS kernel_storage_index_fields (
@@ -347,9 +347,11 @@ pub(super) fn candidate(
     conn: &Connection,
     table: &str,
     filter: &Map<String, Value>,
-    parameter: usize,
-    has_order_index: bool,
+    bindings: &[SqlValue],
+    conditions: &[String],
+    ordered: Option<&[super::pagination::ScanRange]>,
 ) -> Result<Option<(String, SqlValue)>, StorageError> {
+    let parameter = bindings.len() + 1;
     if filter.is_empty() || !is_backfilled(conn, table)? {
         return Ok(None);
     }
@@ -414,21 +416,61 @@ pub(super) fn candidate(
     let Some((_, terms, binding)) = best else {
         return Ok(None);
     };
-    if has_order_index {
-        // sqlite_stat1 averages cannot distinguish rare and frequent values of
-        // the same field. Probe only index entries, stopping at the first one
-        // beyond the small-sort range measured by storage_page_index_paths.
-        // UNION ALL may overestimate dual hits, which only favors ordered traversal.
+    if let Some(ranges) = ordered {
+        // One record can contribute two equality hits. Bound raw index work
+        // before applying category, sort eligibility or cursor predicates.
+        const OVERFLOW: i64 = SMALL_SORT_CANDIDATES + 1;
         let probes = terms
             .iter()
-            .map(|(index, term)| format!("SELECT 1 FROM {table} INDEXED BY {index} WHERE {term}"))
+            .map(|(index, term)| {
+                format!("SELECT rowid AS hit FROM {table} INDEXED BY {index} WHERE {term}")
+            })
             .collect::<Vec<_>>()
             .join(" UNION ALL ");
-        let mut stmt =
-            conn.prepare_cached(&format!("{probes} LIMIT 1 OFFSET {SMALL_SORT_CANDIDATES}"))?;
-        stmt.raw_bind_parameter(parameter, &binding)?;
-        if stmt.raw_query().next()?.is_some() {
+        let excess: i64 = conn
+            .prepare_cached(&format!(
+                "SELECT count(*) FROM ({probes} LIMIT {OVERFLOW} OFFSET {SMALL_SORT_CANDIDATES})"
+            ))?
+            .query_row(
+                rusqlite::params_from_iter(bindings.iter().chain([&binding])),
+                |row| row.get(0),
+            )?;
+        if excess == OVERFLOW {
             return Ok(None);
+        }
+        if excess > 0 {
+            // Only the ambiguous band needs table lookups. Drive those by
+            // distinct rowids from the same bounded set in this read snapshot.
+            let mut predicates = conditions.to_vec();
+            let bounds: Vec<_> = ranges
+                .iter()
+                .map(|r| r.boundary.as_str())
+                .filter(|b| !b.is_empty())
+                .collect();
+            if !bounds.is_empty() {
+                predicates.push(format!("({})", bounds.join(" OR ")));
+            }
+            let scope = if predicates.is_empty() {
+                String::new()
+            } else {
+                format!("WHERE {}", predicates.join(" AND "))
+            };
+            let sql = format!(
+                "SELECT 1 FROM (SELECT DISTINCT hit FROM ({probes} LIMIT {max_hits})) AS hits
+                 CROSS JOIN {table} ON {table}.rowid = hits.hit
+                 {scope} LIMIT 1 OFFSET {SMALL_SORT_CANDIDATES}",
+                max_hits = 2 * SMALL_SORT_CANDIDATES,
+            );
+            let values = bindings
+                .iter()
+                .chain([&binding])
+                .chain(ranges.iter().flat_map(|r| &r.bindings));
+            if conn
+                .prepare_cached(&sql)?
+                .exists(rusqlite::params_from_iter(values))?
+            {
+                return Ok(None);
+            }
         }
     }
     let conditions: Vec<_> = terms.into_iter().map(|(_, term)| term).collect();
