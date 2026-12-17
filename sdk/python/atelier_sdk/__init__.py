@@ -58,7 +58,7 @@ def _open_endpoint(path, mode):
 TERMINAL = {"completed", "execution_failed", "target_invalid", "contract_invalid", "response_contract_invalid"}
 # 已停止等待、但帧已写入内核的提交，其回执归属最多保留这么多条；超出按先进先出丢弃并计数。
 _ORPHAN_LIMIT = 4096
-_UNSET = object()
+_UNSET: Any = object()
 
 
 class DomainRequestError(Exception):
@@ -325,10 +325,13 @@ class AtelierDomain:
         return await self._storage("StorageDelete", params)
 
     async def storage_query(
-        self, domain=None, record_id=None, category=None, filter=None, limit=500,
-        *, page=_UNSET, order_by=_UNSET, cursor=_UNSET,
+        self, domain=None, record_id=None, category=None, filter=None, limit=_UNSET,
+        *, page=_UNSET, order_by=_UNSET, cursor=_UNSET, aggregate: Literal["count", "exists"] = _UNSET,
     ):
-        params = {"limit": limit}
+        """Use aggregate='count' or 'exists' without pagination to query the whole match set."""
+        params = {}
+        if limit is not _UNSET or aggregate is _UNSET:
+            params["limit"] = 500 if limit is _UNSET else limit
         if domain is not None:
             params["domain"] = domain
         if record_id is not None:
@@ -337,7 +340,7 @@ class AtelierDomain:
             params["category"] = category
         if filter is not None:
             params["filter"] = filter
-        for key, value in (("page", page), ("order_by", order_by), ("cursor", cursor)):
+        for key, value in (("page", page), ("order_by", order_by), ("cursor", cursor), ("aggregate", aggregate)):
             if value is not _UNSET:
                 params[key] = value
         return await self._storage("StorageQuery", params)

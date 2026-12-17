@@ -12,6 +12,8 @@ impl AtelierDomain {
         self.call("kernel.storage","StorageUpdate",json!({"record_id":id,"patch":patch}),data).await
     }
     pub async fn storage_delete(&self,params:Value)->Result<Value>{self.call("kernel.storage","StorageDelete",params,json!({})).await}
+    /// Pass `{"aggregate":"count"}` or `{"aggregate":"exists"}` with optional selectors
+    /// and no paging options. Returns the domain and the requested field without items.
     pub async fn storage_query(&self,params:Value)->Result<Value>{self.call("kernel.storage","StorageQuery",params,json!({})).await}
     pub async fn query_logs(&self,params:Value)->Result<Value>{self.call("kernel.logger","QueryLogs",params,json!({})).await}
     /// Queries the shared handler catalog. An empty object returns full business contracts.

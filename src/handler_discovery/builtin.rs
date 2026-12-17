@@ -284,8 +284,12 @@ fn storage() -> Vec<Value> {
     let query_params = json!({
         "type":"object",
         "properties":{"domain":string(),"target_domain":string(),"record_id":string(),
-            "category":string(),"filter":{"type":"object"},"page":boolean(),"limit":{"type":"integer","minimum":0,"default":500},
-            "order_by":page_order,"cursor":{"type":["string","null"]}},
+            "category":string(),"filter":{"type":"object"},"page":boolean(),"limit":{"type":"integer","minimum":0,"description":"Defaults to 500 for lists and pages only."},
+            "order_by":page_order,"cursor":{"type":["string","null"]},"aggregate":{"enum":["count","exists"]}},
+        "examples":[{"category":"jobs","aggregate":"count"},{"record_id":"r1","aggregate":"exists"}],
+        "dependentSchemas":{"aggregate":{"properties":{
+            "domain":{"pattern":"\\S"},"target_domain":{"pattern":"\\S"},
+            "limit":false,"page":false,"order_by":false,"cursor":false}}},
         "if":{"required":["page"],"properties":{"page":{"const":true}}},
         "then":{"properties":{"limit":{"minimum":1,"maximum":2000},"domain":{"pattern":"\\S"},"target_domain":{"pattern":"\\S"}}},
         "else":{"not":{"anyOf":[{"required":["order_by"]},{"required":["cursor"]}]}}
@@ -313,11 +317,13 @@ fn storage() -> Vec<Value> {
         ),
         query(
             MSG_STORAGE_QUERY,
-            "Query the calling or selected domain's store. Filter keys match data or params. Without paging, returns items in created_at/record_id order; paging supports signed cursors, selected ordering and a 2 MiB page budget.",
+            "Query the calling or selected domain's store. Filter keys match data or params. Lists use created_at/record_id order by default. Paging supports signed cursors, selected ordering and a 2 MiB page budget. List and page count is the number of returned items. Aggregate count or exists returns only domain and the requested field for all matches in one read snapshot. Invalid modes or combinations with limit, page, order_by or cursor yield invalid_storage_query.",
             query_params,
-            json!({"type":"object","required":["domain","count","items"],"properties":{
-                "domain":string(),"count":count(),"items":array(record),"has_more":boolean(),"next_cursor":{"type":["null","string"]}},
-                "dependentRequired":{"has_more":["next_cursor"],"next_cursor":["has_more"]}}),
+            json!({"type":"object","required":["domain"],"properties":{
+                "domain":string(),"count":count(),"exists":boolean(),"items":array(record),"has_more":boolean(),"next_cursor":{"type":["null","string"]}},
+                "oneOf":[{"required":["count"]},{"required":["exists"]}],
+                "examples":[{"domain":"worker","count":2},{"domain":"worker","exists":true}],
+                "dependentRequired":{"items":["count"],"has_more":["items","next_cursor"],"next_cursor":["items","has_more"]}}),
             json!({"domain":"worker","category":"jobs","page":true,"limit":20}),
             json!({"domain":"worker","count":0,"items":[],"has_more":false,"next_cursor":null}),
         ),

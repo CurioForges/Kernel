@@ -373,6 +373,18 @@ fn corrupt_storage_fails_without_patch_overwrite_but_explicit_replace_remains_va
         .unwrap();
         s.storage_query(json!({"record_id":"r"}));
         assert_eq!(terminal(s.drain_frames()).status, S::ExecutionFailed);
+        for mode in ["count", "exists"] {
+            s.storage_query(json!({"aggregate":mode}));
+            let failed = terminal(s.drain_frames());
+            assert_eq!(failed.status, S::ExecutionFailed);
+            let error = failed.data.unwrap();
+            assert_eq!(error["error"], "storage_execution_failed");
+            let reason = error["reason"].as_str().unwrap();
+            assert!(
+                reason.contains("store_source") && reason.contains(column),
+                "{reason}"
+            );
+        }
         if column == "data" {
             s.storage_update(json!({"record_id":"r","patch":true}), json!({"new":1}));
             assert_eq!(terminal(s.drain_frames()).status, S::ExecutionFailed);

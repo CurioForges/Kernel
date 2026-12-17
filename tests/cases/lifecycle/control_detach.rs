@@ -808,6 +808,20 @@ fn raw_discovery_is_read_only_and_builtin_write_contracts_match_the_dispatchers(
     assert_eq!(output["items"][0]["data"],json!({"marker":7}));
     assert_eq!(output["items"][0]["message_id"], original_message_id);
 
+    for mode in ["count", "exists"] {
+        let mut params = json!({"aggregate":mode,"filter":{"marker":7}});
+        let data = result(call(
+            "kernel.storage",
+            "StorageQuery",
+            params.clone(),
+            json!({}),
+        ));
+        assert!(schema(&storage, "StorageQuery", "params_schema", &params));
+        assert!(schema(&storage, "StorageQuery", "result_schema", &data));
+        params["limit"] = json!(500);
+        assert!(!schema(&storage, "StorageQuery", "params_schema", &params));
+    }
+
     let mut replace = item.clone();
     replace["upsert"] = json!(true);
     let upsert = call("kernel.storage", "StorageInsert", replace, json!({"replacement":9}));

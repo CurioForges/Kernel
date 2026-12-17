@@ -137,6 +137,12 @@ SDK 负责命名端点传输、JSON-Lines 编解码、handler 分发、回执上
 Async storage helpers send existing kernel.storage CRUD messages and return kernel
 response data. They do not implement storage, transactions, migration or paging.
 
+**Development branch only, unavailable in v0.0.9 releases.** The existing
+`storage_query` / `storageQuery` methods forward `aggregate` (`count` or `exists`)
+without a default limit. Explicit paging options reach the kernel for rejection.
+See the [StorageQuery contract](../capabilities/storage-query-pagination.md#精确聚合开发分支未发布)
+for result shapes, matching and snapshot scope.
+
 Request context is a read-only snapshot of the current kernel envelope identity:
 logical_id, message_id, source_domain, target and message_type. The SDK generates
 no tracing identity, does not interpret or inject params._sdk, and does not add

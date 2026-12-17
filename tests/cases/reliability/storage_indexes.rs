@@ -239,6 +239,113 @@ fn storage_index_discovery_and_record_changes_roll_back_together() {
     assert_built(&config, 3);
 }
 
+fn assert_aggregates(
+    reader: &atelier_kernel::DomainPipeClient,
+    mut selectors: Value,
+    domain: &str,
+    count: usize,
+) {
+    for (mode, expected) in [
+        ("count", json!({"domain": domain, "count": count})),
+        ("exists", json!({"domain": domain, "exists": count != 0})),
+    ] {
+        selectors["aggregate"] = json!(mode);
+        let id = reader.storage_query(selectors.clone());
+        let receipts: Vec<_> = reader
+            .drain_frames()
+            .into_iter()
+            .filter_map(|frame| match frame {
+                KernelToDomainFrame::Receipt(r) => Some(r),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            receipts.iter().all(
+                |r| r.message_id == id && r.policy == atelier_kernel::DeliveryPolicy::Ephemeral
+            )
+        );
+        assert_eq!(
+            receipts.iter().map(|r| r.status).collect::<Vec<_>>(),
+            [
+                ContractStatus::Sent,
+                ContractStatus::Received,
+                ContractStatus::Started,
+                ContractStatus::Completed
+            ],
+            "{selectors}: {receipts:?}"
+        );
+        assert_eq!(receipts[3].data.as_ref(), Some(&expected), "{selectors}");
+    }
+}
+
+#[test]
+fn storage_aggregates_exceed_page_rows_and_bytes_in_one_query() {
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let owner = kernel.attach_domain("history");
+    let reader = kernel.attach_domain("reader");
+    assert_aggregates(&owner, json!({}), "history", 0);
+    let payload = "x".repeat(1100);
+    for n in 1..=2001 {
+        insert(
+            &owner,
+            &format!("r{n:04}"),
+            "jobs",
+            json!({"payload":payload,"n":n}),
+        );
+    }
+    let page = query(&owner, &json!({"page":true,"limit":2000}));
+    assert_eq!(page["has_more"], true);
+    assert!(ids(&page).len() < 2000);
+    assert_eq!(ids(&query(&owner, &json!({}))).len(), 500);
+    assert_aggregates(&reader, json!({}), "reader", 0);
+    assert_aggregates(
+        &reader,
+        json!({"domain":"history","category":"jobs","filter":{"tag":"in_params"}}),
+        "history",
+        2001,
+    );
+    assert_aggregates(
+        &reader,
+        json!({"target_domain":"history","filter":{"n":2001}}),
+        "history",
+        1,
+    );
+    let selectors =
+        json!({"record_id":"r2001","category":"jobs","filter":{"n":2001,"tag":"in_params"}});
+    assert_aggregates(&owner, selectors.clone(), "history", 1);
+    for n in [0, 2001] {
+        owner.storage_update(json!({"record_id":"r2001"}), json!({"n":n}));
+        completed(owner.drain_frames());
+        assert_aggregates(&owner, selectors.clone(), "history", usize::from(n == 2001));
+    }
+    owner.storage_delete(json!({"record_id":"r2001"}));
+    completed(owner.drain_frames());
+    assert_aggregates(&owner, selectors, "history", 0);
+    assert_aggregates(&owner, json!({}), "history", 2000);
+}
+
+#[test]
+fn storage_aggregates_reject_invalid_modes_and_incompatible_selectors() {
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let reader = kernel.attach_domain("reader");
+    for invalid in [
+        json!({"aggregate":"sum"}),
+        json!({"aggregate":null}),
+        json!({"aggregate":true}),
+        json!({"aggregate":"count","page":false}),
+        json!({"aggregate":"exists","limit":1}),
+        json!({"aggregate":"count","order_by":{"column":"created_at"}}),
+        json!({"aggregate":"exists","cursor":null}),
+        json!({"aggregate":"count","filter":[]}),
+        json!({"aggregate":"exists","domain":"bad.name"}),
+    ] {
+        reader.storage_query(invalid.clone());
+        let error = terminal(reader.drain_frames());
+        assert_eq!(error.status, ContractStatus::ContractInvalid, "{invalid}");
+        assert_eq!(error.data.unwrap()["error"], "invalid_storage_query");
+    }
+}
+
 fn query_ids(db: &Path, queries: &[Value]) -> Vec<Vec<String>> {
     let kernel = AtelierKernel::open_with_db(db).unwrap();
     let reader = kernel.attach_domain("reader");
@@ -246,12 +353,17 @@ fn query_ids(db: &Path, queries: &[Value]) -> Vec<Vec<String>> {
         .iter()
         .map(|query| {
             reader.storage_query(query.clone());
-            completed(reader.drain_frames())["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|item| item["record_id"].as_str().unwrap().to_owned())
-                .collect()
+            let list = completed(reader.drain_frames());
+            let matches = ids(&list);
+            if query.get("limit").is_none() {
+                assert_aggregates(
+                    &reader,
+                    query.clone(),
+                    query["domain"].as_str().unwrap(),
+                    matches.len(),
+                );
+            }
+            matches.into_iter().map(str::to_owned).collect()
         })
         .collect()
 }
@@ -453,8 +565,12 @@ fn storage_index_candidates_fall_back_when_a_column_is_pending_or_an_index_is_mi
     db.execute_batch(&format!("DROP INDEX {params_status}"))
         .unwrap();
     drop(db);
-    assert_eq!(query_ids(&path, &[query]), [vec!["second"]]);
+    assert_eq!(
+        query_ids(&path, std::slice::from_ref(&query)),
+        [vec!["second"]]
+    );
     assert_built(&config, 1);
+    assert_eq!(query_ids(&path, &[query]), [vec!["second"]]);
 }
 
 fn insert(domain: &atelier_kernel::DomainPipeClient, id: &str, category: &str, value: Value) {
@@ -501,6 +617,9 @@ fn storage_pages_keep_exact_json_matches_and_ties_before_and_after_maintenance()
     let params_options = json!({"page":true,"limit":3,"domain":"pages","category":"work",
         "order_by":{"column":"params","key":"tag","type":"string","direction":"desc"}});
     let expected = ["max", "tie_f", "tie_e", "tie_c", "tie_b", "tie_a", "min"];
+    let mut continuation = options.clone();
+    let first;
+    let second;
     {
         let kernel = AtelierKernel::open_with_db(&path).unwrap();
         let writer = kernel.attach_domain("pages");
@@ -534,6 +653,10 @@ fn storage_pages_keep_exact_json_matches_and_ties_before_and_after_maintenance()
         reader.storage_delete(json!({"domain":"pages","record_id":"max"}));
         assert_eq!(terminal(reader.drain_frames()).status, ContractStatus::ExecutionFailed);
 
+        first = query(&reader, &options);
+        continuation["cursor"] = first["next_cursor"].clone();
+        second = query(&reader, &continuation);
+        assert_eq!(ids(&second), ["tie_e", "tie_c"]);
         assert_eq!(all_ids(&reader, options.clone()), expected);
         assert_eq!(all_ids(&reader, string_options.clone()), ["empty_str","nul_a","nul_b","lower_a","params_match"]);
         assert_eq!(all_ids(&reader, params_options.clone()).len(), 17);
@@ -545,6 +668,8 @@ fn storage_pages_keep_exact_json_matches_and_ties_before_and_after_maintenance()
     {
         let kernel = AtelierKernel::open_with_db(&path).unwrap();
         let reader = kernel.attach_domain("reader");
+        assert_eq!(query(&reader, &options), first);
+        assert_eq!(query(&reader, &continuation), second);
         assert_eq!(all_ids(&reader, options.clone()), expected);
         let mut asc = options.clone();
         asc["order_by"]["direction"] = json!("asc");
@@ -554,7 +679,7 @@ fn storage_pages_keep_exact_json_matches_and_ties_before_and_after_maintenance()
         let empty = query(&reader, &json!({"page":true,"record_id":"absent","domain":"pages"}));
         assert_eq!(empty, json!({"domain":"pages","count":0,"items":[],"has_more":false,"next_cursor":null}));
         let fallback = json!({"page":true,"limit":1, "domain":"pages","category":"work","filter":{"flag":1}});
-        // Missing ordered index restores existing filter-index candidate selection (integer 1 also finds true).
+        // The same equality candidates must work without the ordering index.
         let db = Connection::open(&path).unwrap();
         let dropped: String = db.query_row(
             "SELECT name FROM sqlite_schema WHERE name GLOB 'idx_storage_order_*' AND sql LIKE '%(category, created_at,%'",
@@ -796,6 +921,7 @@ fn storage_page_budget_keeps_the_unreturned_record_at_the_next_boundary() {
     for (id, rank, bytes) in [("a",1,1_100_000),("b",2,1_100_000),("c",3,2_200_000)] {
         insert(&domain, id, "work", json!({"rank":rank,"text":"x".repeat(bytes)}));
     }
+    assert_aggregates(&domain, json!({"record_id":"c"}), "pages", 1);
     let mut options = json!({"page":true,"limit":20,"order_by":{"column":"data","key":"rank","type":"integer"}});
     for id in ["a","b"] {
         let page = query(&domain, &options);
@@ -823,6 +949,318 @@ fn selection_plan(db: &Connection, query: &str, bindings: &[&dyn rusqlite::ToSql
 fn percentile(samples: &mut [f64], percent: usize) -> f64 {
     samples.sort_by(f64::total_cmp);
     samples[(samples.len() * percent).div_ceil(100) - 1]
+}
+
+#[test]
+fn storage_page_scope_keeps_order_and_cursor_with_extra_index_hits() {
+    check_page_scope(1_000, 0, false);
+}
+
+#[test]
+fn storage_page_scope_supports_existing_without_rowid_table() {
+    check_page_scope(1_000, 0, true);
+}
+
+#[test]
+#[ignore = "release comparison of category, cursor and duplicate index hits"]
+fn storage_page_scope_with_extra_index_hits() {
+    for without_rowid in [false, true] {
+        println!("without_rowid={without_rowid}");
+        check_page_scope(100_000, 9, without_rowid);
+    }
+}
+
+fn check_page_scope(rows: i64, samples_per_case: usize, without_rowid: bool) {
+    let (path, config) = fixture();
+    if without_rowid {
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE store_bench (
+                    record_id TEXT PRIMARY KEY, message_id TEXT NOT NULL, category TEXT NOT NULL,
+                    message_type TEXT NOT NULL, params TEXT NOT NULL, data TEXT NOT NULL,
+                    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+                ) WITHOUT ROWID;",
+            )
+            .unwrap();
+    }
+    let base = json!({"page":true,"limit":20,"category":"work","filter":{"state":1},
+        "order_by":{"column":"data","key":"rank","type":"integer","direction":"desc"}});
+    {
+        let kernel = AtelierKernel::open_with_db(&path).unwrap();
+        query(&kernel.attach_domain("bench"), &base);
+    }
+    let db = Connection::open(&path).unwrap();
+    db.execute(
+        "WITH RECURSIVE rows(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM rows WHERE i<?)
+         INSERT INTO store_bench SELECT printf('%06d',i),'m','work','StorageInsert','{}',
+         json_object('rank',i/8,'state',i<=500),i,i FROM rows;",
+        [rows],
+    )
+    .unwrap();
+    let mut continuation = base.clone();
+    let (reference, second) = {
+        let kernel = AtelierKernel::open_with_db(&path).unwrap();
+        let client = kernel.attach_domain("bench");
+        let first = query(&client, &base);
+        continuation["cursor"] = first["next_cursor"].clone();
+        (first, query(&client, &continuation))
+    };
+    for (label, change) in [
+        ("base", ""),
+        (
+            "category",
+            "INSERT INTO store_bench VALUES('100001','m','other','StorageInsert','{}',
+             json_object('rank',12500,'state',1),100001,100001)",
+        ),
+        (
+            "cursor",
+            "UPDATE store_bench SET category='work' WHERE record_id='100001'",
+        ),
+        (
+            "duplicate",
+            "DELETE FROM store_bench WHERE record_id='100001';
+             UPDATE store_bench SET params=json_object('state',1) WHERE record_id='000001'",
+        ),
+        (
+            "dual",
+            "UPDATE store_bench SET params=json_object('state',1) WHERE created_at<=480",
+        ),
+        (
+            "raw1000",
+            "INSERT INTO store_bench SELECT 'y'||record_id,'m','other','StorageInsert',
+             '{}',data,created_at,updated_at FROM store_bench WHERE created_at<=20",
+        ),
+        (
+            "raw1001_category",
+            "UPDATE store_bench SET params=json_object('state',1) WHERE record_id='seed'",
+        ),
+        (
+            "raw1001_duplicate",
+            "UPDATE store_bench SET params=json_object('state',0) WHERE record_id='seed';
+             UPDATE store_bench SET params=json_object('state',1) WHERE record_id='y000001'",
+        ),
+        (
+            "raw1001_cursor",
+            "UPDATE store_bench SET params='{}' WHERE record_id='y000001';
+             INSERT INTO store_bench VALUES('100001','m','work','StorageInsert','{}',
+             json_object('rank',12500,'state',1),100001,100001)",
+        ),
+        (
+            "dense_other_category",
+            "DELETE FROM store_bench WHERE record_id LIKE 'y%' OR record_id='100001';
+             INSERT INTO store_bench SELECT 'x'||record_id,'m','other','StorageInsert',
+             json_object('state',1),data,created_at,updated_at FROM store_bench WHERE created_at>500",
+        ),
+    ] {
+        if label == "duplicate" {
+            // Discover the second column through a normal write after backfill.
+            let kernel = AtelierKernel::open_with_db(&path).unwrap();
+            let writer = kernel.attach_domain("bench");
+            writer.storage_insert(
+                json!({"record_id":"seed","category":"other","state":0}),
+                json!({}),
+            );
+            assert_eq!(
+                terminal(writer.drain_frames()).status,
+                ContractStatus::Completed
+            );
+        }
+        db.execute_batch(change).unwrap();
+        assert!(rebuild(&config).status.success());
+        let kernel = AtelierKernel::open_with_db(&path).unwrap();
+        let client = kernel.attach_domain("bench");
+        let mut options = base.clone();
+        let after_anchor = matches!(label, "cursor" | "raw1001_cursor");
+        if after_anchor {
+            options["limit"] = json!(1);
+            let anchor = query(&client, &options);
+            assert_eq!(ids(&anchor), ["100001"]);
+            options["cursor"] = anchor["next_cursor"].clone();
+            options["limit"] = json!(20);
+        }
+        let page = query(&client, &options);
+        assert_eq!(ids(&page)[0], "000500");
+        assert_eq!(page, reference);
+        if label == "base" || label == "category" {
+            assert_eq!(query(&client, &continuation), second);
+        }
+        if samples_per_case == 0 {
+            assert_aggregates(
+                &client,
+                json!({"category":"work","filter":{"state":1}}),
+                "bench",
+                if after_anchor { 501 } else { 500 },
+            );
+            let expected: Vec<_> = (1..=500).rev().map(|i| format!("{i:06}")).collect();
+            assert_eq!(all_ids(&client, options), expected, "{label}");
+            continue;
+        }
+        let mut samples = Vec::new();
+        for _ in 0..samples_per_case {
+            let start = std::time::Instant::now();
+            let result = query(&client, &options);
+            samples.push(start.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(result, page);
+        }
+        println!("scope {label} p50_ms={:.3}", percentile(&mut samples, 50));
+    }
+    drop(db);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "release-mode comparison of ordered and equality index paths"]
+fn storage_page_index_paths() {
+    use std::time::Instant;
+
+    let (path, config) = fixture();
+    let base = json!({"page":true,"limit":20,"category":"work",
+        "order_by":{"column":"data","key":"rank","type":"integer","direction":"desc"}});
+    {
+        let kernel = AtelierKernel::open_with_db(&path).unwrap();
+        query(&kernel.attach_domain("bench"), &base);
+    }
+    let db = Connection::open(&path).unwrap();
+    // All values share one field index and therefore the same sqlite_stat1 average.
+    db.execute_batch(
+        "WITH RECURSIVE rows(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM rows WHERE i<100000)
+         INSERT INTO store_bench SELECT printf('%06d',i),'m','work','StorageInsert','{}',
+         json_object('rank',i/8,'state',CASE WHEN i%1000=0 THEN 1 WHEN i%10<>0 THEN 2
+             WHEN i%50=10 THEN 4 WHEN i%200=20 THEN 5 ELSE 3 END),
+         i,i FROM rows;",
+    )
+    .unwrap();
+    assert!(rebuild(&config).status.success());
+    let index = |pattern: &str| -> String {
+        db.query_row(
+            "SELECT name FROM sqlite_schema WHERE type='index' AND sql LIKE ?",
+            [pattern],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    let order = index("CREATE INDEX idx_storage_order_%");
+    let equality = index("CREATE INDEX idx_storage_json_%json_extract(data,%state%");
+    let rank = index("CREATE INDEX idx_storage_json_%json_extract(data,%rank%");
+    let stat: String = db
+        .query_row(
+            "SELECT stat FROM sqlite_stat1 WHERE idx=?",
+            [&equality],
+            |row| row.get(0),
+        )
+        .unwrap();
+    println!("state sqlite_stat1={stat}");
+    let mut reference = Vec::new();
+    // Keep the same rows, timestamps and cursor signing key across all three runs.
+    for path_kind in ["ordered", "equality", "both"] {
+        if path_kind != "ordered" {
+            assert!(rebuild(&config).status.success());
+        }
+        match path_kind {
+            "ordered" => db.execute_batch(&format!("DROP INDEX {equality}")).unwrap(),
+            // The single-field rank index can also provide a partial sort.
+            "equality" => db
+                .execute_batch(&format!("DROP INDEX {order}; DROP INDEX {rank}"))
+                .unwrap(),
+            _ => {}
+        }
+        let kernel = AtelierKernel::open_with_db(&path).unwrap();
+        let client = kernel.attach_domain("bench");
+        let mut pages = Vec::new();
+        for state in [1, 5, 4, 2, 0] {
+            let mut options = base.clone();
+            options["filter"] = json!({"state":state});
+            let matches = |i: i64| match state {
+                1 => i % 1000 == 0,
+                2 => i % 10 != 0,
+                4 => i % 50 == 10,
+                5 => i % 200 == 20,
+                _ => false,
+            };
+            let expected: Vec<_> = (1..=100_000).rev().filter(|&i| matches(i)).collect();
+            // Replay the first-page SELECT through the lookahead row.
+            {
+                let (hint, condition) = if path_kind == "ordered" {
+                    (format!("INDEXED BY {order}"), "")
+                } else {
+                    (
+                        format!("INDEXED BY {equality}"),
+                        r#"AND json_type(data,'$."state"') IS NOT NULL
+                        AND json_extract(data,'$."state"') IS ?2"#,
+                    )
+                };
+                let sql = format!(
+                    r#"SELECT record_id,message_id,category,message_type,params,data,
+                    created_at,updated_at,json_extract(data,'$."rank"')
+                    FROM store_bench {hint} WHERE category=?1
+                    AND json_type(data,'$."rank"')='integer'
+                    AND typeof(json_extract(data,'$."rank"'))='integer' {condition}
+                    ORDER BY json_extract(data,'$."rank"') DESC,record_id DESC"#
+                );
+                let mut bindings: Vec<&dyn rusqlite::ToSql> = vec![&"work"];
+                if path_kind != "ordered" {
+                    bindings.push(&state);
+                }
+                let plan = selection_plan(&db, &sql, &bindings);
+                let index = if path_kind == "ordered" {
+                    &order
+                } else {
+                    &equality
+                };
+                assert!(plan.iter().any(|step| step.contains(index)), "{plan:?}");
+                let mut stmt = db.prepare(&sql).unwrap();
+                let mut rows = stmt.query(bindings.as_slice()).unwrap();
+                let mut examined = 0;
+                let mut found = 0;
+                while let Some(row) = rows.next().unwrap() {
+                    examined += 1;
+                    if matches(row.get(6).unwrap()) {
+                        found += 1;
+                        if found == 21 {
+                            break;
+                        }
+                    }
+                }
+                drop(rows);
+                println!(
+                    "{path_kind} state={state} plan={plan:?} rows_to_rust={examined} vm_steps={}",
+                    stmt.get_status(rusqlite::StatementStatus::VmStep)
+                );
+            }
+            for offset in [0, 20] {
+                let page = query(&client, &options);
+                let actual: Vec<i64> = ids(&page).iter().map(|id| id.parse().unwrap()).collect();
+                assert_eq!(actual, expected[offset..(offset + 20).min(expected.len())]);
+                assert_eq!(page["has_more"], expected.len() > offset + 20);
+                let mut times = Vec::new();
+                for _ in 0..9 {
+                    let start = Instant::now();
+                    let result = query(&client, &options);
+                    times.push(start.elapsed().as_secs_f64() * 1000.0);
+                    assert_eq!(result, page);
+                }
+                let p50 = percentile(&mut times, 50);
+                println!(
+                    "{path_kind} state={state} offset={offset} matches={} bytes={} p50_ms={p50:.3}",
+                    expected.len(),
+                    serde_json::to_vec(&page).unwrap().len()
+                );
+                options["cursor"] = page["next_cursor"].clone();
+                pages.push(page);
+                if options["cursor"].is_null() {
+                    break;
+                }
+            }
+        }
+        if path_kind == "ordered" {
+            reference = pages;
+        } else {
+            assert_eq!(pages, reference, "{path_kind} page or cursor drift");
+        }
+    }
+    drop(db);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
 #[test]
@@ -935,11 +1373,14 @@ fn storage_page_benchmark() {
                         }
                         let first_candidate = if offset == 0 { n } else { expected[offset-1] - 1 };
                         let last_candidate = *expected.get(end).unwrap_or(&1);
-                        let examined = (first_candidate - last_candidate + 1).max(0);
+                        // This span is the ordered-path reference, not a count of SQLite visits.
+                        let ordered_span = (first_candidate - last_candidate + 1).max(0);
                         let precise = end - offset + usize::from(end < expected.len());
                         let p50 = percentile(&mut samples,50);
                         let p95 = percentile(&mut samples,95);
-                        println!("page,{n},{field},{label},{size},{offset},{p50:.3},{p95:.3},{bytes},{examined},{precise}");
+                        println!(
+                            "page,{n},{field},{label},{size},{offset},{p50:.3},{p95:.3},{bytes},{ordered_span},{precise}"
+                        );
                     }
                 }
             }

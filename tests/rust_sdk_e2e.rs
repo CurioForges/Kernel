@@ -122,7 +122,39 @@ d.run();
         client.storage_insert(json!({"record_id": id, "category": "page"}), json!({"rank": rank}));
         assert_eq!(terminal(&client).status, ContractStatus::Completed);
     }
+    // A single cross-domain aggregate must exceed both the row and byte page budgets.
+    let padding = "x".repeat(1100);
+    for n in 1..=2001 {
+        client.storage_insert(
+            json!({"record_id":format!("job{n}"),"category":"history"}),
+            json!({"n":n,"payload":padding}),
+        );
+        assert_eq!(terminal(&client).status, ContractStatus::Completed);
+    }
     for target in ["py_peer.storage_page", "node_peer.storage_page", "rust_sdk_test.storage_page"] {
+        for (mut params, mut expected) in [
+            (json!({"aggregate":"count","category":"history"}), json!({"count":2001})),
+            (json!({"aggregate":"exists","filter":{"n":2001}}), json!({"exists":true})),
+            (json!({"aggregate":"count","category":"page","filter":{"rank":10}}), json!({"count":2})),
+            (json!({"aggregate":"exists","record_id":"a"}), json!({"exists":true})),
+            (json!({"aggregate":"exists","record_id":"missing"}), json!({"exists":false})),
+            (json!({"aggregate":"count","category":"missing"}), json!({"count":0})),
+        ] {
+            params["domain"] = json!("verifier");
+            expected["domain"] = json!("verifier");
+            let result = call(&client, target, params);
+            assert_eq!(result.status, ContractStatus::Completed);
+            assert_eq!(result.data.unwrap(), expected, "{target}");
+        }
+        for invalid in [
+            json!({"aggregate":"count","limit":500}),
+            json!({"aggregate":"exists","page":false}),
+            json!({"aggregate":"sum"}),
+        ] {
+            let error = call(&client, target, invalid).data.unwrap();
+            assert_eq!(error["status"], "contract_invalid", "{target}: {error}");
+            assert_eq!(error["data"]["error"], "invalid_storage_query");
+        }
         let mut query = json!({
             "domain": "verifier", "category": "page", "page": true, "limit": 1, "cursor": null,
             "order_by": {"column": "data", "key": "rank", "type": "integer", "direction": "desc"},

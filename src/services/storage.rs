@@ -105,6 +105,34 @@ pub struct StoredRecord {
     pub updated_at: i64,
 }
 
+enum Aggregate {
+    Count,
+    Exists,
+}
+
+impl Aggregate {
+    fn from_params(params: &Value) -> Result<Option<Self>, StorageError> {
+        let mode = match params.get("aggregate") {
+            None => return Ok(None),
+            Some(value) if value == "count" => Self::Count,
+            Some(value) if value == "exists" => Self::Exists,
+            _ => {
+                return Err(StorageError::InvalidStorageQuery(
+                    "aggregate must be count or exists".into(),
+                ));
+            }
+        };
+        for key in ["limit", "page", "order_by", "cursor"] {
+            if params.get(key).is_some() {
+                return Err(StorageError::InvalidStorageQuery(format!(
+                    "{key} is incompatible with aggregate"
+                )));
+            }
+        }
+        Ok(Some(mode))
+    }
+}
+
 /// Per-Domain SQLite Storage Engine implementing "Storage as Messaging".
 ///
 /// Upper-layer contract metadata defines the fixed table structure (`store_<domain>`),
@@ -367,51 +395,55 @@ impl DomainStorageEngine {
         let record_id = msg.params.get("record_id").and_then(Value::as_str);
         let category = msg.params.get("category").and_then(Value::as_str);
         let filter = msg.params.get("filter").and_then(Value::as_object);
-        let mut page = pagination::Page::from_params(
-            &msg.params,
-            domain,
-            record_id,
-            category,
-            filter,
-            &self.cursor_signing_key,
-        )?;
+        let aggregate = Aggregate::from_params(&msg.params)?;
+        let mut page = if aggregate.is_some() {
+            validate_selectors(&msg.params, record_id, category, filter, "an aggregate")?;
+            None
+        } else {
+            pagination::Page::from_params(
+                &msg.params,
+                domain,
+                record_id,
+                category,
+                filter,
+                &self.cursor_signing_key,
+            )?
+        };
+        let snapshot = page.is_some() || aggregate.is_some();
         let table = self
             .ensure_domain_table(domain)
             .map_err(|error| match error {
-                StorageError::InvalidDomainName(_) if page.is_some() => {
+                StorageError::InvalidDomainName(_) if snapshot => {
                     StorageError::InvalidStorageQuery(error.to_string())
                 }
                 _ => error,
             })?;
         let table = table.as_str();
-        let legacy_limit = msg
-            .params
-            .get("limit")
-            .and_then(Value::as_u64)
-            .unwrap_or(500) as usize;
 
         let mut conditions = Vec::new();
         let mut bindings = Vec::new();
         for (column, value) in [("record_id", record_id), ("category", category)] {
             if let Some(value) = value {
-                conditions.push(format!("{column} = ?"));
+                conditions.push(format!("{column} = ?{}", bindings.len() + 1));
                 bindings.push(SqlValue::Text(value.to_owned()));
             }
         }
-        let reader = if page.is_some() {
+        let reader = if snapshot {
             self.page_reader.as_ref().unwrap_or(&self.conn)
         } else {
             &self.conn
         };
         let conn = reader.lock();
-        // Keep index selection and the page SELECT in a single SQLite read view.
-        let tx = page
-            .as_ref()
-            .map(|_| conn.unchecked_transaction())
-            .transpose()?;
+        // Index coverage and the candidate scan must see the same committed rows.
+        let tx = snapshot.then(|| conn.unchecked_transaction()).transpose()?;
         let db = tx.as_deref().unwrap_or(&conn);
         let mut sort_column = String::new();
-        let mut index_hint = String::new();
+        let mut source = table.to_owned();
+        let mut ordered = false;
+        let candidate = match (record_id, filter) {
+            (None, Some(filter)) => indexes::candidate(db, table, filter, bindings.len() + 1)?,
+            _ => None,
+        };
         let mut missing_order = None;
         let mut pending_order = None;
         let ranges = if let Some(page) = &mut page {
@@ -423,7 +455,10 @@ impl DomainStorageEngine {
             if record_id.is_none() {
                 let name = page.index.name(table)?;
                 if indexes::exists(db, &name)? {
-                    index_hint = format!(" INDEXED BY {name}");
+                    if candidate.is_none() {
+                        source.push_str(&format!(" INDEXED BY {name}"));
+                        ordered = true;
+                    }
                 } else {
                     let key = page.index.registry_key()?;
                     if indexes::order_field_discovered(db, table, &page.index)? {
@@ -434,24 +469,81 @@ impl DomainStorageEngine {
                     }
                 }
             }
-            page.take_ranges(&expression, !index_hint.is_empty())
+            Some(page.take_ranges(&expression, ordered))
         } else {
+            None
+        };
+        if let Some(indexes::Candidate { terms, binding }) = candidate {
+            if page.is_some() && terms.len() > 1 {
+                // A key can match either JSON column. UNION returns each record once.
+                let ids = terms
+                    .iter()
+                    .map(|(index, term)| {
+                        format!("SELECT record_id FROM {table} INDEXED BY {index} WHERE {term}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" UNION ");
+                source = format!("({ids}) CROSS JOIN {table} USING (record_id)");
+            } else {
+                if page.is_some() {
+                    source.push_str(&format!(" INDEXED BY {}", terms[0].0));
+                }
+                let predicates: Vec<_> = terms.into_iter().map(|(_, term)| term).collect();
+                conditions.push(format!("({})", predicates.join(" OR ")));
+            }
+            bindings.push(binding);
+        }
+        let where_clause = |boundary: &str| {
+            let conditions = conditions
+                .iter()
+                .map(String::as_str)
+                .chain((!boundary.is_empty()).then_some(boundary));
+            let predicates = conditions.collect::<Vec<_>>().join(" AND ");
+            if predicates.is_empty() {
+                String::new()
+            } else {
+                format!("WHERE {predicates}")
+            }
+        };
+        if let Some(mode) = aggregate {
+            let where_sql = where_clause("");
+            // Even an unfiltered count must diagnose corrupt stored JSON. Decode
+            // only the two payloads and the identifier needed for diagnostics.
+            let mut stmt = db.prepare(&format!(
+                "SELECT record_id, params, data FROM {table} {where_sql}"
+            ))?;
+            let mut rows = stmt.query(params_from_iter(&bindings))?;
+            let mut count = 0_u64;
+            while let Some(row) = rows.next()? {
+                let id: String = row.get(0)?;
+                let (params, data) = Self::decode_payload(table, &id, row, 1)?;
+                if let Some(filter) = filter
+                    && !matches_json_filter(&params, &data, filter)
+                {
+                    continue;
+                }
+                if matches!(mode, Aggregate::Exists) {
+                    return Ok(json!({"domain":domain, "exists":true}));
+                }
+                count += 1;
+            }
+            return Ok(match mode {
+                Aggregate::Count => json!({"domain":domain, "count":count}),
+                Aggregate::Exists => json!({"domain":domain, "exists":false}),
+            });
+        }
+        let legacy_limit = msg
+            .params
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(500) as usize;
+
+        let ranges = ranges.unwrap_or_else(|| {
             vec![pagination::ScanRange {
                 order_by: "created_at ASC, record_id ASC".into(),
                 ..Default::default()
             }]
-        };
-        // An ordered index can stop at the first lookahead match. Without it the
-        // existing JSON candidate selection can narrow the rows SQLite must sort.
-        if index_hint.is_empty()
-            && record_id.is_none()
-            && let Some(filter) = filter
-            && let Some((candidate, binding)) =
-                indexes::candidate(db, table, filter, bindings.len() + 1)?
-        {
-            conditions.push(candidate);
-            bindings.push(binding);
-        }
+        });
         let mut matched = Vec::new();
         let mut result = page
             .as_ref()
@@ -464,26 +556,17 @@ impl DomainStorageEngine {
             order_by,
         } in ranges
         {
-            let conditions = conditions
-                .iter()
-                .map(String::as_str)
-                .chain(Some(boundary.as_str()).filter(|boundary| !boundary.is_empty()));
-            let predicates = conditions.collect::<Vec<_>>().join(" AND ");
-            let where_sql = if predicates.is_empty() {
-                String::new()
-            } else {
-                format!("WHERE {predicates}")
-            };
+            let where_sql = where_clause(&boundary);
             let mut stmt = db.prepare(&format!(
                 "SELECT record_id, message_id, category, message_type, params, data, created_at, updated_at{sort_column}
-                 FROM {table}{index_hint} {where_sql}
+                 FROM {source} {where_sql}
                  ORDER BY {order_by}"
             ))?;
             let mut rows = stmt.query(params_from_iter(bindings.iter().chain(&values)))?;
             while let Some(row) = rows.next()? {
                 let record = Self::decode_record(table, row)?;
                 if let Some(filter_map) = filter
-                    && !matches_json_filter(&record, filter_map)
+                    && !matches_json_filter(&record.params, &record.data, filter_map)
                 {
                     continue;
                 }
@@ -533,16 +616,28 @@ impl DomainStorageEngine {
         Ok(payload)
     }
 
+    fn decode_payload(
+        table: &str,
+        record_id: &str,
+        row: &rusqlite::Row<'_>,
+        offset: usize,
+    ) -> rusqlite::Result<(Value, Value)> {
+        let decode = |field, index: usize| {
+            let raw: String = row.get(index)?;
+            Self::decode_record_json(table, record_id, field, index, &raw)
+        };
+        Ok((decode("params", offset)?, decode("data", offset + 1)?))
+    }
+
     fn decode_record(table: &str, row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredRecord> {
-        let params_raw: String = row.get(4)?;
-        let data_raw: String = row.get(5)?;
         let record_id: String = row.get(0)?;
+        let (params, data) = Self::decode_payload(table, &record_id, row, 4)?;
         Ok(StoredRecord {
             message_id: row.get(1)?,
             category: row.get(2)?,
             message_type: row.get(3)?,
-            params: Self::decode_record_json(table, &record_id, "params", 4, &params_raw)?,
-            data: Self::decode_record_json(table, &record_id, "data", 5, &data_raw)?,
+            params,
+            data,
             record_id,
             created_at: row.get(6)?,
             updated_at: row.get(7)?,
@@ -665,10 +760,46 @@ impl DomainStorageEngine {
     }
 }
 
-fn matches_json_filter(record: &StoredRecord, filter: &serde_json::Map<String, Value>) -> bool {
+fn validate_selectors(
+    params: &Value,
+    record_id: Option<&str>,
+    category: Option<&str>,
+    filter: Option<&serde_json::Map<String, Value>>,
+    kind: &str,
+) -> Result<(), StorageError> {
+    for name in ["domain", "target_domain"] {
+        if let Some(value) = params.get(name)
+            && !value
+                .as_str()
+                .is_some_and(|domain| !domain.trim().is_empty())
+        {
+            return Err(StorageError::InvalidStorageQuery(format!(
+                "invalid {name} for {kind} query"
+            )));
+        }
+    }
+    for (name, valid) in [
+        ("record_id", record_id.is_some()),
+        ("category", category.is_some()),
+        ("filter", filter.is_some()),
+    ] {
+        if params.get(name).is_some() && !valid {
+            return Err(StorageError::InvalidStorageQuery(format!(
+                "invalid {name} for {kind} query"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn matches_json_filter(
+    params: &Value,
+    data: &Value,
+    filter: &serde_json::Map<String, Value>,
+) -> bool {
     for (k, expected) in filter {
-        let in_data = record.data.get(k) == Some(expected);
-        let in_params = record.params.get(k) == Some(expected);
+        let in_data = data.get(k) == Some(expected);
+        let in_params = params.get(k) == Some(expected);
         if !in_data && !in_params {
             return false;
         }
