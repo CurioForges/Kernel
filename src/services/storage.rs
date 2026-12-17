@@ -438,7 +438,12 @@ impl DomainStorageEngine {
         let tx = snapshot.then(|| conn.unchecked_transaction()).transpose()?;
         let db = tx.as_deref().unwrap_or(&conn);
         let mut sort_column = String::new();
-        let mut index_hint = String::new();
+        let mut source = table.to_owned();
+        let mut ordered = false;
+        let candidate = match (record_id, filter) {
+            (None, Some(filter)) => indexes::candidate(db, table, filter, bindings.len() + 1)?,
+            _ => None,
+        };
         let mut missing_order = None;
         let mut pending_order = None;
         let ranges = if let Some(page) = &mut page {
@@ -450,7 +455,10 @@ impl DomainStorageEngine {
             if record_id.is_none() {
                 let name = page.index.name(table)?;
                 if indexes::exists(db, &name)? {
-                    index_hint = format!(" INDEXED BY {name}");
+                    if candidate.is_none() {
+                        source.push_str(&format!(" INDEXED BY {name}"));
+                        ordered = true;
+                    }
                 } else {
                     let key = page.index.registry_key()?;
                     if indexes::order_field_discovered(db, table, &page.index)? {
@@ -461,25 +469,28 @@ impl DomainStorageEngine {
                     }
                 }
             }
-            Some(page.take_ranges(&expression, !index_hint.is_empty()))
+            Some(page.take_ranges(&expression, ordered))
         } else {
             None
         };
-        if record_id.is_none()
-            && let Some(filter) = filter
-            && let Some((candidate, binding)) = indexes::candidate(
-                db,
-                table,
-                filter,
-                &bindings,
-                &conditions,
-                ranges.as_deref().filter(|_| !index_hint.is_empty()),
-            )?
-        {
-            // Keep the seek ranges, but let SQLite choose between ordered traversal
-            // and sorting the equality candidates using the bound value's statistics.
-            index_hint.clear();
-            conditions.push(candidate);
+        if let Some(indexes::Candidate { terms, binding }) = candidate {
+            if page.is_some() && terms.len() > 1 {
+                // A key can match either JSON column. UNION returns each record once.
+                let ids = terms
+                    .iter()
+                    .map(|(index, term)| {
+                        format!("SELECT record_id FROM {table} INDEXED BY {index} WHERE {term}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" UNION ");
+                source = format!("({ids}) CROSS JOIN {table} USING (record_id)");
+            } else {
+                if page.is_some() {
+                    source.push_str(&format!(" INDEXED BY {}", terms[0].0));
+                }
+                let predicates: Vec<_> = terms.into_iter().map(|(_, term)| term).collect();
+                conditions.push(format!("({})", predicates.join(" OR ")));
+            }
             bindings.push(binding);
         }
         let where_clause = |boundary: &str| {
@@ -548,7 +559,7 @@ impl DomainStorageEngine {
             let where_sql = where_clause(&boundary);
             let mut stmt = db.prepare(&format!(
                 "SELECT record_id, message_id, category, message_type, params, data, created_at, updated_at{sort_column}
-                 FROM {table}{index_hint} {where_sql}
+                 FROM {source} {where_sql}
                  ORDER BY {order_by}"
             ))?;
             let mut rows = stmt.query(params_from_iter(bindings.iter().chain(&values)))?;

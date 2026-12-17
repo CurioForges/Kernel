@@ -11,9 +11,6 @@ use super::{DomainStorageEngine, StorageError, pagination::SortIndex};
 
 const PAGE_ORDER: &str = "page_order";
 const MAX_PENDING_ORDERS: i64 = 64;
-// With a usable ordering index, sorting 500 equality hits still won in the
-// release benchmark, while sorting 2,000 already cost more than an ordered seek.
-const SMALL_SORT_CANDIDATES: i64 = 500;
 
 pub(super) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS kernel_storage_index_fields (
@@ -342,16 +339,18 @@ fn estimated_index_matches(
     .collect()
 }
 
+pub(super) struct Candidate {
+    pub terms: Vec<(String, String)>,
+    pub binding: SqlValue,
+}
+
 /// One indexed key is enough for a candidate superset. The caller applies the full JSON filter.
 pub(super) fn candidate(
     conn: &Connection,
     table: &str,
     filter: &Map<String, Value>,
-    bindings: &[SqlValue],
-    conditions: &[String],
-    ordered: Option<&[super::pagination::ScanRange]>,
-) -> Result<Option<(String, SqlValue)>, StorageError> {
-    let parameter = bindings.len() + 1;
+    parameter: usize,
+) -> Result<Option<Candidate>, StorageError> {
     if filter.is_empty() || !is_backfilled(conn, table)? {
         return Ok(None);
     }
@@ -413,72 +412,5 @@ pub(super) fn candidate(
             }
         }
     }
-    let Some((_, terms, binding)) = best else {
-        return Ok(None);
-    };
-    if let Some(ranges) = ordered {
-        // One record can contribute two equality hits. Bound raw index work
-        // before applying category, sort eligibility or cursor predicates.
-        const OVERFLOW: i64 = SMALL_SORT_CANDIDATES + 1;
-        let probes = |projection: &str| {
-            terms
-                .iter()
-                .map(|(index, term)| {
-                    format!(
-                        "SELECT {projection} AS hit FROM {table} INDEXED BY {index} WHERE {term}"
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(" UNION ALL ")
-        };
-        let excess: i64 = conn
-            .prepare_cached(&format!(
-                "SELECT count(*) FROM ({probes} LIMIT {OVERFLOW} OFFSET {SMALL_SORT_CANDIDATES})",
-                probes = probes("1"),
-            ))?
-            .query_row(
-                rusqlite::params_from_iter(bindings.iter().chain([&binding])),
-                |row| row.get(0),
-            )?;
-        if excess == OVERFLOW {
-            return Ok(None);
-        }
-        if excess > 0 {
-            // Only the ambiguous band needs record identities. The primary key
-            // also works for existing WITHOUT ROWID stores.
-            let mut predicates = conditions.to_vec();
-            let bounds: Vec<_> = ranges
-                .iter()
-                .map(|r| r.boundary.as_str())
-                .filter(|b| !b.is_empty())
-                .collect();
-            if !bounds.is_empty() {
-                predicates.push(format!("({})", bounds.join(" OR ")));
-            }
-            let scope = if predicates.is_empty() {
-                String::new()
-            } else {
-                format!("WHERE {}", predicates.join(" AND "))
-            };
-            let sql = format!(
-                "SELECT 1 FROM (SELECT DISTINCT hit FROM ({probes} LIMIT {max_hits})) AS hits
-                 CROSS JOIN {table} ON {table}.record_id = hits.hit
-                 {scope} LIMIT 1 OFFSET {SMALL_SORT_CANDIDATES}",
-                probes = probes("record_id"),
-                max_hits = 2 * SMALL_SORT_CANDIDATES,
-            );
-            let values = bindings
-                .iter()
-                .chain([&binding])
-                .chain(ranges.iter().flat_map(|r| &r.bindings));
-            if conn
-                .prepare_cached(&sql)?
-                .exists(rusqlite::params_from_iter(values))?
-            {
-                return Ok(None);
-            }
-        }
-    }
-    let conditions: Vec<_> = terms.into_iter().map(|(_, term)| term).collect();
-    Ok(Some((format!("({})", conditions.join(" OR ")), binding)))
+    Ok(best.map(|(_, terms, binding)| Candidate { terms, binding }))
 }

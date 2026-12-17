@@ -952,7 +952,7 @@ fn percentile(samples: &mut [f64], percent: usize) -> f64 {
 }
 
 #[test]
-fn storage_page_scope_keeps_order_and_cursor_across_probe_boundary() {
+fn storage_page_scope_keeps_order_and_cursor_with_extra_index_hits() {
     check_page_scope(1_000, 0, false);
 }
 
@@ -962,8 +962,8 @@ fn storage_page_scope_supports_existing_without_rowid_table() {
 }
 
 #[test]
-#[ignore = "release-mode comparison of irrelevant equality hits at the probe boundary"]
-fn storage_page_scope_at_probe_boundary() {
+#[ignore = "release comparison of category, cursor and duplicate index hits"]
+fn storage_page_scope_with_extra_index_hits() {
     for without_rowid in [false, true] {
         println!("without_rowid={without_rowid}");
         check_page_scope(100_000, 9, without_rowid);
@@ -1032,13 +1032,23 @@ fn check_page_scope(rows: i64, samples_per_case: usize, without_rowid: bool) {
              '{}',data,created_at,updated_at FROM store_bench WHERE created_at<=20",
         ),
         (
-            "raw1001",
+            "raw1001_category",
             "UPDATE store_bench SET params=json_object('state',1) WHERE record_id='seed'",
         ),
         (
-            "overflow",
-            "DELETE FROM store_bench WHERE record_id LIKE 'y%';
-             UPDATE store_bench SET params=json_object('state',0) WHERE record_id='seed';
+            "raw1001_duplicate",
+            "UPDATE store_bench SET params=json_object('state',0) WHERE record_id='seed';
+             UPDATE store_bench SET params=json_object('state',1) WHERE record_id='y000001'",
+        ),
+        (
+            "raw1001_cursor",
+            "UPDATE store_bench SET params='{}' WHERE record_id='y000001';
+             INSERT INTO store_bench VALUES('100001','m','work','StorageInsert','{}',
+             json_object('rank',12500,'state',1),100001,100001)",
+        ),
+        (
+            "dense_other_category",
+            "DELETE FROM store_bench WHERE record_id LIKE 'y%' OR record_id='100001';
              INSERT INTO store_bench SELECT 'x'||record_id,'m','other','StorageInsert',
              json_object('state',1),data,created_at,updated_at FROM store_bench WHERE created_at>500",
         ),
@@ -1061,7 +1071,8 @@ fn check_page_scope(rows: i64, samples_per_case: usize, without_rowid: bool) {
         let kernel = AtelierKernel::open_with_db(&path).unwrap();
         let client = kernel.attach_domain("bench");
         let mut options = base.clone();
-        if label == "cursor" {
+        let after_anchor = matches!(label, "cursor" | "raw1001_cursor");
+        if after_anchor {
             options["limit"] = json!(1);
             let anchor = query(&client, &options);
             assert_eq!(ids(&anchor), ["100001"]);
@@ -1079,7 +1090,7 @@ fn check_page_scope(rows: i64, samples_per_case: usize, without_rowid: bool) {
                 &client,
                 json!({"category":"work","filter":{"state":1}}),
                 "bench",
-                if label == "cursor" { 501 } else { 500 },
+                if after_anchor { 501 } else { 500 },
             );
             let expected: Vec<_> = (1..=500).rev().map(|i| format!("{i:06}")).collect();
             assert_eq!(all_ids(&client, options), expected, "{label}");
@@ -1168,14 +1179,13 @@ fn storage_page_index_paths() {
                 _ => false,
             };
             let expected: Vec<_> = (1..=100_000).rev().filter(|&i| matches(i)).collect();
-            // Replay each isolated first-page SELECT through the lookahead row.
-            // With both indexes the timed kernel chooses its own plan.
-            if path_kind != "both" {
+            // Replay the first-page SELECT through the lookahead row.
+            {
                 let (hint, condition) = if path_kind == "ordered" {
                     (format!("INDEXED BY {order}"), "")
                 } else {
                     (
-                        String::new(),
+                        format!("INDEXED BY {equality}"),
                         r#"AND json_type(data,'$."state"') IS NOT NULL
                         AND json_extract(data,'$."state"') IS ?2"#,
                     )
@@ -1189,10 +1199,16 @@ fn storage_page_index_paths() {
                     ORDER BY json_extract(data,'$."rank"') DESC,record_id DESC"#
                 );
                 let mut bindings: Vec<&dyn rusqlite::ToSql> = vec![&"work"];
-                if path_kind == "equality" {
+                if path_kind != "ordered" {
                     bindings.push(&state);
                 }
                 let plan = selection_plan(&db, &sql, &bindings);
+                let index = if path_kind == "ordered" {
+                    &order
+                } else {
+                    &equality
+                };
+                assert!(plan.iter().any(|step| step.contains(index)), "{plan:?}");
                 let mut stmt = db.prepare(&sql).unwrap();
                 let mut rows = stmt.query(bindings.as_slice()).unwrap();
                 let mut examined = 0;
