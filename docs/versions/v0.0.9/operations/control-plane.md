@@ -132,10 +132,11 @@ Full business text includes a request envelope built from the registered example
 | `invalid_spec` | `spec` 反序列化或校验失败 | 报告，**不重试**（改配置才有意义） |
 | `spawn_failed` | 进程启动失败 | 报告；是否重试由调用方决定 |
 | `already_attached` | 该 id 已有活进程 | 改用 `update` |
+| `detach_failed` | 进程尚未全部回收，域仍登记在 supervisor 中 | 报告卸载未完成 |
 | `update_failed` | 滚动更新失败，旧代际仍存活 | 报告 |
 | `handler_discovery_limit` | 契约发现响应超过预算 | 选择目录或缩小筛选范围 |
 | `invalid_handler_view` / `invalid_handler_scope` / `invalid_handler_filter` | 无效的发现参数 | 修正粒度、范围或过滤器类型 |
-| `unknown_domain` | `detach` / `update` 的目标不存在 | 仅当 `detach` 的意图是确保域不存在时，可把业务目标视作已达成（回包仍是错误）；`update` 没有更新任何代际，报告失败 |
+| `unknown_domain` | `detach` / `update` 的目标不存在，或操作持有的域登记已失效 | 报告操作未执行；需要确认同名域当前是否存在时，查询 `snapshot` |
 | `shutting_down` | 内核正在退出 | 终止 |
 
 ---

@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use crate::AtelierKernel;
 use crate::core::protocol::DomainStatus;
 use crate::edge::endpoint;
+use crate::supervisor::DetachOutcome;
 use crate::supervisor::config::{DomainProcessSpec, SupervisorError};
 
 /// 单帧上限。超过即视为坏帧：拒绝没有 `\n` 的无限输入把内核内存吃光。
@@ -389,18 +390,24 @@ fn detach(kernel: &AtelierKernel, id: Value, request: &Value) -> (Value, Next) {
             Next::Continue,
         );
     };
-    let supervisor = kernel.supervisor();
-    if supervisor.get_spec(domain).is_none() {
-        return (
-            error_response(id, "unknown_domain", format!("no such domain {domain:?}")),
-            Next::Continue,
-        );
+    let outcome = kernel.supervisor().detach_process_domain_result(domain);
+    (detach_response(id, domain, outcome), Next::Continue)
+}
+
+fn detach_response(id: Value, domain: &str, outcome: DetachOutcome) -> Value {
+    match outcome {
+        DetachOutcome::UnknownDomain => {
+            error_response(id, "unknown_domain", format!("no such domain {domain:?}"))
+        }
+        DetachOutcome::CleanupIncomplete => error_response(
+            id,
+            "detach_failed",
+            format!("domain {domain:?} is still registered because process cleanup is incomplete"),
+        ),
+        DetachOutcome::Detached { was_running } => {
+            ok_response(id, json!({ "domain": domain, "was_running": was_running }))
+        }
     }
-    let was_running = supervisor.detach_process_domain(domain);
-    (
-        ok_response(id, json!({ "domain": domain, "was_running": was_running })),
-        Next::Continue,
-    )
 }
 
 fn update(kernel: &AtelierKernel, id: Value, request: &Value) -> (Value, Next) {
@@ -578,4 +585,18 @@ fn ok_response(id: Value, data: Value) -> Value {
 
 fn error_response(id: Value, code: &str, message: impl Into<String>) -> Value {
     json!({ "id": id, "ok": false, "error": code, "message": message.into() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detach_response_reports_cleanup_incomplete_as_failure() {
+        let reply = detach_response(json!(17), "fixture", DetachOutcome::CleanupIncomplete);
+        assert_eq!(reply["id"], 17);
+        assert_eq!(reply["ok"], false);
+        assert_eq!(reply["error"], "detach_failed");
+        assert!(reply.get("data").is_none());
+    }
 }
