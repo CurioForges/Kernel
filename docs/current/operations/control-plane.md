@@ -171,4 +171,4 @@ Full business text includes a request envelope built from the registered example
 | M6 显式配置 | 不变。动态 `spec` 走同一套校验 |
 | B2 认知隔离 | 不破坏：控制平面按 `domain_id` 操作，不读域实现 |
 
-设计过程与备选方案见 [archive/design-domain-attach.md](../../../archive/design-domain-attach.md)。
+设计过程与备选方案见 [archive/design-domain-attach.md](../../archive/design-domain-attach.md)。

@@ -98,7 +98,7 @@
 
 ## 核心可靠性实现基线
 
-持久接收/恢复、每代际传输窗口、进程资源所有权及尽力观察的当前状态转换见归档 [核心可靠性验收记录](../../../archive/CORE_RELIABILITY_ACCEPTANCE.md)。接口与职责维持上述边界；Durable 真相在 SQLite，正常历史结果不驻留 Rust 内存账本。具体可靠性契约以 [CONSTITUTION.md](CONSTITUTION.md) 为准。
+持久接收/恢复、每代际传输窗口、进程资源所有权及尽力观察的当前状态转换见归档 [核心可靠性验收记录](../../archive/CORE_RELIABILITY_ACCEPTANCE.md)。接口与职责维持上述边界；Durable 真相在 SQLite，正常历史结果不驻留 Rust 内存账本。具体可靠性契约以 [CONSTITUTION.md](CONSTITUTION.md) 为准。
 
 ## 能力文档
 

@@ -11,7 +11,7 @@
 - src/router.rs:1351 起 dispatch_kernel_storage 及 execute_message；沿用认证 source_domain、四阶段回执和既有错误映射；不新增独立路由或业务处理器。
 - src/core/protocol.rs:134,189–200,246：内置目标、消息类型与只读策略。src/handler_discovery/builtin.rs:237 起 storage() 契约目录。
 - src/services/storage/indexes.rs、pagination.rs：复用索引维护与 JSON 路径语义，核对分页快照边界。
-- docs/versions/v0.0.9/architecture/CONSTITUTION.md M3 当前明文禁止跨域写；必须明确修订为域只能提交本域写入，内核仅可依据所有成员明确授权的已激活关系派生同步写；M4、M7 不变。新内核表纳入固定 schema 检查、启动及 --check，禁止静默漂移。
+- docs/current/architecture/CONSTITUTION.md M3 当前明文禁止跨域写；必须明确修订为域只能提交本域写入，内核仅可依据所有成员明确授权的已激活关系派生同步写；M4、M7 不变。新内核表纳入固定 schema 检查、启动及 --check，禁止静默漂移。
 - src/supervisor/mod.rs 与 src/router.rs 负责已认证进程代际、应用 Ready 及候选切换。代际用来确定声明归属，并排除未接任的候选。绑定归域，进程接任沿用主干流程，存储随后在既有事务中提交绑定差异、字段保护、授权和必要的副本对齐。
 
 ## 关系模型与生命周期

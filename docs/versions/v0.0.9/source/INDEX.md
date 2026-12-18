@@ -1,0 +1,64 @@
+# 文档索引
+
+内核只有**一份**根文档：[README.md](../README.md)。它给出内核定位、最高准则与最高宪法入口；具体契约、能力与 SDK 用法都在这份索引里往下展开。
+
+## 开始使用
+
+- [快速开始](QUICKSTART.md)：发行包、源码构建与真实消息自检。
+- [GitHub 分发](GITHUB_DISTRIBUTION.md)：平台、公开下载与校验。
+- [应用案例](../SHOWCASE.md)：真实应用如何使用内核，以及如何通过 PR 登记。
+- [变更记录](../CHANGELOG.md) · [贡献指南](../CONTRIBUTING.md) · [安全报告](../SECURITY.md)
+
+## 最高契约
+
+| 文档 | 内容 |
+| :--- | :--- |
+| [CONSTITUTION.md](CONSTITUTION.md) | **最高宪法（V4.1）**：四大内核契约 C1–C4、机器宪法 M1–M7、行为规范 B1–B6，以及后续追加的专项契约 |
+| [MESSAGE_IDENTITY.md](MESSAGE_IDENTITY.md) | 消息身份与扇出：`logical_id` / `message_id`、提交去重与 seq 语义、重启后的收敛 |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | 架构与源码映射：11 条基线铁律、模块职责、8 大内置基础设施 |
+
+## SDK
+
+| 文档 | 内容 |
+| :--- | :--- |
+| [SDK_CONTRACT.md](SDK_CONTRACT.md) | 跨语言 SDK 责任边界：处理器契约、能力集合、事件流投递契约、传输保护、C4 命名空间 |
+| [sdk/python.md](sdk/python.md) | Python SDK：安装、最小示例、15 项能力表、传输与 C4 用法 |
+| [sdk/nodejs.md](sdk/nodejs.md) | Node.js SDK：同上（方法名为 camelCase） |
+| [sdk/rust.md](sdk/rust.md) | Rust SDK：Cargo、异步 API、C4、静态检查 |
+
+## 内核能力
+
+| 文档 | 内容 |
+| :--- | :--- |
+| [transport.md](capabilities/transport.md) | 命名端点传输：`ATELIER_IPC_IN` / `OUT`、平台路径、读写语义、安全边界 |
+| [control-plane.md](capabilities/control-plane.md) | 控制通道：零域启动后运行期 `attach` / `detach` / `update` / `snapshot` 的协议与错误码 |
+| [port-bindings.md](capabilities/port-bindings.md) | 内核托管的域端口绑定：薄转发进程、代际切换、连接排空 |
+| [observation.md](capabilities/observation.md) | 观察能力：调用与执行观察、运行指标、异常事件，以及丢失边界 |
+| [domain-state-observation.md](capabilities/domain-state-observation.md) | 域状态镜像：真实状态写入驱动、初始快照与最新状态合并、无轮询 |
+| [progress.md](capabilities/progress.md) | 进度终态：`running` / `completed` / `failed` / `cancelled` 与活动键回收 |
+| [log-query-pagination.md](capabilities/log-query-pagination.md) | `QueryLogs` 游标分页：`before_id`、页预算、继续游标 |
+| [storage-query-pagination.md](capabilities/storage-query-pagination.md) | StorageQuery 可选排序与游标分页 |
+| [storage-indexes.md](capabilities/storage-indexes.md) | `kernel.storage` 顶层 JSON 字段发现与索引维护 |
+| [outbox-overflow.md](capabilities/outbox-overflow.md) | 出口溢出：超过内存窗口时临时磁盘暂存及其边界 |
+| [process-diagnostics.md](capabilities/process-diagnostics.md) | 每代际进程故障诊断事件的字段与用法 |
+| [process-reaping.md](capabilities/process-reaping.md) | 进程回收可见性：回收完成前状态仍可观察 |
+
+## 使用与运维
+
+| 文档 | 内容 |
+| :--- | :--- |
+| [VARIANT_GUIDE.md](VARIANT_GUIDE.md) | 变体开发指南：发布包结构、三步创建变体、命令行参数、发布流程 |
+
+## 发版说明
+
+| 文档 | 内容 |
+| :--- | :--- |
+| [releases/RELEASE_0.0.7.md](releases/RELEASE_0.0.7.md) | 发布候选：StorageQuery 排序与游标分页 |
+| [releases/RELEASE_0.5.2.md](releases/RELEASE_0.5.2.md) | 当前版本：域进程实例退出时回收 active progress |
+| [releases/RELEASE_0.5.1.md](releases/RELEASE_0.5.1.md) | 上一版：C4 对象 id 改为 UUID |
+| [releases/RELEASE_0.5.0.md](releases/RELEASE_0.5.0.md) | 上一版：C4 文件对象收敛为 4 个操作 |
+| [releases/RELEASE_0.4.0.md](releases/RELEASE_0.4.0.md) | 上一版：内核契约与能力分层 |
+
+## 归档
+
+[archive/INDEX.md](archive/INDEX.md) —— 旧的设计方案、验收记录与逐版发版说明。**这些不代表当前契约**，仅用于追溯。

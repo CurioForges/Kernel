@@ -47,6 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then python scripts/docs_snapshot.py verify "$GITHUB_REF_NAME"; fi
           mkdir -p dist/sdk
           python sdk/python/build_wheel.py dist/sdk
           (cd sdk/nodejs && npm pack --pack-destination ../../dist/sdk)

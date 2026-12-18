@@ -177,7 +177,8 @@ jobs:
           PY
           git config user.name 'Atelier Release'
           git config user.email 'release@atelier.local'
-          git add -A Cargo.toml Cargo.lock sdk
+          python3 scripts/docs_snapshot.py create "v${{ steps.ver.outputs.version }}"
+          git add -A Cargo.toml Cargo.lock sdk "docs/versions/v${{ steps.ver.outputs.version }}"
           git commit -q -m "release: v${{ steps.ver.outputs.version }} [skip ci]"
 
       - name: Package three-language SDKs

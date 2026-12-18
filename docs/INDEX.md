@@ -1,5 +1,4 @@
 # Atelier Kernel 文档入口
 
-- 当前正文：[v0.0.9 总索引](versions/v0.0.9/README.md)
-- 按能力查找：[四大契约、八大内置目标、SDK 和控制面](versions/v0.0.9/capabilities/INDEX.md)
-- [版本化维护规范](versions/README.md) · [历史设计和验收归档](archive/INDEX.md)
+- [当前开发文档](current/README.md) · [能力索引](current/capabilities/INDEX.md)
+- [正式版本归档与维护规则](versions/README.md) · [历史工程记录](archive/INDEX.md)

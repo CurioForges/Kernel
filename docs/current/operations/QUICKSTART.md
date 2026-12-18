@@ -1,5 +1,7 @@
 # Quickstart
 
+The installation commands below use the published v0.0.9 bundle as a worked example. For a different release, download its matching bundle and use the wheel filename and version from that bundle. For the behavior documented on current development, build the kernel and SDKs from the same checkout.
+
 [中文](#中文) · [Distribution and checksums](GITHUB_DISTRIBUTION.md)
 
 Download the runtime archive for your OS/architecture from [v0.0.9](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9). Save its `.sha256` file next to it. Compare `Get-FileHash <archive> -Algorithm SHA256` (PowerShell) or `shasum -a 256 <archive>` (macOS/Linux) against the checksum before extracting. Open a terminal in the extracted runtime directory. The `sdk/` directory contains all three SDKs.

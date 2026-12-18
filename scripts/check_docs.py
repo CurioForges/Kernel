@@ -11,14 +11,12 @@
                                 归档里本来就允许出现已废弃的名字，正常门禁不开）
 """
 import io
-import json
 import os
 import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CURRENT = json.load(open(os.path.join(ROOT, "docs", "versions", "current.json"), encoding="utf-8"))["version"]
-VERSION_DOCS = os.path.join(ROOT, "docs", "versions", CURRENT)
+CURRENT_DOCS = os.path.join(ROOT, "docs", "current")
 SKIP_DIRS = {"target", "node_modules", "tmp", ".git", "dist", "build"}
 INCLUDE_ARCHIVE = os.environ.get("DOCS_CHECK_INCLUDE_ARCHIVE") == "1"
 if not INCLUDE_ARCHIVE:
@@ -43,6 +41,8 @@ def read(path):
 
 def walk_md():
     for dirpath, dirnames, filenames in os.walk(ROOT):
+        if os.path.relpath(dirpath, ROOT) == os.path.join("docs", "versions"):
+            dirnames[:] = []  # Check frozen history against its release, not this runtime.
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
         for name in filenames:
             if name.endswith(".md"):
@@ -120,6 +120,9 @@ for path in walk_md():
             count("link-syntax")
             fail("link-syntax", where, line.strip()[:80])
 
+        if os.path.relpath(path, ROOT).split(os.sep)[:2] in (["docs", "plans"], ["docs", "archive"]):
+            continue  # Plans and completed engineering records are not current API assertions.
+
         for target in SRCPATH.findall(line):
             count("src-path")
             if not os.path.exists(os.path.join(ROOT, target)):
@@ -166,10 +169,10 @@ def capability_rows(path):
     return rows
 
 
-PY_DOC = os.path.join(VERSION_DOCS, "sdk", "python.md")
-JS_DOC = os.path.join(VERSION_DOCS, "sdk", "nodejs.md")
+PY_DOC = os.path.join(CURRENT_DOCS, "sdk", "python.md")
+JS_DOC = os.path.join(CURRENT_DOCS, "sdk", "nodejs.md")
 if not (os.path.isfile(PY_DOC) and os.path.isfile(JS_DOC)):
-    fail("sdk-table", rel(VERSION_DOCS), "missing Python or Node.js SDK guide")
+    fail("sdk-table", rel(CURRENT_DOCS), "missing Python or Node.js SDK guide")
 else:
     py_rows, js_rows = capability_rows(PY_DOC), capability_rows(JS_DOC)
     count("sdk-table", len(py_rows))
@@ -178,7 +181,7 @@ else:
              "%s vs %s" % (py_rows, js_rows))
 
 # ── 规则 8：发布包目录树必须与本地打包脚本一致 ──────────────────────────────
-GUIDE = os.path.join(VERSION_DOCS, "operations", "VARIANT_GUIDE.md")
+GUIDE = os.path.join(CURRENT_DOCS, "operations", "VARIANT_GUIDE.md")
 SCRIPT = os.path.join(ROOT, "scripts", "build_dist.sh")
 if not (os.path.isfile(GUIDE) and os.path.isfile(SCRIPT)):
     fail("release-layout", rel(GUIDE), "missing guide or packaging script")
