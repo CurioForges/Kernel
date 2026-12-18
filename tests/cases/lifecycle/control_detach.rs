@@ -169,11 +169,17 @@ fn control_detach_unloads_domain_from_supervisor_router_and_observer() {
     assert_eq!(detach_again["ok"], json!(false));
     assert_eq!(detach_again["error"], json!("unknown_domain"));
 
-    // 4. Re-attaching the same domain_id succeeds cleanly.
+    // 4. Re-attach, explicitly stop, then unload the stopped domain.
     let reattached = client.call("attach", json!({ "spec": spec }));
     assert_eq!(reattached["ok"], json!(true), "re-attach failed: {reattached}");
+    assert!(kernel.supervisor().stop_process_domain("ephemeral_probe"));
     let detached2 = client.call("detach", json!({ "domain": "ephemeral_probe" }));
     assert_eq!(detached2["ok"], json!(true));
+    assert_eq!(
+        detached2["data"],
+        json!({ "domain": "ephemeral_probe", "was_running": false })
+    );
+    assert!(kernel.supervisor().get_spec("ephemeral_probe").is_none());
 
     channel.stop();
 }
@@ -362,11 +368,12 @@ asyncio.run(domain.run_async(on_start=start))
     )
     .unwrap();
     let spec = dir.0.join("worker.json");
-    std::fs::write(&spec, json!({
+    let initial_spec = json!({
         "domain_id":"worker", "command": if cfg!(windows) { "python" } else { "python3" },
         "args":["-u", "worker.py"], "working_dir": &dir.0, "auto_restart":false,
         "env":{"PYTHONPATH": std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python")}
-    }).to_string()).unwrap();
+    });
+    std::fs::write(&spec, initial_spec.to_string()).unwrap();
     let attach = ["attach", "--spec", spec.to_str().unwrap()];
     let attached = cli(&attach, Some(&token));
     assert_eq!(attached["ok"], true, "{attached}");
@@ -491,6 +498,23 @@ asyncio.run(domain.run_async(on_start=start))
         true
     );
     assert_eq!(cli(&["list"], Some(&token))["data"]["domains"], json!([]));
+
+    std::fs::write(&spec, initial_spec.to_string()).unwrap();
+    let reattached = cli(&attach, Some(&token));
+    assert_eq!(reattached["ok"], true, "{reattached}");
+    let restarted = cli(&["update", "worker", "--timeout-ms", "10000"], Some(&token));
+    assert_eq!(
+        restarted["data"]["old_pid"], reattached["data"]["pid"],
+        "{restarted}"
+    );
+    assert_eq!(
+        cli(&["snapshot"], Some(&token))["data"]["routes"],
+        json!(["worker.ping"])
+    );
+    assert_eq!(
+        cli(&["detach", "worker"], Some(&token))["data"]["was_running"],
+        true
+    );
     channel.stop();
 }
 

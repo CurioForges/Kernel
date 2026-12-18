@@ -218,6 +218,14 @@ d.run(on_start=start)
     assert_eq!(stopped["status"], "Stopped");
     assert_eq!(stopped["process"]["active_managed_ports"], json!([]));
     assert_eq!(stopped["process"]["ports"].as_array().unwrap().len(), 2);
+
+    k.supervisor().detach_process_domain("service");
+    assert!(k.supervisor().get_spec("service").is_none());
+    k.supervisor()
+        .spawn_process_domain(make("remounted", "0"))
+        .unwrap();
+    let _ = connect(&public, "remounted");
+    let _ = connect(&second, "remounted");
     drop(k);
     assert!(
         TcpListener::bind(&public).is_ok(),
