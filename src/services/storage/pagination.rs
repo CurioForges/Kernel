@@ -203,24 +203,7 @@ impl Page {
                 .ok_or_else(|| invalid("limit must be an integer from 1 to 2000"))?
                 as usize,
         };
-        for name in ["domain", "target_domain"] {
-            if let Some(value) = params.get(name)
-                && !value
-                    .as_str()
-                    .is_some_and(|domain| !domain.trim().is_empty())
-            {
-                return Err(invalid(&format!("invalid {name} for a paged query")));
-            }
-        }
-        for (name, valid) in [
-            ("record_id", record_id.is_some()),
-            ("category", category.is_some()),
-            ("filter", filter.is_some()),
-        ] {
-            if params.get(name).is_some() && !valid {
-                return Err(invalid(&format!("invalid {name} for a paged query")));
-            }
-        }
+        super::validate_selectors(params, record_id, category, filter, "a paged")?;
 
         let (key, direction) = match params.get("order_by") {
             None => (SortKey::CreatedAt, Direction::Asc),

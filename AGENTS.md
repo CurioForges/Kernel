@@ -16,7 +16,7 @@
 | 写处理器及可验证示例 | [严格注册](docs/versions/v0.0.9/protocol/SDK_CONTRACT.md#business-handler-contracts) · [Python](docs/versions/v0.0.9/sdk/python.md) · [Node.js](docs/versions/v0.0.9/sdk/nodejs.md) · [Rust](docs/versions/v0.0.9/sdk/rust.md) |
 | 找入口、看参数与返回、调用其他域 | [处理器发现](docs/versions/v0.0.9/protocol/SDK_CONTRACT.md#handler-discovery) · [三语言 API 对照](docs/versions/v0.0.9/protocol/SDK_CONTRACT.md#api-semantics-and-naming-python-nodejs-and-rust) · [两域可运行示例](docs/versions/v0.0.9/examples/README.md) |
 | 判定回执、超时、重试或副作用是否发生 | [消息身份与幂等边界](docs/versions/v0.0.9/protocol/MESSAGE_IDENTITY.md) · [SDK 传输与本地等待边界](docs/versions/v0.0.9/protocol/SDK_CONTRACT.md#local-transport-safeguards) |
-| 持久化记录、分页或跨域交付文件 | [StorageQuery](docs/versions/v0.0.9/capabilities/storage-query-pagination.md) · [C4 文件对象与引用](docs/versions/v0.0.9/protocol/SDK_CONTRACT.md#c4-file-objects-vfs) · [Rust 显式归档](docs/versions/v0.0.9/sdk/rust.md#c4)。使用 SDK，不自行传物理路径或内部对象 ID。 |
+| 持久化记录、分页或跨域交付文件 | [StorageQuery](docs/versions/v0.0.9/capabilities/storage-query-pagination.md) · [原子数据关联](docs/versions/v0.0.9/capabilities/atomic-data-associations.md) · [C4 文件对象与引用](docs/versions/v0.0.9/protocol/SDK_CONTRACT.md#c4-file-objects-vfs) · [Rust 显式归档](docs/versions/v0.0.9/sdk/rust.md#c4)。使用 SDK，不自行传物理路径或内部对象 ID。 |
 | 订阅、查看日志与实际域状态 | [观察与订阅](docs/versions/v0.0.9/capabilities/observation.md) · [域状态镜像](docs/versions/v0.0.9/capabilities/domain-state-observation.md)。按正文先设回调再订阅；观察流不是业务回执。 |
 | 动态接入、滚动更新或查 CLI 用法 | [控制面](docs/versions/v0.0.9/operations/control-plane.md) · [CLI](docs/versions/v0.0.9/operations/cli.md) · [启动就绪握手](docs/versions/v0.0.9/protocol/SDK_CONTRACT.md#application-startup-handshake) |
 

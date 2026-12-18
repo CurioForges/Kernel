@@ -5,6 +5,10 @@
 export type Json = Record<string, any>;
 export type JsonValue = null | boolean | number | string | JsonValue[] | Json;
 
+export interface StorageSelectors {
+  domain?: string; record_id?: string; category?: string; filter?: Json;
+}
+
 export type StorageOrder = (
   | { column: "created_at" | "updated_at" }
   | { column: "data" | "params"; key: string; type: "integer" | "string" }
@@ -149,6 +153,29 @@ export interface Logger {
   error(message: string, fields?: Json): void;
 }
 
+export interface StorageAssociationMember {
+  domain: string;
+  record_id: string;
+  path: string;
+}
+
+export interface StorageAssociationDeclaration {
+  group_id: string;
+  members: StorageAssociationMember[];
+}
+
+export interface StorageAssociation {
+  group_id: string;
+  state: "pending" | "active" | "suspended";
+  revision: string;
+  members: (StorageAssociationMember & { authorized: boolean })[];
+}
+
+export interface StorageAssociationWriteOptions {
+  expected_revision?: Record<string, string>;
+  initialize_associations?: boolean;
+}
+
 export declare class AtelierDomain {
   constructor(domain: string);
   domain: string;
@@ -180,11 +207,14 @@ export declare class AtelierDomain {
   onTelemetry(fn: (payload: Json) => void): this;
 
   // 8. storage
-  storageInsert(recordId: string, category: string, data: Json, upsert?: boolean): Promise<Json>;
-  storageUpdate(recordId: string, data: Json, patch?: boolean): Promise<Json>;
+  storageInsert(recordId: string, category: string, data: Json, upsert?: boolean, options?: StorageAssociationWriteOptions): Promise<Json>;
+  storageUpdate(recordId: string, data: Json, patch?: boolean, options?: StorageAssociationWriteOptions): Promise<Json>;
+  storageAssociationQuery(groupId: string): Promise<StorageAssociation>;
   storageDelete(recordId?: string, category?: string): Promise<Json>;
-  storageQuery(options?: {
-    domain?: string; record_id?: string; category?: string; filter?: Json; limit?: number;
+  storageQuery(options: StorageSelectors & { aggregate: "count" }): Promise<{ domain: string; count: number }>;
+  storageQuery(options: StorageSelectors & { aggregate: "exists" }): Promise<{ domain: string; exists: boolean }>;
+  storageQuery(options?: StorageSelectors & {
+    limit?: number;
     page?: boolean; order_by?: StorageOrder; cursor?: string | null;
   }): Promise<Json>;
 
@@ -230,7 +260,7 @@ export declare class AtelierDomain {
   readonly bindings: Record<string, { host: string; port: number }>;
 
   // 1. lifecycle
-  runAsync(options?: { onStart?: () => unknown | Promise<unknown>; onClose?: () => unknown | Promise<unknown> }): Promise<void>;
-  run(options?: { onStart?: () => unknown | Promise<unknown>; onClose?: () => unknown | Promise<unknown> }): Promise<void>;
+  runAsync(options?: { onStart?: () => unknown | Promise<unknown>; onClose?: () => unknown | Promise<unknown>; storageAssociations?: StorageAssociationDeclaration[] }): Promise<void>;
+  run(options?: { onStart?: () => unknown | Promise<unknown>; onClose?: () => unknown | Promise<unknown>; storageAssociations?: StorageAssociationDeclaration[] }): Promise<void>;
   shutdown(): void;
 }

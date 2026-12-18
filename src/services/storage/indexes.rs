@@ -339,13 +339,18 @@ fn estimated_index_matches(
     .collect()
 }
 
+pub(super) struct Candidate {
+    pub terms: Vec<(String, String)>,
+    pub binding: SqlValue,
+}
+
 /// One indexed key is enough for a candidate superset. The caller applies the full JSON filter.
 pub(super) fn candidate(
     conn: &Connection,
     table: &str,
     filter: &Map<String, Value>,
     parameter: usize,
-) -> Result<Option<(String, SqlValue)>, StorageError> {
+) -> Result<Option<Candidate>, StorageError> {
     if filter.is_empty() || !is_backfilled(conn, table)? {
         return Ok(None);
     }
@@ -359,7 +364,7 @@ pub(super) fn candidate(
     } else {
         HashMap::new()
     };
-    let mut best: Option<(u64, String, SqlValue)> = None;
+    let mut best = None;
     'keys: for (key, expected) in filter {
         let binding = match expected {
             Value::Null => SqlValue::Null,
@@ -387,11 +392,12 @@ pub(super) fn candidate(
                 Some(true) => {
                     estimate =
                         estimate.saturating_add(estimates.get(&name).copied().unwrap_or(u64::MAX));
-                    terms.push(format!(
+                    let condition = format!(
                         "({} AND {} IS ?{parameter})",
                         column.present(key),
                         column.expression(key),
-                    ));
+                    );
+                    terms.push((name, condition));
                 }
             }
         }
@@ -400,11 +406,11 @@ pub(super) fn candidate(
                 .as_ref()
                 .is_none_or(|(previous, _, _)| estimate < *previous)
         {
-            best = Some((estimate, format!("({})", terms.join(" OR ")), binding));
+            best = Some((estimate, terms, binding));
             if estimates.is_empty() || estimate == 1 {
                 break;
             }
         }
     }
-    Ok(best.map(|(_, condition, binding)| (condition, binding)))
+    Ok(best.map(|(_, terms, binding)| Candidate { terms, binding }))
 }

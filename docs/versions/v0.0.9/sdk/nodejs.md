@@ -4,6 +4,8 @@ Atelier Kernel 的官方 Node.js 域 SDK：**单层 `AtelierDomain`**、全异�
 
 包位置：`sdk/nodejs`（`atelier-sdk`）。Python 端见 [python.md](python.md)，跨语言语义见 [../SDK_CONTRACT.md](../protocol/SDK_CONTRACT.md)。
 
+开发分支的 `atelier-kernel --check` 使用内置 JavaScript AST 检查 `.js`、`.mjs` 和 `.cjs` 域源码。适用规则、原生资产声明和分析边界见[域源码静态检查](../operations/cli.md#域源码静态检查开发分支未随-v009-发布)。
+
 ## 安装
 
 从 [同版本发行页](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9) 下载 tgz 并核对 SHA-256，再从业务项目目录安装。
@@ -12,6 +14,18 @@ Atelier Kernel 的官方 Node.js 域 SDK：**单层 `AtelierDomain`**、全异�
 npm install ./atelier-sdk-0.0.9.tgz
 ```
 
+
+## 存储聚合（开发分支，未随 v0.0.9 发布）
+
+使用配套开发版内核和 SDK，沿用现有查询入口。聚合时 SDK 省略默认 limit。显式传入的分页参数由内核拒绝。见[精确聚合](../capabilities/storage-query-pagination.md#精确聚合开发分支未发布)。
+
+~~~js
+const result = await domain.storageQuery({ domain: "verifier", record_id: "a", aggregate: "exists" });
+~~~
+
+## 原子数据关联
+
+有关启动声明、查询和条件写入参数，请见[原子数据关联](../capabilities/atomic-data-associations.md#sdk)。
 
 ## 存储查询分页
 

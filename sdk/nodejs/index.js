@@ -227,11 +227,20 @@ class AtelierDomain {
   async _storage(messageType, params, data = {}) {
     return (await this.request("kernel.storage", messageType, params, data)).data;
   }
-  async storageInsert(recordId, category, data, upsert = true) {
-    return this._storage("StorageInsert", { record_id: recordId, category, upsert }, data);
+  async storageInsert(recordId, category, data, upsert = true, options = {}) {
+    return this._storageWrite("StorageInsert", { record_id: recordId, category, upsert }, data, options);
   }
-  async storageUpdate(recordId, data, patch = true) {
-    return this._storage("StorageUpdate", { record_id: recordId, patch }, data);
+  async storageUpdate(recordId, data, patch = true, options = {}) {
+    return this._storageWrite("StorageUpdate", { record_id: recordId, patch }, data, options);
+  }
+  async _storageWrite(messageType, params, data, options) {
+    for (const key of ["expected_revision", "initialize_associations"]) {
+      if (options[key] !== undefined) params[key] = options[key];
+    }
+    return this._storage(messageType, params, data);
+  }
+  async storageAssociationQuery(groupId) {
+    return this._storage("StorageAssociationQuery", { group_id: groupId });
   }
   async storageDelete(recordId, category) {
     const params = {};
@@ -240,8 +249,8 @@ class AtelierDomain {
     return this._storage("StorageDelete", params);
   }
   async storageQuery(options = {}) {
-    const params = { limit: options.limit === undefined ? 500 : options.limit };
-    for (const key of ["domain", "record_id", "category", "filter", "page", "order_by", "cursor"]) {
+    const params = options.aggregate === undefined ? { limit: 500 } : {};
+    for (const key of ["domain", "record_id", "category", "filter", "limit", "page", "order_by", "cursor", "aggregate"]) {
       if (options[key] !== undefined) params[key] = options[key];
     }
     return this._storage("StorageQuery", params);
@@ -638,7 +647,7 @@ class AtelierDomain {
   }
 
   // 能力 1：生命周期
-  async runAsync({ onStart, onClose } = {}) {
+  async runAsync({ onStart, onClose, storageAssociations } = {}) {
     if (!this._paths) throw new Error("IPC endpoints are not configured (ATELIER_IPC_IN / ATELIER_IPC_OUT)");
     this._streams = openStreams(this._paths);
     this._input = this._streams.input;
@@ -665,9 +674,9 @@ class AtelierDomain {
         throw error;
       }
     }
-    if (process.env.ATELIER_MANAGED_READY === "1") {
-      this._write({ frame_type: "ready" });
-    }
+    const ready = { frame_type: "ready" };
+    if (storageAssociations !== undefined) ready.storage_associations = storageAssociations;
+    this._write(ready);
     this._done = new Promise((resolve) => { this._finish = resolve; });
     await this._done;
     if (onClose) await onClose();

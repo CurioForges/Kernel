@@ -508,6 +508,18 @@ impl AtelierDomain {
     }
     pub async fn run_with<S,SF,C,CF>(&self,on_start:S,on_close:C) -> Result<()>
     where S:FnOnce()->SF, SF:Future<Output=Result<()>>, C:FnOnce()->CF, CF:Future<Output=Result<()>> {
+        self.run_startup(None, on_start, on_close).await
+    }
+    pub async fn run_with_associations<S, SF, C, CF>(
+        &self, storage_associations: &[StorageAssociationDeclaration], on_start: S, on_close: C,
+    ) -> Result<()>
+    where S:FnOnce()->SF, SF:Future<Output=Result<()>>, C:FnOnce()->CF, CF:Future<Output=Result<()>> {
+        self.run_startup(Some(storage_associations), on_start, on_close).await
+    }
+    async fn run_startup<S, SF, C, CF>(
+        &self, storage_associations: Option<&[StorageAssociationDeclaration]>, on_start: S, on_close: C,
+    ) -> Result<()>
+    where S:FnOnce()->SF, SF:Future<Output=Result<()>>, C:FnOnce()->CF, CF:Future<Output=Result<()>> {
         let (r,w) = connect().await.map_err(|e| DomainRequestError::local("transport_closed",json!({"reason":e.to_string(),"submitted":false})))?;
         self.attach(r,w)?;
         let _guard = RunGuard(self.clone());
@@ -520,7 +532,11 @@ impl AtelierDomain {
             let _ = self.write_frame(json!({"frame_type":"ready","error":e.to_string()})).await;
             return Err(e);
         }
-        if std::env::var("ATELIER_MANAGED_READY").as_deref() == Ok("1") { self.write_frame(json!({"frame_type":"ready"})).await?; }
+        let mut ready = json!({"frame_type":"ready"});
+        if let Some(storage_associations) = storage_associations {
+            ready["storage_associations"] = json!(storage_associations);
+        }
+        self.write_frame(ready).await?;
         let mut done = self.0.done.subscribe();
         while !*done.borrow() { if done.changed().await.is_err() { break; } }
         on_close().await?;
@@ -550,4 +566,5 @@ async fn connect() -> io::Result<(impl AsyncRead+Unpin+Send+'static, impl AsyncW
 }
 
 mod facilities;
+pub use facilities::{StorageAssociationDeclaration, StorageAssociationMember, StorageAssociationWriteOptions};
 #[cfg(test)] mod tests;

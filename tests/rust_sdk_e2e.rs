@@ -1,6 +1,8 @@
 //! Explicit integration suite: build SDK example before running this test.
 #[path = "cases/sdk/strict_contracts.rs"]
 mod strict_contracts;
+#[path = "cases/sdk/storage_associations.rs"]
+mod storage_associations;
 
 use atelier_kernel::{AtelierKernel, ContractStatus, DomainPipeClient, DomainProcessSpec, KernelBootConfig, KernelToDomainFrame as F};
 use serde_json::{json,Value};
@@ -29,11 +31,11 @@ fn rust_python_node_roundtrip(){
     std::fs::create_dir_all(&tmp).unwrap();
     let db=tmp.join("kernel.db");
     let root=tmp.join("data");
-    let kernel=AtelierKernel::open_with_db_and_root(&db,&root).unwrap();
-    let rust=DomainProcessSpec::new("rust_sdk_test",executable.to_string_lossy().to_string(),vec![]);
+    let kernel=std::sync::Arc::new(AtelierKernel::open_with_db_and_root(&db,&root).unwrap());
+    let mut rust=DomainProcessSpec::new("rust_sdk_test",executable.to_string_lossy().to_string(),vec![]);
     let script=tmp.join("peer.py");
     std::fs::write(&script,r#"
-import asyncio
+import asyncio, json, os
 from atelier_sdk import AtelierDomain, DomainRequestError
 d=AtelierDomain("py_peer")
 
@@ -56,6 +58,18 @@ async def storage_page(msg):
         return await d.storage_query(**msg.data)
     except DomainRequestError as error:
         return {"status": error.status, "data": error.data}
+@d.handler("association", contract("IntegrationTest"))
+async def association(msg):
+    data = msg.data
+    group = data.get("group")
+    try:
+        match data["op"]:
+            case "query": return await d.storage_association_query(group)
+            case "insert": return await d.storage_insert(data["id"], "associations", data["data"], **data.get("options", {}))
+            case "update": return await d.storage_update(data["id"], data["data"], data.get("patch", True), **data.get("options", {}))
+            case "delete": return await d.storage_delete(data.get("id"), "associations")
+    except DomainRequestError as error:
+        return {"status": error.status, "data": error.data}
 @d.handler("file_read", contract("IntegrationTest"))
 async def file_read(msg):
     with msg.data["file"] as f:
@@ -66,21 +80,21 @@ async def file_write(msg):
     with open("vfs://out/python.bin","wb") as f:
         f.write(b"from python")
     return {"file":{"__atelier_file__":{"owner":"py_peer","virtual_path":"out/python.bin"}}}
-asyncio.run(d.run_async())
+asyncio.run(d.run_async(storage_associations=json.loads(os.environ.get("ATELIER_FIXTURE_ASSOCIATIONS", "[]"))))
 "#).unwrap();
     let mut python=DomainProcessSpec::new("py_peer",if cfg!(windows){"python"}else{"python3"},vec![script.to_string_lossy().to_string()]);
     python.env.insert("PYTHONPATH".into(),sdk.join("python").to_string_lossy().to_string());
     python.env.insert("PYTHONIOENCODING".into(),"utf-8".into());
     let script=format!(r#"
 const {{ AtelierDomain }} = require({});
-const d = new AtelierDomain("node_peer");
+const d = new AtelierDomain(process.env.ATELIER_FIXTURE_DOMAIN || "node_peer");
 function contract(...types) {{
   return {{ purpose: "Exercise SDK integration", version: 1, messages: types.map(message_type => ({{
     message_type, params_schema: {{ type: "object" }}, data_schema: true, result_schema: true,
     example: {{ params: {{}}, data: {{}}, result: {{}} }},
   }})) }};
 }}
-d.handler("echo", msg => msg.data, contract("IntegrationTest", "Echo"));
+d.handler("echo", msg => msg.data, contract("IntegrationTest", "Echo", "Volatile"));
 d.handler("storage_page", async msg => {{
     try {{
         return await d.storageQuery(msg.data);
@@ -88,12 +102,52 @@ d.handler("storage_page", async msg => {{
         return {{status: error.status, data: error.data}};
     }}
 }}, contract("IntegrationTest"));
+d.handler("association", async msg => {{
+  const data = msg.data;
+  try {{
+    switch (data.op) {{
+      case "query": return await d.storageAssociationQuery(data.group);
+      case "insert": return await d.storageInsert(data.id, "associations", data.data, true, data.options);
+      case "update": return await d.storageUpdate(data.id, data.data, data.patch, data.options);
+    }}
+  }} catch (error) {{
+    return {{status: error.status, data: error.data}};
+  }}
+}}, contract("IntegrationTest"));
 d.handler("call_rust", async msg => (await d.request("rust_sdk_test.echo","Echo",{{}},msg.data)).data, contract("IntegrationTest"));
 d.handler("file_read",async msg=>{{const f=msg.data.file;try{{return {{text:(await f.readFile()).toString("utf8")}};}}finally{{await f.close();}}}}, contract("IntegrationTest"));
 d.handler("file_write",async ()=>{{d.enableFileInterception();await require("fs/promises").writeFile("vfs://out/node.bin","from node");return {{file:{{__atelier_file__:{{owner:"node_peer",virtual_path:"out/node.bin"}}}}}};}}, contract("IntegrationTest"));
-d.run();
+d.run({{
+  storageAssociations: process.env.ATELIER_FIXTURE_ASSOCIATIONS === undefined
+    ? undefined : JSON.parse(process.env.ATELIER_FIXTURE_ASSOCIATIONS),
+  onStart: async () => {{
+    const gate = process.env.ATELIER_FIXTURE_READY_GATE;
+    if (gate) {{
+      const files = require("node:fs/promises");
+      await files.writeFile(gate + ".ready", "");
+      while (!(await files.stat(gate + ".go").then(() => true, () => false))) {{
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }}
+      await files.writeFile(gate + ".finishing", "");
+    }}
+    if (process.env.ATELIER_FIXTURE_STARTUP_WRITE !== "1") return;
+    try {{
+      await d.storageUpdate("node", {{ x: 1000 }});
+    }} catch (error) {{
+      if (error.data?.error === "association_not_authorized") return;
+      throw error;
+    }}
+    throw new Error("protected write was accepted during candidate startup");
+  }},
+}});
 "#,serde_json::to_string(&sdk.join("nodejs").to_string_lossy()).unwrap());
-    let node=DomainProcessSpec::new("node_peer","node",vec!["-e".into(),script]);
+    let mut node=DomainProcessSpec::new("node_peer","node",vec!["-e".into(),script]);
+    for spec in [&mut rust, &mut python, &mut node] {
+        spec.env.insert("ATELIER_FIXTURE_ASSOCIATIONS".into(),
+            storage_associations::declarations(&spec.domain_id).to_string());
+    }
+    let node_spec = node.clone();
+    let python_spec = python.clone();
     let mut domains=vec![rust,python,node];for d in &mut domains{d.auto_restart=false;}
     kernel.supervisor().boot_from_config(&KernelBootConfig{
         source_path:None,db_path:db.to_string_lossy().to_string(),project_root:root.to_string_lossy().to_string(),
@@ -122,7 +176,39 @@ d.run();
         client.storage_insert(json!({"record_id": id, "category": "page"}), json!({"rank": rank}));
         assert_eq!(terminal(&client).status, ContractStatus::Completed);
     }
+    // A single cross-domain aggregate must exceed both the row and byte page budgets.
+    let padding = "x".repeat(1100);
+    for n in 1..=2001 {
+        client.storage_insert(
+            json!({"record_id":format!("job{n}"),"category":"history"}),
+            json!({"n":n,"payload":padding}),
+        );
+        assert_eq!(terminal(&client).status, ContractStatus::Completed);
+    }
     for target in ["py_peer.storage_page", "node_peer.storage_page", "rust_sdk_test.storage_page"] {
+        for (mut params, mut expected) in [
+            (json!({"aggregate":"count","category":"history"}), json!({"count":2001})),
+            (json!({"aggregate":"exists","filter":{"n":2001}}), json!({"exists":true})),
+            (json!({"aggregate":"count","category":"page","filter":{"rank":10}}), json!({"count":2})),
+            (json!({"aggregate":"exists","record_id":"a"}), json!({"exists":true})),
+            (json!({"aggregate":"exists","record_id":"missing"}), json!({"exists":false})),
+            (json!({"aggregate":"count","category":"missing"}), json!({"count":0})),
+        ] {
+            params["domain"] = json!("verifier");
+            expected["domain"] = json!("verifier");
+            let result = call(&client, target, params);
+            assert_eq!(result.status, ContractStatus::Completed);
+            assert_eq!(result.data.unwrap(), expected, "{target}");
+        }
+        for invalid in [
+            json!({"aggregate":"count","limit":500}),
+            json!({"aggregate":"exists","page":false}),
+            json!({"aggregate":"sum"}),
+        ] {
+            let error = call(&client, target, invalid).data.unwrap();
+            assert_eq!(error["status"], "contract_invalid", "{target}: {error}");
+            assert_eq!(error["data"]["error"], "invalid_storage_query");
+        }
         let mut query = json!({
             "domain": "verifier", "category": "page", "page": true, "limit": 1, "cursor": null,
             "order_by": {"column": "data", "key": "rank", "type": "integer", "direction": "desc"},
@@ -169,6 +255,7 @@ d.run();
     assert_eq!(r.status,ContractStatus::ExecutionFailed);
     let r=call(&client,"rust_sdk_test.log",json!({}));assert_eq!(r.status,ContractStatus::Completed,"{:?}",r.data);
     assert!(kernel.logger().recent_logs().iter().any(|r|r.source_domain.as_deref()==Some("rust_sdk_test")&&r.message.contains("rust sdk e2e")));
+    storage_associations::exercise(&kernel, &client, &db, node_spec, python_spec);
     drop(client);drop(kernel);
     let _=std::fs::remove_dir_all(&tmp);
 }

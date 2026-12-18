@@ -1,4 +1,4 @@
-use atelier_sdk::AtelierDomain;
+use atelier_sdk::{AtelierDomain, DomainExecutionFailed, StorageAssociationDeclaration, StorageAssociationWriteOptions};
 use serde_json::{Value, json};
 
 #[path = "support/strict_contract.rs"]
@@ -50,6 +50,35 @@ async fn main() -> Result<(),Box<dyn std::error::Error>>{
             })
         }
     });
+    let d = domain.clone();
+    domain.handler(
+        "association",
+        contract("Exercise storage association methods", &["IntegrationTest"], opaque_json(), opaque_json()),
+        move |msg| {
+            let d = d.clone();
+            async move {
+                let input = msg.data;
+                let group_id = input["group"].as_str().unwrap_or_default();
+                let record_id = input["id"].as_str().unwrap_or_default();
+                let options = || -> Result<StorageAssociationWriteOptions, DomainExecutionFailed> {
+                    serde_json::from_value(input["options"].clone()).or_else(|error| {
+                        if input["options"].is_null() { Ok(Default::default()) } else { Err(error) }
+                    }).map_err(|error| DomainExecutionFailed(json!({"reason":error.to_string()})))
+                };
+                let result = match input["op"].as_str() {
+                    Some("query") => d.storage_association_query(group_id).await,
+                    Some("insert") => d.storage_insert_with_associations(
+                        record_id, "associations", input["data"].clone(), true, options()?,
+                    ).await,
+                    Some("update") => d.storage_update_with_associations(
+                        record_id, input["data"].clone(), input["patch"] != false, options()?,
+                    ).await,
+                    _ => return Err(DomainExecutionFailed(json!({"error":"unknown test operation"}))),
+                };
+                Ok(result.unwrap_or_else(|error| json!({"status":error.status,"data":error.data})))
+            }
+        },
+    );
     let d=domain.clone();
     domain.handler("rpc", contract("Nested SDK request", &["IntegrationTest"], opaque_json(), opaque_json()),move|msg|{
         let d=d.clone();async move{
@@ -93,7 +122,11 @@ async fn main() -> Result<(),Box<dyn std::error::Error>>{
     let d=domain.clone();
     let mode=std::env::args().nth(1).unwrap_or_default();
     let delay=std::env::args().nth(2).and_then(|v|v.parse::<u64>().ok()).unwrap_or(0);
-    domain.run_with(move||async move{
+    let associations: Vec<StorageAssociationDeclaration> = match std::env::var("ATELIER_FIXTURE_ASSOCIATIONS") {
+        Ok(raw) => serde_json::from_str(&raw)?,
+        Err(_) => Vec::new(),
+    };
+    domain.run_with_associations(&associations, move||async move{
         use tokio::io::{AsyncBufReadExt,AsyncWriteExt,BufReader};
         use atelier_sdk::DomainRequestError;
         let error=|reason:String|DomainRequestError{status:"startup_failed".into(),data:json!({"reason":reason}),message_id:None};

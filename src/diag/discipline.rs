@@ -1,17 +1,22 @@
 use std::collections::BTreeSet;
-#[path = "rust_discipline.rs"]
-mod rust_discipline;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ruff_python_ast::statement_visitor::{StatementVisitor, walk_stmt};
-use ruff_python_ast::{self as ast, Stmt};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
-use crate::services::ledger::{AUDIT_COLUMNS, AUDIT_TABLE, KERNEL_LEDGER_COLUMNS, KERNEL_LEDGER_TABLE};
+use crate::services::ledger::{
+    AUDIT_COLUMNS, AUDIT_TABLE, KERNEL_LEDGER_COLUMNS, KERNEL_LEDGER_TABLE,
+};
 use crate::services::storage::{DOMAIN_TABLE_COLUMNS, verify_sqlite_table_columns};
 use crate::supervisor::config::{KernelBootConfig, SupervisorError};
+
+#[path = "js_discipline.rs"]
+mod js_discipline;
+#[path = "python_discipline.rs"]
+mod python_discipline;
+#[path = "rust_discipline.rs"]
+mod rust_discipline;
 
 /// Single machine-constitution violation detected by `check_constitution`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,9 +227,11 @@ fn check_sqlite_schema_drift(
     }
     if table_exists(&conn, "kernel_outbox") {
         report.checked_tables += 1;
-        if let Err(err) =
-            verify_sqlite_table_columns(&conn, "kernel_outbox", crate::services::outbox::OUTBOX_COLUMNS)
-        {
+        if let Err(err) = verify_sqlite_table_columns(
+            &conn,
+            "kernel_outbox",
+            crate::services::outbox::OUTBOX_COLUMNS,
+        ) {
             report.violations.push(ConstitutionViolation {
                 rule: "M7".into(),
                 location: format!("{}::kernel_outbox", db_path.display()),
@@ -244,6 +251,19 @@ fn check_sqlite_schema_drift(
                 location: format!("{}::kernel_log_import", db_path.display()),
                 detail: err.to_string(),
             });
+        }
+    }
+    use crate::services::storage::associations;
+    if associations::schema_present(&conn).unwrap_or(true) {
+        for (table, columns) in associations::TABLES {
+            report.checked_tables += 1;
+            if let Err(error) = verify_sqlite_table_columns(&conn, table, columns) {
+                report.violations.push(ConstitutionViolation {
+                    rule: "M7".into(),
+                    location: format!("{}::{table}", db_path.display()),
+                    detail: error.to_string(),
+                });
+            }
         }
     }
     // Check `messages` if it exists
@@ -365,92 +385,6 @@ fn compute_directory_depth(file_path: &Path, domain_root: &Path) -> usize {
     }
 }
 
-struct PythonConstitutionVisitor<'a> {
-    file_path: &'a Path,
-    source: &'a str,
-    depth: usize,
-    report: &'a mut ConstitutionReport,
-}
-
-impl<'a> StatementVisitor<'a> for PythonConstitutionVisitor<'a> {
-    fn visit_stmt(&mut self, stmt: &'a Stmt) {
-        match stmt {
-            Stmt::Import(ast::StmtImport { names, range, .. }) => {
-                let offset = u32::from(range.start()) as usize;
-                let line_no = self.source[..offset.min(self.source.len())]
-                    .bytes()
-                    .filter(|&b| b == b'\n')
-                    .count()
-                    + 1;
-                let location = format!("{}:{}", self.file_path.display(), line_no);
-
-                for alias in names {
-                    let name = alias.name.as_str();
-                    if name == "sqlite3" || name.starts_with("sqlite3.") {
-                        self.report.violations.push(ConstitutionViolation {
-                            rule: "M4".to_string(),
-                            location: location.clone(),
-                            detail: "direct sqlite3 access in domain code is forbidden; use kernel.storage messages".to_string(),
-                        });
-                    }
-                }
-            }
-            Stmt::ImportFrom(ast::StmtImportFrom {
-                module,
-                names: _,
-                level,
-                range,
-                ..
-            }) => {
-                let offset = u32::from(range.start()) as usize;
-                let line_no = self.source[..offset.min(self.source.len())]
-                    .bytes()
-                    .filter(|&b| b == b'\n')
-                    .count()
-                    + 1;
-                let location = format!("{}:{}", self.file_path.display(), line_no);
-
-                let mod_str = module.as_ref().map(|m| m.as_str());
-                if mod_str == Some("sqlite3")
-                    || mod_str.map_or(false, |m| m.starts_with("sqlite3."))
-                {
-                    self.report.violations.push(ConstitutionViolation {
-                        rule: "M4".to_string(),
-                        location: location.clone(),
-                        detail: "direct sqlite3 access in domain code is forbidden; use kernel.storage messages".to_string(),
-                    });
-                }
-
-                let level_val = *level as usize;
-                if level_val > 0 {
-                    let levels_up = level_val - 1;
-                    if levels_up > self.depth {
-                        let is_sdk = mod_str == Some("atelier_sdk")
-                            || mod_str.map_or(false, |m| m.starts_with("atelier_sdk."));
-                        if !is_sdk {
-                            let dots = ".".repeat(level_val);
-                            let target_desc = match mod_str {
-                                Some(m) => format!("from {}{} import ...", dots, m),
-                                None => format!("from {} import ...", dots),
-                            };
-                            self.report.violations.push(ConstitutionViolation {
-                                rule: "M4".to_string(),
-                                location,
-                                detail: format!(
-                                    "cross-domain relative import '{}' is forbidden; domains must communicate via kernel messages",
-                                    target_desc
-                                ),
-                            });
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-        walk_stmt(self, stmt);
-    }
-}
-
 /// 测试夹具 / 引擎内部工具：不是业务文件操作，不参与 C4 门禁。
 fn is_test_source(path: &Path, file_name: &str) -> bool {
     let lower = file_name.to_ascii_lowercase();
@@ -516,15 +450,25 @@ fn scan_domain_source_file(path: &Path, report: &mut ConstitutionReport) {
     if is_test_source(path, file_name) {
         return;
     }
-    let Ok(source) = fs::read_to_string(path) else {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if !matches!(ext, "py" | "js" | "mjs" | "cjs" | "rs") {
         return;
-    };
+    }
     report.checked_files += 1;
+    let source = match fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(error) => {
+            report.source_issue(
+                path,
+                1,
+                "M6",
+                format!("could not read domain source: {error}"),
+            );
+            return;
+        }
+    };
 
     let domain_root = find_domain_root(path);
-    let depth = compute_directory_depth(path, &domain_root);
-
-    // 域级声明式豁免：每个域在 `.atelier-c4-native` 里集中声明原生资产/工具路径。
     let relative = path
         .strip_prefix(&domain_root)
         .unwrap_or(path)
@@ -533,348 +477,109 @@ fn scan_domain_source_file(path: &Path, report: &mut ConstitutionReport) {
     let native = native_manifest(&domain_root)
         .iter()
         .any(|pattern| matches_native(pattern, &relative));
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     if ext == "rs" {
         rust_discipline::scan(path, &domain_root, &source, native, report);
         return;
     }
-    if native { return; }
+
+    let depth = compute_directory_depth(path, &domain_root);
+    let mut check = SourceCheck::new(path, &source, native, report);
     match ext {
-        "py" => {
-            scan_python_source(path, &source, depth, report);
-            scan_file_operations(path, &source, report);
-        }
-        "js" | "mjs" | "cjs" => {
-            scan_js_source(path, &source, depth, report);
-            scan_file_operations(path, &source, report);
-        }
-        _ => {}
+        "py" => python_discipline::scan(&mut check, depth),
+        _ => js_discipline::scan(&mut check, depth, ext),
     }
 }
 
-/// C4：业务域的文件操作必须显式使用 `vfs://` 虚拟命名空间前缀，
-/// 这样内核存储枢纽才能确定性接管，第三方库的文件操作也不会被误拦。
-fn scan_file_operations(path: &Path, source: &str, report: &mut ConstitutionReport) {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    let patterns: &[&str] = if ext == "py" {
-        &[
-            "open(",
-            ".read_text(",
-            ".write_text(",
-            ".read_bytes(",
-            ".write_bytes(",
-            "os.remove(",
-            "os.unlink(",
-            "os.rename(",
-            "os.open(",
-        ]
-    } else {
-        &[
-            "fs.open(",
-            "fs.openSync(",
-            "fs.readFile(",
-            "fs.readFileSync(",
-            "fs.writeFile(",
-            "fs.writeFileSync(",
-            "fs.createReadStream(",
-            "fs.createWriteStream(",
-            "fs.rm(",
-            "fs.rmSync(",
-            "fs.unlink(",
-            "fs.unlinkSync(",
-            "fs.rename(",
-            "fs.renameSync(",
-        ]
-    };
-    for (idx, line) in source.lines().enumerate() {
-        let line_no = idx + 1;
-        let trimmed = line.trim_start();
-        if trimmed.starts_with('#') || trimmed.starts_with("//") {
-            continue;
-        }
-        // 显式豁免：外部工具/静态配置的合法原生文件操作。
-        if line.contains("native-file:") {
-            continue;
-        }
-        for pat in patterns {
-            let Some(pos) = line.find(pat) else {
-                continue;
-            };
-            let after = line[pos + pat.len()..].trim_start();
-            let literal = if let Some(rest) = after.strip_prefix('"') {
-                rest.split('"').next()
-            } else if let Some(rest) = after.strip_prefix('\'') {
-                rest.split('\'').next()
-            } else {
-                None
-            };
-            // 只校验字符串字面量路径；变量路径无法静态判定，交给运行时前缀判定。
-            let Some(lit) = literal else {
-                continue;
-            };
-            if !lit.starts_with("vfs://") {
-                report.violations.push(ConstitutionViolation {
-                    rule: "C4".to_string(),
-                    location: format!("{}:{}", path.display(), line_no),
-                    detail: format!(
-                        "file operation `{pat}{lit}` must use the vfs:// virtual namespace (e.g. vfs://users/a.png) so the kernel storage hub can index it"
-                    ),
-                });
-            }
-        }
+impl ConstitutionReport {
+    fn source_issue(&mut self, path: &Path, line: usize, rule: &str, detail: impl Into<String>) {
+        self.violations.push(ConstitutionViolation {
+            rule: rule.into(),
+            location: format!("{}:{line}", path.display()),
+            detail: detail.into(),
+        });
     }
 }
 
-fn scan_python_source(path: &Path, source: &str, depth: usize, report: &mut ConstitutionReport) {
-    // 1. Industry-standard AST analysis via ruff_python_parser
-    if let Ok(parsed) = ruff_python_parser::parse_module(source) {
-        let mut visitor = PythonConstitutionVisitor {
-            file_path: path,
+fn private_ipc_key(key: &str) -> bool {
+    key.starts_with(IPC_KEY_PREFIX)
+}
+
+const IPC_KEY_PREFIX: &str = "ATELIER_IPC_";
+const PRIVATE_IPC_DETAIL: &str =
+    "dedicated IPC environment is SDK-private; use the AtelierDomain SDK";
+
+struct SourceCheck<'a> {
+    path: &'a Path,
+    source: &'a str,
+    report: &'a mut ConstitutionReport,
+    line_starts: Vec<usize>,
+    native_file: bool,
+    native_lines: BTreeSet<usize>,
+}
+
+impl<'a> SourceCheck<'a> {
+    fn new(
+        path: &'a Path,
+        source: &'a str,
+        native_file: bool,
+        report: &'a mut ConstitutionReport,
+    ) -> Self {
+        let bytes = source.as_bytes();
+        let is_js = path.extension().is_some_and(|ext| ext != "py");
+        let line_starts = std::iter::once(0)
+            .chain(source.char_indices().filter_map(|(i, ch)| match ch {
+                '\n' => Some(i + 1),
+                '\r' if bytes.get(i + 1) != Some(&b'\n') => Some(i + 1),
+                '\u{2028}' | '\u{2029}' if is_js => Some(i + ch.len_utf8()),
+                _ => None,
+            }))
+            .collect();
+        Self {
+            path,
             source,
-            depth,
             report,
-        };
-        for stmt in parsed.syntax().body.iter() {
-            visitor.visit_stmt(stmt);
+            line_starts,
+            native_file,
+            native_lines: BTreeSet::new(),
         }
-    } else {
-        scan_python_fallback(path, source, depth, report);
     }
 
-    // 2. M5: Forbid direct manipulation of dedicated IPC pipe descriptors in business domain code
-    for (idx, raw_line) in source.lines().enumerate() {
-        let line_no = idx + 1;
-        if raw_line.contains("ATELIER_IPC_READ_FD")
-            || raw_line.contains("ATELIER_IPC_WRITE_FD")
-            || raw_line.contains("ATELIER_IPC_IN")
-            || raw_line.contains("ATELIER_IPC_OUT")
+    fn line(&self, offset: u32) -> usize {
+        self.line_starts
+            .partition_point(|&start| start <= offset as usize)
+    }
+
+    fn native_comment(&mut self, start: u32, end: u32) {
+        let first = self.line(start);
+        let last = self.line(end);
+        for line in first..=last {
+            let from = self.line_starts[line - 1].max(start as usize);
+            let to = self
+                .line_starts
+                .get(line)
+                .copied()
+                .unwrap_or(self.source.len())
+                .min(end as usize);
+            if self.source[from..to].contains("native-file:") {
+                self.native_lines.insert(line);
+            }
+        }
+    }
+
+    fn issue(&mut self, offset: u32, rule: &str, detail: impl Into<String>) {
+        self.report
+            .source_issue(self.path, self.line(offset), rule, detail);
+    }
+
+    fn file_operation(&mut self, call: u32, argument: u32, operation: &str, path: &str) {
+        if !self.native_file
+            && !self.native_lines.contains(&self.line(call))
+            && !self.native_lines.contains(&self.line(argument))
+            && !path.starts_with("vfs://")
         {
-            report.violations.push(ConstitutionViolation {
-                rule: "M5".to_string(),
-                location: format!("{}:{}", path.display(), line_no),
-                detail: "direct manipulation of the dedicated IPC endpoints (ATELIER_IPC_IN / ATELIER_IPC_OUT) in domain code is forbidden; use the AtelierDomain SDK".to_string(),
-            });
+            self.issue(argument, "C4", format!(
+                "file operation `{operation}` must use the vfs:// virtual namespace (e.g. vfs://users/a.png) so the kernel storage hub can index it"
+            ));
         }
     }
-}
-
-fn scan_python_fallback(path: &Path, source: &str, depth: usize, report: &mut ConstitutionReport) {
-    let mut in_triple_double = false;
-    let mut in_triple_single = false;
-
-    for (idx, raw_line) in source.lines().enumerate() {
-        let line_no = idx + 1;
-        let location = format!("{}:{}", path.display(), line_no);
-        let code = strip_python_line(raw_line, &mut in_triple_double, &mut in_triple_single);
-        let trimmed = code.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        if trimmed.starts_with("from .") {
-            let dots = trimmed["from ".len()..]
-                .chars()
-                .take_while(|&c| c == '.')
-                .count();
-            if dots > 1 {
-                let levels_up = dots - 1;
-                if levels_up > depth && !trimmed.contains("atelier_sdk") {
-                    report.violations.push(ConstitutionViolation {
-                        rule: "M4".to_string(),
-                        location: location.clone(),
-                        detail: format!(
-                            "cross-domain relative import '{}' is forbidden; domains must communicate via kernel messages",
-                            trimmed
-                        ),
-                    });
-                }
-            }
-        }
-
-        if trimmed == "import sqlite3"
-            || trimmed.starts_with("import sqlite3 ")
-            || trimmed.starts_with("from sqlite3 ")
-        {
-            report.violations.push(ConstitutionViolation {
-                rule: "M4".to_string(),
-                location,
-                detail:
-                    "direct sqlite3 access in domain code is forbidden; use kernel.storage messages"
-                        .to_string(),
-            });
-        }
-    }
-}
-
-fn scan_js_source(path: &Path, source: &str, depth: usize, report: &mut ConstitutionReport) {
-    let mut in_block_comment = false;
-
-    for (idx, raw_line) in source.lines().enumerate() {
-        let line_no = idx + 1;
-        let location = format!("{}:{}", path.display(), line_no);
-        let code = strip_js_line(raw_line, &mut in_block_comment);
-        let trimmed = code.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        // M4: Forbid cross-domain parent require/import (`../<other>`)
-        for needle in ["require(\"", "require('", "from \"", "from '"] {
-            if let Some(pos) = trimmed.find(needle) {
-                let after = &trimmed[pos + needle.len()..];
-                let quote = if needle.contains('\'') { '\'' } else { '"' };
-                if let Some(end_pos) = after.find(quote) {
-                    let import_path = &after[..end_pos];
-
-                    if import_path == "sqlite3" || import_path == "better-sqlite3" {
-                        report.violations.push(ConstitutionViolation {
-                            rule: "M4".to_string(),
-                            location: location.clone(),
-                            detail: "direct SQLite database access in domain code is forbidden; use kernel.storage messages".to_string(),
-                        });
-                    }
-
-                    if import_path.starts_with("../") || import_path.starts_with("..\\") {
-                        let mut remainder = import_path;
-                        let mut levels_up = 0;
-                        while remainder.starts_with("../") || remainder.starts_with("..\\") {
-                            levels_up += 1;
-                            remainder = &remainder[3..];
-                        }
-                        if levels_up > depth
-                            && !import_path.contains("atelier_sdk")
-                            && !import_path.contains("atelier-sdk")
-                        {
-                            report.violations.push(ConstitutionViolation {
-                                rule: "M4".to_string(),
-                                location: location.clone(),
-                                detail: format!(
-                                    "cross-domain parent import/require '{}' is forbidden; domains must communicate via kernel messages",
-                                    import_path
-                                ),
-                            });
-                        }
-                    }
-                }
-            }
-        }
-
-        // M5: Forbid direct manipulation of the dedicated IPC endpoints in business domain code
-        if trimmed.contains("ATELIER_IPC_READ_FD")
-            || trimmed.contains("ATELIER_IPC_WRITE_FD")
-            || trimmed.contains("ATELIER_IPC_IN")
-            || trimmed.contains("ATELIER_IPC_OUT")
-        {
-            report.violations.push(ConstitutionViolation {
-                rule: "M5".to_string(),
-                location,
-                detail: "direct manipulation of the dedicated IPC endpoints (ATELIER_IPC_IN / ATELIER_IPC_OUT) in domain code is forbidden; use the AtelierDomain SDK".to_string(),
-            });
-        }
-    }
-}
-
-/// Strips Python `#` comments and triple-quoted docstrings (`"""` / `'''`) from a single line.
-fn strip_python_line(
-    line: &str,
-    in_triple_double: &mut bool,
-    in_triple_single: &mut bool,
-) -> String {
-    let mut out = String::new();
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    let mut in_single = false;
-    let mut in_double = false;
-
-    while i < bytes.len() {
-        if *in_triple_double {
-            if i + 3 <= bytes.len() && &bytes[i..i + 3] == b"\"\"\"" {
-                *in_triple_double = false;
-                i += 3;
-            } else {
-                i += 1;
-            }
-            continue;
-        }
-        if *in_triple_single {
-            if i + 3 <= bytes.len() && &bytes[i..i + 3] == b"'''" {
-                *in_triple_single = false;
-                i += 3;
-            } else {
-                i += 1;
-            }
-            continue;
-        }
-
-        if !in_single && !in_double {
-            if i + 3 <= bytes.len() && &bytes[i..i + 3] == b"\"\"\"" {
-                *in_triple_double = true;
-                i += 3;
-                continue;
-            }
-            if i + 3 <= bytes.len() && &bytes[i..i + 3] == b"'''" {
-                *in_triple_single = true;
-                i += 3;
-                continue;
-            }
-            if bytes[i] == b'#' {
-                break;
-            }
-        }
-
-        if bytes[i] == b'\\' && (in_single || in_double) {
-            i += 2;
-            continue;
-        }
-        if bytes[i] == b'\'' && !in_double {
-            in_single = !in_single;
-            out.push(' ');
-            i += 1;
-            continue;
-        }
-        if bytes[i] == b'"' && !in_single {
-            in_double = !in_double;
-            out.push(' ');
-            i += 1;
-            continue;
-        }
-
-        if !in_single && !in_double {
-            out.push(bytes[i] as char);
-        }
-        i += 1;
-    }
-
-    out
-}
-
-/// Strips JS `//` comments and `/* ... */` block comments from a single line.
-fn strip_js_line(line: &str, in_block_comment: &mut bool) -> String {
-    let mut out = String::new();
-    let bytes = line.as_bytes();
-    let mut i = 0;
-
-    while i < bytes.len() {
-        if *in_block_comment {
-            if i + 2 <= bytes.len() && &bytes[i..i + 2] == b"*/" {
-                *in_block_comment = false;
-                i += 2;
-            } else {
-                i += 1;
-            }
-            continue;
-        }
-        if i + 2 <= bytes.len() && &bytes[i..i + 2] == b"/*" {
-            *in_block_comment = true;
-            i += 2;
-            continue;
-        }
-        if i + 2 <= bytes.len() && &bytes[i..i + 2] == b"//" {
-            break;
-        }
-        out.push(bytes[i] as char);
-        i += 1;
-    }
-
-    out
 }

@@ -114,6 +114,12 @@ class CapabilityRoutingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(frame["params"]["category"], "cat")
         self.assertTrue(frame["params"]["upsert"])
 
+    async def test_storage_query_limits_and_aggregates(self):
+        for options in ({}, {"page": True}, {"aggregate": "count"}, {"aggregate": "exists", "limit": 500}):
+            frame = await self._capture(self.domain.storage_query(**options))
+            self.assertEqual(frame["message_type"], "StorageQuery")
+            self.assertEqual(frame["params"], options if "aggregate" in options else {"limit": 500, **options})
+
     async def test_query_logs_routes_to_kernel_logger(self):
         frame = await self._capture(self.domain.query_logs(limit=5))
         self.assertEqual(frame["targets"], ["kernel.logger"])
