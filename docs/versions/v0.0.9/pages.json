@@ -37,6 +37,12 @@
   ],
   [
     "Guides",
+    "atomic-data-associations",
+    "Atomic data associations",
+    "docs/versions/v0.0.9/capabilities/atomic-data-associations.md"
+  ],
+  [
+    "Guides",
     "indexes",
     "Storage indexes",
     "docs/versions/v0.0.9/capabilities/storage-indexes.md"

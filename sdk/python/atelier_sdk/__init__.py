@@ -306,15 +306,33 @@ class AtelierDomain:
         result = (await self.request("kernel.storage", message_type, params, data or {}))["data"]
         return await self._decode_files(result)
 
-    async def storage_insert(self, record_id, category, data, upsert=True):
-        return await self._storage(
-            "StorageInsert",
-            {"record_id": record_id, "category": category, "upsert": upsert},
-            data,
+    async def storage_insert(
+        self, record_id, category, data, upsert=True,
+        *, expected_revision=_UNSET, initialize_associations=_UNSET,
+    ):
+        return await self._storage_write(
+            "StorageInsert", {"record_id": record_id, "category": category, "upsert": upsert},
+            data, expected_revision, initialize_associations,
         )
 
-    async def storage_update(self, record_id, data, patch=True):
-        return await self._storage("StorageUpdate", {"record_id": record_id, "patch": patch}, data)
+    async def storage_update(
+        self, record_id, data, patch=True,
+        *, expected_revision=_UNSET, initialize_associations=_UNSET,
+    ):
+        return await self._storage_write(
+            "StorageUpdate", {"record_id": record_id, "patch": patch},
+            data, expected_revision, initialize_associations,
+        )
+
+    async def _storage_write(self, kind, params, data, expected_revision, initialize_associations):
+        if expected_revision is not _UNSET:
+            params["expected_revision"] = expected_revision
+        if initialize_associations is not _UNSET:
+            params["initialize_associations"] = initialize_associations
+        return await self._storage(kind, params, data)
+
+    async def storage_association_query(self, group_id):
+        return await self._storage("StorageAssociationQuery", {"group_id": group_id})
 
     async def storage_delete(self, record_id=None, category=None):
         params = {}
@@ -683,7 +701,7 @@ class AtelierDomain:
         return value
 
     # ── 能力 1：生命周期 ──────────────────────────────────────────────
-    async def run_async(self, *, on_start=None, on_close=None):
+    async def run_async(self, *, on_start=None, on_close=None, storage_associations=None):
         if self._read_pipe is None or self._write_pipe is None:
             raise RuntimeError("IPC endpoints are not configured (ATELIER_IPC_IN / ATELIER_IPC_OUT)")
         self._loop = asyncio.get_running_loop()
@@ -703,8 +721,10 @@ class AtelierDomain:
             except Exception as error:  # noqa: BLE001
                 self._write({"frame_type": "ready", "error": str(error)})
                 raise
-        if os.environ.get("ATELIER_MANAGED_READY") == "1":
-            self._write({"frame_type": "ready"})
+        ready = {"frame_type": "ready"}
+        if storage_associations is not None:
+            ready["storage_associations"] = list(storage_associations)
+        self._write(ready)
         try:
             await self._done
         finally:

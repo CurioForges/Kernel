@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 const BIN: &str = env!("CARGO_BIN_EXE_atelier-kernel");
 const ENVELOPE: &str = "application/vnd.atelier.invoke+json";
 const TIMEOUT: Duration = Duration::from_secs(15);
+#[path = "storage_association_recovery.rs"]
+mod storage_association_recovery;
 const FIXTURE: &str = r#"
 import asyncio, json, pathlib, sys
 from atelier_sdk import AtelierDomain, DomainExecutionFailed

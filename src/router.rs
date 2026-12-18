@@ -31,6 +31,7 @@ use crate::core::protocol::{
     MessageReceipt, ObservationEvent, OutboundMessage, now_millis, parse_target_address,
 };
 use crate::services::storage::{DomainStorageEngine, StorageError};
+use crate::services::storage::associations::{AssociationWriteContext, PreparedAssociationDeclaration};
 
 /// Hard ceiling for one `QueryObserver` reply. The observer history itself approaches the
 /// 16 MiB IPC frame limit, so an unbounded `limit` turns a read into a transport failure.
@@ -126,6 +127,7 @@ pub struct CandidateEntry {
     pub pipe_tx: PipeSender,
     pub(crate) handlers: Handlers,
     pub ready: bool,
+    association_declaration: Option<Arc<PreparedAssociationDeclaration>>,
 }
 
 #[derive(Clone)]
@@ -171,6 +173,8 @@ struct DomainEntry {
     handlers: Handlers,
     candidate: Option<CandidateEntry>,
     draining: Vec<DrainingEntry>,
+    association_declaration: Option<Arc<PreparedAssociationDeclaration>>,
+    association_predecessor_pending: bool,
 }
 
 /// Core Atelier Kernel Router: manages domain routes, generates message IDs,
@@ -510,6 +514,8 @@ impl KernelRouter {
                 handlers: HashMap::new(),
                 candidate: None,
                 draining: Vec::new(),
+                association_declaration: None,
+                association_predecessor_pending: false,
             });
         // Clean up any leftover routes from a prior generation before binding the new instance.
         for h in entry.handlers.keys() {
@@ -517,6 +523,9 @@ impl KernelRouter {
         }
         entry.handlers.clear();
         entry.candidate = None;
+        if let Some(declaration) = entry.association_declaration.take() {
+            entry.association_predecessor_pending |= declaration.supersede();
+        }
         entry.draining.clear();
         entry.instance_id = instance_id;
         entry.status = DomainStatus::Spawning;
@@ -545,12 +554,15 @@ impl KernelRouter {
                 handlers: HashMap::new(),
                 candidate: None,
                 draining: Vec::new(),
+                association_declaration: None,
+                association_predecessor_pending: false,
             });
         entry.candidate = Some(CandidateEntry {
             instance_id: candidate_instance_id,
             pipe_tx,
             handlers: HashMap::new(),
             ready: false,
+            association_declaration: None,
         });
         candidate_instance_id
     }
@@ -569,6 +581,19 @@ impl KernelRouter {
 
     /// Atomically commits candidate instance, moving old instance into draining, and updating routes.
     pub fn commit_candidate(&self, domain_id: &str, candidate_instance_id: u64) -> bool {
+        self.commit_candidate_inner(domain_id, candidate_instance_id, false).is_some()
+    }
+
+    pub(crate) fn commit_candidate_declaration(
+        &self, domain_id: &str, candidate_instance_id: u64,
+    ) -> Option<Arc<PreparedAssociationDeclaration>> {
+        self.commit_candidate_inner(domain_id, candidate_instance_id, true)
+            .flatten()
+    }
+
+    fn commit_candidate_inner(
+        &self, domain_id: &str, candidate_instance_id: u64, confirm_omission: bool,
+    ) -> Option<Option<Arc<PreparedAssociationDeclaration>>> {
         let gate = self.domain_gate(domain_id);
         let _domain_guard = gate.lock();
 
@@ -597,6 +622,18 @@ impl KernelRouter {
                     entry.pipe_tx = Some(candidate.pipe_tx);
                     entry.handlers = candidate.handlers;
                     entry.status = DomainStatus::Active;
+                    if let Some(declaration) = entry.association_declaration.take() {
+                        entry.association_predecessor_pending |= declaration.supersede();
+                    }
+                    entry.association_declaration = candidate.association_declaration.or_else(|| {
+                        confirm_omission
+                            .then(|| Arc::new(PreparedAssociationDeclaration::new(domain_id, None)))
+                    });
+                    if let Some(declaration) = &entry.association_declaration
+                        && std::mem::take(&mut entry.association_predecessor_pending)
+                    {
+                        declaration.serialize_with_predecessor();
+                    }
                     self.observer.record_domain_state(
                         domain_id,
                         candidate_instance_id,
@@ -606,11 +643,46 @@ impl KernelRouter {
                     for h in entry.handlers.keys() {
                         routes.insert(format!("{domain_id}.{h}"), domain_id.to_string());
                     }
-                    return true;
+                    return Some(entry.association_declaration.clone());
                 }
             }
         }
-        false
+        None
+    }
+
+    pub(crate) fn stage_association_declaration(
+        &self, domain: &str, generation: u64, value: Option<&Value>,
+    ) -> Option<Arc<PreparedAssociationDeclaration>> {
+        let declaration = Arc::new(PreparedAssociationDeclaration::new(domain, value));
+        // Lookup and staging share the registry lock with removal and handoff.
+        // The frame execution gate can be held by the old generation in storage.
+        let mut domains = self.domains.write();
+        let entry = domains.get_mut(domain)?;
+        if let Some(candidate) = entry.candidate.as_mut().filter(|c| c.instance_id == generation) {
+            candidate.association_declaration.get_or_insert(declaration);
+            return None;
+        }
+        if entry.instance_id == generation
+            && entry.pipe_tx.is_some()
+            && entry.association_declaration.is_none()
+        {
+            if std::mem::take(&mut entry.association_predecessor_pending) {
+                declaration.serialize_with_predecessor();
+            }
+            entry.association_declaration = Some(declaration.clone());
+            return Some(declaration);
+        }
+        None
+    }
+
+    pub(crate) fn confirm_association_declaration(
+        &self, domain: &str, declaration: &PreparedAssociationDeclaration,
+    ) -> Vec<crate::AssociationWarning> {
+        let warnings = self.storage.confirm_associations(domain, declaration);
+        for warning in &warnings {
+            self.logger.warning("KERNEL", "supervisor", json!(warning).to_string());
+        }
+        warnings
     }
 
     /// Aborts a candidate instance without altering the active routes.
@@ -1129,7 +1201,7 @@ impl KernelRouter {
             } else if target == KERNEL_REGISTRY_TARGET {
                 self.dispatch_kernel_registry(authenticated_domain, outbound.seq, &kernel_msg);
             } else if target == KERNEL_STORAGE_TARGET {
-                self.dispatch_kernel_storage(authenticated_domain, outbound.seq, &kernel_msg);
+                self.dispatch_kernel_storage(authenticated_domain, instance_id, outbound.seq, &kernel_msg);
             } else if target == KERNEL_LOGGER_TARGET {
                 self.dispatch_kernel_logger(authenticated_domain, outbound.seq, &kernel_msg);
             } else if target == KERNEL_RUNTIME_TARGET {
@@ -1255,6 +1327,8 @@ impl KernelRouter {
                         handlers: HashMap::new(),
                         candidate: None,
                         draining: Vec::new(),
+                        association_declaration: None,
+                        association_predecessor_pending: false,
                     });
                     if let Some(candidate) = entry.candidate.as_mut()
                         .filter(|candidate| Some(candidate.instance_id) == origin)
@@ -1349,7 +1423,7 @@ impl KernelRouter {
     }
 
     /// Dispatches a CRUD message targeting `kernel.storage` ("Storage as Messaging").
-    fn dispatch_kernel_storage(&self, source_domain: &str, seq: u64, msg: &KernelMessage) {
+    fn dispatch_kernel_storage(&self, source_domain: &str, instance_id: u64, seq: u64, msg: &KernelMessage) {
         // Emit Stage 1 (Sent), Stage 2 (Received), Stage 3 (Started)
         if !self.emit_kernel_internal_stages(source_domain, seq, msg) {
             return;
@@ -1496,29 +1570,50 @@ impl KernelRouter {
                     Some(json!({"objects": objects})),
                 );
             }
-            _ => match self.storage.execute_message(msg) {
-                Ok(result_data) => {
-                    self.complete_kernel_internal_target(
-                        source_domain,
-                        msg,
-                        ContractStatus::Completed,
-                        Some(result_data),
-                    );
+            _ => {
+                let (current_generation, declaration) = self
+                    .domains
+                    .read()
+                    .get(source_domain)
+                    .map(|entry| {
+                        let current = entry.instance_id == instance_id;
+                        let declaration = match entry.candidate.as_ref().filter(|c| c.instance_id == instance_id) {
+                            Some(candidate) => candidate.association_declaration.clone(),
+                            None => entry.association_declaration.clone(),
+                        };
+                        (current, declaration)
+                    })
+                    .unwrap_or_default();
+                let binding_context = AssociationWriteContext {
+                    current_generation,
+                    declaration: declaration.as_deref(),
+                };
+                match self.storage.execute_message_for_generation(msg, binding_context) {
+                    Ok(result_data) => {
+                        self.complete_kernel_internal_target(
+                            source_domain,
+                            msg,
+                            ContractStatus::Completed,
+                            Some(result_data),
+                        );
+                    }
+                    Err(err) => {
+                        let (status, code) = match err {
+                            StorageError::InvalidStorageQuery(_) => (ContractStatus::ContractInvalid, "invalid_storage_query"),
+                            StorageError::InvalidAssociation(_) => (ContractStatus::ContractInvalid, "invalid_storage_association"),
+                            StorageError::AssociationRejected { code, .. } => (ContractStatus::ExecutionFailed, code),
+                            StorageError::ResourceExhausted(_) => (ContractStatus::ExecutionFailed, "resource_exhausted"),
+                            _ => (ContractStatus::ExecutionFailed, "storage_execution_failed"),
+                        };
+                        self.complete_kernel_internal_target(
+                            source_domain,
+                            msg,
+                            status,
+                            Some(json!({"error": code, "reason": err.to_string()})),
+                        );
+                    }
                 }
-                Err(err) => {
-                    let (status, code) = match err {
-                        StorageError::InvalidStorageQuery(_) => (ContractStatus::ContractInvalid, "invalid_storage_query"),
-                        StorageError::ResourceExhausted(_) => (ContractStatus::ExecutionFailed, "resource_exhausted"),
-                        _ => (ContractStatus::ExecutionFailed, "storage_execution_failed"),
-                    };
-                    self.complete_kernel_internal_target(
-                        source_domain,
-                        msg,
-                        status,
-                        Some(json!({"error": code, "reason": err.to_string()})),
-                    );
-                }
-            },
+            }
         }
     }
 
@@ -2251,17 +2346,21 @@ impl KernelRouter {
                     Duration::from_millis(timeout_ms),
                 ) {
                     Ok(update_res) => {
+                        let mut data = json!({
+                            "domain_id": update_res.domain_id,
+                            "new_pid": update_res.new_pid,
+                            "old_pid": update_res.old_pid,
+                            "instance_id": update_res.instance_id,
+                            "status": update_res.status,
+                        });
+                        if !update_res.association_warnings.is_empty() {
+                            data["association_warnings"] = json!(update_res.association_warnings);
+                        }
                         self.complete_kernel_internal_target(
                             source_domain,
                             msg,
                             ContractStatus::Completed,
-                            Some(json!({
-                                "domain_id": update_res.domain_id,
-                                "new_pid": update_res.new_pid,
-                                "old_pid": update_res.old_pid,
-                                "instance_id": update_res.instance_id,
-                                "status": update_res.status,
-                            })),
+                            Some(data),
                         );
                     }
                     Err(e) => {
@@ -2654,6 +2753,8 @@ impl KernelRouter {
                 handlers: HashMap::new(),
                 candidate: None,
                 draining: Vec::new(),
+                association_declaration: None,
+                association_predecessor_pending: false,
             });
         entry.status = DomainStatus::Faulted;
         self.observer.record_domain_state(
@@ -3007,6 +3108,49 @@ mod generation_acceptance_tests {
             )
             .unwrap()
     }
+
+    #[test]
+    fn ready_declarations_stage_while_the_frame_gate_is_held() {
+        let k = crate::AtelierKernel::new_in_memory().unwrap();
+        let old = k.attach_domain("worker");
+        let old_generation = old.instance_id();
+        let router = k.router();
+        let (tx, _rx) = crate::services::outbox::channel(k.ledger().db_conn.as_ref().unwrap().clone());
+        let candidate = router.attach_candidate_pipe("worker", tx);
+        register(router, candidate, "new");
+
+        let gate = router.domain_gate("worker");
+        let blocked_frame = gate.lock();
+        let (done, staged) = std::sync::mpsc::channel();
+        let ready = std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let declaration = json!([{"group_id":"values","members":[
+                    {"domain":"worker","record_id":"row","path":"/value"},
+                    {"domain":"peer","record_id":"row","path":"/value"}
+                ]}]);
+                let initial = router.stage_association_declaration("worker", old_generation, None);
+                let candidate_result =
+                    router.stage_association_declaration("worker", candidate, Some(&declaration));
+                let domains = router.domains.read();
+                let saved = domains["worker"]
+                    .candidate
+                    .as_ref()
+                    .unwrap()
+                    .association_declaration
+                    .clone();
+                let _ = done.send((initial, candidate_result, saved));
+            });
+            let result = staged.recv_timeout(std::time::Duration::from_secs(2));
+            drop(blocked_frame);
+            result
+        });
+        let (initial, candidate_result, saved) = ready.expect("Ready staging waited on an in-flight frame");
+        assert!(initial.is_some());
+        assert!(candidate_result.is_none(), "candidate consent cannot publish before handoff");
+        let adopted = router.commit_candidate_declaration("worker", candidate).unwrap();
+        assert!(Arc::ptr_eq(&saved.unwrap(), &adopted));
+    }
+
     #[test]
     fn candidate_sequence_registration_and_receipts_are_isolated_from_old_generation() {
         let k = crate::AtelierKernel::new_in_memory().unwrap();

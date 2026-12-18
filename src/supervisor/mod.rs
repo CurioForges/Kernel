@@ -751,13 +751,51 @@ impl DomainSupervisorInner {
                             }
                         };
                         let result = pump_lines(rx, &stop, Some(&drain), |line| {
-                            if line.len() < 8192 {
+                            if line.len() < 8192 || (!app_ready.load(Ordering::Acquire)
+                                && line.contains("\"storage_associations\"")) {
                                 if let Ok(value)=serde_json::from_str::<Value>(line) {
-                                    if value.get("frame_type").and_then(Value::as_str)==Some("ready") {
+                                    if value.get("frame_type").and_then(Value::as_str)==Some("ready")
+                                        && (line.len() < 8192 || (value.get("storage_associations").is_some()
+                                            && value.get("error").and_then(Value::as_str).is_none())) {
                                         if let Some(error)=value.get("error").and_then(Value::as_str) {
                                             diagnostics.record("application_startup",json!({"message":bounded(error)}),true);
                                             drain.store(true,Ordering::Release);
-                                        } else { app_ready.store(true,Ordering::Release); }
+                                        } else if !app_ready.load(Ordering::Acquire) {
+                                            let declaration = if line.len() <= 256 * 1024 {
+                                                value.get("storage_associations")
+                                            } else {
+                                                Some(&Value::Bool(false))
+                                            };
+                                            let has_declaration = declaration.is_some_and(|value|
+                                                !value.as_array().is_some_and(Vec::is_empty));
+                                            if !has_declaration {
+                                                app_ready.store(true, Ordering::Release);
+                                                // A managed handoff treats an empty candidate slot as omission.
+                                                if candidate { return; }
+                                            }
+                                            let Some(router) = weak.upgrade() else {
+                                                app_ready.store(true, Ordering::Release);
+                                                return;
+                                            };
+                                            let prepared = router.stage_association_declaration(&domain, generation, declaration);
+                                            if has_declaration {
+                                                app_ready.store(true, Ordering::Release);
+                                            }
+                                            if let Some(prepared) = prepared {
+                                                let weak = Arc::downgrade(&router);
+                                                let owner = domain.clone();
+                                                if thread::Builder::new().name(format!("kernel-bindings-{domain}-{generation}"))
+                                                    .spawn(move || {
+                                                        if let Some(router) = weak.upgrade() {
+                                                            router.confirm_association_declaration(&owner, &prepared);
+                                                        }
+                                                    }).is_err() {
+                                                    router.logger().warning("KERNEL", "supervisor", json!({
+                                                        "domain":domain,"reason":"association_declaration_failed","state":"unknown",
+                                                    }).to_string());
+                                                }
+                                            }
+                                        }
                                         return;
                                     }
                                 }
@@ -1207,6 +1245,27 @@ impl DomainSupervisor {
         specs
     }
     pub fn spawn_process_domain(&self, spec: DomainProcessSpec) -> Result<u32, SupervisorError> {
+        self.with_spawn_operation(spec, |control, spec| self.spawn_locked(control, spec))
+    }
+    pub(crate) fn attach_process_domain(
+        &self,
+        spec: DomainProcessSpec,
+    ) -> Result<Option<u32>, SupervisorError> {
+        self.with_spawn_operation(spec, |control, spec| {
+            let state = control.state.lock();
+            let already_attached = state.pid().is_some() && !state.stopped;
+            drop(state);
+            if already_attached {
+                return Ok(None);
+            }
+            self.spawn_locked(control, spec).map(Some)
+        })
+    }
+    fn with_spawn_operation<T>(
+        &self,
+        spec: DomainProcessSpec,
+        action: impl FnOnce(&DomainControl, DomainProcessSpec) -> Result<T, SupervisorError>,
+    ) -> Result<T, SupervisorError> {
         let id = &spec.domain_id;
         self.require_running(id)?;
         let control = self.inner.ensure(&spec)?;
@@ -1215,7 +1274,7 @@ impl DomainSupervisor {
             .lock_operation(id, &control)
             .ok_or_else(|| SupervisorError::UnknownDomainSpec(id.clone()))?;
         self.require_running(id)?;
-        self.spawn_locked(&control, spec)
+        action(&control, spec)
     }
     fn spawn_locked(
         &self,
@@ -1405,6 +1464,7 @@ impl DomainSupervisor {
                 old_pid: None,
                 instance_id: self.inner.router.domain_instance_id(id).unwrap_or(0),
                 status: "started".into(),
+                association_warnings: Vec::new(),
             });
         }
         let mut candidate = self.inner.launch(&control, &spec, true)?;
@@ -1491,7 +1551,7 @@ impl DomainSupervisor {
                 reason: format!("ingress switch failed: {error}"),
             });
         }
-        if !self.inner.router.commit_candidate(id, generation) {
+        let Some(association_declaration) = self.inner.router.commit_candidate_declaration(id, generation) else {
             for (relay, backend) in &previous_bindings {
                 let _ = relay.switch(Some(*backend));
             }
@@ -1505,7 +1565,7 @@ impl DomainSupervisor {
                 domain: id.into(),
                 reason: "candidate lost readiness before commit".into(),
             });
-        }
+        };
         candidate.ingress_active = true;
         let pid = candidate.pid;
         let previous = {
@@ -1539,12 +1599,14 @@ impl DomainSupervisor {
                 });
             }
         }
+        let association_warnings = self.inner.router.confirm_association_declaration(id, &association_declaration);
         Ok(DomainUpdateResult {
             domain_id: id.into(),
             new_pid: pid,
             old_pid,
             instance_id: generation,
             status: "updated".into(),
+            association_warnings,
         })
     }
 }

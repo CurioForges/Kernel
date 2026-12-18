@@ -31,6 +31,7 @@ pub use core::protocol::{
     MSG_DELIVERY_EPHEMERAL, MSG_DELIVERY_VOLATILE, MSG_QUERY_DOMAIN_ASSEMBLY, MSG_QUERY_HANDLERS,
     MSG_QUERY_LOGS, MSG_QUERY_OBSERVER, MSG_QUERY_PROGRESS, MSG_QUERY_RUNTIME,
     MSG_REGISTER_HANDLERS, MSG_RESTART_DOMAIN, MSG_START_DOMAIN, MSG_STOP_DOMAIN,
+    MSG_STORAGE_ASSOCIATION_QUERY,
     MSG_STORAGE_DELETE, MSG_STORAGE_INSERT, MSG_STORAGE_OBJECT_COMMIT, MSG_STORAGE_OBJECT_DELETE,
     MSG_STORAGE_OBJECT_GET, MSG_STORAGE_OBJECT_LIST, MSG_STORAGE_OBJECT_PUT, MSG_STORAGE_QUERY,
     MSG_STORAGE_UPDATE,
@@ -42,6 +43,7 @@ pub use core::protocol::{
 };
 pub use router::{CandidateEntry, DrainingEntry, KernelRouter};
 pub use services::storage::{DomainStorageEngine, StorageError, StoredRecord};
+pub use services::storage::associations::AssociationWarning;
 pub use supervisor::DomainSupervisor;
 pub use supervisor::client::DomainPipeClient;
 pub use supervisor::config::{

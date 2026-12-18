@@ -65,7 +65,7 @@ UTF-8、一行一个 JSON、`\n` 分隔（`\r\n` 也接受）。
 | `hello` | `token?` | `{protocol, kernel_version, pid, started_at, uptime_ms}` | 握手（配了令牌时的唯一一次校验点） |
 | `attach` | `spec` | `{domain, pid}` | `supervisor.spawn_process_domain` |
 | `detach` | `domain` | `{domain, was_running}` | `supervisor.detach_process_domain`（停进程树、释放端口转发器并从运行态/观察快照中彻底卸载） |
-| `update` | `domain`, `spec?`, `probe_handler?`, `timeout_ms?` | `{domain, status, new_pid, old_pid, instance_id}` | `supervisor.update_process_domain` |
+| `update` | `domain`, `spec?`, `probe_handler?`, `timeout_ms?` | `{domain, status, new_pid, old_pid, instance_id, association_warnings?}` | `supervisor.update_process_domain` |
 | `list` | — | `{domains:[{domain_id, pid, status, restarts}]}` | `list_specs` + router 状态 |
 | `snapshot` | — | `{domains, routes, messages, uptime_ms}` | `list_specs` + `all_domains` + observer 计数 |
 | `handlers` | [发现参数](../protocol/SDK_CONTRACT.md#handler-discovery) | `{count, routes, handlers, description}` | registry 的共享描述和投影 |
@@ -92,6 +92,8 @@ Windows 默认尝试把域及其后代纳入独立 Job Object。需要退出该�
 - 该域**来自启动文件**（`--config` 起的内核）→ 重读启动文件，采用文件里的最新规格。文件里删掉了这个域，或文件读不出来 → 显式失败，旧代际保留。
 - 该域是**运行期动态接入**的（不在任何启动文件里）→ 用内存里的规格。
 - 内核压根没有启动文件（`--control-pipe` 模式）→ 用内存里的规格。
+
+进程接任后，控制面等本次关联声明得到存储结果再返回 `update`。候选失败沿用原回滚。正常接任后的遗漏或关联失效通过 `association_warnings` 和内核日志报告。每条告警有 `domain`、`reason` 和 `state`，可确定时附 `group_id`。新组没有建立时为 `not_declared`，无法确定时为 `unknown`。存储事务失败保留旧绑定和原业务数据，进程更新仍可成功。
 
 ### 3.4 `snapshot` 与 `list` 的区别
 
@@ -143,10 +145,10 @@ Full business text includes a request envelope built from the registered example
 
 ## 5. 连接语义
 
-- **单连接**：一个管道实例只服务一条连接。第二条连接在内核还在服务第一条时会连接失败（Windows 侧 `ERROR_PIPE_BUSY`），调用方应退避重试。
-- **允许重连**：客户端断开后内核重建管道实例并回到 accept。内核**不会**因客户端断开而退出，已接入的域继续运行。
-- **内核停机则一切结束**：内核释放时控制线程随之退场；之后的连接会被拒绝。
-- **令牌只在 `hello` 比一次**：`hello` 通过后同一连接后续帧不再携带令牌。令牌不符或未 `hello` 就发别的 op 会返回 `unauthorized` 并**关闭连接**。
+- **有界并发**。每个控制端点最多同时服务 16 条会话。达到上限时，新连接可能在操作系统里等待，也可能返回连接忙或失败。已有会话正常断开后会释放名额，已接入的域继续运行。
+- **请求顺序**。同一会话按帧顺序返回响应。其他会话可以在滚动更新期间查询，或更新其他域。同域生命周期操作仍由 supervisor 串行执行。
+- **停机**。控制端点停止接入，读写等待中的会话关闭。已交给 supervisor 的操作按现有内核关闭流程收尾。Unix 控制宿主可用 SIGTERM 或 SIGINT 正常退出。
+- **每条连接独立握手**。`hello` 通过后同一连接后续帧无需携带令牌。令牌不符或未 `hello` 就发别的 op 会返回 `unauthorized` 并关闭该连接。
 
 ---
 

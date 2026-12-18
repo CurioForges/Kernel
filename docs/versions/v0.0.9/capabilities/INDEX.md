@@ -16,7 +16,7 @@
 | 目标 | 查阅入口 |
 | --- | --- |
 | kernel.registry | [处理器注册与发现](../protocol/SDK_CONTRACT.md#handler-discovery) |
-| kernel.storage | [按域读写与 C4](../operations/VARIANT_GUIDE.md) · [游标分页](storage-query-pagination.md) · [索引维护](storage-indexes.md) |
+| kernel.storage | [按域读写与 C4](../operations/VARIANT_GUIDE.md) · [原子数据关联](atomic-data-associations.md) · [游标分页](storage-query-pagination.md) · [索引维护](storage-indexes.md) |
 | kernel.logger | [日志和进度](observation.md) · [历史分页](log-query-pagination.md) · [进度状态](progress.md) |
 | kernel.telemetry | [运行指标](observation.md) |
 | kernel.notify | [通知和告警](observation.md) |

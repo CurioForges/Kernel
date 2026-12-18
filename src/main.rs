@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 mod discovery_cli;
 mod control_cli;
-#[cfg(windows)]
 mod shutdown;
 
 use atelier_kernel::core::protocol::{now_secs_f64, parse_target_address};
@@ -343,6 +342,7 @@ fn run_control_host(
         return Err("--control-pipe requires an explicit --root <path>".into());
     };
     let token = flag_value(args, "--control-token").filter(|token| !token.is_empty());
+    let shutdown_event = shutdown::ShutdownEvent::new()?;
 
     let boot_config = KernelBootConfig::for_control_host(
         absolute_path(&db_path),
@@ -368,20 +368,12 @@ fn run_control_host(
         boot_config.project_root
     );
 
-    #[cfg(windows)]
-    {
-        let shutdown_event = shutdown::ShutdownEvent::new()?;
-        shutdown_event.wait()?;
-        channel.stop();
-        Ok(()) // Dropping the kernel runs the existing supervisor shutdown and reclamation.
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = &channel;
-        loop {
-            thread::sleep(Duration::from_secs(3600));
-        }
-    }
+    let result = shutdown_event.wait();
+    channel.stop();
+    drop(kernel); // Signal the supervisor before joining workers with in-flight lifecycle calls.
+    channel.close();
+    result?;
+    Ok(())
 }
 
 fn run_invocation(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {

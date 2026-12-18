@@ -101,7 +101,7 @@ atelier-kernel --check .
 | :--- | :--- | :--- | :--- | :--- |
 | **M1** | **域标识与路由注册律** | `domain_id` 必须为非空 ASCII 字母、数字或 `_`，且在变体内全局唯一；处理器名非空且不含 `.`，注册后生成 `<domain_id>.<handler>` | ✓ 校验 `domain_id`合法性与唯一性 | 运行时 [`KernelRouter`](../../../../src/router.rs) 强校验 |
 | **M2** | **端点即身份律（防伪造）** | 一切入站消息、回执、日志的发送域身份由消息到达的专用 outbound 端点决定，域无法在帧内声明他人身份；回执上报的目标 `<domain>.<handler>` 首段必须等于该端点所属 `domain_id` | — | 运行时 [`KernelLedger`](../../../../src/services/ledger.rs) 越权拒收（`UnauthorizedTarget`） |
-| **M3** | **写权随域走（写隔离、读共享）** | `StorageInsert` / `StorageUpdate` / `StorageDelete` 只能修改本域 `store_<source_domain>`；`StorageQuery` 支持只读跨域查询 | — | 运行时 [`DomainStorageEngine`](../../../../src/services/storage.rs) 拒越域写（`CrossDomainWriteForbidden`） |
+| **M3** | **写权随域走（写隔离、读共享）** | 域只能提交本域 `store_<source_domain>` 的写入。内核可在同一事务内依据各成员域明确授权且有效的[原子数据关联](../capabilities/atomic-data-associations.md)，派生指定字段的等值同步写。`StorageQuery` 支持只读跨域查询 | — | 运行时 [`DomainStorageEngine`](../../../../src/services/storage.rs) 校验写域和关联授权 |
 | **M4** | **进程即边界律（禁跨域私调与直连库）** | 各域为独立子进程，严禁在域源码中跨目录相对 `import` / `require` 其他域的私有文件，严禁业务域绕过 `kernel.storage` 直接读写内核 SQLite 数据库文件 | ✓ 检查已知跨域相对导入与直接 SQLite 访问，覆盖范围见[域源码静态检查](../operations/cli.md#域源码静态检查开发分支未随-v009-发布) | OS 独立进程地址空间物理隔离 |
 | **M5** | **协议端点纯净律（专用端点专管）** | 内核与域通过专用命名端点（`ATELIER_IPC_IN` / `ATELIER_IPC_OUT`）收发 JSON-Lines 协议帧，与 `stdout/stderr` 物理隔离；严禁业务域代码绕过 SDK 私自连接、读取或篡改这些端点 | ✓ 静态扫描业务域源码私自访问 `ATELIER_IPC_*`（旧 fd/HANDLE 名同在禁止列表） | SDK 独占端点，运行时非法帧立即拦截返回 `ContractInvalid` |
 | **M6** | **配置显式律** | `kernel_boot.json` 严禁包含未知字段（`deny_unknown_fields`），`domain_id` 不得重复，工作目录与入口脚本路径必须真实存在 | ✓ 严格反序列化与入口文件存在性校验 | 启动期 [`KernelBootConfig::load_from_file`](../../../../src/supervisor/mod.rs) 即刻报错 |
