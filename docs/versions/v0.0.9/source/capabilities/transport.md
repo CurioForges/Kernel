@@ -41,4 +41,4 @@ nonce 含代际标识，因此旧代际的端点不会与新代际复用，回�
 
 ## 已废弃
 
-v1 的匿名管道 + fd/HANDLE 传递（`ATELIER_IPC_READ_FD`、`ATELIER_IPC_WRITE_FD`、`ATELIER_IPC_HANDLE_MODE`）已删除。迁移过程见归档 [named-endpoint-migration.md](../../../archive/named-endpoint-migration.md)。
+v1 的匿名管道 + fd/HANDLE 传递（`ATELIER_IPC_READ_FD`、`ATELIER_IPC_WRITE_FD`、`ATELIER_IPC_HANDLE_MODE`）已删除。迁移过程见归档 [named-endpoint-migration.md](../archive/named-endpoint-migration.md)。

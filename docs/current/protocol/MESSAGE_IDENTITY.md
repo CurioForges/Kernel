@@ -43,7 +43,7 @@ execution outcome, without automatic replay. Sequence deduplication resets with
 the sender process generation. Business side effects still need domain-owned idempotency.
 
 Current reliability and compatibility evidence is recorded in
-[核心可靠性验收记录](../../../archive/CORE_RELIABILITY_ACCEPTANCE.md).
+[核心可靠性验收记录](../../archive/CORE_RELIABILITY_ACCEPTANCE.md).
 Python/Node SDKs expose async send returning kernel child IDs and result waits by
 those IDs. They learn identities from initial kernel receipts, retain early terminal
 receipts in bounded local memory, and never allocate message IDs themselves.

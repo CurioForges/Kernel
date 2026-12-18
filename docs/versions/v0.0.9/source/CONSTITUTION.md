@@ -4,7 +4,7 @@
 > 内核只做一件事的地基：**跨语言子进程物理端点通信中转站 + 三级投递幂等账本 + 按域存储枢纽 + 统一结构化日志黑匣子**。
 > 一切设计服务于 **进程级认知隔离**：新增或修改一个业务域时，只需理解本域收发的 `<domain>.<handler>` 消息契约与本域目录代码，无需阅读其他域的实现。
 
-> **V4.1 修订（传输机制，2026-11）**：C1 / C2 / M2 / M5 原文描述的"独立双匿名管道 + fd/HANDLE 继承"已由**命名端点**取代——域侧 `ATELIER_IPC_OUT`（域→内核）、核侧 `ATELIER_IPC_IN`（内核→域），Windows 用命名管道、Unix 用 domain socket。**不变量本身未变**：身份仍由"消息到达哪条专用端点为该域所有"决定，端点仍与 `stdout`/`stderr` 物理隔离，仍禁止域代码触碰。机制细节见 [capabilities/transport.md](../capabilities/transport.md)。
+> **V4.1 修订（传输机制，2026-11）**：C1 / C2 / M2 / M5 原文描述的"独立双匿名管道 + fd/HANDLE 继承"已由**命名端点**取代——域侧 `ATELIER_IPC_OUT`（域→内核）、核侧 `ATELIER_IPC_IN`（内核→域），Windows 用命名管道、Unix 用 domain socket。**不变量本身未变**：身份仍由"消息到达哪条专用端点为该域所有"决定，端点仍与 `stdout`/`stderr` 物理隔离，仍禁止域代码触碰。机制细节见 [capabilities/transport.md](capabilities/transport.md)。
 
 ---
 
@@ -20,11 +20,11 @@
 
 ### C2 · 两层消息结构与 10 类标准 `message_type` 契约
 - **上层为内核契约元数据**：包含 `logical_id`、`message_id`、`source_domain`、`targets`、`message_type`、`params`、`timestamp`。
-- **内层为业务数据包（`data`）**。业务域定义结构和版本，负责业务语义、授权和脱敏。内核按生产者声明的契约统一校验调用边界的 JSON 结构。[按域存储索引](../capabilities/storage-indexes.md) 由内核按通用 JSON 规则维护。
+- **内层为业务数据包（`data`）**。业务域定义结构和版本，负责业务语义、授权和脱敏。内核按生产者声明的契约统一校验调用边界的 JSON 结构。[按域存储索引](capabilities/storage-indexes.md) 由内核按通用 JSON 规则维护。
 - **`message_type` 与内置基础设施契约**：
   1. **跨域业务消息投递策略（`target = "<domain>.<handler>"`，严格 4-stage 回执闭环）**：
      - 业务处理器必须显式登记用途和版本，并为每个支持的 `message_type` 提供 JSON Schema 2020-12 的 `params`、`data`、成功结果定义和符合定义的示例。缺少契约或批次中的任意定义无效时，内核拒绝整个批次。候选契约随路由原子切换，切换前只公开原服务代际。
-     - 内核在逐目标投递前检查实际目标代际的调用契约，违约以 `ContractInvalid` 终结。成功回包按投递时绑定的同一契约校验。成功回包违约以 `ResponseContractInvalid` 终结，表示处理器已报告成功且业务可能已产生效果。业务失败继续用 `ExecutionFailed` 传递原失败载荷。内核和 SDK 不自动重试可能已执行的业务调用。完整定义见[处理器契约](../protocol/SDK_CONTRACT.md#business-handler-contracts)。
+     - 内核在逐目标投递前检查实际目标代际的调用契约，违约以 `ContractInvalid` 终结。成功回包按投递时绑定的同一契约校验。成功回包违约以 `ResponseContractInvalid` 终结，表示处理器已报告成功且业务可能已产生效果。业务失败继续用 `ExecutionFailed` 传递原失败载荷。内核和 SDK 不自动重试可能已执行的业务调用。完整定义见[处理器契约](SDK_CONTRACT.md#business-handler-contracts)。
      - `Durable`：写入 SQLite 持久投递账本（`messages` 活行 + `audit` 终态审计）；内存仅保留有界在途身份与故障反馈元信息，支持跨重启状态恢复与审计（未显式指定时默认按 `Durable` 处理）；
      - `Volatile`：仅进入内存账本与实时观察器（`KernelObserver`），**不写持久业务账本**；
      - `Ephemeral`：瞬态流式投递，不写持久业务账本，仅在途（In-Flight）驻留内存账本以完成四阶段回执，到达终态后立即自动从内存账本驱逐（不随已完成数量增长）。
@@ -38,10 +38,10 @@
      - `kernel.observer`：`QueryObserver`、`SubscribeObserver`、`UnsubscribeObserver`（生命周期观察与快照检索）；
      - `kernel.supervisor`：`StartDomain`、`StopDomain`、`RestartDomain`、`UpdateDomain`（域进程管控与滚动更新）。替换现有代际前，候选必须完成处理器注册和应用启动握手，即使没有托管端口。
   3. **系统事件推流与零发布订阅约束**：
-     - 域间不做发布订阅。调用显式指定目标地址；`request` 只接受一个目标，`send` 支持[显式扇出](../protocol/MESSAGE_IDENTITY.md)，每个不同目标有独立消息身份和回执。
+     - 域与域之间**严禁发布订阅强绑定**，只允许精准单目标 RPC 通信；
      - 仅有内核流（`LogEvent`、`TelemetryEvent`、`NotifyEvent`、`ObservationEvent`）由 SDK 原生方法监听，并强制采用 `DeliveryPolicy::Ephemeral` 瞬态直推（**零 Receipt 确认帧产生**，域断开或崩溃时内核自动解绑注销）。
      - SDK 按内核投递帧的目标和消息类型识别系统事件。同名消息投递到业务路由时，按该路由的处理器契约执行并产生业务回执。
-     - 观察流是允许丢失的尽力交付：内核内部限制历史字节数、订阅队列及向域管道转发的待写字节；慢消费者或过大事件可导致缺口，不阻塞业务消息。域退出时回收资源，限制和积压管理不暴露为订阅 API 参数。历史补查仅覆盖仍保留的窗口，非持久消息重放；本次不增加重连协议，现有 SDK 调用不变。**丢弃必须可观测**：每条转发的观察事件在 `data.stats` 中携带累计计数（`sent_total` / `terminal_total` / `emitted_total` / `dropped_total` / `kernel_instance`），`QueryRuntime` 亦返回 `observations.dropped_total`；订阅者不得把观察事件条数当作投递速率，速率计算用[同一计数器的跨时间差](../capabilities/observation.md#观察计数与速率)。
+     - 观察流是允许丢失的尽力交付：内核内部限制历史字节数、订阅队列及向域管道转发的待写字节；慢消费者或过大事件可导致缺口，不阻塞业务消息。域退出时回收资源，限制和积压管理不暴露为订阅 API 参数。历史补查仅覆盖仍保留的窗口，非持久消息重放；本次不增加重连协议，现有 SDK 调用不变。**丢弃必须可观测**：每条转发的观察事件在 `data.stats` 中携带累计计数（`sent_total` / `terminal_total` / `emitted_total` / `dropped_total` / `kernel_instance`），`QueryRuntime` 亦返回 `observations.dropped_total`；订阅者不得把观察事件条数当作投递速率，只可用累计值的差值。
 
 ### C3 · 四阶段回执与零盲发契约
 
@@ -57,25 +57,24 @@
 
 - **观察查询不得自包含放大**：`QueryObserver` 的完整结果只交付请求方；其自身生命周期事件的 details 只记录返回条数等有界元信息，不再次嵌入 events 快照。`kernel.observer/QueryObserver` 与 `kernel.runtime` 的只读查询按 Ephemeral 处理，保留在途四阶段回执，终态后不在投递账本保存查询结果；业务 Durable 消息的持久化与回执不变。此约束在内核实现，SDK 方法与完整返回结构保持一致。
 - **历史账本恢复按需取载荷**：启动时在事务中终结旧代际非终态，历史身份及结果直接查 SQLite，不建立全量内存索引，历史终态结果继续保留于 SQLite，按原 message_id/logical_id 查询时完整读取；不得为恢复服务而删除历史，也不得把全部历史结果 JSON 一次性展开到内存。跨重启回执查询、终态不可覆盖和消息身份保持不变。
-- **StorageQuery 分页**：通过同一查询显式启用，沿用存储域访问规则、精确 JSON 过滤和 Ephemeral 回执。结果页与游标边界遵循 [StorageQuery 排序与游标分页](../capabilities/storage-query-pagination.md)。
-- **StorageQuery 聚合（开发分支，未随 v0.0.9 发布）**：同一只读查询可在单次读取视图中返回精确总数或存在性，沿用 M3、精确过滤和 Ephemeral 回执。查询不为后续写入预留资源。见[聚合契约](../capabilities/storage-query-pagination.md#精确聚合开发分支未发布)。
+- **StorageQuery 分页**：通过同一查询显式启用，沿用存储域访问规则、精确 JSON 过滤和 Ephemeral 回执。结果页与游标边界遵循 [StorageQuery 排序与游标分页](capabilities/storage-query-pagination.md)。
 - **只读基础设施结果不做重复常驻缓存**：registry/QueryHandlers、storage/StorageQuery、logger/QueryLogs/QueryProgress 与上述 runtime/observer 查询统一使用 Ephemeral 四阶段回执；完整查询结果交付请求方，其 Completed 观察事件仅携带有界条数元信息。存储写入、注册变更、业务消息的投递策略和数据本身不变。客户端需要重新读取时调用同一 SDK 查询方法，不依赖查询消息终态常驻。
 - **瞬态身份索引随在途生命周期回收**：Ephemeral 在途重复提交仍复用原 logical_id/message_id；每个子消息到达终态即清除该子消息的内存身份映射，全部子消息均为已结束的 Ephemeral 时，同时清除父提交与序号去重记录。完成后的 Ephemeral 不保证终态重放，同一序号再次提交是一次新瞬态投递；Durable/Volatile 及混合投递中的非瞬态子消息仍保留原去重与重放契约。已发出的回执/观察事件使用信封或回执自身的完整身份，不依赖已回收的内存索引。
-- `QueryRuntime` / `QueryDomainAssembly` 的 `ledger` 是非原子诊断快照，不含业务载荷。`sent_total` 累计新分配身份的目标数，`terminal_total` 累计进入终态的消息数。两者相减不是速率，也不当作精确在途数。见[观察计数与速率](../capabilities/observation.md#观察计数与速率)。
+- `QueryRuntime` / `QueryDomainAssembly` 返回的 `ledger` 为内核驻留计数（各策略记录、在途瞬态、提交与身份索引数量和容量），不含业务载荷。计数是非原子诊断快照，包含查询自身等并发在途消息；集合容量不是 RSS，不把诊断计数作为业务校验门槛。**真速率只认累计计数**：`ledger.sent_total`（成功分配身份的目标数，不含过期重放）与 `ledger.terminal_total`（进入终态的消息数）为自启动以来的单调累计值，二者差值即真实投递速率；观察流事件数只能作为明细样本。
 - 运行态快照在域表读锁内复制必要字段后，应先释放该读锁，再发布回执或事件；不得持读锁进入会再次读取域表的发送路径，避免注册/注销等待写锁时产生递归读锁死锁。
-- **标准四阶段回执**：业务消息的 `Sent` 表示内核的目标出口已接受该消息；Durable 先提交持久记录与信封，Volatile/Ephemeral 不写持久业务账本。`Sent` 不等待物理写入或目标读到。`Received` / `Started` 表示目标代际报告接收／开始执行；`Completed` 是内核接受的处理器成功回执，以该次执行的公开契约为准，不证明契约之外的业务结果。也可进入异常终态 `TargetInvalid` / `ContractInvalid` / `ResponseContractInvalid` / `ExecutionFailed`。内置处理器由内核直接执行，不经业务域物理出口。
-- **发布顺序与账本一致**：两条独立的单向命名端点的收发线程并行工作；初次投递、回执推进与故障终结在内核内串行完成状态推进和回执发布，保证发送端和观察器均不先看到后续阶段再看到 `Sent`。串行区不执行域业务，不等待子进程实际读写管道；SDK 不承担回执重排。
+- **标准四阶段回执**：每条目标消息严格经历 `Sent`（已发出）$\rightarrow$ `Received`（已接收）$\rightarrow$ `Started`（开始执行）$\rightarrow$ `Completed`（执行完成），或进入异常终态 `TargetInvalid` / `ContractInvalid` / `ResponseContractInvalid` / `ExecutionFailed`。
+- **发布顺序与账本一致**：独立双匿名管道的收发线程并行工作；初次投递、回执推进与故障终结在内核内串行完成状态推进和回执发布，保证发送端和观察器均不先看到后续阶段再看到 `Sent`。串行区不执行域业务，不等待子进程实际读写管道；SDK 不承担回执重排。
   观察流允许丢失时，订阅者可能只看到部分阶段；四阶段完整回执保证属于发送端的业务消息契约，不由观察流承担。保留下来的同一消息事件不因补偿逻辑重排，不为补齐观察事件增加持久投递。
 - **零盲发前置拦截**：当目标 `<domain>.<handler>` 不存在或目标域未处于 `Active` 就绪态时，内核**绝不向管道盲发消息**，立即前置拦截并向发送端返回 `TargetInvalid`。
 
 ### C4 · 存储枢纽数据对象索引契约（大文件不走管道）
 
-- **对象即域的文件，不是消息载荷**：通过显式 C4 文件 API 或受支持的 `vfs://` 路径传输大文件，消息中传文件引用，不传文件字节。v0.0.9 不按 JSON 字节数自动归档为文件对象；历史方案中的 `LARGE_OBJECT_THRESHOLD`（1 MiB）不是本版已实施的阈值。JSON 消息、查询页及处理器注册各有自己的限额。
+- **对象即域的文件，不是消息载荷**：单帧载荷超过 `LARGE_OBJECT_THRESHOLD`（默认 1 MiB）或由域显式声明为对象传输的数据，不作为 IPC 帧 / `data` 内容经协议管道传输。域按自己的虚拟路径（如 `users/avatars/a.png`）寻址文件，消息 `data` 中只携带逻辑路径或文件对象（`owner/virtual_path/size/file_type/physical_path`），不含文件字节。
 - **逻辑路径 → 内核分配的唯一 id → 平铺物理文件**：启动配置只声明一个项目根 `project_root`（默认 `./data`）；域根 = `<project_root>/<域id>/`。物理落盘是平铺的唯一 id 文件 `<project_root>/<域id>/<object_id>`，无子目录；`object_id` 只在内核内部与物理文件名里出现，业务域只看见逻辑路径与文件对象。业务域的目录结构是虚拟映射，由索引承载：`(owner, virtual_path) → object_id → physical_path`。
 - **四个对象操作：put / get / delete / list**：`put` 在归属域自己的命名空间创建或覆盖（先建索引、再把暂存文件 rename 到物理路径，覆盖复用同一 id/路径）；`get`、`list`、`delete` 允许跨域（`owner` 缺省为调用域）；`delete` 即删除索引行与物理文件，幂等。没有单独的 commit、引用计数或 id 形式入口。
 - **元数据由内核维护**：`put` 与 `get` 各做一次 `stat`，记录 `size / file_mtime / file_type`（类型由逻辑路径后缀映射）；内核不读文件内容、不计算哈希，也不在读取时隐式清理索引。
 - **对象生命周期独立于消息**：不设 TTL；删除时机由业务域显式决定；域退出/故障不触发内核清理对象；不得出现「有文件无索引」的孤儿（`put` 先索引后 rename，失败不会留下未索引文件）。
-- **显式文件边界 + 静态门禁（无 OS 沙箱）**：Python/Node 的 SDK 在启用拦截后，仅处理 `vfs://` 路径，写入暂存区并随句柄关闭或写入完成归档。Rust 不拦截标准文件 API，也不在 Drop 自动归档；按[这节 Rust 适配](#rust-sdk-c4-语言适配)显式打开、暂存和归档。静态规则不是 OS 沙箱；第三方库、原生扩展和子进程不因 SDK 包装而成为隔离环境。详见 [C4 文件对象](../protocol/SDK_CONTRACT.md#c4-file-objects-vfs)。
+- **显式 `vfs://` 边界 + 静态门禁（无 OS 沙箱）**：各语言 SDK 只拦截带 `vfs://` 前缀的路径。写模式落到域根之外的暂存区（`<project_root>/.staging/<域>/`），返回原生文件对象的子类并在 `close()` 时自动 `put`（业务不调用任何非原生操作）；读模式解析为原生句柄。其余路径（含第三方库的 config/temp/缓存）一律原生放行。`atelier-kernel --check` 静态扫描各域源码：文件操作的字符串字面量路径不以 `vfs://` 开头即 C4 违规；第三方库不在扫描范围。C 扩展 / native addon / 子进程会绕过语言层包装，因此本契约是约定级集中，非硬沙箱（明确不做 OS 沙箱）。
 - **配额与持久性**：对象索引**不设硬性容量上限**（不因配额拒收），仅以诊断计量可观测；索引持久化（跨重启存在）。Durable 消息引用对象时，索引与消息审计记录解耦——消息删除不等于索引删除，反之亦然。
 
 ---
@@ -99,34 +98,28 @@ atelier-kernel --check .
 
 | 编号 | 规则名称 | 核心约束内容 | 静态检查 (`--check`) | 启动期 / 运行时执法 |
 | :--- | :--- | :--- | :--- | :--- |
-| **M1** | **域标识与路由注册律** | `domain_id` 必须为非空 ASCII 字母、数字或 `_`，且在变体内全局唯一；处理器名非空且不含 `.`，注册后生成 `<domain_id>.<handler>` | ✓ 校验 `domain_id`合法性与唯一性 | 运行时 [`KernelRouter`](../../../../src/router.rs) 强校验 |
-| **M2** | **端点即身份律（防伪造）** | 一切入站消息、回执、日志的发送域身份由消息到达的专用 outbound 端点决定，域无法在帧内声明他人身份；回执上报的目标 `<domain>.<handler>` 首段必须等于该端点所属 `domain_id` | — | 运行时 [`KernelLedger`](../../../../src/services/ledger.rs) 越权拒收（`UnauthorizedTarget`） |
-| **M3** | **写权随域走（写隔离、读共享）** | 域只能提交本域 `store_<source_domain>` 的写入。内核可在同一事务内依据各成员域明确授权且有效的[原子数据关联](../capabilities/atomic-data-associations.md)，派生指定字段的等值同步写。`StorageQuery` 支持只读跨域查询 | — | 运行时 [`DomainStorageEngine`](../../../../src/services/storage.rs) 校验写域和关联授权 |
-| **M4** | **进程即边界律（禁跨域私调与直连库）** | 各域为独立子进程，严禁在域源码中跨目录相对 `import` / `require` 其他域的私有文件，严禁业务域绕过 `kernel.storage` 直接读写内核 SQLite 数据库文件 | ✓ 检查已知跨域相对导入与直接 SQLite 访问，覆盖范围见[域源码静态检查](../operations/cli.md#域源码静态检查开发分支未随-v009-发布) | OS 独立进程地址空间物理隔离 |
+| **M1** | **域标识与路由注册律** | `domain_id` 必须为非空 ASCII 字母、数字或 `_`，且在变体内全局唯一；处理器名非空且不含 `.`，注册后生成 `<domain_id>.<handler>` | ✓ 校验 `domain_id`合法性与唯一性 | 运行时 [`KernelRouter`](../src/router.rs) 强校验 |
+| **M2** | **端点即身份律（防伪造）** | 一切入站消息、回执、日志的发送域身份由消息到达的专用 outbound 端点决定，域无法在帧内声明他人身份；回执上报的目标 `<domain>.<handler>` 首段必须等于该端点所属 `domain_id` | — | 运行时 [`KernelLedger`](../src/services/ledger.rs) 越权拒收（`UnauthorizedTarget`） |
+| **M3** | **写权随域走（写隔离、读共享）** | `StorageInsert` / `StorageUpdate` / `StorageDelete` 只能修改本域 `store_<source_domain>`；`StorageQuery` 支持只读跨域查询 | — | 运行时 [`DomainStorageEngine`](../src/services/storage.rs) 拒越域写（`CrossDomainWriteForbidden`） |
+| **M4** | **进程即边界律（禁跨域私调与直连库）** | 各域为独立子进程，严禁在域源码中跨目录相对 `import` / `require` 其他域的私有文件，严禁业务域绕过 `kernel.storage` 直接读写内核 SQLite 数据库文件 | ✓ AST/源码扫描跨域相对导入与直连 SQLite | OS 独立进程地址空间物理隔离 |
 | **M5** | **协议端点纯净律（专用端点专管）** | 内核与域通过专用命名端点（`ATELIER_IPC_IN` / `ATELIER_IPC_OUT`）收发 JSON-Lines 协议帧，与 `stdout/stderr` 物理隔离；严禁业务域代码绕过 SDK 私自连接、读取或篡改这些端点 | ✓ 静态扫描业务域源码私自访问 `ATELIER_IPC_*`（旧 fd/HANDLE 名同在禁止列表） | SDK 独占端点，运行时非法帧立即拦截返回 `ContractInvalid` |
-| **M6** | **配置显式律** | `kernel_boot.json` 严禁包含未知字段（`deny_unknown_fields`），`domain_id` 不得重复，工作目录与入口脚本路径必须真实存在 | ✓ 严格反序列化与入口文件存在性校验 | 启动期 [`KernelBootConfig::load_from_file`](../../../../src/supervisor/mod.rs) 即刻报错 |
+| **M6** | **配置显式律** | `kernel_boot.json` 严禁包含未知字段（`deny_unknown_fields`），`domain_id` 不得重复，工作目录与入口脚本路径必须真实存在 | ✓ 严格反序列化与入口文件存在性校验 | 启动期 [`KernelBootConfig::load_from_file`](../src/supervisor/mod.rs) 即刻报错 |
 | **M7** | **两层存储防漂移律** | 内核核心表（`messages`、`audit`、`hub_logs`、`store_<domain>`）固定为上层契约列结构，启动时校验实表列结构完整性；实表结构漂移立即报错，绝不静默改表 | ✓ 若存在数据库文件则校验表结构 | 启动期与建表期 `PRAGMA table_info` 结构防漂移校验 |
 
 ### 第二级 · 行为规范（B1–B6）
 
 - **B1 单一逻辑**：同一逻辑不散落多处。新增能力前先检索现有模块。
 - **B2 认知隔离**：修改一个域只需关注本域收发的 `<domain>.<handler>` 消息契约与本域代码，跨域协作一律走内核消息。
-
-
 - **B3 显式失败，不静默兜底**：前置条件缺失、配置错误、契约不符、目标不可达（`TargetInvalid`）立即显式返回错误状态，绝不静默吞掉。
 - **B4 内核零业务绑定**：内核与 SDK 严守传输与契约边界（零业务逻辑、零业务 Schema 耦合）；业务数据脱敏、AI 推理引擎执行队列管理等一律由对应业务域/引擎域自治。
 - **B5 契约同步律**：协议、宪法或 SDK 行为发生变更时，必须同步更新本文档与 Python / Node.js / Rust SDK（Rust 语言差异见 SDK_CONTRACT.md）。
 - **B6 Handler 异步与幂等律**：Handler 保持非阻塞响应（耗时计算或排队交由域内异步任务或自有执行队列处理），并基于内核分配的 `message_id` 保障幂等。
 
-### Producer authority
-
-**B1/B2 · 信息权威归属**：信息正确性由产生信息的域负责保证。其他域对契约内的信息无条件相信并使用，不重复业务校验，不重新推导同一事实，不另建权威副本用于对账。生产域仍负责校验不可信外部输入。内核继续认证消息身份、按契约校验结构、报告调用失败；无法收到事实或收到失败不是事实本身，消费域不得伪造结论。内核不接管业务判断。
-
 ### 处理器契约发现
 
 - 内核从生产者已发布的业务契约与编译进内核的八项目标描述生成统一的目录和完整详情。查询不执行示例或发布路由。候选和排空代际的契约不进入发现结果。
 - SDK、原始域 IPC 和本地控制面共享投影规则。缺省返回业务域完整契约并保留旧回包。授权沿用域端点和控制面握手。内置描述没有进程代际，业务调用和 HTTP 的目标仍是业务路由。
-- 目录只投影摘要，完整详情保留 Schema 和例子。超出预算显式失败。详细参数和回包见 [SDK 契约](../protocol/SDK_CONTRACT.md#handler-discovery)。
+- 目录只投影摘要，完整详情保留 Schema 和例子。超出预算显式失败。详细参数和回包见 [SDK 契约](SDK_CONTRACT.md#handler-discovery)。
 
 ### 持久日志缓冲契约（后续修复）
 
@@ -175,8 +168,8 @@ atelier-kernel --check .
 
 ### 域状态观察与无轮询恢复
 
-域状态变化由内核真实状态写入生成观察事件，不由Web推断命令意图。原观察通道同时提供订阅初始全量状态和可合并最新状态镜像，使用启动stream_id和状态revision排序；慢观察者不得影响业务投递，最终状态不能因普通观察队列丢失而永久失联。镜像仅保留当前状态，不持久化或重放所有转换，不升级为持久事件系统。最新镜像由内核出口合并；SDK 将事件交给已注册回调，不保存镜像。需要为浏览器重连提供初始镜像时，Web 保存自己收到的最新快照；不以轮询替代该机制。
+域状态变化由内核真实状态写入生成观察事件，不由Web推断命令意图。原观察通道同时提供订阅初始全量状态和可合并最新状态镜像，使用启动stream_id和状态revision排序；慢观察者不得影响业务投递，最终状态不能因普通观察队列丢失而永久失联。镜像仅保留当前状态，不持久化或重放所有转换，不升级为持久事件系统。SDK封装镜像缓存和慢回调合并，业务调用仍使用原onObservation，Web重连从缓存发送初始镜像，无轮询兜底。
 
-### Rust SDK C4 语言适配
+### Rust SDK C4 语言适配（候选）
 
-存储枢纽、所有权、暂存区、文件引用协议不变。Rust 原生文件 API 不透明拦截，Drop 不承担异步归档，必须使用 SDK 显式 VFS 或暂存归档。静态检查器增加 Rust AST 检查，识别明确的直连数据库/内核、专用 IPC 字面量、跨域源码包含及已知原生文件 API 字面量路径；原生文件豁免不免除 Rust M4/M5。不是宏展开、依赖解析或 OS 沙箱；间接调用、变量路径、依赖重命名须人工审查。详见 [Rust SDK](../sdk/rust.md)。
+存储枢纽、所有权、暂存区、文件引用协议不变。Rust 原生文件 API 不透明拦截，Drop 不承担异步归档，必须使用 SDK 显式 VFS 或暂存归档。静态检查器增加 Rust AST 检查，识别明确的直连数据库/内核、专用 IPC 字面量、跨域源码包含及已知原生文件 API 字面量路径；原生文件豁免不免除 Rust M4/M5。不是宏展开、依赖解析或 OS 沙箱；间接调用、变量路径、依赖重命名须人工审查。详见 [Rust SDK](sdk/rust.md)。

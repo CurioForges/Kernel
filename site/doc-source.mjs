@@ -10,17 +10,40 @@ export const repoRoot=fileURLToPath(new URL('..',import.meta.url));
 export const repo='https://github.com/CurioForges/Kernel';
 export const md=MarkdownIt({html:false});
 const readJSON=(file)=>JSON.parse(fs.readFileSync(path.join(repoRoot,file),'utf8'));
-export const {version:release}=readJSON('docs/versions/current.json');
-if(!/^v\d+\.\d+\.\d+$/.test(release))throw Error('Invalid documentation release');
+const archiveRoot='docs/versions';
+const versionPattern=/^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 export const revision=execFileSync('git',['rev-parse','HEAD'],{cwd:repoRoot,encoding:'utf8'}).trim();
-export const manifest=readJSON('docs/versions/'+release+'/pages.json');
 const groups=new Set(['Start','Guides','Reference','Internals','Examples','Version']);
-const slugs=new Set(),sources=new Set();
-for(const [group,slug,title,source] of manifest){
- if(!groups.has(group)||!/^\w[\w-]*$/.test(slug)||!title||!source.startsWith('docs/versions/'+release+'/')||path.posix.normalize(source)!==source||slugs.has(slug)||sources.has(source))
-   throw Error('Invalid or duplicate documentation entry: '+slug);
- slugs.add(slug);sources.add(source);
+
+function edition(id,dir,sourceRoot,sourceRevision,label) {
+ const slugs=new Set(),sources=new Set();
+ const pages=readJSON((id==='current'?dir:path.posix.dirname(dir))+'/pages.json').map(([group,slug,title,source])=>{
+   if(!groups.has(group)||!/^[a-z0-9][a-z0-9-]*$/.test(slug)||!title||
+      !/^(?:[\w.-]+\/)*[\w.-]+\.md$/.test(source)||source.split('/').some(x=>x==='..'||x==='.')||
+      slugs.has(slug)||sources.has(source))
+     throw Error('Invalid or duplicate documentation entry: '+id+'/'+slug);
+   slugs.add(slug);sources.add(source);
+   return [group,slug,title,source];
+ });
+ return {id,dir,sourceRoot,sourceRevision,label,pages};
 }
+export const current=edition('current','docs/current','docs/current',revision,'Current development');
+export const archives=fs.readdirSync(path.join(repoRoot,archiveRoot),{withFileTypes:true})
+ .filter(e=>e.isDirectory()&&versionPattern.test(e.name))
+ .sort((a,b)=>b.name.localeCompare(a.name,'en',{numeric:true}))
+ .flatMap(({name})=>{
+   // A prepared version commit can exist before the formal tag is available.
+   let tagged;
+   try{tagged=execFileSync('git',['rev-parse','--verify','refs/tags/'+name+'^{commit}'],
+     {cwd:repoRoot,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();}
+   catch{return [];}
+   const dir=archiveRoot+'/'+name;
+   const meta=readJSON(dir+'/snapshot.json');
+   if(!['docs','docs/current'].includes(meta.source_root)|| (meta.source_commit&&meta.source_commit!==tagged))
+     throw Error('Documentation snapshot does not match tag: '+name);
+   return [edition(name,dir+'/source',meta.source_root,tagged,'Frozen '+name)];
+ });
+export const editions=[current,...archives];
 export const readPage=(source)=>fs.readFileSync(path.join(repoRoot,source),'utf8').replace(/^\uFEFF/,'').replace(/\r\n/g,'\n');
 export const tokenText=(tok)=>tok.children?.map(t=>t.type==='html_inline'?'':t.content).join('')||tok.content;
 

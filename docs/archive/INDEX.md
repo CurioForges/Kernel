@@ -49,3 +49,8 @@
 
 - [严格处理器契约](STRICT_HANDLER_CONTRACTS_PLAN.md) · [统一处理器发现](UNIFIED_HANDLER_DISCOVERY_PLAN.md)
 - [原生查询分页](storage-query-pagination-plan.md) · [开源交付规范验收](OPEN_SOURCE_READINESS.md)
+
+## 已完成的实现计划与验证
+
+- [原子数据关联计划](ATOMIC_DATA_ASSOCIATION_PLAN.md) · [验收记录](ATOMIC_DATA_ASSOCIATION_VALIDATION.md)
+- [SDK AST 检查](complete-sdk-ast-checking.md) · [控制面并发](control-plane-concurrency.md)

@@ -1,0 +1,67 @@
+# Rust Domain SDK
+独立 Cargo crate，单层 AtelierDomain、snake_case、Tokio 异步；不链接内核私有实现。
+
+## 安装
+从 [v0.0.7 发行页](https://github.com/CurioForges/Kernel/releases/tag/v0.0.7) 下载 `atelier-sdk-0.0.7.crate` 并核对 SHA-256。在域的 Cargo 项目中执行 `tar -xzf atelier-sdk-0.0.7.crate`，再声明 `atelier-sdk = { path = "atelier-sdk-0.0.7" }`。路径相对于使用方的 Cargo.toml。这不是 crates.io 安装项。开发时需要 Rust/Cargo，运行编译后的业务域无需额外语言运行时；kernel_boot.json 的 command 指向可执行文件。
+
+以下示例使用包含处理器契约的内核和 SDK，另需 `serde_json = "1"` 和 `tokio = { version = "1", features = ["macros", "rt-multi-thread"] }`。
+
+```rust
+use atelier_sdk::AtelierDomain;
+use serde_json::json;
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let d = AtelierDomain::new("order");
+    d.handler("echo", json!({
+        "purpose": "Echo JSON",
+        "version": 1,
+        "messages": [{
+            "message_type": "echo",
+            "params_schema": {"const": {}},
+            "data_schema": true,
+            "result_schema": {"type": "object", "required": ["echo"]},
+            "example": {"params": {}, "data": {"text": "hello"}, "result": {"echo": {"text": "hello"}}}
+        }]
+    }), |msg| async move { Ok(json!({"echo": msg.data})) });
+    d.run().await?;
+    Ok(())
+}
+```
+
+
+## 存储查询分页
+
+查询返回本页 items 和 next_cursor。续页沿用相同查询参数，并将 next_cursor 原样传入 cursor。完整参数与错误语义见[排序与游标分页](../capabilities/storage-query-pagination.md)。
+
+~~~rust
+let page = domain.storage_query(serde_json::json!({
+    "category": "jobs", "limit": 20, "page": true, "cursor": null,
+    "order_by": {"column": "data", "key": "finished_at", "type": "integer", "direction": "desc"}
+})).await?;
+~~~
+
+## API
+run/run_with/shutdown/bindings；handler(name, contract, f)；send/send_many/request；wait_result/wait_results/forget_result/report_receipt；on_*；storage_*；query_*；supervisor_*；subscribe_*/unsubscribe_*；notify/log；stats。request 返回完整 Receipt；基础设施方法返回 data；Option<Duration> 的 None 不设置默认超时；DomainExecutionFailed(Value) 原样传递业务失败。
+
+在滚动更新或托管端口场景下，`run_with` 等待 `on_start` 完成再报告应用就绪。无需初始化时可用 `run`。详见 [启动握手](../SDK_CONTRACT.md#application-startup-handshake)。
+
+## C4
+Rust 不拦截 std::fs/tokio::fs，Drop 不自动归档。持久业务文件通过 write_vfs 或 new_staging_file + put_object（先 flush、关闭句柄再等待归档回执）；open_vfs/get_object/list_objects/delete_object 使用同一内核索引。file_reference 构造 __atelier_file__ 标记，open_file_reference 显式解析为只读原生句柄。归档不确定时保留暂存路径并对账，禁止盲重试。Python/Node 行为不变。详见 [SDK README](../../sdk/rust/README.md)。
+
+## 静态检查
+atelier-kernel --check <domain目录> 扫描 Rust AST（排除 SDK、测试、构建目录）。识别显式数据库/内核 crate 导入和路径，IPC 环境字面量与 env!/option_env!，越域字面量 include 和 #[path]，已知 std/tokio fs/File/OpenOptions 字面量操作。Rust 原生 API 即使使用 vfs:// 也不能自动归档；合法原生资源使用现有 .atelier-c4-native 或 native-file:，不免除 M4/M5。
+
+限制：不做 Cargo 依赖解析、类型推导、宏展开、全程序数据流或 OS 沙箱；变量路径、间接调用、复杂作用域、依赖别名及路径依赖仍需审查。不是完整隔离证明。
+
+## 验收
+[v0.0.7](https://github.com/CurioForges/Kernel/releases/tag/v0.0.7) 已公开发行 SDK crate 和校验文件。支持的运行包平台见[分发指南](../GITHUB_DISTRIBUTION.md)；实机测试范围以对应验收记录为准。
+
+## Handler discovery
+
+The SDK defaults to full business contracts. To list summaries for both business and built-in targets:
+
+```rust
+let directory = domain.query_handlers(json!({"view":"directory","scope":"all"})).await?;
+```
+
+Pass `target` for an exact address and `view: "full"` for its complete contract. Filters use the kernel field names, including `message_type` and `include_inactive`. See [query parameters, response shapes and errors](../SDK_CONTRACT.md#handler-discovery). Built-in descriptions refer to native SDK/IPC facilities. Discovery never runs examples.

@@ -5,6 +5,8 @@ on:
       - 'site/**'
       - 'docs/**'
       - 'scripts/check_docs.py'
+      - 'scripts/docs_snapshot.py'
+      - 'scripts/test_docs_snapshot.py'
       - '.github/workflows/kernel-site.yml'
   workflow_dispatch:
 permissions:
@@ -24,6 +26,18 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: site/package-lock.json
+      - name: Protect frozen documentation
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git cat-file -e "$BASE:scripts/docs_snapshot.py" 2>/dev/null; then
+            git show "$BASE:scripts/docs_snapshot.py" > "$RUNNER_TEMP/docs_snapshot.py"
+            (cd .. && python "$RUNNER_TEMP/docs_snapshot.py" guard "$BASE")
+          else
+            (cd .. && python scripts/docs_snapshot.py guard "$BASE")
+          fi
+      - run: python ../scripts/test_docs_snapshot.py
       - run: python ../scripts/check_docs.py
       - run: npm ci --ignore-scripts
       - run: npm run build
