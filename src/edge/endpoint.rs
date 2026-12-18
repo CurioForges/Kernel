@@ -32,10 +32,14 @@ pub fn bind(path: &str) -> io::Result<EndpointListener> {
 
 pub use imp::{EndpointListener, EndpointReader, EndpointStream, EndpointWriter};
 pub(crate) use imp::{bind_local, connect};
+pub(crate) use imp::{ControlListener, ControlStream};
+
+const CONTROL_IO_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
 
 #[cfg(unix)]
 mod imp {
     use std::io;
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::{UnixListener, UnixStream};
 
@@ -136,6 +140,85 @@ mod imp {
             self.0.flush()
         }
     }
+
+    pub(crate) struct ControlListener(EndpointListener);
+    pub(crate) struct ControlStream(UnixStream);
+
+    impl ControlListener {
+        pub(crate) fn bind(path: &str, _instances: usize) -> io::Result<Self> {
+            let listener = bind(path)?;
+            listener.set_nonblocking(true)?;
+            Ok(Self(listener))
+        }
+
+        pub(crate) fn accept(&mut self, stopping: &dyn Fn() -> bool) -> io::Result<ControlStream> {
+            let listener = &mut self.0;
+            let mut ready = libc::pollfd {
+                fd: listener.listener.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            while !stopping() {
+                match listener.accept() {
+                    Ok(EndpointStream(stream)) => {
+                        stream.set_nonblocking(false)?;
+                        stream.set_read_timeout(Some(super::CONTROL_IO_WAIT))?;
+                        stream.set_write_timeout(Some(super::CONTROL_IO_WAIT))?;
+                        return Ok(ControlStream(stream));
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        let result = unsafe {
+                            libc::poll(&mut ready, 1, super::CONTROL_IO_WAIT.as_millis() as i32)
+                        };
+                        if result < 0 {
+                            let error = io::Error::last_os_error();
+                            if error.kind() != io::ErrorKind::Interrupted {
+                                return Err(error);
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(io::ErrorKind::ConnectionAborted.into())
+        }
+    }
+
+    impl ControlStream {
+        pub(crate) fn read(
+            &mut self,
+            buf: &mut [u8],
+            stopping: &dyn Fn() -> bool,
+        ) -> io::Result<usize> {
+            retry_socket_io(stopping, || io::Read::read(&mut self.0, buf))
+        }
+
+        pub(crate) fn write(
+            &mut self,
+            buf: &[u8],
+            stopping: &dyn Fn() -> bool,
+        ) -> io::Result<usize> {
+            retry_socket_io(stopping, || io::Write::write(&mut self.0, buf))
+        }
+    }
+
+    fn retry_socket_io(
+        stopping: &dyn Fn() -> bool,
+        mut io: impl FnMut() -> io::Result<usize>,
+    ) -> io::Result<usize> {
+        while !stopping() {
+            match io() {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) => {}
+                result => return result,
+            }
+        }
+        Err(io::ErrorKind::ConnectionAborted.into())
+    }
 }
 
 #[cfg(windows)]
@@ -143,9 +226,17 @@ mod imp {
     use std::ffi::c_void;
     use std::fs::{File, OpenOptions};
     use std::io::{self, Read, Write};
-    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_IO_PENDING, WAIT_TIMEOUT},
+        Storage::FileSystem::FILE_FLAG_OVERLAPPED,
+        System::{
+            IO::{CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, OVERLAPPED},
+            Threading::CreateEventW,
+        },
+    };
 
     const PIPE_ACCESS_DUPLEX: u32 = 0x0000_0003;
     const PIPE_TYPE_BYTE: u32 = 0x0000_0000;
@@ -217,19 +308,19 @@ mod imp {
     }
 
     pub fn bind(path: &str) -> io::Result<EndpointListener> {
-        bind_pipe(path, PIPE_WAIT, 1)
+        bind_pipe(path, 0, PIPE_WAIT, 1)
     }
 
     pub fn bind_local(path: &str) -> io::Result<EndpointListener> {
-        bind_pipe(path, PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES)
+        bind_pipe(path, 0, PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES)
     }
 
-    fn bind_pipe(path: &str, mode: u32, instances: u32) -> io::Result<EndpointListener> {
+    fn bind_pipe(path: &str, flags: u32, mode: u32, instances: u32) -> io::Result<EndpointListener> {
         let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
         let handle = unsafe {
             CreateNamedPipeW(
                 wide.as_ptr(),
-                PIPE_ACCESS_DUPLEX,
+                PIPE_ACCESS_DUPLEX | flags,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | mode,
                 instances,
                 BUFFER_SIZE,
@@ -242,6 +333,151 @@ mod imp {
             return Err(io::Error::last_os_error());
         }
         Ok(EndpointListener { handle })
+    }
+
+    pub(crate) struct ControlListener {
+        path: String,
+        instances: u32,
+        pending: Option<ControlStream>,
+    }
+
+    pub(crate) struct ControlStream {
+        pipe: EndpointListener,
+        event: OwnedHandle,
+    }
+
+    impl ControlListener {
+        pub(crate) fn bind(path: &str, instances: usize) -> io::Result<Self> {
+            let mut listener = Self {
+                path: path.into(),
+                instances: instances as u32,
+                pending: None,
+            };
+            listener.replenish()?;
+            Ok(listener)
+        }
+
+        fn replenish(&mut self) -> io::Result<()> {
+            if self.pending.is_none() {
+                let pipe = bind_pipe(&self.path, FILE_FLAG_OVERLAPPED, PIPE_WAIT, self.instances)?;
+                let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+                if event.is_null() {
+                    return Err(io::Error::last_os_error());
+                }
+                self.pending = Some(ControlStream {
+                    pipe,
+                    event: unsafe { OwnedHandle::from_raw_handle(event) },
+                });
+            }
+            Ok(())
+        }
+
+        pub(crate) fn accept(&mut self, stopping: &dyn Fn() -> bool) -> io::Result<ControlStream> {
+            self.replenish()?;
+            let mut stream = self.pending.take().expect("control listener replenished");
+            let result = stream.perform(stopping, |handle, operation| unsafe {
+                ConnectNamedPipe(handle, operation.cast())
+            });
+            if !stopping() {
+                // Publish the next listener while this pipe handle still keeps the name alive.
+                self.replenish()?;
+            }
+            match result {
+                Ok(_) => Ok(stream),
+                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32) => Ok(stream),
+                Err(e) => Err(e),
+            }
+        }
+    }
+
+    impl ControlStream {
+        pub(crate) fn read(
+            &mut self,
+            buf: &mut [u8],
+            stopping: &dyn Fn() -> bool,
+        ) -> io::Result<usize> {
+            self.perform(stopping, |handle, operation| unsafe {
+                ReadFile(
+                    handle,
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                    std::ptr::null_mut(),
+                    operation.cast(),
+                )
+            })
+        }
+
+        pub(crate) fn write(
+            &mut self,
+            buf: &[u8],
+            stopping: &dyn Fn() -> bool,
+        ) -> io::Result<usize> {
+            self.perform(stopping, |handle, operation| unsafe {
+                WriteFile(
+                    handle,
+                    buf.as_ptr(),
+                    buf.len() as u32,
+                    std::ptr::null_mut(),
+                    operation.cast(),
+                )
+            })
+        }
+
+        fn perform(
+            &mut self,
+            stopping: &dyn Fn() -> bool,
+            start: impl FnOnce(*mut c_void, *mut OVERLAPPED) -> i32,
+        ) -> io::Result<usize> {
+            if stopping() {
+                return Err(io::ErrorKind::ConnectionAborted.into());
+            }
+            let handle = self.pipe.handle;
+            let mut operation = OVERLAPPED {
+                hEvent: self.event.as_raw_handle(),
+                ..Default::default()
+            };
+            let mut bytes = 0;
+            if start(handle, &mut operation) != 0 {
+                let ok = unsafe { GetOverlappedResult(handle, &operation, &mut bytes, 0) };
+                return if ok != 0 {
+                    Ok(bytes as usize)
+                } else {
+                    Err(io::Error::last_os_error())
+                };
+            }
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
+                return Err(error);
+            }
+            let wait_error = loop {
+                if stopping() {
+                    break io::ErrorKind::ConnectionAborted.into();
+                }
+                let ok = unsafe {
+                    GetOverlappedResultEx(
+                        handle,
+                        &operation,
+                        &mut bytes,
+                        super::CONTROL_IO_WAIT.as_millis() as u32,
+                        0,
+                    )
+                };
+                if ok != 0 {
+                    return Ok(bytes as usize);
+                }
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() != Some(WAIT_TIMEOUT as i32) {
+                    break error;
+                }
+            };
+            // Cancellation is asynchronous. Wait for completion before releasing the operation
+            // or its I/O buffer, including when the operation completed just before cancellation.
+            unsafe {
+                CancelIoEx(handle, &operation);
+                GetOverlappedResult(handle, &operation, &mut bytes, 1);
+            }
+            Err(wait_error)
+        }
     }
 
     pub fn connect(path: &str) -> io::Result<File> {

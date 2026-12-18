@@ -1207,6 +1207,27 @@ impl DomainSupervisor {
         specs
     }
     pub fn spawn_process_domain(&self, spec: DomainProcessSpec) -> Result<u32, SupervisorError> {
+        self.with_spawn_operation(spec, |control, spec| self.spawn_locked(control, spec))
+    }
+    pub(crate) fn attach_process_domain(
+        &self,
+        spec: DomainProcessSpec,
+    ) -> Result<Option<u32>, SupervisorError> {
+        self.with_spawn_operation(spec, |control, spec| {
+            let state = control.state.lock();
+            let already_attached = state.pid().is_some() && !state.stopped;
+            drop(state);
+            if already_attached {
+                return Ok(None);
+            }
+            self.spawn_locked(control, spec).map(Some)
+        })
+    }
+    fn with_spawn_operation<T>(
+        &self,
+        spec: DomainProcessSpec,
+        action: impl FnOnce(&DomainControl, DomainProcessSpec) -> Result<T, SupervisorError>,
+    ) -> Result<T, SupervisorError> {
         let id = &spec.domain_id;
         self.require_running(id)?;
         let control = self.inner.ensure(&spec)?;
@@ -1215,7 +1236,7 @@ impl DomainSupervisor {
             .lock_operation(id, &control)
             .ok_or_else(|| SupervisorError::UnknownDomainSpec(id.clone()))?;
         self.require_running(id)?;
-        self.spawn_locked(&control, spec)
+        action(&control, spec)
     }
     fn spawn_locked(
         &self,

@@ -13,15 +13,16 @@ pub mod client;
 
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, OnceLock};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
 use crate::AtelierKernel;
 use crate::core::protocol::DomainStatus;
-use crate::edge::endpoint;
-use crate::supervisor::DetachOutcome;
+use crate::edge::endpoint::{ControlListener, ControlStream};
+use crate::supervisor::{DetachOutcome, DomainSupervisor};
 use crate::supervisor::config::{DomainProcessSpec, SupervisorError};
 
 /// 单帧上限。超过即视为坏帧：拒绝没有 `\n` 的无限输入把内核内存吃光。
@@ -29,6 +30,9 @@ const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
 /// 单次管道读取的块大小。
 const READ_CHUNK: usize = 8 * 1024;
+
+/// Active sessions per control endpoint. The OS holds any pending connections.
+const MAX_SESSIONS: usize = 16;
 
 /// 无 spec 滚动更新的默认超时（毫秒）。
 const DEFAULT_UPDATE_TIMEOUT_MS: u64 = 5_000;
@@ -39,12 +43,11 @@ static STARTED_AT: OnceLock<Instant> = OnceLock::new();
 /// 与 [`STARTED_AT`] 对应的 RFC3339 时间戳，供 `hello` 回报。
 static STARTED_ISO: OnceLock<String> = OnceLock::new();
 
-/// 控制通道的存活句柄。丢弃它不会立刻停掉监听线程（它只持有 `Weak`，
-/// 内核被释放后线程会在下一次循环自行退场），但 [`ControlChannel::stop`]
-/// 会让线程在两次连接之间尽快退出。
+/// Owns the control listener and its bounded group of session workers.
 pub struct ControlChannel {
     path: String,
     stop: Arc<AtomicBool>,
+    listener: Option<JoinHandle<()>>,
 }
 
 impl ControlChannel {
@@ -53,10 +56,36 @@ impl ControlChannel {
         &self.path
     }
 
-    /// 请求监听线程退出。阻塞中的 `accept` 要到下一次连接才会被唤醒——
-    /// 命名管道的 accept 在 Windows 上不可轮询，不做额外线程来强行打断它。
+    /// Stop accepting requests and wake pending transport I/O. Dispatched work
+    /// still follows the supervisor's normal lifecycle and shutdown rules.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Release);
+    }
+
+    /// Stop the listener and wait for the session workers to finish.
+    pub fn close(mut self) {
+        self.stop();
+        if let Some(listener) = self.listener.take() {
+            let _ = listener.join();
+        }
+    }
+}
+
+impl Drop for ControlChannel {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+struct ControlHost {
+    supervisor: Arc<DomainSupervisor>,
+    observer: Arc<crate::services::observer::KernelObserver>,
+    stop: Arc<AtomicBool>,
+}
+
+impl ControlHost {
+    fn stopping(&self) -> bool {
+        self.stop.load(Ordering::Acquire) || self.supervisor.is_shutting_down()
     }
 }
 
@@ -73,10 +102,8 @@ fn pipe_path(name: &str) -> String {
     }
 }
 
-/// 启动控制通道：在后台线程里 accept → 服务 → 断线后重建管道等待重连。
-///
-/// 只持有 `Weak<AtelierKernel>`：内核一旦释放（主线程退出、`AtelierKernel::drop`
-/// 触发 supervisor 停机），线程的 `upgrade()` 就会失败并退场，不会拖住关机。
+/// Keep one listener available independently of active sessions. Workers hold
+/// the services they call, so they cannot delay the kernel host's shutdown signal.
 pub fn spawn(
     kernel: &Arc<AtelierKernel>,
     pipe_name: &str,
@@ -86,58 +113,99 @@ pub fn spawn(
     let _ = STARTED_AT.set(Instant::now());
     let _ = STARTED_ISO.set(chrono::Utc::now().to_rfc3339());
 
-    let bind_path = path.clone();
-    let weak = Arc::downgrade(kernel);
+    let listener = ControlListener::bind(&path, MAX_SESSIONS + 1)?;
     let stop = Arc::new(AtomicBool::new(false));
-    let thread_stop = Arc::clone(&stop);
-    let expected_token = token.filter(|token| !token.is_empty());
-
-    std::thread::Builder::new()
+    let host = Arc::new(ControlHost {
+        supervisor: Arc::clone(kernel.supervisor()),
+        observer: Arc::clone(kernel.observer()),
+        stop: Arc::clone(&stop),
+    });
+    let expected_token = token
+        .filter(|token| !token.is_empty())
+        .map(Arc::<str>::from);
+    let listener = thread::Builder::new()
         .name("atelier-control".into())
-        .spawn(move || accept_loop(&bind_path, weak, expected_token, thread_stop))?;
+        .spawn(move || accept_loop(listener, host, expected_token))?;
 
-    Ok(ControlChannel { path, stop })
+    Ok(ControlChannel {
+        path,
+        stop,
+        listener: Some(listener),
+    })
 }
 
 fn accept_loop(
-    path: &str,
-    weak: Weak<AtelierKernel>,
-    expected_token: Option<String>,
-    stop: Arc<AtomicBool>,
+    mut listener: ControlListener,
+    host: Arc<ControlHost>,
+    expected_token: Option<Arc<str>>,
 ) {
-    loop {
-        if stop.load(Ordering::Acquire) || weak.strong_count() == 0 {
-            return;
-        }
-        // 管道实例是一次性的：一个实例只服务一条连接，断开后重建才能重连。
-        let mut listener = match endpoint::bind(path) {
-            Ok(listener) => listener,
-            Err(error) => {
-                eprintln!("[ControlPipe] bind failed on {path}: {error}");
-                std::thread::sleep(Duration::from_millis(200));
-                continue;
+    let mut workers: Vec<JoinHandle<()>> = Vec::new();
+    while !host.stopping() {
+        let mut i = 0;
+        while i < workers.len() {
+            if workers[i].is_finished() {
+                let _ = workers.swap_remove(i).join();
+            } else {
+                i += 1;
             }
-        };
-        match listener.accept() {
-            Ok(stream) => serve(stream, &weak, expected_token.as_deref()),
-            Err(error) => {
+        }
+        if workers.len() == MAX_SESSIONS {
+            thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        match listener.accept(&|| host.stopping()) {
+            Ok(stream) if !host.stopping() => {
+                let host = Arc::clone(&host);
+                let token = expected_token.clone();
+                match thread::Builder::new()
+                    .name("atelier-control-session".into())
+                    .spawn(move || serve(stream, &host, token.as_deref()))
+                {
+                    Ok(worker) => workers.push(worker),
+                    Err(error) => eprintln!("[ControlPipe] session spawn failed: {error}"),
+                }
+            }
+            Err(error) if !host.stopping() => {
                 eprintln!("[ControlPipe] accept failed: {error}");
-                std::thread::sleep(Duration::from_millis(100));
+                thread::sleep(Duration::from_millis(10));
             }
+            _ => break,
         }
+    }
+    drop(listener);
+    for worker in workers {
+        let _ = worker.join();
+    }
+}
+
+struct SessionIo<'a> {
+    stream: ControlStream,
+    host: &'a ControlHost,
+}
+
+impl Read for SessionIo<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.stream.read(buf, &|| self.host.stopping())
+    }
+}
+
+impl Write for SessionIo<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.stream.write(buf, &|| self.host.stopping())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
 /// 一条连接的服务循环。返回即表示连接结束（对端关闭、坏帧、或内核停机）。
-fn serve(
-    mut stream: endpoint::EndpointStream,
-    weak: &Weak<AtelierKernel>,
-    expected_token: Option<&str>,
-) {
+fn serve(stream: ControlStream, host: &ControlHost, expected_token: Option<&str>) {
+    let mut stream = SessionIo { stream, host };
     let mut session = Session::new(expected_token);
     let mut buffer: Vec<u8> = Vec::new();
 
-    loop {
+    while !host.stopping() {
         let line = match read_frame(&mut stream, &mut buffer) {
             Ok(Some(line)) => line,
             Ok(None) => return,
@@ -167,15 +235,11 @@ fn serve(
             }
         };
 
-        let Some(kernel) = weak.upgrade() else {
-            let _ = write_frame(
-                &mut stream,
-                &error_response(request_id(&request), "shutting_down", "kernel is shutting down"),
-            );
+        if host.stopping() {
             return;
-        };
+        }
 
-        let (response, next) = dispatch(&kernel, &mut session, &request);
+        let (response, next) = dispatch(host, &mut session, &request);
         if write_frame(&mut stream, &response).is_err() {
             return;
         }
@@ -187,7 +251,7 @@ fn serve(
 
 /// 读完一行。返回 `Ok(None)` 表示对端关闭；`InvalidData` 表示帧超过上限。
 fn read_frame(
-    stream: &mut endpoint::EndpointStream,
+    stream: &mut impl Read,
     buffer: &mut Vec<u8>,
 ) -> io::Result<Option<String>> {
     loop {
@@ -231,7 +295,7 @@ fn is_peer_closed(error: &io::Error) -> bool {
     ) || matches!(error.raw_os_error(), Some(109 | 232))
 }
 
-fn write_frame(stream: &mut endpoint::EndpointStream, frame: &Value) -> io::Result<()> {
+fn write_frame(stream: &mut impl Write, frame: &Value) -> io::Result<()> {
     let mut encoded = serde_json::to_vec(frame).map_err(io::Error::other)?;
     encoded.push(b'\n');
     stream.write_all(&encoded)?;
@@ -239,15 +303,15 @@ fn write_frame(stream: &mut endpoint::EndpointStream, frame: &Value) -> io::Resu
 }
 
 /// 连接内的会话状态。令牌只在 `hello` 里比对一次，之后的帧沿用判定结果。
-struct Session {
-    expected_token: Option<String>,
+struct Session<'a> {
+    expected_token: Option<&'a str>,
     authed: bool,
 }
 
-impl Session {
-    fn new(expected_token: Option<&str>) -> Self {
+impl<'a> Session<'a> {
+    fn new(expected_token: Option<&'a str>) -> Self {
         Self {
-            expected_token: expected_token.map(str::to_string),
+            expected_token,
             // 没有配置令牌（本机调试）时不设门槛。
             authed: expected_token.is_none(),
         }
@@ -261,7 +325,7 @@ enum Next {
     Close,
 }
 
-fn dispatch(kernel: &AtelierKernel, session: &mut Session, request: &Value) -> (Value, Next) {
+fn dispatch(host: &ControlHost, session: &mut Session, request: &Value) -> (Value, Next) {
     let Some(id) = request.get("id").cloned() else {
         return (
             error_response(
@@ -280,7 +344,7 @@ fn dispatch(kernel: &AtelierKernel, session: &mut Session, request: &Value) -> (
     };
 
     if op == "hello" {
-        if let Some(expected) = session.expected_token.as_deref() {
+        if let Some(expected) = session.expected_token {
             if request.get("token").and_then(Value::as_str) != Some(expected) {
                 session.authed = false;
                 return (
@@ -302,13 +366,13 @@ fn dispatch(kernel: &AtelierKernel, session: &mut Session, request: &Value) -> (
 
     match op {
         "ping" => (ok_response(id, json!({ "pong": true, "uptime_ms": uptime_ms() })), Next::Continue),
-        "attach" => attach(kernel, id, request),
-        "detach" => detach(kernel, id, request),
-        "update" => update(kernel, id, request),
-        "list" => (ok_response(id, list_domains(kernel)), Next::Continue),
-        "snapshot" => (ok_response(id, snapshot(kernel)), Next::Continue),
+        "attach" => attach(&host.supervisor, id, request),
+        "detach" => detach(&host.supervisor, id, request),
+        "update" => update(&host.supervisor, id, request),
+        "list" => (ok_response(id, list_domains(&host.supervisor)), Next::Continue),
+        "snapshot" => (ok_response(id, snapshot(host)), Next::Continue),
         "handlers" => {
-            let result = kernel.router().query_handlers(request);
+            let result = host.supervisor.router().query_handlers(request);
             let response = match result {
                 Ok(data) => ok_response(id, data),
                 Err(code) => error_response(id, code, crate::handler_discovery::error_message(code)),
@@ -326,8 +390,8 @@ fn dispatch(kernel: &AtelierKernel, session: &mut Session, request: &Value) -> (
     }
 }
 
-fn attach(kernel: &AtelierKernel, id: Value, request: &Value) -> (Value, Next) {
-    if kernel.supervisor().is_shutting_down() {
+fn attach(supervisor: &DomainSupervisor, id: Value, request: &Value) -> (Value, Next) {
+    if supervisor.is_shutting_down() {
         return (
             error_response(id, "shutting_down", "kernel is shutting down"),
             Next::Continue,
@@ -357,25 +421,16 @@ fn attach(kernel: &AtelierKernel, id: Value, request: &Value) -> (Value, Next) {
     }
 
     let domain = spec.domain_id.clone();
-    let supervisor = kernel.supervisor();
-    if supervisor.get_spec(&domain).is_some()
-        && supervisor.get_pid(&domain).is_some()
-        && !supervisor.is_stopped(&domain)
-    {
-        // 同 id 再 attach 会静默替换掉活进程，丢掉全部在途状态。
-        // 想让新产物生效请用 `update`（滚动更新，失败保留旧代际）。
-        return (
+    match supervisor.attach_process_domain(spec) {
+        Ok(None) => (
             error_response(
                 id,
                 "already_attached",
                 format!("domain {domain:?} is already running; use `update` to replace it"),
             ),
             Next::Continue,
-        );
-    }
-
-    match supervisor.spawn_process_domain(spec) {
-        Ok(pid) => (
+        ),
+        Ok(Some(pid)) => (
             ok_response(id, json!({ "domain": domain, "pid": pid })),
             Next::Continue,
         ),
@@ -383,14 +438,14 @@ fn attach(kernel: &AtelierKernel, id: Value, request: &Value) -> (Value, Next) {
     }
 }
 
-fn detach(kernel: &AtelierKernel, id: Value, request: &Value) -> (Value, Next) {
+fn detach(supervisor: &DomainSupervisor, id: Value, request: &Value) -> (Value, Next) {
     let Some(domain) = request.get("domain").and_then(Value::as_str) else {
         return (
             error_response(id, "invalid_frame", "detach requires a string \"domain\" field"),
             Next::Continue,
         );
     };
-    let outcome = kernel.supervisor().detach_process_domain_result(domain);
+    let outcome = supervisor.detach_process_domain_result(domain);
     (detach_response(id, domain, outcome), Next::Continue)
 }
 
@@ -410,7 +465,7 @@ fn detach_response(id: Value, domain: &str, outcome: DetachOutcome) -> Value {
     }
 }
 
-fn update(kernel: &AtelierKernel, id: Value, request: &Value) -> (Value, Next) {
+fn update(supervisor: &DomainSupervisor, id: Value, request: &Value) -> (Value, Next) {
     let Some(domain) = request.get("domain").and_then(Value::as_str) else {
         return (
             error_response(id, "invalid_frame", "update requires a string \"domain\" field"),
@@ -460,7 +515,7 @@ fn update(kernel: &AtelierKernel, id: Value, request: &Value) -> (Value, Next) {
         .and_then(Value::as_u64)
         .unwrap_or(DEFAULT_UPDATE_TIMEOUT_MS);
 
-    match kernel.supervisor().update_process_domain(
+    match supervisor.update_process_domain(
         domain,
         spec,
         probe_handler,
@@ -490,8 +545,7 @@ fn update(kernel: &AtelierKernel, id: Value, request: &Value) -> (Value, Next) {
     }
 }
 
-fn list_domains(kernel: &AtelierKernel) -> Value {
-    let supervisor = kernel.supervisor();
+fn list_domains(supervisor: &DomainSupervisor) -> Value {
     let domains: Vec<Value> = supervisor
         .list_specs()
         .into_iter()
@@ -508,9 +562,9 @@ fn list_domains(kernel: &AtelierKernel) -> Value {
     json!({ "domains": domains })
 }
 
-fn snapshot(kernel: &AtelierKernel) -> Value {
-    let supervisor = kernel.supervisor();
-    let router = kernel.router();
+fn snapshot(host: &ControlHost) -> Value {
+    let supervisor = &host.supervisor;
+    let router = supervisor.router();
     // 以 supervisor 的已知域为准：刚 attach、还没 register_handlers 的域不在 router 里，
     // 但启动器需要看到它们（spawning 也是状态）。
     let observed: std::collections::BTreeMap<String, (DomainStatus, Vec<String>)> = router
@@ -538,7 +592,7 @@ fn snapshot(kernel: &AtelierKernel) -> Value {
         })
         .collect();
 
-    let observer = kernel.observer();
+    let observer = &host.observer;
     json!({
         "domains": domains,
         "routes": router.active_routes(),
@@ -575,9 +629,6 @@ fn uptime_ms() -> u64 {
         .map_or(0, |started| started.elapsed().as_millis() as u64)
 }
 
-fn request_id(request: &Value) -> Value {
-    request.get("id").cloned().unwrap_or(Value::Null)
-}
 
 fn ok_response(id: Value, data: Value) -> Value {
     json!({ "id": id, "ok": true, "data": data })
