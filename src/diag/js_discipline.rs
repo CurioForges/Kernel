@@ -112,7 +112,11 @@ impl<'ast> Bindings<'_, 'ast> {
 
     fn bind(&mut self, id: &BindingIdentifier<'ast>, native: Native<'ast>) {
         if let Some(symbol) = id.symbol_id.get() {
-            self.native.insert(symbol, native);
+            if !self.scoping.symbol_is_mutated(symbol)
+                && self.scoping.symbol_redeclarations(symbol).is_empty()
+            {
+                self.native.insert(symbol, native);
+            }
         }
     }
 

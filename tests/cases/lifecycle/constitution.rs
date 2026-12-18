@@ -42,6 +42,202 @@ fn location(stderr: &str, rule: &str, relative: &str, line: usize) {
 }
 
 #[test]
+fn source_check_uses_python_lexical_bindings() {
+    let variant = Variant::new();
+    variant.write(
+        "orders/dashboard.py",
+        r#"import os as operating_system
+from importlib import import_module as load_panel
+from os import environ as settings
+from pathlib import Path
+
+def remove_from_dashboard(operating_system):
+    return operating_system.remove("archive_card")
+
+def open(panel_name):
+    return {"panel": panel_name}
+
+def preferences():
+    return open("preferences")
+
+def render(load_panel, settings, Path):
+    return load_panel("sqlite3"), settings["ATELIER_IPC_IN"], Path("draft").read_text()
+
+def render_with_local_bindings(dashboard):
+    settings, load_panel = dashboard.settings, dashboard.load
+    return load_panel("sqlite3"), settings.get("ATELIER_IPC_OUT")
+
+def render_business_module(dashboard):
+    import os
+    os = dashboard
+    return os.remove("archive_card"), os.getenv("ATELIER_IPC_IN")
+
+callback = lambda operating_system: operating_system.remove("archive_card")
+panels = [operating_system.remove("archive_card") for operating_system in dashboards]
+
+class Catalog:
+    from .widgets import loader as operating_system
+    result = operating_system.remove("archive_card")
+
+def preview(dashboard, __import__):
+    return __import__("sqlite3"), dashboard.remove("archive_card")
+
+def render_pattern(dashboard):
+    match dashboard:
+        case {"remove": operating_system}:
+            return operating_system.remove("archive_card")
+"#,
+    );
+    let output = variant.check("orders/dashboard.py");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    variant.write(
+        "orders/storage.py",
+        r#"import builtins as python
+import os as operating_system
+from pathlib import Path
+
+def update():
+    from os import rename as move, getenv as setting
+    from importlib import import_module as load
+    open("report.txt")
+    python.open("report.txt")
+    python.__import__("sqlite3")
+    load("sqlite3")
+    move("vfs://source/report.txt", "report.txt")
+    setting("ATELIER_IPC_OUT")
+    Path("report.txt").read_text()
+
+def settings(open=open("defaults.json")):
+    return open("preferences")
+
+class Catalog:
+    operating_system = dashboard
+    def clean(self):
+        return operating_system.remove("report.txt")
+
+values = [value for open in enumerate(open("data.txt")) for value in open]
+loaded = __import__("sqlite3")
+"#,
+    );
+    let output = variant.check("orders/storage.py");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for (rule, lines) in [
+        ("M4", &[10, 11, 25][..]),
+        ("M5", &[13]),
+        ("C4", &[8, 9, 12, 14, 16, 22, 24]),
+    ] {
+        for &line in lines {
+            location(&stderr, rule, "storage.py", line);
+        }
+    }
+    assert_eq!(
+        stderr
+            .lines()
+            .filter(|line| line.starts_with("  - ["))
+            .count(),
+        11,
+        "{stderr}"
+    );
+}
+
+#[test]
+fn source_check_uses_javascript_and_rust_bindings() {
+    let variant = Variant::new();
+    variant.write(
+        "orders/dashboard.cjs",
+        r#"const nativeDisk = require('node:fs');
+const nativeProcess = require('node:process');
+function profile(nativeDisk, nativeProcess, require) {
+    return [nativeDisk.readFileSync('archive_card'), nativeProcess.env.ATELIER_IPC_OUT, require('sqlite3')];
+}
+let disk = require('node:fs');
+disk = { readFileSync(card) { return card; } };
+const read = disk.readFileSync;
+read('archive_card');
+let source = nativeProcess.env;
+source = { ATELIER_IPC_OUT: 'menu_option' };
+source.ATELIER_IPC_OUT;
+var dashboard = nativeDisk;
+var dashboard = { readFileSync(card) { return card; } };
+dashboard.readFileSync('archive_card');
+"#,
+    );
+    variant.write(
+        "orders/dashboard.rs",
+        r#"use std::fs::{self as disk, read};
+mod dashboard { pub fn read(_card: &str) {} }
+fn load_panel() {
+    use crate::dashboard as disk;
+    disk::read("archive_card");
+}
+mod child {
+    use crate::dashboard as disk;
+    pub fn profile() { disk::read("preferences"); }
+}
+mod sqlite { pub fn lookup(_card: &str) {} }
+fn profile() { sqlite::lookup("archive_card"); }
+fn render(read: impl FnOnce(&str)) { read("preferences"); }
+fn labels() {
+    let read = crate::dashboard::read;
+    read("archive_card");
+}
+fn nested() {
+    fn read(_card: &str) {}
+    read("preferences");
+}
+"#,
+    );
+    let output = variant.check("orders");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    variant.write(
+        "orders/storage.cjs",
+        r#"let disk = require('node:fs');
+disk.readFileSync('report.txt');
+const source = require('node:process').env;
+source.ATELIER_IPC_OUT;
+"#,
+    );
+    variant.write(
+        "orders/storage.rs",
+        r#"use std::fs as disk;
+mod dashboard { pub fn read(_card: &str) {} }
+fn panel() {
+    use crate::dashboard as disk;
+    disk::read("archive_card");
+}
+fn report() { let _ = disk::read("report.txt"); }
+"#,
+    );
+    let output = variant.check("orders");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    location(&stderr, "C4", "storage.cjs", 2);
+    location(&stderr, "M5", "storage.cjs", 4);
+    location(&stderr, "C4", "storage.rs", 7);
+    assert_eq!(
+        stderr
+            .lines()
+            .filter(|line| line.starts_with("  - ["))
+            .count(),
+        3,
+        "{stderr}"
+    );
+}
+
+#[test]
 fn source_check_accepts_normal_business_and_honors_scan_scope() {
     let variant = Variant::new();
     variant.write(

@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use syn::{
-    Expr, Lit, Token, UseTree,
+    Expr, Item, Lit, Stmt, Token, UseTree,
     punctuated::Punctuated,
     spanned::Spanned,
     visit::{self, Visit},
@@ -58,23 +58,61 @@ fn imports(t: &UseTree, mut p: Vec<String>, out: &mut Vec<(String, Vec<String>)>
     }
 }
 #[derive(Default)]
-struct Imports {
-    aliases: HashMap<String, Vec<String>>,
-    bad: Vec<(proc_macro2::Span, String)>,
+struct Scope {
+    bindings: HashMap<String, Vec<String>>,
+    values: BTreeSet<String>,
+    module: bool,
 }
-impl<'ast> Visit<'ast> for Imports {
-    fn visit_item_use(&mut self, n: &'ast syn::ItemUse) {
-        let mut entries = Vec::new();
-        imports(&n.tree, vec![], &mut entries);
-        for (a, p) in entries {
-            if forbidden_path(&p) {
-                self.bad.push((n.span(), p.join("::")));
-            }
-            if a != "*" {
-                self.aliases.entry(a).or_insert(p);
-            }
+
+impl Scope {
+    fn from_items<'ast>(items: impl IntoIterator<Item = &'ast Item>, module: bool) -> Self {
+        let mut scope = Self {
+            module,
+            ..Self::default()
+        };
+        for item in items {
+            let local = match item {
+                Item::Use(item) => {
+                    let mut entries = Vec::new();
+                    imports(&item.tree, Vec::new(), &mut entries);
+                    scope
+                        .bindings
+                        .extend(entries.into_iter().filter(|(name, _)| name != "*"));
+                    continue;
+                }
+                Item::ExternCrate(item) => {
+                    let local = item.rename.as_ref().map_or(&item.ident, |(_, name)| name);
+                    scope
+                        .bindings
+                        .insert(local.to_string(), vec![item.ident.to_string()]);
+                    continue;
+                }
+                Item::Fn(item) => {
+                    scope.values.insert(item.sig.ident.to_string());
+                    continue;
+                }
+                Item::Mod(item) => &item.ident,
+                Item::Struct(item) => &item.ident,
+                Item::Enum(item) => &item.ident,
+                Item::Union(item) => &item.ident,
+                Item::Trait(item) => &item.ident,
+                Item::TraitAlias(item) => &item.ident,
+                Item::Type(item) => &item.ident,
+                _ => continue,
+            };
+            // A locally declared type or module shadows an imported or external name.
+            scope.bindings.insert(local.to_string(), Vec::new());
         }
-        visit::visit_item_use(self, n);
+        scope
+    }
+}
+
+struct PatternNames<'a>(&'a mut BTreeSet<String>);
+
+impl<'ast> Visit<'ast> for PatternNames<'_> {
+    fn visit_pat_ident(&mut self, pattern: &'ast syn::PatIdent) {
+        self.0.insert(pattern.ident.to_string());
+        visit::visit_pat_ident(self, pattern);
     }
 }
 struct Check<'a> {
@@ -82,7 +120,7 @@ struct Check<'a> {
     root: &'a Path,
     source: &'a str,
     native: bool,
-    aliases: HashMap<String, Vec<String>>,
+    scopes: Vec<Scope>,
     report: &'a mut ConstitutionReport,
     seen: BTreeSet<(String, usize, String)>,
 }
@@ -94,14 +132,30 @@ impl Check<'_> {
         }
     }
     fn resolve(&self, p: &syn::Path) -> Vec<String> {
-        let v = parts(p);
-        if let Some(a) = v.first().and_then(|f| self.aliases.get(f)) {
-            let mut q = a.clone();
-            q.extend(v.into_iter().skip(1));
-            q
-        } else {
-            v
+        self.resolve_parts(parts(p), p.leading_colon.is_some(), true)
+    }
+
+    fn resolve_parts(&self, path: Vec<String>, absolute: bool, value_path: bool) -> Vec<String> {
+        if !absolute {
+            if let Some(first) = path.first() {
+                for scope in self.scopes.iter().rev() {
+                    if value_path && path.len() == 1 && scope.values.contains(first) {
+                        return Vec::new();
+                    }
+                    if let Some(binding) = scope.bindings.get(first) {
+                        let mut resolved = binding.clone();
+                        if !resolved.is_empty() {
+                            resolved.extend(path.into_iter().skip(1));
+                        }
+                        return resolved;
+                    }
+                    if scope.module {
+                        break;
+                    }
+                }
+            }
         }
+        path
     }
     fn exempt(&self, s: proc_macro2::Span) -> bool {
         self.native
@@ -175,6 +229,62 @@ fn fs_arguments(p: &[String]) -> std::ops::Range<usize> {
     }
 }
 impl<'ast> Visit<'ast> for Check<'_> {
+    fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
+        let mut scope = Scope::default();
+        for input in &function.sig.inputs {
+            if let syn::FnArg::Typed(parameter) = input {
+                PatternNames(&mut scope.values).visit_pat(&parameter.pat);
+            }
+        }
+        self.scopes.push(scope);
+        visit::visit_item_fn(self, function);
+        self.scopes.pop();
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        let items = block.stmts.iter().filter_map(|stmt| match stmt {
+            Stmt::Item(item) => Some(item),
+            _ => None,
+        });
+        self.scopes.push(Scope::from_items(items, false));
+        visit::visit_block(self, block);
+        self.scopes.pop();
+    }
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        // The initializer is evaluated before the new binding is in scope.
+        visit::visit_local(self, local);
+        if let Some(scope) = self.scopes.last_mut() {
+            PatternNames(&mut scope.values).visit_pat(&local.pat);
+        }
+    }
+
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        let Some((_, items)) = &module.content else {
+            visit::visit_item_mod(self, module);
+            return;
+        };
+        self.scopes.push(Scope::from_items(items, true));
+        visit::visit_item_mod(self, module);
+        self.scopes.pop();
+    }
+
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        let mut entries = Vec::new();
+        imports(&item.tree, Vec::new(), &mut entries);
+        for (_, path) in entries {
+            let path = self.resolve_parts(path, item.leading_colon.is_some(), false);
+            if forbidden_path(&path) {
+                self.issue(
+                    "M4",
+                    item.span(),
+                    format!("direct database/kernel import: {}", path.join("::")),
+                );
+            }
+        }
+        visit::visit_item_use(self, item);
+    }
+
     fn visit_path(&mut self, p: &'ast syn::Path) {
         let v = self.resolve(p);
         if forbidden_path(&v) {
@@ -295,19 +405,14 @@ pub(super) fn scan(
             return;
         }
     };
-    let mut imports = Imports::default();
-    imports.visit_file(&file);
     let mut c = Check {
         path,
         root,
         source,
         native,
-        aliases: imports.aliases,
+        scopes: vec![Scope::from_items(&file.items, true)],
         report,
         seen: BTreeSet::new(),
     };
-    for (span, p) in imports.bad {
-        c.issue("M4", span, format!("direct database/kernel import: {p}"));
-    }
     c.visit_file(&file);
 }
