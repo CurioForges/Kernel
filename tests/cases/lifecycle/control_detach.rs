@@ -47,6 +47,10 @@ impl ControlClient {
                 Err(err) => panic!("failed to connect control pipe {path}: {err}"),
             }
         };
+        #[cfg(unix)]
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
         let writer = stream.try_clone().expect("clone control pipe");
         Self {
             reader: BufReader::new(stream),
@@ -55,7 +59,12 @@ impl ControlClient {
         }
     }
 
-    fn call(&mut self, op: &str, mut body: Value) -> Value {
+    fn call(&mut self, op: &str, body: Value) -> Value {
+        self.send(op, body);
+        self.receive()
+    }
+
+    fn send(&mut self, op: &str, mut body: Value) {
         self.seq += 1;
         let id = self.seq;
         let obj = body.as_object_mut().expect("body must be JSON object");
@@ -64,25 +73,210 @@ impl ControlClient {
         let line = format!("{}\n", serde_json::to_string(&body).unwrap());
         self.writer.write_all(line.as_bytes()).unwrap();
         self.writer.flush().unwrap();
+    }
+
+    fn receive(&mut self) -> Value {
         let mut resp_line = String::new();
         self.reader.read_line(&mut resp_line).unwrap();
         let resp: Value = serde_json::from_str(&resp_line).unwrap();
-        assert_eq!(resp["id"], json!(id));
+        assert_eq!(resp["id"], json!(self.seq));
         resp
     }
+}
+
+#[test]
+fn authorized_control_sessions_reuse_bounded_capacity_and_close() {
+    let kernel = Arc::new(AtelierKernel::new_in_memory().unwrap());
+    let id = uuid::Uuid::new_v4().simple();
+    let channel = control::spawn(
+        &kernel,
+        &format!("control-capacity-{id}"),
+        Some("fixture".into()),
+    )
+    .unwrap();
+    let path = channel.path().to_owned();
+    let connect = |path: &str| {
+        let mut client = ControlClient::connect(path);
+        assert_eq!(
+            client.call("hello", json!({"token": "fixture"}))["ok"],
+            true
+        );
+        client
+    };
+    let mut sessions: Vec<_> = (0..16).map(|_| connect(&path)).collect();
+    assert_eq!(sessions[0].call("ping", json!({}))["data"]["pong"], true);
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let challenger_path = path.clone();
+    let waiting = thread::spawn(move || {
+        let mut client = ControlClient::connect(&challenger_path);
+        client.send("hello", json!({"token": "fixture"}));
+        tx.send(()).unwrap();
+        client
+    });
+    // The operating system can hold a pending connection while all workers are busy.
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let mut client = waiting.join().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let response = thread::spawn(move || {
+        tx.send(client.receive()).unwrap();
+        client
+    });
+    assert_eq!(
+        rx.recv_timeout(Duration::from_millis(200)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    );
+    drop(sessions.pop());
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap()["ok"], true);
+    drop(response.join().unwrap());
+    for _ in 0..24 {
+        let mut client = connect(&path);
+        assert_eq!(client.call("ping", json!({}))["data"]["pong"], true);
+    }
+
+    // The host can shut down with both an idle listener and live sessions.
+    drop(kernel);
+    channel.close();
+    assert_control_closed(&path, sessions);
+}
+
+fn assert_control_closed(path: &str, sessions: Vec<ControlClient>) {
+    for mut client in sessions {
+        let read = client.reader.read_line(&mut String::new());
+        assert!(
+            matches!(read, Ok(0))
+                || read.is_err_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe)
+        );
+    }
+    assert!(open_pipe(path).is_err());
+    #[cfg(unix)]
+    assert!(!std::path::Path::new(path).exists());
 }
 
 #[cfg(windows)]
 fn sleeper_cmd() -> (String, Vec<String>) {
     (
         "powershell".into(),
-        vec!["-NoProfile".into(), "-Command".into(), "Start-Sleep 60".into()],
+        vec![
+            "-NoProfile".into(),
+            "-Command".into(),
+            "Start-Sleep 60".into(),
+        ],
     )
 }
 
 #[cfg(unix)]
 fn sleeper_cmd() -> (String, Vec<String>) {
     ("sh".into(), vec!["-c".into(), "sleep 60".into()])
+}
+
+#[test]
+fn control_host_stop_closes_sessions_and_reaps_attached_domain() {
+    use std::process::{Child, Command, Stdio};
+
+    struct Host(Child);
+    impl Drop for Host {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let name = format!("control-exit-{}", uuid::Uuid::new_v4().simple());
+    let dir = Cleanup(std::env::temp_dir().join(&name));
+    std::fs::create_dir(&dir.0).unwrap();
+    #[cfg(unix)]
+    let path = format!("/tmp/{name}.sock");
+    #[cfg(windows)]
+    let path = format!(r"\\.\pipe\{name}");
+    let mut host = Host(
+        Command::new(env!("CARGO_BIN_EXE_atelier-kernel"))
+            .current_dir(&dir.0)
+            .args([
+                "--control-pipe",
+                &name,
+                "--control-token",
+                "fixture",
+                "--db",
+                "kernel.db",
+                "--root",
+                "data",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut client = ControlClient::connect(&path);
+    assert_eq!(
+        client.call("hello", json!({"token": "fixture"}))["ok"],
+        true
+    );
+    let mut second = ControlClient::connect(&path);
+    assert_eq!(
+        second.call("hello", json!({"token": "fixture"}))["ok"],
+        true
+    );
+    let (command, args) = sleeper_cmd();
+    let spec = json!({"spec": {
+        "domain_id": "fixture", "command": command, "args": args, "auto_restart": false,
+    }});
+    client.send("attach", spec.clone());
+    second.send("attach", spec);
+    let first = client.receive();
+    let second_reply = second.receive();
+    let (attached, duplicate) = if first["ok"] == true {
+        (first, second_reply)
+    } else {
+        (second_reply, first)
+    };
+    assert_eq!(duplicate["error"], "already_attached");
+    let pid = attached["data"]["pid"].as_u64().expect("fixture attached") as u32;
+    assert!(super::process_tree::alive(pid));
+    assert_eq!(
+        client.call("list", json!({}))["data"]["domains"][0]["pid"],
+        pid
+    );
+
+    second.send(
+        "update",
+        json!({
+            "domain": "fixture", "timeout_ms": 60000, "spec": {
+                "domain_id": "fixture", "command": if cfg!(windows) { "python" } else { "python3" },
+                "args": ["-c", "import os,time; from pathlib import Path; p=Path('candidate.tmp'); p.write_text(str(os.getpid())); p.replace('candidate.pid'); time.sleep(60)"],
+                "working_dir": &dir.0, "auto_restart": false,
+            },
+        }),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let candidate_pid = loop {
+        if let Ok(pid) = std::fs::read_to_string(dir.0.join("candidate.pid")) {
+            break pid.parse::<u32>().unwrap();
+        }
+        assert!(Instant::now() < deadline, "update candidate did not start");
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(super::process_tree::alive(candidate_pid));
+
+    #[cfg(windows)]
+    super::shutdown::signal_headless_stop(host.0.id());
+    #[cfg(unix)]
+    assert_eq!(
+        unsafe { libc::kill(host.0.id() as libc::pid_t, libc::SIGTERM) },
+        0
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = host.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "control host did not exit");
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success(), "{status}");
+    assert!(!super::process_tree::alive(pid));
+    assert!(!super::process_tree::alive(candidate_pid));
+    assert_control_closed(&path, vec![client, second]);
 }
 
 #[test]
@@ -332,7 +526,7 @@ fn control_cli_translates_authenticated_domain_lifecycle() {
 import asyncio, os, sys
 from pathlib import Path
 from atelier_sdk import AtelierDomain
-domain = AtelierDomain("worker")
+domain = AtelierDomain(os.environ.get("FIXTURE_DOMAIN", "worker"))
 @domain.handler("ping", {
     "purpose": "Report the serving process ID",
     "version": 1,
@@ -441,19 +635,80 @@ asyncio.run(domain.run_async(on_start=start))
         )
     };
     let old = call_pid();
+    let mut other = initial_spec.clone();
+    other["domain_id"] = json!("other_worker");
+    other["env"]["FIXTURE_DOMAIN"] = json!("other_worker");
+    let other_spec = dir.0.join("other_worker.json");
+    std::fs::write(&other_spec, other.to_string()).unwrap();
+    let other_spec = other_spec.to_str().unwrap();
+    let other = cli(&["attach", "--spec", other_spec], Some(&token));
+    assert_eq!(other["ok"], true, "{other}");
+
     start_candidate("gate");
     let active_pid = thread::scope(|scope| {
-        let pending = scope.spawn(|| update("7000"));
+        let pending = scope.spawn(|| update("15000"));
         let pid = candidate_pid("gate");
         assert_ne!(pid, old);
-        assert_eq!(call_pid(), old, "registered candidate handled a call before startup completed");
+        let mut same_domain = ControlClient::connect(channel.path());
+        assert_eq!(
+            same_domain.call("hello", json!({"token": &token}))["ok"],
+            true
+        );
+        same_domain.send("update", json!({"domain": "worker", "spec": &initial_spec}));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ordered = scope.spawn(move || tx.send(same_domain.receive()).unwrap());
+
+        let list = cli(&["list"], Some(&token));
+        assert!(
+            list["data"]["domains"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["domain_id"] == "worker" && row["pid"] == old)
+        );
+        let concurrent = cli(
+            &[
+                "update",
+                "other_worker",
+                "--spec",
+                other_spec,
+                "--timeout-ms",
+                "7000",
+            ],
+            Some(&token),
+        );
+        assert_eq!(concurrent["data"]["status"], "updated", "{concurrent}");
+        assert_eq!(concurrent["data"]["old_pid"], other["data"]["pid"]);
+        assert_eq!(
+            call_pid(),
+            old,
+            "registered candidate handled a call before startup completed"
+        );
+        assert_eq!(
+            rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty),
+            "same-domain update must wait"
+        );
         std::fs::write(dir.0.join("gate.release"), "").unwrap();
         let reply = pending.join().unwrap();
         assert_eq!(reply["data"]["new_pid"], pid, "{reply}");
-        assert_eq!(call_pid(), pid);
-        assert!(!super::process_tree::alive(old), "old generation was not reaped");
-        pid
+        let same = rx.recv_timeout(Duration::from_secs(8)).unwrap();
+        ordered.join().unwrap();
+        assert_eq!(same["data"]["status"], "updated", "{same}");
+        assert_eq!(same["data"]["old_pid"], pid);
+        let latest = same["data"]["new_pid"].as_u64().unwrap() as u32;
+        assert_eq!(call_pid(), latest);
+        assert!(
+            !super::process_tree::alive(old),
+            "old generation was not reaped"
+        );
+        assert!(
+            !super::process_tree::alive(pid),
+            "first candidate was not reaped by second update"
+        );
+        latest
     });
+    assert_eq!(cli(&["detach", "other_worker"], Some(&token))["ok"], true);
     for mode in ["error", "exit", "timeout"] {
         start_candidate(mode);
         let reply = update(if mode == "timeout" { "1200" } else { "7000" });

@@ -11,6 +11,19 @@ impl Drop for Host {
     fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
 }
 
+pub(super) fn signal_headless_stop(pid: u32) {
+    let name: Vec<u16> = format!("Local\\AtelierKernelShutdown-{pid}")
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    unsafe {
+        let event = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
+        assert!(!event.is_null(), "kernel stop event was not created");
+        assert_ne!(SetEvent(event), 0);
+        CloseHandle(event);
+    }
+}
+
 #[test]
 fn headless_stop_signal_reclaims_domain_before_host_exits() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tmp/shutdown").join(uuid::Uuid::new_v4().to_string());
@@ -32,14 +45,10 @@ time.sleep(120)
         thread::sleep(Duration::from_millis(20));
     }
     let pid: u32 = fs::read_to_string(&pid_file).unwrap().parse().unwrap();
-    let name: Vec<u16> = format!("Local\\AtelierKernelShutdown-{}", host.0.id()).encode_utf16().chain(Some(0)).collect();
     unsafe {
         let domain = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
         assert!(!domain.is_null(), "cannot observe the domain process");
-        let event = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
-        assert!(!event.is_null(), "kernel stop event was not created");
-        assert_ne!(SetEvent(event), 0);
-        CloseHandle(event);
+        signal_headless_stop(host.0.id());
         let deadline = Instant::now() + Duration::from_secs(15);
         let status = loop {
             if let Some(status) = host.0.try_wait().unwrap() { break status; }
