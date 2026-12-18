@@ -188,6 +188,7 @@ pub const MSG_SYSTEM_NOTIFY_EVENT: &str = "NotifyEvent";
 
 /// Built-in storage CRUD message types ("Storage as Messaging").
 pub const MSG_STORAGE_INSERT: &str = "StorageInsert";
+pub const MSG_STORAGE_ASSOCIATION_QUERY: &str = "StorageAssociationQuery";
 pub const MSG_STORAGE_QUERY: &str = "StorageQuery";
 pub const MSG_STORAGE_UPDATE: &str = "StorageUpdate";
 pub const MSG_STORAGE_DELETE: &str = "StorageDelete";
@@ -243,7 +244,9 @@ impl DeliveryPolicy {
                 matches!(message_type, MSG_QUERY_RUNTIME | MSG_QUERY_DOMAIN_ASSEMBLY)
             }
             KERNEL_REGISTRY_TARGET => message_type == MSG_QUERY_HANDLERS,
-            KERNEL_STORAGE_TARGET => message_type == MSG_STORAGE_QUERY,
+            KERNEL_STORAGE_TARGET => matches!(
+                message_type, MSG_STORAGE_QUERY | MSG_STORAGE_ASSOCIATION_QUERY
+            ),
             KERNEL_LOGGER_TARGET => matches!(message_type, MSG_QUERY_LOGS | MSG_QUERY_PROGRESS),
             _ => false,
         }
@@ -368,6 +371,8 @@ pub enum DomainToKernelFrame {
     Ready {
         #[serde(default)]
         error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        storage_associations: Option<Value>,
     },
     /// Submit a new message for routing or storage.
     Send(OutboundMessage),

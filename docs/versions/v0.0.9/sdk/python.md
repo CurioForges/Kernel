@@ -23,6 +23,10 @@ python -m pip install ./atelier_sdk-0.0.9-py3-none-any.whl
 result = await domain.storage_query(domain="verifier", category="page", filter={"rank": 10}, aggregate="count")
 ~~~
 
+## 原子数据关联
+
+有关启动声明、查询和条件写入参数，请见[原子数据关联](../capabilities/atomic-data-associations.md#sdk)。
+
 ## 存储查询分页
 
 查询返回本页 items 和 next_cursor。续页沿用相同查询参数，并将 next_cursor 原样传入 cursor。完整参数与错误语义见[排序与游标分页](../capabilities/storage-query-pagination.md)。

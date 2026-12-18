@@ -833,7 +833,7 @@ fn discovery_cli_projects_the_same_contracts_offline_and_through_control() {
                 .as_array()
                 .unwrap()
                 .len(),
-            8
+            9
         );
         let text = run(&[
             "--target",

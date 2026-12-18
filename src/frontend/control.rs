@@ -521,19 +521,19 @@ fn update(supervisor: &DomainSupervisor, id: Value, request: &Value) -> (Value, 
         probe_handler,
         Duration::from_millis(timeout_ms),
     ) {
-        Ok(result) => (
-            ok_response(
-                id,
-                json!({
-                    "domain": result.domain_id,
-                    "status": result.status,
-                    "new_pid": result.new_pid,
-                    "old_pid": result.old_pid,
-                    "instance_id": result.instance_id,
-                }),
-            ),
-            Next::Continue,
-        ),
+        Ok(result) => {
+            let mut data = json!({
+                "domain": result.domain_id,
+                "status": result.status,
+                "new_pid": result.new_pid,
+                "old_pid": result.old_pid,
+                "instance_id": result.instance_id,
+            });
+            if !result.association_warnings.is_empty() {
+                data["association_warnings"] = json!(result.association_warnings);
+            }
+            (ok_response(id, data), Next::Continue)
+        }
         Err(SupervisorError::UnknownDomainSpec(_)) => (
             error_response(id, "unknown_domain", format!("no such domain {domain:?}")),
             Next::Continue,

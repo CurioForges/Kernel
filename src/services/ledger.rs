@@ -305,6 +305,7 @@ impl KernelLedger {
             "PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;PRAGMA busy_timeout=5000;",
         )?;
         db.execute_batch(SCHEMA)?;
+        crate::services::storage::associations::register_writer_function(&db)?;
         verify_sqlite_table_columns(&db, KERNEL_LEDGER_TABLE, KERNEL_LEDGER_COLUMNS)?;
         verify_sqlite_table_columns(&db, AUDIT_TABLE, AUDIT_COLUMNS)?;
         crate::services::outbox::initialize(&db)?;

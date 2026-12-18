@@ -143,6 +143,10 @@ without a default limit. Explicit paging options reach the kernel for rejection.
 See the [StorageQuery contract](../capabilities/storage-query-pagination.md#精确聚合开发分支未发布)
 for result shapes, matching and snapshot scope.
 
+The three SDKs submit complete domain declarations and forward association queries
+and revision conditions to `kernel.storage`. The storage transaction owns authorization,
+alignment and synchronized writes. See [atomic data associations](../capabilities/atomic-data-associations.md).
+
 Request context is a read-only snapshot of the current kernel envelope identity:
 logical_id, message_id, source_domain, target and message_type. The SDK generates
 no tracing identity, does not interpret or inject params._sdk, and does not add
@@ -242,7 +246,7 @@ Naming rules:
 - Windows 用命名管道（`\\.\pipe\atelier-<domain>-<nonce>-{in,out}`），可以用文件 API 直接开；
 - Unix 是 domain socket，**必须 `connect()`**：`open()` 对 socket 文件会失败。自带客户端时别照抄 Windows 的写法；
 - 两条端点各自单向——**不要**合成一条双向连接：Windows 上同一句柄的阻塞读会串行化写；
-- 域在 `on_start` 完成后，若带 `ATELIER_MANAGED_READY=1`，必须发 `{"frame_type":"ready"}` 帧，内核据此激活端口转发。
+- 域在 `on_start` 完成后发送 `{"frame_type":"ready"}`。内核照常据此处理托管端口和候选就绪。成功 Ready 可用 `storage_associations` 提交完整清单，声明在域接任后随存储事务生效。
 
 **SDK**：单层 `AtelierDomain`、全异步、无门面客户端类、无同步 API、无 `_async` 别名。旧版 `domain.registry` / `domain.supervisor` / `attach_stdlib_logging` / `discover_handlers` / `get_handler_description` / `close` 均已移除，对应能力改为上表中的主类方法。
 

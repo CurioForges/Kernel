@@ -1,15 +1,66 @@
 use super::*;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StorageAssociationMember {
+    pub domain: String,
+    pub record_id: String,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StorageAssociationDeclaration {
+    pub group_id: String,
+    pub members: Vec<StorageAssociationMember>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct StorageAssociationWriteOptions {
+    pub expected_revision: Option<BTreeMap<String, String>>,
+    pub initialize_associations: Option<bool>,
+}
 
 impl AtelierDomain {
     async fn call(&self,target:&str,kind:&str,params:Value,data:Value) -> Result<Value> {
         Ok(self.request(target,kind,params,data,None).await?.data)
     }
     pub async fn storage_insert(&self,id:&str,category:&str,data:Value,upsert:bool)->Result<Value>{
-        self.call("kernel.storage","StorageInsert",json!({"record_id":id,"category":category,"upsert":upsert}),data).await
+        self.storage_insert_with_associations(id, category, data, upsert, Default::default()).await
     }
     pub async fn storage_update(&self,id:&str,data:Value,patch:bool)->Result<Value>{
-        self.call("kernel.storage","StorageUpdate",json!({"record_id":id,"patch":patch}),data).await
+        self.storage_update_with_associations(id, data, patch, Default::default()).await
+    }
+    pub async fn storage_insert_with_associations(
+        &self, id: &str, category: &str, data: Value, upsert: bool,
+        options: StorageAssociationWriteOptions,
+    ) -> Result<Value> {
+        self.storage_association_write(
+            "StorageInsert", json!({"record_id": id, "category": category, "upsert": upsert}),
+            data, options,
+        ).await
+    }
+    pub async fn storage_update_with_associations(
+        &self, id: &str, data: Value, patch: bool, options: StorageAssociationWriteOptions,
+    ) -> Result<Value> {
+        self.storage_association_write(
+            "StorageUpdate", json!({"record_id": id, "patch": patch}), data, options,
+        ).await
+    }
+    async fn storage_association_write(
+        &self, kind: &str, mut params: Value, data: Value, options: StorageAssociationWriteOptions,
+    ) -> Result<Value> {
+        if let Some(revision) = options.expected_revision {
+            params["expected_revision"] = json!(revision);
+        }
+        if let Some(initialize) = options.initialize_associations {
+            params["initialize_associations"] = json!(initialize);
+        }
+        self.call("kernel.storage", kind, params, data).await
+    }
+    pub async fn storage_association_query(&self, group_id: &str) -> Result<Value> {
+        self.call("kernel.storage", "StorageAssociationQuery",
+            json!({"group_id": group_id}), json!({})).await
     }
     pub async fn storage_delete(&self,params:Value)->Result<Value>{self.call("kernel.storage","StorageDelete",params,json!({})).await}
     /// Pass `{"aggregate":"count"}` or `{"aggregate":"exists"}` with optional selectors
