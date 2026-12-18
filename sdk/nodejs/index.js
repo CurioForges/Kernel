@@ -33,6 +33,10 @@ class DomainExecutionFailed extends Error {
   }
 }
 
+function handlerException(error) {
+  return { error: "handler_exception", reason: String(error?.message || error) };
+}
+
 class FileNamespace {
   constructor(root, submit, prefix = "vfs://") {
     this.root = path.resolve(root);
@@ -220,7 +224,11 @@ class AtelierDomain {
 
   // 能力 6：上报回执
   reportReceipt(messageId, target, status, data = {}) {
-    this._write({ frame_type: "receipt", message_id: messageId, target, status, data });
+    this._reportReceipt(messageId, target, status, data);
+  }
+
+  _reportReceipt(messageId, target, status, data = {}, handlerResult = false) {
+    this._write({ frame_type: "receipt", message_id: messageId, target, status, data }, handlerResult);
   }
 
   // 能力 8：本域存储
@@ -691,12 +699,19 @@ class AtelierDomain {
     if (this._streams?.output) this._streams.output.destroy();
   }
 
-  _write(frame) {
+  _write(frame, handlerResult = false) {
     if (this._closed || !this._output) {
       this._stats.dropped_frames += 1;
       return;
     }
-    this._output.write(JSON.stringify(frame) + "\n");
+    let line;
+    try {
+      line = JSON.stringify(frame);
+    } catch (error) {
+      if (!handlerResult) throw error;
+      line = JSON.stringify({ ...frame, status: "execution_failed", data: handlerException(error) });
+    }
+    this._output.write(line + "\n");
   }
 
   _readLoop() {
@@ -797,13 +812,16 @@ class AtelierDomain {
     }
     this.reportReceipt(frame.message_id, frame.target, "received");
     this.reportReceipt(frame.message_id, frame.target, "started");
+    let status = "completed";
+    let result;
     try {
       frame.data = await this._decodeFiles(frame.data);
-      const result = await fn(frame);
-      this.reportReceipt(frame.message_id, frame.target, "completed", result);
+      result = await fn(frame);
     } catch (error) {
-      this.reportReceipt(frame.message_id, frame.target, "execution_failed", error instanceof DomainExecutionFailed ? error.payload : { error: "handler_exception", reason: String(error?.message || error) });
+      status = "execution_failed";
+      result = error instanceof DomainExecutionFailed ? error.payload : handlerException(error);
     }
+    this._reportReceipt(frame.message_id, frame.target, status, result, true);
   }
 }
 
