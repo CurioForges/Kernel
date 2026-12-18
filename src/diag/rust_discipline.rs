@@ -91,6 +91,14 @@ impl Scope {
                     scope.values.insert(item.sig.ident.to_string());
                     continue;
                 }
+                Item::Const(item) => {
+                    scope.values.insert(item.ident.to_string());
+                    continue;
+                }
+                Item::Static(item) => {
+                    scope.values.insert(item.ident.to_string());
+                    continue;
+                }
                 Item::Mod(item) => &item.ident,
                 Item::Struct(item) => &item.ident,
                 Item::Enum(item) => &item.ident,
@@ -114,6 +122,10 @@ impl<'ast> Visit<'ast> for PatternNames<'_> {
         self.0.insert(pattern.ident.to_string());
         visit::visit_pat_ident(self, pattern);
     }
+
+    fn visit_expr(&mut self, _: &'ast Expr) {}
+
+    fn visit_block(&mut self, _: &'ast syn::Block) {}
 }
 struct Check<'a> {
     path: &'a Path,
@@ -157,6 +169,60 @@ impl Check<'_> {
         }
         path
     }
+
+    fn with_value_scope<'ast>(
+        &mut self,
+        patterns: impl IntoIterator<Item = &'ast syn::Pat>,
+        visit: impl FnOnce(&mut Self),
+    ) {
+        let mut scope = Scope::default();
+        for pattern in patterns {
+            PatternNames(&mut scope.values).visit_pat(pattern);
+        }
+        self.scopes.push(scope);
+        visit(self);
+        self.scopes.pop();
+    }
+
+    fn bind_pattern(&mut self, pattern: &syn::Pat) {
+        if let Some(scope) = self.scopes.last_mut() {
+            PatternNames(&mut scope.values).visit_pat(pattern);
+        }
+    }
+
+    fn visit_attributes(&mut self, attrs: &[syn::Attribute]) {
+        for attr in attrs {
+            self.visit_attribute(attr);
+        }
+    }
+
+    fn visit_function(&mut self, signature: &syn::Signature, body: Option<&syn::Block>) {
+        self.visit_signature(signature);
+        if let Some(body) = body {
+            let parameters = signature.inputs.iter().filter_map(|input| match input {
+                syn::FnArg::Typed(parameter) => Some(&*parameter.pat),
+                syn::FnArg::Receiver(_) => None,
+            });
+            self.with_value_scope(parameters, |check| check.visit_block(body));
+        }
+    }
+
+    fn visit_condition(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Binary(binary) if matches!(binary.op, syn::BinOp::And(_)) => {
+                self.visit_attributes(&binary.attrs);
+                // A let-chain binding is visible to later operands of the chain.
+                self.visit_condition(&binary.left);
+                self.visit_condition(&binary.right);
+            }
+            Expr::Let(binding) => {
+                visit::visit_expr_let(self, binding);
+                self.bind_pattern(&binding.pat);
+            }
+            _ => self.visit_expr(expr),
+        }
+    }
+
     fn exempt(&self, s: proc_macro2::Span) -> bool {
         self.native
             || self
@@ -230,15 +296,75 @@ fn fs_arguments(p: &[String]) -> std::ops::Range<usize> {
 }
 impl<'ast> Visit<'ast> for Check<'_> {
     fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
-        let mut scope = Scope::default();
-        for input in &function.sig.inputs {
-            if let syn::FnArg::Typed(parameter) = input {
-                PatternNames(&mut scope.values).visit_pat(&parameter.pat);
-            }
+        self.visit_attributes(&function.attrs);
+        self.visit_visibility(&function.vis);
+        self.visit_function(&function.sig, Some(&function.block));
+    }
+
+    fn visit_impl_item_fn(&mut self, method: &'ast syn::ImplItemFn) {
+        self.visit_attributes(&method.attrs);
+        self.visit_visibility(&method.vis);
+        self.visit_function(&method.sig, Some(&method.block));
+    }
+
+    fn visit_trait_item_fn(&mut self, method: &'ast syn::TraitItemFn) {
+        self.visit_attributes(&method.attrs);
+        self.visit_function(&method.sig, method.default.as_ref());
+    }
+
+    fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
+        self.visit_attributes(&closure.attrs);
+        if let Some(lifetimes) = &closure.lifetimes {
+            self.visit_bound_lifetimes(lifetimes);
         }
-        self.scopes.push(scope);
-        visit::visit_item_fn(self, function);
-        self.scopes.pop();
+        for pattern in &closure.inputs {
+            self.visit_pat(pattern);
+        }
+        self.visit_return_type(&closure.output);
+        self.with_value_scope(&closure.inputs, |check| check.visit_expr(&closure.body));
+    }
+
+    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+        self.visit_attributes(&arm.attrs);
+        self.visit_pat(&arm.pat);
+        self.with_value_scope([&arm.pat], |check| {
+            if let Some((_, guard)) = &arm.guard {
+                check.visit_condition(guard);
+            }
+            check.visit_expr(&arm.body);
+        });
+    }
+
+    fn visit_expr_for_loop(&mut self, loop_: &'ast syn::ExprForLoop) {
+        self.visit_attributes(&loop_.attrs);
+        if let Some(label) = &loop_.label {
+            self.visit_label(label);
+        }
+        self.visit_pat(&loop_.pat);
+        self.visit_expr(&loop_.expr);
+        self.with_value_scope([&*loop_.pat], |check| check.visit_block(&loop_.body));
+    }
+
+    fn visit_expr_if(&mut self, expr: &'ast syn::ExprIf) {
+        self.visit_attributes(&expr.attrs);
+        self.with_value_scope([], |check| {
+            check.visit_condition(&expr.cond);
+            check.visit_block(&expr.then_branch);
+        });
+        if let Some((_, alternative)) = &expr.else_branch {
+            self.visit_expr(alternative);
+        }
+    }
+
+    fn visit_expr_while(&mut self, loop_: &'ast syn::ExprWhile) {
+        self.visit_attributes(&loop_.attrs);
+        if let Some(label) = &loop_.label {
+            self.visit_label(label);
+        }
+        self.with_value_scope([], |check| {
+            check.visit_condition(&loop_.cond);
+            check.visit_block(&loop_.body);
+        });
     }
 
     fn visit_block(&mut self, block: &'ast syn::Block) {
@@ -254,9 +380,7 @@ impl<'ast> Visit<'ast> for Check<'_> {
     fn visit_local(&mut self, local: &'ast syn::Local) {
         // The initializer is evaluated before the new binding is in scope.
         visit::visit_local(self, local);
-        if let Some(scope) = self.scopes.last_mut() {
-            PatternNames(&mut scope.values).visit_pat(&local.pat);
-        }
+        self.bind_pattern(&local.pat);
     }
 
     fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {

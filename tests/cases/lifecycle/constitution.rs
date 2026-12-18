@@ -238,6 +238,135 @@ fn report() { let _ = disk::read("report.txt"); }
 }
 
 #[test]
+fn source_check_resolves_rust_pattern_bindings_only_where_visible() {
+    let variant = Variant::new();
+    let dashboard = r#"#![allow(dead_code, unused_imports, non_upper_case_globals)]
+use std::fs::remove_file as erase;
+
+type Callback = fn(&str) -> bool;
+fn confirm(card: &str) -> bool { !card.is_empty() }
+
+fn dashboard(callback: Option<Callback>) {
+    let on_click = |erase: fn(&str)| erase("archive-card");
+    let _ = on_click;
+
+    match callback {
+        Some(erase) if erase("guard-card") => { erase("selected-card"); }
+        _ => {}
+    }
+
+    for (erase, name) in callback.into_iter().map(|handler| (handler, "list-card")) {
+        erase(name);
+        erase("list-card");
+    }
+
+    if let Some(erase) = callback && erase("confirm-card") {
+        erase("confirmed-card");
+    }
+    let mut pending = callback;
+    while let Some(erase) = pending.take() && erase("pending-card") {
+        erase("updated-card");
+    }
+
+    {
+        const erase: Callback = confirm;
+        erase("saved-card");
+    }
+    {
+        static erase: Callback = confirm;
+        erase("quick-action-card");
+    }
+}
+
+struct Dashboard;
+impl Dashboard {
+    fn click(&self, (erase,): (Callback,)) { erase("archive-card"); }
+}
+trait DashboardEvents {
+    fn click(&self, erase: Callback) { erase("menu-card"); }
+}
+"#;
+
+    variant.write("orders/dashboard.rs", dashboard);
+    let output = variant.check("orders/dashboard.rs");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let native = r#"#![allow(dead_code)]
+use std::fs::remove_file as erase;
+type Callback = fn(&str) -> bool;
+
+fn report(callback: Option<Callback>) {
+    let _ = |erase: Callback| erase("closure-action");
+    let _ = erase("after-closure");
+
+    match { let _ = erase("match-scrutinee"); callback } {
+        Some(erase) if erase("match-guard") => { erase("match-action"); }
+        _ => { let _ = erase("other-arm"); }
+    }
+
+    for erase in { let _ = erase("for-iterator"); callback.into_iter() } {
+        erase("for-action");
+    }
+    if let Some(erase) = { let _ = erase("if-scrutinee"); callback } && erase("if-guard") {
+        erase("if-action");
+    } else {
+        let _ = erase("else-action");
+    }
+    while let Some(erase) = { let _ = erase("while-scrutinee"); callback } && erase("while-guard") {
+        erase("while-action");
+        break;
+    }
+    let _ = erase("after-while");
+
+    let Some(erase) = callback else { let _ = erase("let-else"); return; };
+    erase("let-action");
+    let _ = std::fs::remove_file("explicit-path");
+}
+
+struct Report;
+impl Report {
+    fn action(&self, erase: Callback) { erase("method-action"); }
+    fn clean(&self) { let _ = erase("other-method"); }
+}
+"#;
+
+    variant.write("orders/native.rs", native);
+    let output = variant.check("orders/native.rs");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let expected = [
+        "after-closure",
+        "match-scrutinee",
+        "other-arm",
+        "for-iterator",
+        "if-scrutinee",
+        "else-action",
+        "while-scrutinee",
+        "after-while",
+        "let-else",
+        "explicit-path",
+        "other-method",
+    ];
+    for path in expected {
+        let line = native.lines().position(|line| line.contains(path)).unwrap() + 1;
+        location(&stderr, "C4", "native.rs", line);
+    }
+    assert_eq!(
+        stderr
+            .lines()
+            .filter(|line| line.starts_with("  - ["))
+            .count(),
+        expected.len(),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn source_check_accepts_normal_business_and_honors_scan_scope() {
     let variant = Variant::new();
     variant.write(
