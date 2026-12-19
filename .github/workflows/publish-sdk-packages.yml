@@ -13,8 +13,8 @@ permissions:
 
 jobs:
   github-npm:
-    # Execute only the version of this workflow on the canonical default branch.
-    if: github.repository == 'CurioForges/Kernel' && github.ref == 'refs/heads/master'
+    # Owner-requested one-time publication from the existing v0.0.9 Release.
+    if: github.repository == 'CurioForges/Kernel' && github.ref == 'refs/heads/ops/sdk-registry-backfill-v0.0.9' && inputs.release_tag == 'v0.0.9'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -41,13 +41,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          revision=$(python ci/check_sdk_release.py tag "$TAG" HEAD)
+          test "$TAG" = 'v0.0.9'
+          revision=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          test "$revision" = '0f357765d213713e6da66acf23fd370177b9fbad'
+          git merge-base --is-ancestor "$revision" HEAD
           gh release view "$TAG" --json isDraft,isPrerelease,tagName | jq -e --arg tag "$TAG" '
             .tagName == $tag and .isDraft == false and .isPrerelease == false' >/dev/null
           version=${TAG#v}
           npm_asset="atelier-sdk-$version.tgz"
           gh release download "$TAG" --pattern "$npm_asset" --pattern "$npm_asset.sha256" --dir sdk-release
           python ci/check_sdk_release.py assets "sdk-release/$npm_asset"
+          printf '%s  %s\n' '5b2e1eed0a05bc3eee337590179546363188352a02cce3dbca43c0ff425d030d' "sdk-release/$npm_asset" | sha256sum --check
           python ci/stage_github_npm.py "sdk-release/$npm_asset" "$version" sdk-publish
           printf 'Release %s (%s)\n' "$TAG" "$revision" >> "$GITHUB_STEP_SUMMARY"
       - name: Publish and verify GitHub npm version
