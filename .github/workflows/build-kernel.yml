@@ -272,3 +272,12 @@ jobs:
           if [[ $(jq -r .isDraft <<<"$release") == true ]]; then
             gh release edit "$tag" --draft=false
           fi
+
+  npm-packages:
+    needs: publish
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-sdk-packages.yml
+    with:
+      release_tag: ${{ github.ref_name }}

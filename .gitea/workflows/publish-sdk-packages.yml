@@ -14,12 +14,18 @@ concurrency:
 
 jobs:
   gitea-packages:
-    if: github.server_url == 'https://git.curioforge.top' && github.repository == 'Atelier/core-kernel' && github.ref == 'refs/heads/master'
+    if: github.ref_name == 'master'
     runs-on: linux-x64
     timeout-minutes: 15
     env:
       TAG: ${{ inputs.release_tag }}
     steps:
+      - name: Confirm the official Kernel registry source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${GITHUB_SERVER_URL%/}" = 'https://git.curioforge.top'
+          test "${GITHUB_REPOSITORY,,}" = 'atelier/core-kernel'
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
