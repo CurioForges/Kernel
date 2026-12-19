@@ -1,10 +1,14 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
 use rusqlite::Connection;
+#[cfg(windows)]
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::edge::endpoint;
 use crate::supervisor::{configure_process_group, job::DomainTree};
@@ -32,6 +36,8 @@ impl Fixture {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
         configure_process_group(&mut command);
         #[cfg(target_os = "linux")]
         let (child, tree, launcher) = {
@@ -131,9 +137,11 @@ pub(crate) fn fixture(mode: &str) -> Result<(), Box<dyn std::error::Error>> {
             if start != [b'G'] {
                 return Err("invalid tree fixture start".into());
             }
-            let status = Command::new(std::env::current_exe()?)
-                .args(["--kernel-preflight-fixture", "process"])
-                .status()?;
+            let mut leaf = Command::new(std::env::current_exe()?);
+            leaf.args(["--kernel-preflight-fixture", "process"]);
+            #[cfg(windows)]
+            leaf.creation_flags(CREATE_NO_WINDOW);
+            let status = leaf.status()?;
             if !status.success() {
                 return Err("tree fixture leaf failed".into());
             }
