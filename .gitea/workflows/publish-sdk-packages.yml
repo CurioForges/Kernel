@@ -1,0 +1,54 @@
+name: Publish native SDK packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing stable Kernel Release tag (for example v0.1.0)
+        required: true
+        type: string
+
+concurrency:
+  group: sdk-package-publish
+  cancel-in-progress: false
+
+jobs:
+  gitea-packages:
+    if: github.server_url == 'https://git.curioforge.top' && github.repository == 'Atelier/core-kernel' && github.ref == 'refs/heads/master'
+    runs-on: linux-x64
+    timeout-minutes: 15
+    env:
+      TAG: ${{ inputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.13.0'
+      - name: Prepare SDK publishing tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+          npm --version
+          python3 -m venv "$RUNNER_TEMP/sdk-package-tools"
+          "$RUNNER_TEMP/sdk-package-tools/bin/python" -m pip install 'twine==6.2.0'
+      - name: Download and verify published Gitea Release assets
+        env:
+          GITEA_RELEASE_READ_TOKEN: ${{ secrets.ATELIER_PAT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/sdk-package-tools/bin/python" ci/publish_sdk_gitea.py download "$TAG" sdk-release
+      - name: Publish and verify native Gitea packages
+        env:
+          GITEA_PACKAGE_TOKEN: ${{ secrets.SDK_PACKAGE_WRITE_TOKEN }}
+          GITEA_PACKAGE_USERNAME: ${{ vars.SDK_PACKAGE_USERNAME }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${GITEA_PACKAGE_TOKEN:?Missing package write token}"
+          : "${GITEA_PACKAGE_USERNAME:?Missing package writer username}"
+          "$RUNNER_TEMP/sdk-package-tools/bin/python" ci/publish_sdk_gitea.py publish "$TAG" sdk-release

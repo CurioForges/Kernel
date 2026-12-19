@@ -8,11 +8,11 @@ import shutil
 import subprocess
 import sys
 
-from stage_github_npm import ORIGINAL, SCOPED, members
+from stage_github_npm import SCOPED, members
 
 TARGETS = {
     "github": ("https://npm.pkg.github.com", SCOPED),
-    "gitea": ("https://git.curioforge.top/api/packages/Atelier/npm/", ORIGINAL),
+
 }
 
 
@@ -48,7 +48,7 @@ def ensure(run, registry, name, version, archive):
     found = lookup(run, registry, name, version)
     if found is None:
         result = run(["publish", str(archive.resolve()), f"--registry={registry}",
-                      "--ignore-scripts", "--fetch-retries=0", "--json"])
+                      f"--tag=release-{version}", "--ignore-scripts", "--fetch-retries=0", "--json"])
         # If a competing attempt already registered it, only accept matching content.
         for _ in range(5 if result.returncode == 0 else 1):
             found = lookup(run, registry, name, version)

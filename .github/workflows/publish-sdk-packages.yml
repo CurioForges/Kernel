@@ -1,4 +1,4 @@
-name: Publish native SDK package
+name: Publish native SDK packages
 
 on:
   workflow_dispatch:
