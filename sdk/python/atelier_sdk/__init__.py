@@ -930,7 +930,12 @@ class AtelierDomain:
 
 
 def _handler_exception(error):
-    return {"error": "handler_exception", "reason": str(error)}
+    try:
+        reason = str(error)
+    except Exception:  # noqa: BLE001
+        reason = "could not format exception"
+    reason = str.encode(reason, "utf-8", errors="backslashreplace").decode("utf-8")
+    return {"error": "handler_exception", "reason": reason}
 
 
 SYSTEM_EVENTS = {

@@ -40,12 +40,26 @@ async def discover(msg):
     except DomainRequestError as error:
         return {"status": error.status, "error": error.data["error"]}
 
+class UnprintableError(Exception):
+    def __str__(self):
+        raise ValueError("cannot format error")
+
+class InvalidResult(dict):
+    def items(self):
+        raise ValueError("encoding diagnostic \ud800")
+
 def terminal_encoding(msg):
     kind = msg.data["kind"]
     if kind == "exit":
         os._exit(17)
     if kind == "legal":
         raise DomainExecutionFailed({"code": "expected", "details": [None, False, 4]})
+    if kind == "unprintable_error":
+        raise UnprintableError()
+    if kind == "surrogate_error":
+        raise RuntimeError("application diagnostic \ud800")
+    if kind == "surrogate_encoding":
+        return InvalidResult(value=1)
     if kind == "cycle":
         value = []
         value.append(value)
@@ -125,6 +139,11 @@ function terminalEncoding(msg) {
     if (kind === "exit") process.exit(17);
     if (kind === "legal") {
         throw new DomainExecutionFailed({ code: "expected", details: [null, false, 4] });
+    }
+    if (kind === "frame_identity") {
+        msg.message_id = "local-id";
+        msg.target = "fixture.local_copy";
+        return { value: 1 };
     }
     if (kind === "json_semantics") {
         let first = true;
@@ -790,7 +809,7 @@ fn strict_contracts_across_three_sdk_processes() {
 #[test]
 #[ignore = "requires built Rust SDK example and Python/Node runtimes; invoked by Rust SDK CI"]
 fn sdk_handler_terminal_receipts() {
-    let mut missing = Vec::new();
+    let mut failures = Vec::new();
     let target = "fixture.terminal_encoding";
     for sdk in [Sdk::Python, Sdk::Node, Sdk::Rust] {
         let dir = std::env::temp_dir().join(format!("sdk-terminal-{}", uuid::Uuid::new_v4()));
@@ -822,6 +841,9 @@ fn sdk_handler_terminal_receipts() {
                 ("nan", true, "range"),
                 ("inf", false, "range"),
                 ("-inf", true, "range"),
+                ("unprintable_error", false, "could not format exception"),
+                ("surrogate_error", false, r"application diagnostic \ud800"),
+                ("surrogate_encoding", false, r"encoding diagnostic \ud800"),
             ],
             Sdk::Node => &[
                 ("bigint", false, "BigInt"),
@@ -831,6 +853,7 @@ fn sdk_handler_terminal_receipts() {
                 ("mutated", true, "BigInt"),
                 ("toJSON", true, "second serialization failed"),
                 ("json_semantics", false, ""),
+                ("frame_identity", false, ""),
             ],
             Sdk::Rust => &[
                 ("conversion", false, "key must be a string"),
@@ -882,8 +905,8 @@ fn sdk_handler_terminal_receipts() {
                 stored.status,
             );
             let Some(terminal) = terminal else {
-                missing.push(format!(
-                    "{sdk:?} {kind}/{failure} (ledger {:?})",
+                failures.push(format!(
+                    "{sdk:?} {kind}/{failure}: no terminal receipt (ledger {:?})",
                     stored.status
                 ));
                 continue;
@@ -908,6 +931,9 @@ fn sdk_handler_terminal_receipts() {
             if kind == "json_semantics" {
                 assert_eq!(terminal.status, Status::Completed);
                 assert_eq!(payload, json!({"nonfinite": null}));
+            } else if kind == "frame_identity" {
+                assert_eq!(terminal.status, Status::Completed);
+                assert_eq!(payload, json!({"value": 1}));
             } else {
                 assert_eq!(terminal.status, Status::ExecutionFailed);
                 if kind == "legal" {
@@ -924,10 +950,11 @@ fn sdk_handler_terminal_receipts() {
                             "handler_exception"
                         }
                     );
-                    assert!(
-                        payload["reason"].as_str().unwrap().contains(reason),
-                        "{payload}"
-                    );
+                    if !payload["reason"].as_str().unwrap().contains(reason) {
+                        failures.push(format!(
+                            "{sdk:?} {kind}/{failure}: unexpected diagnostic {payload}"
+                        ));
+                    }
                 }
             }
         }
@@ -947,7 +974,7 @@ fn sdk_handler_terminal_receipts() {
         drop(kernel);
         std::fs::remove_dir_all(dir).unwrap();
     }
-    assert!(missing.is_empty(), "missing terminal receipts: {missing:?}");
+    assert!(failures.is_empty(), "terminal receipt failures: {failures:?}");
 }
 
 #[test]

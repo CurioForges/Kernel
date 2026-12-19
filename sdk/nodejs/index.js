@@ -804,14 +804,15 @@ class AtelierDomain {
   }
 
   async _dispatch(frame) {
-    const name = String(frame.target || "").split(".").slice(1).join(".");
+    const { message_id: messageId, target } = frame;
+    const name = String(target || "").split(".").slice(1).join(".");
     const fn = this._handlers.get(name);
     if (!fn) {
-      this.reportReceipt(frame.message_id, frame.target, "target_invalid", { error: "unknown handler" });
+      this.reportReceipt(messageId, target, "target_invalid", { error: "unknown handler" });
       return;
     }
-    this.reportReceipt(frame.message_id, frame.target, "received");
-    this.reportReceipt(frame.message_id, frame.target, "started");
+    this.reportReceipt(messageId, target, "received");
+    this.reportReceipt(messageId, target, "started");
     let status = "completed";
     let result;
     try {
@@ -821,7 +822,7 @@ class AtelierDomain {
       status = "execution_failed";
       result = error instanceof DomainExecutionFailed ? error.payload : handlerException(error);
     }
-    this._reportReceipt(frame.message_id, frame.target, status, result, true);
+    this._reportReceipt(messageId, target, status, result, true);
   }
 }
 
