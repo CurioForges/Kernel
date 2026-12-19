@@ -5,10 +5,12 @@
 Gitea is the version authority. Merging a PR, pushing a branch, or mirroring a
 version tag does not start a formal release under these workflows.
 
-- **Gitea:** Run **Kernel release** manually from `master`. Choose `bump` for a
-  new version, use `resume_tag` to resume from its existing version commit, or
-  supply `notify_tag` to notify downstream repositories for an already published
-  release without rebuilding it.
+- **Gitea:** Merge the version updates and documentation snapshot through a PR.
+  The version commit on the first-parent history of `master` must be titled
+  `release: vX.Y.Z [skip ci]`. Then run **Kernel release** from `master` with
+  `release_tag=vX.Y.Z`. Use the same tag to retry a failed release; the workflow
+  never bumps versions or pushes to `master`. Use `notify_tag` only to notify
+  downstream repositories about an already published release without rebuilding.
 - **GitHub:** After the Gitea release tag is mirrored, manually run **Build Kernel
   and SDKs** on that existing tag:
   `gh workflow run build-kernel.yml --ref vX.Y.Z --repo CurioForges/Kernel`.
