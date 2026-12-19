@@ -1,4 +1,4 @@
-//! Host entry points for submitting a single business message and waiting for its receipt.
+//! Host entry points for submitting a single message and waiting for its receipt.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -77,21 +77,12 @@ struct Invocation {
 
 impl Invocation {
     fn call(&self, message: OutboundMessage) -> io::Result<MessageReceipt> {
-        let [target] = message.targets.as_slice() else {
+        let [_] = message.targets.as_slice() else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "expected one target",
             ));
         };
-        // Public invocation addresses business handlers. Internal services also manage
-        // the caller's domain identity, storage and supervised processes.
-        let namespace = target.split('.').next().unwrap_or_default();
-        if matches!(namespace, "kernel" | "web_ui") {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "expected a business handler",
-            ));
-        }
         let (tx, rx) = mpsc::channel();
         let seq;
         {
@@ -369,7 +360,6 @@ fn http_receipt(
         .map_err(|error| (400, error.to_string()))?;
     invocation.call(message).map_err(|error| {
         let status = match error.kind() {
-            io::ErrorKind::PermissionDenied => 403,
             io::ErrorKind::InvalidInput => 400,
             _ => 503,
         };

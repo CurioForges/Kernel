@@ -53,7 +53,7 @@
 | **域宿主与代际生命周期** | `src/supervisor/mod.rs` | 创建端点并拉起子进程、物理绑定 `domain_id` 身份、代际隔离、崩溃自动恢复，以及候选注册就绪、路由切换与失败回滚。 |
 | **域的进程回收边界** | `src/supervisor/job.rs` · `src/supervisor/linux_guard.rs` | Windows 用 Job Object（`KILL_ON_JOB_CLOSE`，挂接失败或域指定 `windows_job: false` 时退回快照遍历），Unix 按代际建立和清理进程组。Linux 另有同会话、独立进程组的守护进程处理内核意外退出。详见 [进程回收](../capabilities/process-reaping.md)。 |
 | **控制通道（运行期装配）** | `src/frontend/control.rs` | 命名管道上的行分隔 JSON 控制平面：`hello` / `attach` / `detach` / `update` / `list` / `snapshot` / `handlers` / `ping`。不属于域、不进账本、不产生回执；让内核能以**零域**启动并在运行期接入业务域。见 [control-plane.md](../operations/control-plane.md)。 |
-| **业务调用入口** | `src/frontend/invocation.rs` | HTTP 和单次本机 CLI 共用一个内核域客户端，经现有路由、投递与回执机制访问已注册的业务处理器。见 [调用业务处理器](../operations/VARIANT_GUIDE.md#调用业务处理器)。 |
+| **消息调用入口** | `src/frontend/invocation.rs` | HTTP 和单次本机 CLI 共用一个内核域客户端，经现有路由访问业务和内置处理器，并等待终态回执。见 [调用业务处理器](../operations/VARIANT_GUIDE.md#调用业务处理器)。 |
 | **机器宪法与契约检查器** | `src/diag/discipline.rs` | 实现机器宪法（M1–M7）静态与启动期执法（`atelier-kernel --check`），校验配置显式性、表结构防漂移、行级损坏与多语言域源码纪律。 |
 
 ---
@@ -64,7 +64,7 @@
 
 ### 1. `kernel.registry`（服务注册与元数据发现）
 - **说明**。域启动时通过 SDK 提交[处理器契约](../protocol/SDK_CONTRACT.md#business-handler-contracts)。调用 `QueryHandlers` 可查询当前路由及其运行代际的契约。
-- **发现范围**。默认返回完整业务契约，显式使用 `scope=builtin` 或 `scope=all` 可查看内置描述。拓扑列表及业务调用使用业务路由。完整协议以[发现接口](../protocol/SDK_CONTRACT.md#handler-discovery)输出为准。
+- **发现范围**。默认返回完整业务契约，显式使用 `scope=builtin` 或 `scope=all` 可查看内置描述。拓扑列表仍只列业务路由。完整协议以[发现接口](../protocol/SDK_CONTRACT.md#handler-discovery)输出为准。
 
 ### 2. `kernel.storage`（按域隔离存储即消息）
 - **说明**：按域自动建立 `store_<domain_id>` SQLite 数据表。域提交本域写入，内核按[原子数据关联](../capabilities/atomic-data-associations.md)在同一事务内同步获授权的字段。读取类操作通过 `params.domain` 支持跨域只读查询。

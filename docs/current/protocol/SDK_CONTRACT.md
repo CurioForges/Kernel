@@ -67,7 +67,7 @@ own protocols.
 
 ## Handler discovery
 
-Send `QueryHandlers` to `kernel.registry` using authenticated domain IPC, or use the `handlers` operation on the authenticated local control pipe. Python `query_handlers`, Node.js `queryHandlers` and Rust `query_handlers` forward the same parameters. All four paths default to `view=full` and `scope=business`.
+Send `QueryHandlers` to `kernel.registry` using authenticated domain IPC, local `atelier-kernel call` with `--envelope`, or the HTTP invocation endpoint with a message envelope. The authenticated local control pipe also provides a `handlers` operation. Python `query_handlers`, Node.js `queryHandlers` and Rust `query_handlers` forward the same parameters. All paths default to `view=full` and `scope=business`.
 
 | Parameter | Meaning |
 | --- | --- |
@@ -81,7 +81,7 @@ The body has `count`, `routes`, `handlers` and `description`. Results sort by ta
 
 Directory rows keep literal types in `message_types`. Built-in rows also report `frame_types` when they accept native frames, `caller_defined_message_types: true` when callers can publish under their own type, and `accepts_other_message_types: true` when other types use a dispatcher fallback. These optional fields describe capabilities. The literal `message_type` filter still matches only `message_types`.
 
-Built-in messages identify their native protocol and whether they return a completed receipt. Caller-defined message types are marked explicitly, and one-way frames or events have no result. These schemas describe the native protocol. Business schema admission still applies only to business handlers. Discovery displays examples as data and never invokes them. Built-in names are accepted by their existing domain IPC dispatchers. The business call CLI and HTTP invocation continue to address business routes.
+Built-in messages identify their native protocol and whether they return a completed receipt. Caller-defined message types are marked explicitly, and one-way frames or events have no result. These schemas describe the native protocol. Business schema admission still applies only to business handlers. Discovery displays examples as data and never invokes them. Local `atelier-kernel call` and HTTP invocation both send messages through the existing dispatchers and wait for a terminal receipt.
 
 Invalid view, scope and filter types return `invalid_handler_view`, `invalid_handler_scope` and `invalid_handler_filter`. When a projection exceeds the 3 MiB discovery budget, the kernel returns `handler_discovery_limit`; choose directory or narrow a filter. The existing full business size accounting and transport budgets still apply. No partial result is returned.
 
