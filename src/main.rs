@@ -381,9 +381,10 @@ fn run_invocation(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         || args.get(1).is_some_and(|arg| control_cli::is_help(arg))
         || args.get(2..).is_some_and(|opts| opts.iter().any(|arg| control_cli::is_help(arg)))
     {
-        println!("Send one business message to a running kernel over local IPC.\n\n\
+        println!("Send one message to a running kernel over local IPC.\n\n\
             Usage: atelier-kernel call <domain>.<handler> '<JSON>' [OPTIONS]\n\n\
             Legacy form: omit 'call'.\n\n\
+            Targets use the kernel's normal routing, including built-in handlers.\n\n\
             Options:\n\
             \x20 --db <PATH>      Select the running kernel by its ledger path.\n\
             \x20 --config <PATH>  Read the ledger path from a boot config (default: ./kernel_boot.json).\n\
@@ -395,8 +396,7 @@ fn run_invocation(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             Examples (probe.echo must be registered on the selected kernel):\n\
             \x20 atelier-kernel call probe.echo '{{}}' --db ./data/atelier_kernel.db\n\
             \x20 atelier-kernel call probe.echo '{{\"message_type\":\"Probe\",\"params\":{{\"origin\":42}},\"data\":{{\"value\":17}}}}' --envelope --db ./data/atelier_kernel.db\n\n\
-            Prints the terminal receipt. Exit 0 means completed; other results are nonzero.\n\
-            This entry point is for business handlers, not kernel control operations.");
+            Prints the terminal receipt. Exit 0 means completed; other results are nonzero.");
         return Ok(());
     }
     let target = args.first().ok_or("expected a <domain>.<handler> address; see 'atelier-kernel call --help'")?;

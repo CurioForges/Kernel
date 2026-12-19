@@ -80,9 +80,9 @@ my-product-variant/
 | `--smoke-test` | 启动配置中的域，等所有域就绪并注册处理器后退出 |
 | `--smoke-probe <domain.handler> <message-type> <expected-log>` | 配合 `--smoke-test`，执行指定消息的契约示例，校验四阶段回执和该域在探针发出后写入 `hub_logs` 的指定日志，不接受无关启动日志 |
 | `--web-ui` / `--dashboard` | 已移除：内核不再内置网页观察台，传入这两个参数没有任何效果 |
-| `--http-listen <IP:PORT>` | 为常驻内核启用 HTTP 业务调用入口，默认关闭。支持配置启动和运行期装配两种方式 |
+| `--http-listen <IP:PORT>` | 为常驻内核启用 HTTP 调用入口，默认关闭。支持配置启动和运行期装配两种方式 |
 | `--headless` | 禁用 HTTP 监听 |
-| `<domain>.<handler> '<JSON>'` | 向正在运行的内核发起一次本机调用，输出终态回执 |
+| `call <domain>.<handler> '<JSON>'` | 向正在运行的内核发起一次本机调用，输出终态回执。旧写法可省略 `call` |
 | `--envelope` | 单次 CLI 调用使用消息信封，显式填写 `message_type`、`params` 和 `data` |
 | `--cli` | 启动终端交互式 REPL 测试前端域 |
 | `--auto` / `-a` | 运行内置 7 项内核契约与幂等自动化自检套件并退出 |
@@ -102,6 +102,8 @@ my-product-variant/
 
 域在内核中注册处理器一次，IPC、HTTP 和 CLI 都按同一个 `<domain>.<handler>` 地址投递。单次 CLI 使用本机命名端点，默认通过当前目录的 `kernel_boot.json` 选择运行中的内核，也可在 JSON 参数之后指定 `--config <path>` 或 `--db <path>`。
 
+本机 `call` 和 HTTP 都经内核常规路由提交消息，包括内置处理器。内置处理器使用各自既有的消息契约，可用下文的消息信封指定消息类型和参数。
+
 ```bash
 ./atelier-kernel sample_py.ping '{"text":"hello"}' --config ./my-product-variant/kernel_boot.json
 
@@ -115,7 +117,7 @@ curl -H 'Content-Type: application/json' -d '{"text":"hello"}' \
 
 调用等待并返回内核的原始终态回执。HTTP 对内核终态统一返回 `200`，调用结果由回执的 `status` 表示。CLI 将回执以 JSON 写入标准输出，`completed` 退出码为 0，其他终态退出码为 1。HTTP 请求格式错误会在入口返回 HTTP 错误。合法地址对应的域或处理器不存在时，内核返回 `target_invalid`。
 
-HTTP 调用入口面向业务处理器。HTTP 监听端口没有内置认证，示例将其绑定到回环地址，访问权限由部署环境控制。
+HTTP 监听端口没有内置认证，示例将其绑定到回环地址，访问权限由部署环境控制。
 
 `--port-relay` 是内核托管端口转发时自用的内部子进程模式，不要手工调用。
 
