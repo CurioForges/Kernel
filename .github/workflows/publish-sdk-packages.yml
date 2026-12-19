@@ -8,13 +8,20 @@ on:
         required: true
         type: string
 
+  workflow_call:
+    inputs:
+      release_tag:
+        description: Existing stable Kernel Release tag
+        required: true
+        type: string
+
 permissions:
   contents: read
 
 jobs:
   github-npm:
-    # Execute only the version of this workflow on the canonical default branch.
-    if: github.repository == 'CurioForges/Kernel' && github.ref == 'refs/heads/master'
+    # Manual retries use master; automatic calls must match the calling release tag.
+    if: github.repository == 'CurioForges/Kernel' && (github.ref == 'refs/heads/master' || (github.ref_type == 'tag' && github.ref_name == inputs.release_tag))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -22,9 +29,13 @@ jobs:
       packages: write
     env:
       TAG: ${{ inputs.release_tag }}
+    concurrency:
+      group: github-npm-${{ inputs.release_tag }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: master
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5

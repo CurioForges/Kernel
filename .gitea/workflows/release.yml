@@ -305,6 +305,38 @@ jobs:
           sys.argv = ['ci/kernel_release.py', 'publish']
           runpy.run_path('ci/kernel_release.py', run_name='__main__')
 
+  sdk-packages:
+    needs: [prepare, publish]
+    runs-on: local
+    timeout-minutes: 5
+    env:
+      GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
+      GITEA_URL: ${{ github.server_url }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - name: Queue native SDK package publishing
+        shell: ${{ runner.os == 'Windows' && 'python {0}' || 'python3 {0}' }}
+        run: |
+          import json, os, urllib.request
+
+          base = "https://git.curioforge.top"
+          if os.environ["GITEA_URL"].rstrip("/") != base or os.environ["GITHUB_REPOSITORY"].lower() != "atelier/core-kernel":
+              raise SystemExit("Not the official Kernel release repository")
+          payload = json.dumps({"ref": "master", "inputs": {"release_tag": os.environ["TAG"]}}).encode()
+          req = urllib.request.Request(
+              f"{base}/api/v1/repos/Atelier/core-kernel/actions/workflows/publish-sdk-packages.yml/dispatches",
+              data=payload,
+              headers={"Authorization": "token " + os.environ["GITEA_TOKEN"], "Content-Type": "application/json"},
+              method="POST",
+          )
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+
+          with urllib.request.build_opener(NoRedirect).open(req, timeout=20) as res:
+              if res.status != 204:
+                  raise SystemExit(f"Unexpected package dispatch status: {res.status}")
+
   notify-domains:
     needs: [prepare, publish]
     if: always() && !cancelled() && github.ref_name == 'master' && (inputs.notify_tag || needs.publish.result == 'success')
