@@ -33,21 +33,28 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24.13.0'
+      - uses: https://github.com/astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: '0.9.18'
+          enable-cache: 'false'
+          github-token: ''
       - name: Prepare SDK publishing tools
         shell: bash
         run: |
           set -euo pipefail
           node --version
           npm --version
-          python3 -m venv "$RUNNER_TEMP/sdk-package-tools"
-          "$RUNNER_TEMP/sdk-package-tools/bin/python" -m pip install 'twine==6.2.0'
+          tools_dir="$(mktemp -d "$RUNNER_TEMP/sdk-package-tools.XXXXXXXX")"
+          uv venv --python "$(command -v python3)" --no-python-downloads "$tools_dir"
+          uv pip install --python "$tools_dir/bin/python" 'twine==6.2.0'
+          printf 'SDK_PUBLISH_PYTHON=%s\n' "$tools_dir/bin/python" >> "$GITHUB_ENV"
       - name: Download and verify published Gitea Release assets
         env:
           GITEA_RELEASE_READ_TOKEN: ${{ secrets.ATELIER_PAT }}
         shell: bash
         run: |
           set -euo pipefail
-          "$RUNNER_TEMP/sdk-package-tools/bin/python" ci/publish_sdk_gitea.py download "$TAG" sdk-release
+          "$SDK_PUBLISH_PYTHON" ci/publish_sdk_gitea.py download "$TAG" sdk-release
       - name: Publish and verify native Gitea packages
         env:
           GITEA_PACKAGE_TOKEN: ${{ secrets.ATELIER_PAT }}
@@ -55,4 +62,4 @@ jobs:
         run: |
           set -euo pipefail
           : "${GITEA_PACKAGE_TOKEN:?Missing ATELIER_PAT}"
-          "$RUNNER_TEMP/sdk-package-tools/bin/python" ci/publish_sdk_gitea.py publish "$TAG" sdk-release
+          "$SDK_PUBLISH_PYTHON" ci/publish_sdk_gitea.py publish "$TAG" sdk-release
