@@ -202,6 +202,14 @@ def publish(tag, directory, token, username):
         print(f"{kind} {NAME}@{version} {digests[kind]}", flush=True)
 
 
+def account_name(token):
+    account = json.loads(request("/api/v1/user", token))
+    login = account.get("login") if isinstance(account, dict) else None
+    if not isinstance(login, str) or not login.strip():
+        raise ValueError("Gitea did not return the release token account login")
+    return login
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("download", "publish"))
@@ -212,8 +220,8 @@ def main():
     if args.action == "download":
         download(args.tag, args.directory, os.environ["GITEA_RELEASE_READ_TOKEN"])
     else:
-        publish(args.tag, args.directory, os.environ["GITEA_PACKAGE_TOKEN"],
-                os.environ["GITEA_PACKAGE_USERNAME"])
+        token = os.environ["GITEA_PACKAGE_TOKEN"]
+        publish(args.tag, args.directory, token, account_name(token))
 
 
 if __name__ == "__main__":

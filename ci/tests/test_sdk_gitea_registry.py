@@ -58,6 +58,20 @@ default = []
         return json.dumps([{"name": path.name, "size": path.stat().st_size,
                             "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}]).encode()
 
+    def test_publish_uses_release_token_account(self):
+        with patch.dict(gitea.os.environ, {"GITEA_PACKAGE_TOKEN": "test"}, clear=True), \
+             patch.object(sys, "argv", ["publish_sdk_gitea.py", "publish", self.tag, str(self.directory)]), \
+             patch.object(gitea, "check_tag"), \
+             patch.object(gitea, "request", return_value=b'{"login":"publisher"}') as req, \
+             patch.object(gitea, "publish") as publish:
+            gitea.main()
+            req.assert_called_once_with("/api/v1/user", "test")
+            publish.assert_called_once_with(self.tag, self.directory, "test", "publisher")
+            req.return_value = b'{}'
+            with self.assertRaisesRegex(ValueError, "account login"):
+                gitea.main()
+            self.assertEqual(publish.call_count, 1)
+
     def test_cargo_metadata_and_unchanged_bytes(self):
         original = self.paths["cargo"].read_bytes()
         body = gitea.cargo_body(original, self.version)
