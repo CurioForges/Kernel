@@ -1,0 +1,176 @@
+[
+  [
+    "Start",
+    "index",
+    "Documentation index",
+    "README.md"
+  ],
+  [
+    "Start",
+    "getting-started",
+    "Getting started",
+    "operations/QUICKSTART.md"
+  ],
+  [
+    "Start",
+    "concepts",
+    "Core concepts",
+    "architecture/concepts.md"
+  ],
+  [
+    "Guides",
+    "domains",
+    "Build a domain",
+    "operations/VARIANT_GUIDE.md"
+  ],
+  [
+    "Guides",
+    "capabilities",
+    "Capabilities and contracts",
+    "capabilities/INDEX.md"
+  ],
+  [
+    "Guides",
+    "storage",
+    "Storage queries and paging",
+    "capabilities/storage-query-pagination.md"
+  ],
+  [
+    "Guides",
+    "atomic-data-associations",
+    "Atomic data associations",
+    "capabilities/atomic-data-associations.md"
+  ],
+  [
+    "Guides",
+    "indexes",
+    "Storage indexes",
+    "capabilities/storage-indexes.md"
+  ],
+  [
+    "Guides",
+    "observation",
+    "Observation and logs",
+    "capabilities/observation.md"
+  ],
+  [
+    "Guides",
+    "lifecycle",
+    "Domain lifecycle and control",
+    "operations/control-plane.md"
+  ],
+  [
+    "Reference",
+    "python",
+    "Python SDK",
+    "sdk/python.md"
+  ],
+  [
+    "Reference",
+    "node",
+    "Node.js SDK",
+    "sdk/nodejs.md"
+  ],
+  [
+    "Reference",
+    "rust",
+    "Rust SDK",
+    "sdk/rust.md"
+  ],
+  [
+    "Reference",
+    "contract",
+    "SDK and message contract",
+    "protocol/SDK_CONTRACT.md"
+  ],
+  [
+    "Reference",
+    "cli",
+    "CLI and error handling",
+    "operations/cli.md"
+  ],
+  [
+    "Internals",
+    "architecture",
+    "Architecture",
+    "architecture/ARCHITECTURE.md"
+  ],
+  [
+    "Internals",
+    "boundaries",
+    "Architectural boundaries",
+    "architecture/CONSTITUTION.md"
+  ],
+  [
+    "Examples",
+    "examples",
+    "Examples",
+    "examples/README.md"
+  ],
+  [
+    "Guides",
+    "transport",
+    "IPC transport",
+    "capabilities/transport.md"
+  ],
+  [
+    "Guides",
+    "ports",
+    "Managed port bindings",
+    "capabilities/port-bindings.md"
+  ],
+  [
+    "Guides",
+    "process-cleanup",
+    "Process-tree cleanup",
+    "capabilities/process-reaping.md"
+  ],
+  [
+    "Guides",
+    "process-diagnostics",
+    "Process diagnostics",
+    "capabilities/process-diagnostics.md"
+  ],
+  [
+    "Guides",
+    "backpressure",
+    "Outbox backpressure",
+    "capabilities/outbox-overflow.md"
+  ],
+  [
+    "Guides",
+    "progress",
+    "Task progress",
+    "capabilities/progress.md"
+  ],
+  [
+    "Guides",
+    "log-paging",
+    "Log queries and pagination",
+    "capabilities/log-query-pagination.md"
+  ],
+  [
+    "Guides",
+    "domain-state",
+    "Domain state observation",
+    "capabilities/domain-state-observation.md"
+  ],
+  [
+    "Reference",
+    "message-identity",
+    "Message identity",
+    "protocol/MESSAGE_IDENTITY.md"
+  ],
+  [
+    "Version",
+    "release",
+    "Release notes",
+    "release/README.md"
+  ],
+  [
+    "Version",
+    "distribution",
+    "Distribution and checksums",
+    "operations/GITHUB_DISTRIBUTION.md"
+  ]
+]
