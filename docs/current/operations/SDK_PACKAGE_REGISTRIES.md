@@ -24,7 +24,7 @@ credential-provider = "cargo:token"
 ## 维护者登记发行版
 
 1. 先按原流程完成各平台的正式 Kernel Release，确认 SDK 附件和 SHA-256 已齐全。
-2. 在正式仓库的 `master` 手动运行 **Publish native SDK packages**，填同一个稳定版本标签，如 `v0.1.0`。Gitea 发布三件；GitHub 仅运行 npm 发布。推送、PR、普通合并、Release 创建都不会自动触发登记。
+2. 在正式仓库的 `master` 手动运行 **Publish native SDK packages**，填同一个稳定版本标签，如 `v0.1.0`。该标签的源码必须已经包含注册表工作流引入的 `ci/check_sdk_release.py`；工作流拒绝启用前的历史版本。Gitea 发布三件；GitHub 仅运行 npm 发布。推送、PR、普通合并、Release 创建都不会自动触发登记。
 3. Gitea 下载步骤借用现有 Release 工作流所用凭据的仓库读取权限；上传步骤只使用有 Atelier 包写权限的独立 `SDK_PACKAGE_WRITE_TOKEN`，及其账户名配置 `SDK_PACKAGE_USERNAME`。GitHub 使用该仓库工作流的 `GITHUB_TOKEN`（当前 job 的 `packages: write`）。已有 GitHub 包如未授权仓库 Actions 访问，先由包管理员授权。注册表包可见性沿用平台设置，仓库公开不代表包默认匿名可读。
 4. Gitea 原样上传 wheel、npm tgz、crate；GitHub npm 只在暂存包变更 scope 和注册表元数据。发布后按精确版本校验注册表摘要。相同版本且字节一致可安全重试，摘要不同立即失败，不删除或覆盖旧包。npm 使用版本专属 dist-tag，不移动已有 `latest`；安装时使用确切版本。平台之间独立，部分失败重跑相同标签即可。
 

@@ -23,6 +23,11 @@ def check_tag(tag, main):
     manifest = subprocess.check_output(["git", "show", f"{sha}:Cargo.toml"])
     if tomllib.loads(manifest.decode("utf-8"))["package"]["version"] != version:
         raise ValueError("release tag and kernel manifest version differ")
+    # This file was introduced with the native registry workflows. Checking the
+    # tagged tree, not today's checkout, excludes pre-rollout Releases without
+    # guessing the first release version or relying on publish timestamps.
+    if not subprocess.check_output(["git", "ls-tree", "--name-only", sha, "--", "ci/check_sdk_release.py"]):
+        raise ValueError("release predates native SDK registry rollout; historical backfill is disabled")
     return sha
 
 
