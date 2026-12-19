@@ -25,7 +25,7 @@ credential-provider = "cargo:token"
 
 1. 先按原流程完成各平台的正式 Kernel Release，确认 SDK 附件和 SHA-256 已齐全。
 2. 正式 Release 发布并校验后，发版工作流自动登记相同版本的 SDK：Gitea 登记三种语言，GitHub 登记 npm。PR、普通合并、单独推送标签、草稿和通知任务不会登记。失败补发时，可以从正式仓库的 `master` 手动运行 **Publish native SDK packages**，填写同一个正式标签（如 `v0.1.0`）；只允许已合并版本的正式 Release，不补发早于注册表接入的历史版本。
-3. Gitea 下载步骤借用现有 Release 工作流所用凭据的仓库读取权限；上传步骤只使用有 Atelier 包写权限的独立 `SDK_PACKAGE_WRITE_TOKEN`，及其账户名配置 `SDK_PACKAGE_USERNAME`。GitHub 使用该仓库工作流的 `GITHUB_TOKEN`（当前 job 的 `packages: write`）。已有 GitHub 包如未授权仓库 Actions 访问，先由包管理员授权。注册表包可见性沿用平台设置，仓库公开不代表包默认匿名可读。
+3. Gitea 下载与登记共用正式 Release 工作流已有的 `ATELIER_PAT`，须能读取发布账号和 Release，并能写入 Atelier 软件包。PyPI 用户名从 Gitea 获取令牌对应的账号，不另配变量。GitHub 使用该仓库工作流的 `GITHUB_TOKEN`（当前 job 的 `packages: write`）。已有 GitHub 包如未授权仓库 Actions 访问，先由包管理员授权。注册表包可见性沿用平台设置，仓库公开不代表包默认匿名可读。
 4. Gitea 原样上传 wheel、npm tgz、crate；GitHub npm 只在暂存包变更 scope 和注册表元数据。发布后按精确版本校验注册表摘要。相同版本且字节一致可安全重试，摘要不同立即失败，不删除或覆盖旧包。npm 使用版本专属 dist-tag，不移动已有 `latest`；安装时使用确切版本。平台之间独立，部分失败重跑相同标签即可。
 
 参考：[Gitea Package Registry](https://docs.gitea.com/usage/packages/overview/)、[Cargo Publish API](https://doc.rust-lang.org/cargo/reference/registry-web-api.html#publish)、[GitHub npm Registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry)。

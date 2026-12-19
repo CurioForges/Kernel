@@ -50,11 +50,9 @@ jobs:
           "$RUNNER_TEMP/sdk-package-tools/bin/python" ci/publish_sdk_gitea.py download "$TAG" sdk-release
       - name: Publish and verify native Gitea packages
         env:
-          GITEA_PACKAGE_TOKEN: ${{ secrets.SDK_PACKAGE_WRITE_TOKEN }}
-          GITEA_PACKAGE_USERNAME: ${{ vars.SDK_PACKAGE_USERNAME }}
+          GITEA_PACKAGE_TOKEN: ${{ secrets.ATELIER_PAT }}
         shell: bash
         run: |
           set -euo pipefail
-          : "${GITEA_PACKAGE_TOKEN:?Missing package write token}"
-          : "${GITEA_PACKAGE_USERNAME:?Missing package writer username}"
+          : "${GITEA_PACKAGE_TOKEN:?Missing ATELIER_PAT}"
           "$RUNNER_TEMP/sdk-package-tools/bin/python" ci/publish_sdk_gitea.py publish "$TAG" sdk-release
