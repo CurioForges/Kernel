@@ -1,0 +1,60 @@
+name: Publish native SDK package
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing stable Kernel Release tag (for example v0.1.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  github-npm:
+    # Execute only the version of this workflow on the canonical default branch.
+    if: github.repository == 'CurioForges/Kernel' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ${{ inputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.13.0'
+          registry-url: 'https://npm.pkg.github.com'
+          scope: '@curioforges'
+      - name: Verify published Release and stage scoped SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          revision=$(python ci/check_sdk_release.py tag "$TAG" HEAD)
+          gh release view "$TAG" --json isDraft,isPrerelease,tagName | jq -e --arg tag "$TAG" '
+            .tagName == $tag and .isDraft == false and .isPrerelease == false' >/dev/null
+          version=${TAG#v}
+          npm_asset="atelier-sdk-$version.tgz"
+          gh release download "$TAG" --pattern "$npm_asset" --pattern "$npm_asset.sha256" --dir sdk-release
+          python ci/check_sdk_release.py assets "sdk-release/$npm_asset"
+          python ci/stage_github_npm.py "sdk-release/$npm_asset" "$version" sdk-publish
+          printf 'Release %s (%s)\n' "$TAG" "$revision" >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish and verify GitHub npm version
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=${TAG#v}
+          python ci/publish_sdk_npm.py github "$version" "sdk-publish/curioforges-atelier-sdk-$version.tgz" | tee -a "$GITHUB_STEP_SUMMARY"
