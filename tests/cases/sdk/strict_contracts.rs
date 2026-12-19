@@ -140,6 +140,10 @@ function terminalEncoding(msg) {
     if (kind === "legal") {
         throw new DomainExecutionFailed({ code: "expected", details: [null, false, 4] });
     }
+    if (kind === "unprintable_error") throw Object.create(null);
+    if (kind === "unprintable_toJSON") {
+        return { toJSON() { throw Object.create(null); } };
+    }
     if (kind === "frame_identity") {
         msg.message_id = "local-id";
         msg.target = "fixture.local_copy";
@@ -852,6 +856,8 @@ fn sdk_handler_terminal_receipts() {
                 ("cycle", true, "circular"),
                 ("mutated", true, "BigInt"),
                 ("toJSON", true, "second serialization failed"),
+                ("unprintable_error", false, "could not format exception"),
+                ("unprintable_toJSON", false, "could not format exception"),
                 ("json_semantics", false, ""),
                 ("frame_identity", false, ""),
             ],

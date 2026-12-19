@@ -34,7 +34,13 @@ class DomainExecutionFailed extends Error {
 }
 
 function handlerException(error) {
-  return { error: "handler_exception", reason: String(error?.message || error) };
+  let reason;
+  try {
+    reason = String(error?.message || error);
+  } catch {
+    reason = "could not format exception";
+  }
+  return { error: "handler_exception", reason };
 }
 
 class FileNamespace {
