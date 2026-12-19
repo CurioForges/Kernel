@@ -54,6 +54,7 @@
 | **域的进程回收边界** | `src/supervisor/job.rs` · `src/supervisor/linux_guard.rs` | Windows 用 Job Object（`KILL_ON_JOB_CLOSE`，挂接失败或域指定 `windows_job: false` 时退回快照遍历），Unix 按代际建立和清理进程组。Linux 另有同会话、独立进程组的守护进程处理内核意外退出。详见 [进程回收](../capabilities/process-reaping.md)。 |
 | **控制通道（运行期装配）** | `src/frontend/control.rs` | 命名管道上的行分隔 JSON 控制平面：`hello` / `attach` / `detach` / `update` / `list` / `snapshot` / `handlers` / `ping`。不属于域、不进账本、不产生回执；让内核能以**零域**启动并在运行期接入业务域。见 [control-plane.md](../operations/control-plane.md)。 |
 | **消息调用入口** | `src/frontend/invocation.rs` | HTTP 和单次本机 CLI 共用一个内核域客户端，经现有路由访问业务和内置处理器，并等待终态回执。见 [调用业务处理器](../operations/VARIANT_GUIDE.md#调用业务处理器)。 |
+| **持久宿主启动预检** | `src/preflight/` | 在打开正式入口和启动业务域前检查实际路径、平台能力和独立持久服务。报告期限、启动结果与清理状态。见[启动预检](../operations/preflight.md)。 |
 | **机器宪法与契约检查器** | `src/diag/discipline.rs` | 实现机器宪法（M1–M7）静态与启动期执法（`atelier-kernel --check`），校验配置显式性、表结构防漂移、行级损坏与多语言域源码纪律。 |
 
 ---

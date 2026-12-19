@@ -222,7 +222,7 @@ impl Drop for DatabaseOwner {
     }
 }
 
-pub(super) fn acquire_database_owner(
+pub(crate) fn acquire_database_owner(
     path: &Path,
 ) -> Result<(std::path::PathBuf, DatabaseOwner), StorageError> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -276,7 +276,11 @@ pub(super) fn acquire_database_owner(
         .truncate(false)
         .open(std::path::PathBuf::from(lock_path))?;
     owner.try_lock().map_err(|error| {
-        StorageError::Io(std::io::Error::other(format!(
+        let kind = match &error {
+            std::fs::TryLockError::WouldBlock => std::io::ErrorKind::WouldBlock,
+            std::fs::TryLockError::Error(error) => error.kind(),
+        };
+        StorageError::Io(std::io::Error::new(kind, format!(
             "cannot acquire exclusive kernel database owner for {}: {error}",
             canonical.display()
         )))

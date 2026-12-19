@@ -98,6 +98,12 @@ pub fn verify_sqlite_table_columns(
     Ok(())
 }
 
+pub(crate) fn sqlite_journal_settings(conn: &Connection) -> rusqlite::Result<(String, i64)> {
+    let mode = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    let sync = conn.pragma_query_value(None, "synchronous", |row| row.get(0))?;
+    Ok((mode, sync))
+}
+
 /// Stored row representation returned by `StorageQuery`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredRecord {
@@ -210,6 +216,10 @@ impl DomainStorageEngine {
             warned_missing_orders: Mutex::new(HashSet::new()),
             _owner: owner,
         })
+    }
+
+    pub(crate) fn journal_settings(&self) -> rusqlite::Result<(String, i64)> {
+        sqlite_journal_settings(&self.conn.lock())
     }
 
     /// Backfills field discovery and builds outstanding expression indexes during maintenance.

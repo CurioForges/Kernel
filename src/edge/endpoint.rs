@@ -31,6 +31,8 @@ pub fn bind(path: &str) -> io::Result<EndpointListener> {
 }
 
 pub use imp::{EndpointListener, EndpointReader, EndpointStream, EndpointWriter};
+#[cfg(windows)]
+pub(crate) use imp::server_process_id;
 pub(crate) use imp::{bind_local, connect};
 pub(crate) use imp::{ControlListener, ControlStream};
 
@@ -261,6 +263,7 @@ mod imp {
             security: *const c_void,
         ) -> *mut c_void;
         fn ConnectNamedPipe(handle: *mut c_void, overlapped: *mut c_void) -> i32;
+        fn GetNamedPipeServerProcessId(handle: *mut c_void, pid: *mut u32) -> i32;
         fn WaitNamedPipeW(name: *const u16, timeout: u32) -> i32;
         fn FlushFileBuffers(handle: *mut c_void) -> i32;
         fn ReadFile(handle: *mut c_void, buf: *mut u8, len: u32, read: *mut u32, overlapped: *mut c_void) -> i32;
@@ -478,6 +481,14 @@ mod imp {
             }
             Err(wait_error)
         }
+    }
+
+    pub(crate) fn server_process_id(pipe: &File) -> io::Result<u32> {
+        let mut pid = 0;
+        if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(pid)
     }
 
     pub fn connect(path: &str) -> io::Result<File> {

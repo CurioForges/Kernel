@@ -19,11 +19,24 @@ use crate::router::KernelRouter;
 
 pub mod client;
 pub mod config;
-mod job;
+pub(crate) mod job;
 #[cfg(target_os = "linux")]
 mod linux_guard;
 #[cfg(target_os = "linux")]
-mod linux_launcher;
+pub(crate) mod linux_launcher;
+
+pub(crate) fn configure_process_group(_command: &mut Command) {
+    #[cfg(unix)]
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        _command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
 
 use crate::supervisor::client::DomainPipeClient;
 pub use crate::supervisor::config::{
@@ -549,17 +562,7 @@ impl DomainSupervisorInner {
             if let Some(dir) = &spec.working_dir {
                 cmd.current_dir(dir);
             }
-            // Unix：独立进程组，停域时 kill(-pid) 才能带走整棵树。
-            #[cfg(unix)]
-            unsafe {
-                use std::os::unix::process::CommandExt;
-                cmd.pre_exec(|| {
-                    if libc::setsid() == -1 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
+            configure_process_group(cmd);
         };
 
         let command_str = if cfg!(windows) && spec.command == "python3" {

@@ -658,6 +658,10 @@ impl KernelLogHub {
         self.store.persistence_error()
     }
 
+    pub(crate) fn flush(&self, timeout: Duration) -> Result<(), StorageError> {
+        self.store.flush(timeout)
+    }
+
     /// Queries persisted logs from SQLite `hub_logs`.
     pub fn query_logs(
         &self,
