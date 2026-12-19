@@ -10,7 +10,8 @@ use std::{
 };
 
 const PYTHON: &str = r#"
-import asyncio, json, sys
+import asyncio, json, os, sys
+from decimal import Decimal
 from pathlib import Path
 from atelier_sdk import AtelierDomain, DomainExecutionFailed, DomainRequestError
 
@@ -38,6 +39,38 @@ async def discover(msg):
         return await domain.query_handlers(**msg.data)
     except DomainRequestError as error:
         return {"status": error.status, "error": error.data["error"]}
+
+class UnprintableError(Exception):
+    def __str__(self):
+        raise ValueError("cannot format error")
+
+class InvalidResult(dict):
+    def items(self):
+        raise ValueError("encoding diagnostic \ud800")
+
+def terminal_encoding(msg):
+    kind = msg.data["kind"]
+    if kind == "exit":
+        os._exit(17)
+    if kind == "legal":
+        raise DomainExecutionFailed({"code": "expected", "details": [None, False, 4]})
+    if kind == "unprintable_error":
+        raise UnprintableError()
+    if kind == "surrogate_error":
+        raise RuntimeError("application diagnostic \ud800")
+    if kind == "surrogate_encoding":
+        return InvalidResult(value=1)
+    if kind == "cycle":
+        value = []
+        value.append(value)
+    elif kind == "decimal":
+        value = Decimal("1.25")
+    else:
+        value = float(kind)
+    payload = {"value": value}
+    if msg.data["failure"]:
+        raise DomainExecutionFailed(payload)
+    return payload
 
 async def bridge(msg):
     query = await domain.query_handlers(target="fixture.exercise")
@@ -71,6 +104,7 @@ for definition in config["handlers"]:
     domain.handler(name, definition)({
         "read": lambda msg: {"calls": calls}, "bridge": bridge, "discover": discover, "scalar": lambda msg: msg.data,
         "collision": lambda msg: msg.data, "events": lambda msg: list(events),
+        "terminal_encoding": terminal_encoding,
     }.get(name, exercise))
 asyncio.run(domain.run_async(on_start=start))
 "#;
@@ -100,6 +134,53 @@ async function discover(msg) {
         return { status: error.status, error: error.data.error };
     }
 }
+function terminalEncoding(msg) {
+    const { kind, failure } = msg.data;
+    if (kind === "exit") process.exit(17);
+    if (kind === "legal") {
+        throw new DomainExecutionFailed({ code: "expected", details: [null, false, 4] });
+    }
+    if (kind === "unprintable_error") throw Object.create(null);
+    if (kind === "unprintable_toJSON") {
+        return { toJSON() { throw Object.create(null); } };
+    }
+    if (kind === "frame_identity") {
+        msg.message_id = "local-id";
+        msg.target = "fixture.local_copy";
+        return { value: 1 };
+    }
+    if (kind === "json_semantics") {
+        let first = true;
+        return {
+            toJSON() {
+                if (!first) throw new Error("successful result was serialized twice");
+                first = false;
+                return { missing: undefined, fn() {}, nonfinite: Infinity };
+            },
+        };
+    }
+    if (kind === "mutated") {
+        const payload = { value: 1 };
+        const error = new DomainExecutionFailed(payload);
+        payload.value = 1n;
+        throw error;
+    }
+    if (kind === "toJSON") {
+        let first = true;
+        const error = new DomainExecutionFailed({
+            toJSON() {
+                if (!first) throw new Error("second serialization failed");
+                first = false;
+                return { value: 1 };
+            },
+        });
+        throw error;
+    }
+    const payload = { value: 1n };
+    if (kind === "cycle") payload.value = payload;
+    if (failure) throw new DomainExecutionFailed(payload);
+    return payload;
+}
 async function bridge(msg) {
     const query = await domain.queryHandlers({ target: "fixture.exercise" });
     const version = query.handlers[0].contract.version;
@@ -114,7 +195,7 @@ async function bridge(msg) {
 }
 const callbacks = {
     read: () => ({ calls }), bridge, discover, scalar: msg => msg.data,
-    collision: msg => msg.data, events: () => events.slice(),
+    collision: msg => msg.data, events: () => events.slice(), terminal_encoding: terminalEncoding,
 };
 for (const definition of config.handlers) {
     domain.handler(definition.name, callbacks[definition.name] || exercise, definition);
@@ -727,6 +808,179 @@ fn strict_contracts_across_three_sdk_processes() {
     for sdk in [Sdk::Python, Sdk::Node, Sdk::Rust] {
         conformance(sdk);
     }
+}
+
+#[test]
+#[ignore = "requires built Rust SDK example and Python/Node runtimes; invoked by Rust SDK CI"]
+fn sdk_handler_terminal_receipts() {
+    let mut failures = Vec::new();
+    let target = "fixture.terminal_encoding";
+    for sdk in [Sdk::Python, Sdk::Node, Sdk::Rust] {
+        let dir = std::env::temp_dir().join(format!("sdk-terminal-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let kernel =
+            AtelierKernel::open_with_db_and_root(dir.join("test.db"), dir.join("files")).unwrap();
+        let mut handlers = definitions(1);
+        handlers.as_array_mut().unwrap().push(json!({
+            "name": "terminal_encoding", "purpose": "Exercise handler result encoding", "version": 1,
+            "messages": [{
+                "message_type": "Encode", "params_schema": {"const": {}},
+                "data_schema": {"type": "object"}, "result_schema": true,
+                "example": {"params": {}, "data": {"kind": "legal"}, "result": {}},
+            }]
+        }));
+        kernel
+            .supervisor()
+            .spawn_process_domain(spec(sdk, &dir, "terminal", handlers, false))
+            .unwrap();
+        wait(|| kernel.router().active_routes().iter().any(|r| r == target));
+        let client = kernel.attach_domain("caller");
+        let cases: &[(&str, bool, &str)] = match sdk {
+            Sdk::Python => &[
+                ("decimal", false, "Decimal"),
+                ("decimal", true, "Decimal"),
+                ("cycle", false, "Circular"),
+                ("cycle", true, "Circular"),
+                ("nan", false, "range"),
+                ("nan", true, "range"),
+                ("inf", false, "range"),
+                ("-inf", true, "range"),
+                ("unprintable_error", false, "could not format exception"),
+                ("surrogate_error", false, r"application diagnostic \ud800"),
+                ("surrogate_encoding", false, r"encoding diagnostic \ud800"),
+            ],
+            Sdk::Node => &[
+                ("bigint", false, "BigInt"),
+                ("bigint", true, "BigInt"),
+                ("cycle", false, "circular"),
+                ("cycle", true, "circular"),
+                ("mutated", true, "BigInt"),
+                ("toJSON", true, "second serialization failed"),
+                ("unprintable_error", false, "could not format exception"),
+                ("unprintable_toJSON", false, "could not format exception"),
+                ("json_semantics", false, ""),
+                ("frame_identity", false, ""),
+            ],
+            Sdk::Rust => &[
+                ("conversion", false, "key must be a string"),
+                ("panic", false, "fixture handler panic"),
+            ],
+        };
+
+        for &(kind, failure, reason) in cases.iter().chain(&[("legal", true, "")]) {
+            let id = client.send_one(
+                vec![target.into()],
+                "Encode",
+                json!({}),
+                json!({"kind": kind, "failure": failure}),
+            );
+            assert_eq!(receipt(&client, &id, Some(Status::Started)).target, target);
+            let terminal = match client.recv_frame_timeout(Duration::from_secs(2)) {
+                Ok(KernelToDomainFrame::Receipt(r)) => Some(r),
+                Ok(other) => panic!("unexpected frame: {other:?}"),
+                Err(_) => None,
+            };
+            let stored = kernel.ledger().get_persisted_record(&id).unwrap();
+            let next_id = client.send_one(
+                vec!["fixture.exercise".into()],
+                "Exercise",
+                json!({}),
+                json!({"value": 7}),
+            );
+            for status in [
+                Status::Sent,
+                Status::Received,
+                Status::Started,
+                Status::Completed,
+            ] {
+                let KernelToDomainFrame::Receipt(next) =
+                    client.recv_frame_timeout(Duration::from_secs(5)).unwrap()
+                else {
+                    panic!("expected a receipt for the next legal call");
+                };
+                assert_eq!(
+                    (next.message_id.as_str(), next.status),
+                    (next_id.as_str(), status)
+                );
+                if status == Status::Completed {
+                    assert_eq!(next.data, Some(json!({"value": 7})));
+                }
+            }
+            eprintln!(
+                "{sdk:?} {kind}/{failure} {id}: caller={terminal:?}, ledger={:?}, next=completed",
+                stored.status,
+            );
+            let Some(terminal) = terminal else {
+                failures.push(format!(
+                    "{sdk:?} {kind}/{failure}: no terminal receipt (ledger {:?})",
+                    stored.status
+                ));
+                continue;
+            };
+            assert_eq!(
+                (terminal.message_id.as_str(), terminal.target.as_str()),
+                (id.as_str(), target)
+            );
+            assert_eq!(
+                (stored.target.as_str(), stored.status, &stored.data),
+                (target, terminal.status, &terminal.data)
+            );
+            let observations = kernel.observer().snapshot();
+            assert_eq!(
+                observations
+                    .iter()
+                    .filter(|event| event.message_id == id && event.status.is_terminal())
+                    .count(),
+                1
+            );
+            let payload = terminal.data.unwrap();
+            if kind == "json_semantics" {
+                assert_eq!(terminal.status, Status::Completed);
+                assert_eq!(payload, json!({"nonfinite": null}));
+            } else if kind == "frame_identity" {
+                assert_eq!(terminal.status, Status::Completed);
+                assert_eq!(payload, json!({"value": 1}));
+            } else {
+                assert_eq!(terminal.status, Status::ExecutionFailed);
+                if kind == "legal" {
+                    assert_eq!(
+                        payload,
+                        json!({"code": "expected", "details": [null, false, 4]})
+                    );
+                } else {
+                    assert_eq!(
+                        payload["error"],
+                        if kind == "conversion" {
+                            "conversion"
+                        } else {
+                            "handler_exception"
+                        }
+                    );
+                    if !payload["reason"].as_str().unwrap().contains(reason) {
+                        failures.push(format!(
+                            "{sdk:?} {kind}/{failure}: unexpected diagnostic {payload}"
+                        ));
+                    }
+                }
+            }
+        }
+        let exited = call(&client, target, "Encode", json!({"kind": "exit"}));
+        assert_eq!(exited.status, Status::ExecutionFailed);
+        assert_eq!(
+            exited.data.as_ref().unwrap()["error"],
+            "target_domain_faulted"
+        );
+        let stored = kernel
+            .ledger()
+            .get_persisted_record(&exited.message_id)
+            .unwrap();
+        assert_eq!((stored.status, stored.data), (exited.status, exited.data));
+        eprintln!("{sdk:?} process exit: caller and ledger agree on target_domain_faulted");
+        drop(client);
+        drop(kernel);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    assert!(failures.is_empty(), "terminal receipt failures: {failures:?}");
 }
 
 #[test]

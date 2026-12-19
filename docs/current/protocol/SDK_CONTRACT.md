@@ -126,6 +126,8 @@ SDK 负责命名端点传输、JSON-Lines 编解码、handler 分发、回执上
 
 - `_dispatch` 在域内**没有该 handler** 时回 `target_invalid`：路由仍在，是**本域自己**对无法处理的消息给出的回执，不是内核的准入裁决。
 - handler 抛出的非 `DomainExecutionFailed` 异常由 SDK 兜底上报 `execution_failed`，载荷固定为 `{error:"handler_exception", reason}`。这是 SDK 定义的兜底 schema；业务需要自己的错误结构时应显式抛 `DomainExecutionFailed`。
+- Python / Node.js SDK 对 handler 的返回值和 `DomainExecutionFailed` 载荷执行终态回执编码。编码失败时，SDK 用原 `message_id` 和 `target` 上报 `execution_failed`，沿用 `{error:"handler_exception", reason}`，其中 `reason` 描述编码错误。合法业务错误按既有 JSON 语义传递。Python 的终态回执拒绝 `NaN` 和正负无穷。Node.js 继续使用 `JSON.stringify` 的值转换规则，例如对象属性中的 `undefined` 被省略，非有限数编码为 `null`。Rust 的 handler 返回值和错误载荷均为 `serde_json::Value`，应用对象到 `Value` 的转换由 handler 处理。
+- 内核接受并持久化 Durable 消息的终态，再向调用方发布。SDK 的编码兜底发生在写入 IPC 之前。IPC 写入失败沿用传输故障路径，未完成消息由内核按 [C3 故障收敛规则](../architecture/CONSTITUTION.md#c3--四阶段回执与零盲发契约)处理。
 - 回执状态若既不在四阶段（`sent`/`received`/`started`）也不在终态集合内，计入 `stats().unknown_statuses` 并丢弃，绝不静默当作"非终态"永久等待；找不到归属的回执计入 `unmatched_receipts`，无法解析的帧计入 `malformed_frames`。
 
 本地状态与内核状态用词分离：`local_backpressure`（端到端已关闭，帧从未写入）、`transport_closed`（读端点 EOF/错误）、`result_in_use`（`forget_result` 时该结果仍有等待者）、`unknown_message`（此 SDK 实例当前没有该 ID 的可等待结果；不区分从未持有或已释放）——**这四个都不是内核终态**，不会被内核发出，也不代表内核对这些消息的任何判断。
