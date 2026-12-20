@@ -1,5 +1,7 @@
 # Atelier Rust SDK
 
+Runtime guarantees and responsibility boundaries for the installed kernel: `atelier-kernel handlers --runtime-trust` (append `--json` for structured help).
+
 Independent crate, no dependency on kernel internals. Single cloneable AtelierDomain, snake_case, Tokio async IPC on Unix domain sockets and Windows named pipes. No default timeout or business retry.
 
 ```sh

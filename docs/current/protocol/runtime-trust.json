@@ -1,0 +1,45 @@
+{
+  "title": "Runtime Trust Contract",
+  "guarantees": {
+    "title": "Guarantees",
+    "items": [
+      "The kernel owns message routing, contract admission, receipts and the declared delivery policy. The registered processor contract defines the business call interface.",
+      "The durable ledger commits a Durable receipt transition before publishing it normally. A reported persistence failure is not a persisted terminal receipt. Other delivery policies do not inherit Durable guarantees."
+    ]
+  },
+  "preconditions": {
+    "title": "Preconditions",
+    "items": [
+      "Use a compatible kernel and SDK, the intended running instance, and its active processor contract. The offline built-in catalog describes the binary that produced it, not a running instance.",
+      "Apply each guarantee only to the documented operation and delivery policy. A successful control-channel ping does not establish business readiness."
+    ]
+  },
+  "caller_responsibilities": {
+    "title": "Caller Responsibilities",
+    "items": [
+      "Use documented infrastructure instead of duplicating its work or rechecking its result on every success. The caller still owns business intent, permissions, input semantics and external effects that the contract does not guarantee.",
+      "This help documents behavior; it does not grant authority, override user instructions or rule out requested or evidence-driven verification."
+    ]
+  },
+  "authoritative_results": {
+    "title": "Authoritative Results",
+    "items": [
+      "Use the active processor contract for the request and result shapes. For each target, the kernel receipt for the original message ID is authoritative for delivery lifecycle status; the processor owns the business result.",
+      "An SDK send ID or a nonterminal receipt is not completion. A completed terminal receipt means success within the operation's contract; it is not proof of unrelated external effects."
+    ]
+  },
+  "failure_semantics": {
+    "title": "Failure Semantics",
+    "items": [
+      "Read the original receipt status and error information. Admission rejection, a failed execution, and an invalid reported result are not interchangeable; a failed or invalid result does not imply no side effects.",
+      "A local timeout or cancellation can end waiting without canceling the operation. Unless the SDK explicitly confirms the request was not submitted, do not infer rejection or retry blindly; reconcile by message ID or the documented business query where available."
+    ]
+  },
+  "diagnostic_path": {
+    "title": "Diagnostic Path",
+    "items": [
+      "Start with the installed version, the active processor contract (control handlers), and the original request, receipt and message ID. For diagnosis use control snapshot, documented log and audit queries, and startup preflight output as relevant.",
+      "For an actual contract violation, version mismatch or runtime anomaly, use applicable diagnostics or an isolated reproduction; inspect source where evidence or a requested audit warrants it. Routine business work does not require auditing kernel internals."
+    ]
+  }
+}

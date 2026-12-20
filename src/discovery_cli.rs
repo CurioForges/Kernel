@@ -8,6 +8,8 @@ pub const OPTIONS: &str = "[--domain DOMAIN] [--target DOMAIN.HANDLER] [--handle
 [--message-type TYPE] [--view directory|full] [--json]";
 pub const DEFAULTS: &str = "Defaults to a text directory, or full text with --target. \
 Use --view to select the level of detail and --json for a JSON envelope.";
+pub const TRUST_HELP: &str = "atelier-kernel handlers --runtime-trust [--json]";
+const TRUST_CONTRACT: &str = include_str!("../docs/current/protocol/runtime-trust.json");
 
 #[derive(Default)]
 pub struct Output {
@@ -97,6 +99,9 @@ pub fn run_offline(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> 
     let mut params = json!({});
     let mut builtin = false;
     let mut args = args.iter();
+    if args.as_slice().first().is_some_and(|arg| arg == "--runtime-trust") {
+        return print_runtime_trust(&args.as_slice()[1..]);
+    }
     if args.len() == 0 {
         print_help();
         return Ok(true);
@@ -135,8 +140,43 @@ fn print_help() {
     println!(
         "Usage: atelier-kernel handlers --builtin {OPTIONS}\n\n\
         Read compiled-in domain protocols offline, without a kernel instance or token.\n\
-        {DEFAULTS}\n\nExample: atelier-kernel handlers --builtin --target kernel.storage --json"
+        {DEFAULTS}\n\nExample: atelier-kernel handlers --builtin --target kernel.storage --json\n\n\
+        Runtime guarantees and responsibilities: {TRUST_HELP}"
     );
+}
+
+fn print_runtime_trust(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
+    let json_output = match args {
+        [] => false,
+        [arg] if arg == "--json" => true,
+        [arg] if super::control_cli::is_help(arg) => {
+            println!("Usage: {TRUST_HELP}\n\nShow the installed binary's Runtime Trust Contract offline.");
+            return Ok(true);
+        }
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("expected '{TRUST_HELP}'"),
+            ).into());
+        }
+    };
+    let mut contract: Value = serde_json::from_str(TRUST_CONTRACT)?;
+    let version = env!("CARGO_PKG_VERSION");
+    if json_output {
+        contract["kernel_version"] = json!(version);
+        println!("{}", serde_json::to_string(&json!({"id":null,"ok":true,"data":contract}))?);
+    } else {
+        println!("{} (kernel {version})", contract["title"].as_str().unwrap());
+        for key in ["guarantees", "preconditions", "caller_responsibilities", "authoritative_results",
+                    "failure_semantics", "diagnostic_path"] {
+            let section = &contract[key];
+            println!("\n{}", section["title"].as_str().unwrap());
+            for item in section["items"].as_array().unwrap() {
+                println!("  - {}", item.as_str().unwrap());
+            }
+        }
+    }
+    Ok(true)
 }
 
 fn print_text(data: &Value) -> Result<(), serde_json::Error> {

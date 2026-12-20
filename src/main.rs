@@ -258,6 +258,7 @@ fn print_help() {
     println!("  atelier-kernel [OPTIONS]");
     println!("  atelier-kernel control <OP> [ARGS] --pipe <NAME>");
     println!("  atelier-kernel handlers --builtin {}", discovery_cli::OPTIONS);
+    println!("  {}", discovery_cli::TRUST_HELP);
     println!("  atelier-kernel call <domain>.<handler> '<JSON>' [--config <path> | --db <path>] [--envelope]");
     println!("  atelier-kernel <domain>.<handler> '<JSON>' [--config <path> | --db <path>] [--envelope]");
     println!();
