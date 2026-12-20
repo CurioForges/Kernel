@@ -1,0 +1,26 @@
+{
+  "sdk": {
+    "mirrors": ["https://github.com/CurioForges/Kernel/releases/download/v{version}"],
+    "checksum_suffix": ".sha256",
+    "python": "atelier_sdk-{version}-py3-none-any.whl",
+    "node": "atelier-sdk-{version}.tgz",
+    "rust": "atelier-sdk-{version}.crate"
+  },
+  "tools": {
+    "uv_release": "https://api.github.com/repos/astral-sh/uv/releases/latest",
+    "node_index": "https://nodejs.org/dist/index.json",
+    "node_release": "https://nodejs.org/dist/v{version}",
+    "node_checksums": "SHASUMS256.txt",
+    "rust_channel": "https://static.rust-lang.org/dist/channel-rust-stable.toml",
+    "rustup_release": "https://static.rust-lang.org/rustup/release-stable.toml",
+    "rustup_archive": "https://static.rust-lang.org/rustup/archive/{version}/{target}/rustup-init{exe}"
+  },
+  "platforms": {
+    "windows-x86_64": ["x86_64-pc-windows-msvc", "win-x64", "zip"],
+    "windows-aarch64": ["aarch64-pc-windows-msvc", "win-arm64", "zip"],
+    "linux-x86_64": ["x86_64-unknown-linux-gnu", "linux-x64", "tar.gz"],
+    "linux-aarch64": ["aarch64-unknown-linux-gnu", "linux-arm64", "tar.gz"],
+    "macos-x86_64": ["x86_64-apple-darwin", "darwin-x64", "tar.gz"],
+    "macos-aarch64": ["aarch64-apple-darwin", "darwin-arm64", "tar.gz"]
+  }
+}
