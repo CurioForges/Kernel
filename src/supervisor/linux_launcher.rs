@@ -14,12 +14,12 @@ type Launch = io::Result<(Child, DomainTree)>;
 type Request = (Command, mpsc::SyncSender<Launch>);
 
 #[derive(Default)]
-pub(super) struct DomainLauncher {
+pub(crate) struct DomainLauncher {
     sender: Mutex<Option<mpsc::SyncSender<Request>>>,
 }
 
 impl DomainLauncher {
-    pub(super) fn spawn(&self, cmd: Command) -> Launch {
+    pub(crate) fn spawn(&self, cmd: Command) -> Launch {
         let sender = {
             let mut guard = self.sender.lock();
             if guard.is_none() {

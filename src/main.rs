@@ -93,7 +93,7 @@ fn run_variant_smoke_test(
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("[SmokeTest] Booting variant from config: {}", config_path);
     let kernel =
-        AtelierKernel::open_with_db_and_root(&boot_config.db_path, &boot_config.project_root)?;
+        AtelierKernel::open_cli_host(&boot_config.db_path, &boot_config.project_root)?;
 
     if boot_config.domains.is_empty() {
         return Err("No domains declared in boot configuration".into());
@@ -348,7 +348,7 @@ fn run_control_host(
         absolute_path(&db_path),
         absolute_path(&project_root),
     );
-    let kernel = std::sync::Arc::new(AtelierKernel::open_with_db_and_root(
+    let kernel = std::sync::Arc::new(AtelierKernel::open_cli_host(
         &boot_config.db_path,
         &boot_config.project_root,
     )?);
@@ -422,6 +422,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
 
     match args.get(1).map(String::as_str) {
+        Some("--kernel-preflight-fixture") if args.len() == 3 => {
+            return AtelierKernel::run_preflight_fixture(&args[2]);
+        }
         Some("control") => {
             if !control_cli::run(&args[2..])? {
                 std::process::exit(1);
@@ -538,14 +541,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if args.iter().any(|a| a == "--auto" || a == "-a") {
-        let kernel = AtelierKernel::open_with_db_and_root(&boot_config.db_path, &boot_config.project_root)?;
+        let kernel = AtelierKernel::open_cli_host(&boot_config.db_path, &boot_config.project_root)?;
         let frontend = InteractiveFrontendDomain::attach_and_boot(&kernel);
         frontend.run_all_automated_demos();
         return Ok(());
     }
 
     if args.iter().any(|a| a == "--cli") {
-        let kernel = AtelierKernel::open_with_db_and_root(&boot_config.db_path, &boot_config.project_root)?;
+        let kernel = AtelierKernel::open_cli_host(&boot_config.db_path, &boot_config.project_root)?;
         let frontend = InteractiveFrontendDomain::attach_and_boot(&kernel);
         frontend.run_repl();
         return Ok(());
@@ -554,7 +557,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listen = http_listen(&args)?;
     #[cfg(windows)]
     let shutdown_event = shutdown::ShutdownEvent::new()?;
-    let kernel = AtelierKernel::open_with_db_and_root(&boot_config.db_path, &boot_config.project_root)?;
+    let kernel = AtelierKernel::open_cli_host(&boot_config.db_path, &boot_config.project_root)?;
     let _invocation = InvocationHost::start(&kernel, &boot_config.db_path, listen)
         .map_err(std::io::Error::other)?;
     let spawned = kernel.supervisor().boot_from_config(&boot_config);

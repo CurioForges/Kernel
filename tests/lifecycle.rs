@@ -29,3 +29,6 @@ mod shutdown;
 #[cfg(target_os = "linux")]
 #[path = "cases/lifecycle/parent_death.rs"]
 mod parent_death;
+
+#[path = "cases/lifecycle/preflight.rs"]
+mod preflight;
