@@ -259,9 +259,13 @@ impl AtelierDomain {
         }
         rx.await.map_err(|_|DomainRequestError::local("transport_closed",json!({"submitted":true,"reason":"frame not confirmed written"})))
     }
+    /// Submit to one target and return its message ID after the initial receipt.
+    /// None waits without a local deadline. A timeout after enqueue leaves delivery uncertain.
+    /// Returns DomainRequestError on local transport rejection or timeout.
     pub async fn send(&self, target: &str, message_type: &str, params: Value, data: Value, timeout: Option<Duration>) -> Result<String> {
         Ok(self.send_many(&[target], message_type, params, data, timeout).await?.remove(0))
     }
+    /// Return message IDs in deduplicated target order. An empty target list is invalid_request.
     pub async fn send_many(&self, targets: &[&str], message_type: &str, params: Value, data: Value, timeout: Option<Duration>) -> Result<Vec<String>> {
         let mut names = Vec::new();
         for t in targets {
@@ -287,6 +291,8 @@ impl AtelierDomain {
         // Once queued, delivery may be uncertain on timeout. Never authorize a blind resend.
         wait_value(rx, timeout.map(|t|t.saturating_sub(started.elapsed()))).await
     }
+    /// Return the completed receipt or DomainRequestError for an unknown ID or failed terminal receipt.
+    /// A local timeout keeps the result available for a later wait.
     pub async fn wait_result(&self, id: &str, timeout: Option<Duration>) -> Result<Receipt> {
         let rx = {
             let mut s = self.0.state.lock().unwrap();
@@ -299,6 +305,7 @@ impl AtelierDomain {
         guard.observed = !matches!(&r, Err(e) if e.status == "local_timeout");
         completed(r?)
     }
+    /// Wait concurrently. Returns the receipt or error for each ID in input order.
     pub async fn wait_results(&self, ids: &[String], timeout: Option<Duration>) -> Vec<Result<Receipt>> {
         // Each wait starts together; preserve order and individual failure.
         let mut jobs = tokio::task::JoinSet::new();
@@ -312,6 +319,7 @@ impl AtelierDomain {
         }
         out
     }
+    /// Release a tracked result. Returns result_in_use while another waiter holds it.
     pub fn forget_result(&self, id: &str) -> Result<bool> {
         let mut s = self.0.state.lock().unwrap();
         if s.results.get(id).is_some_and(|e| e.waiters > 0) {
@@ -319,6 +327,8 @@ impl AtelierDomain {
         }
         Ok(s.results.remove(id).is_some())
     }
+    /// Submit and await the completed receipt. Releases its local result slot on exit.
+    /// Use send and wait_result separately when a later wait is needed after a local timeout.
     pub async fn request(&self, target: &str, message_type: &str, params: Value, data: Value, timeout: Option<Duration>) -> Result<Receipt> {
         let id = self.send(target,message_type,params,data,timeout).await?;
         // request owns its result. As in Python/Node, callers who need late receipts
@@ -566,5 +576,7 @@ async fn connect() -> io::Result<(impl AsyncRead+Unpin+Send+'static, impl AsyncW
 }
 
 mod facilities;
+mod describe;
+pub use describe::{describe, source_matches, VERSION};
 pub use facilities::{StorageAssociationDeclaration, StorageAssociationMember, StorageAssociationWriteOptions};
 #[cfg(test)] mod tests;

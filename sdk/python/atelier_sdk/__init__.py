@@ -6,6 +6,8 @@
 
 __version__ = "0.0.10"
 
+from ._describe import describe
+
 import asyncio
 import io
 import json
@@ -176,6 +178,7 @@ class AtelierDomain:
 
     # ── 能力 2：注册处理器 ──────────────────────────────────────────────
     def handler(self, name, contract):
+        """Return a decorator registering the handler and its explicit contract."""
         def register(fn):
             self._handlers[name] = fn
             self._contracts.append({**contract, "name": name})
@@ -185,6 +188,16 @@ class AtelierDomain:
 
     # ── 能力 3/4：发消息 / 请求 ────────────────────────────────────────
     async def send(self, targets, message_type, params=None, data=_UNSET, *, timeout=None):
+        """Submit and wait for the initial receipts.
+
+        A string target returns one message ID. An iterable returns unique IDs
+        in target order. Omitted data and None params are sent as empty objects.
+        Timeout is in seconds. None waits without a local deadline.
+        Raises ValueError for no targets and DomainRequestError on transport failure.
+        asyncio.TimeoutError or cancellation can leave delivery uncertain.
+
+        Example: await domain.send("worker.ping", "ping", timeout=5)
+        """
         if self._closed or self._transport_closed:
             # 端到端已关闭：消息不可能交给内核，必须显式拒绝而不是静默丢弃后等超时。
             self._stats["local_backpressure"] += 1
@@ -238,6 +251,10 @@ class AtelierDomain:
             self._stats["dropped_orphan_receipts"] += 1
 
     async def request(self, target, message_type, params=None, data=_UNSET, *, timeout=None):
+        """Submit and return the completed receipt, releasing the local result on exit.
+
+        Raises the same transport, timeout and terminal errors as send and wait_result.
+        """
         message_id = await self.send(target, message_type, params, data, timeout=timeout)
         try:
             return await self.wait_result(message_id, timeout=timeout)
@@ -246,6 +263,11 @@ class AtelierDomain:
 
     # ── 能力 5：等待 / 遗忘 ────────────────────────────────────────────
     async def wait_result(self, message_id, *, timeout=None):
+        """Return the completed receipt for a locally tracked message ID.
+
+        Raises DomainRequestError for an unknown ID or a failed terminal receipt.
+        A local asyncio.TimeoutError leaves the result available for a later wait.
+        """
         entry = self._results.get(message_id)
         if entry is None:
             # 当前实例没有这个 ID 的可等待结果；本地槽已释放与从未持有无法在这里区分。
@@ -266,9 +288,11 @@ class AtelierDomain:
                 self._results.pop(message_id, None)
 
     async def wait_results(self, message_ids, *, timeout=None):
+        """Wait concurrently and return completed receipts in input order."""
         return await asyncio.gather(*(self.wait_result(mid, timeout=timeout) for mid in message_ids))
 
     def forget_result(self, message_id):
+        """Release a tracked result. Raises DomainRequestError while it has waiters."""
         entry = self._results.get(message_id)
         if entry and entry["waiters"]:
             raise DomainRequestError("result_in_use", message_id=message_id)

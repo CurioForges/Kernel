@@ -127,18 +127,23 @@ export interface TransportStats {
 }
 
 export declare class DomainRequestError extends Error {
+  constructor(status: string, data?: Json | null, messageId?: string | null);
   status: string;
   data: Json | null;
   message_id: string | null;
 }
 
 export declare class DomainExecutionFailed extends Error {
+  constructor(payload: Json);
   payload: Json;
 }
 
 export declare class FileNamespace {
+  constructor(root: string, submit: (virtualPath: string, objectId: string) => void, prefix?: string);
   root: string;
   prefix: string;
+  cache: Map<string, string>;
+  byPhysical: Map<string, string>;
   matches(path: string): boolean;
   normalize(path: string): string;
   resolve(path: string, forWrite: boolean): string;
@@ -184,10 +189,15 @@ export declare class AtelierDomain {
   handler(name: string, fn: Handler, contract: HandlerContract): this;
 
   // 3/4/5. messages
-  /** 字符串目标返回单个 id，数组目标返回有序 id 列表。 */
+  /** 字符串目标返回单个消息 ID，数组目标返回有序去重列表。timeout 单位为毫秒，默认持续等待初始回执。
+   * @throws {DomainRequestError} Transport rejection or local timeout. A timeout after submission leaves delivery uncertain.
+   * @example const id = await domain.send("worker.ping", "ping", {}, {}, { timeout: 5000 });
+   */
   send(target: string, messageType: string, params?: Json, data?: JsonValue, options?: { timeout?: number }): Promise<string>;
   send(targets: string[], messageType: string, params?: Json, data?: JsonValue, options?: { timeout?: number }): Promise<string[]>;
+  /** Submit and wait for the terminal receipt. Releases the local result slot when the request ends. */
   request(target: string, messageType: string, params?: Json, data?: JsonValue, options?: { timeout?: number }): Promise<MessageReceipt>;
+  /** Wait for a local result. Rejects unknown IDs and unsuccessful terminal receipts with DomainRequestError. */
   waitResult(messageId: string, options?: { timeout?: number }): Promise<MessageReceipt>;
   waitResults(messageIds: string[], options?: { timeout?: number }): Promise<MessageReceipt[]>;
   forgetResult(messageId: string): boolean;
@@ -250,10 +260,9 @@ export declare class AtelierDomain {
   // 13. C4 objects
   enableFileInterception(root?: string): FileNamespace;
   putObject(virtualPath: string): Promise<Json>;
-  getObject(objectId: string): Promise<Json>;
-  deleteObject(objectId: string): Promise<Json>;
-  fileObjectId(virtualPath: string): string | null;
-  refreshFileIndex(): Promise<Json>;
+  getObject(virtualPath: string, owner?: string): Promise<Json>;
+  deleteObject(virtualPath: string, owner?: string): Promise<Json>;
+  listObjects(owner?: string): Promise<Json>;
 
   // 14/15. logger and ports
   readonly logger: Logger;
@@ -264,3 +273,20 @@ export declare class AtelierDomain {
   run(options?: { onStart?: () => unknown | Promise<unknown>; onClose?: () => unknown | Promise<unknown>; storageAssociations?: StorageAssociationDeclaration[] }): Promise<void>;
   shutdown(): void;
 }
+
+export interface DescriptionEntry {
+  name: string;
+  kind: string;
+  signature: string;
+  documentation: string;
+  implementation?: string;
+}
+
+/** Return the public source declarations, or the overloads for an exact name.
+ * @throws {RangeError} If the name is absent.
+ */
+export declare function describe(symbol?: string): {
+  language: "node";
+  version: string;
+  entries: DescriptionEntry[];
+};

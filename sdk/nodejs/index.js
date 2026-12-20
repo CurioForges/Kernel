@@ -880,4 +880,4 @@ function withTimeout(promise, seconds) {
 // 与旧 SDK 一致：模块加载时就认领 IPC 端点。
 const IPC_PATHS = claimIpcPaths();
 
-module.exports = { AtelierDomain, DomainRequestError, DomainExecutionFailed, FileNamespace };
+module.exports = { AtelierDomain, DomainRequestError, DomainExecutionFailed, FileNamespace, describe: require("./describe.js") };
