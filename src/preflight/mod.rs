@@ -302,6 +302,20 @@ fn directory(path: &Path) -> Probe {
     })
 }
 
+fn required_scratch_failure(error: io::Error) -> Outcome {
+    let kind = error.kind();
+    let outcome = Outcome::from(error);
+    match kind {
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => Outcome {
+            status: Status::Failed,
+            reason: "required_directory_not_writable",
+            suggestion: "Make the required directory writable by the kernel and restart.",
+            ..outcome
+        },
+        _ => outcome,
+    }
+}
+
 fn file_probe(dir: &Path) -> Probe {
     let file = dir.join("file");
     let mut writer = fs::OpenOptions::new()
@@ -363,7 +377,7 @@ pub(crate) fn prerequisites(
                 if let Some(dir) = dir {
                     let mut scratch = None;
                     p.check("E02", dir, || {
-                        let created = Scratch::new(dir)?;
+                        let created = Scratch::new(dir).map_err(required_scratch_failure)?;
                         let result = file_probe(&created.0);
                         scratch = Some(created);
                         result
@@ -391,7 +405,7 @@ pub(crate) fn prerequisites(
     );
     if blocked {
         return Err(io::Error::other(
-            "kernel preflight confirmed a required directory is unavailable",
+            "kernel preflight confirmed a required directory is unavailable or not writable",
         )
         .into());
     }
@@ -450,6 +464,21 @@ pub(crate) use platform::fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scratch_permission_or_read_only_errors_block_but_uncertain_errors_warn() {
+        for kind in [
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::ReadOnlyFilesystem,
+        ] {
+            let outcome = required_scratch_failure(io::Error::from(kind));
+            assert!(outcome.status == Status::Failed);
+            assert_eq!(outcome.reason, "required_directory_not_writable");
+        }
+        let outcome = required_scratch_failure(io::Error::from(io::ErrorKind::WouldBlock));
+        assert!(outcome.status == Status::Warning);
+        assert_eq!(outcome.reason, "os_operation_failed");
+    }
 
     #[test]
     fn timed_out_probe_is_unverified_and_can_finish_its_own_cleanup() {
