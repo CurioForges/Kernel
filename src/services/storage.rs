@@ -2,25 +2,31 @@ use std::{collections::HashSet, path::Path, sync::Arc};
 
 use parking_lot::Mutex;
 use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, params, params_from_iter, types::Value as SqlValue,
+    Connection, OpenFlags, OptionalExtension, TransactionBehavior, params, params_from_iter,
+    types::Value as SqlValue,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 
 use crate::core::protocol::{
-    KernelMessage, MSG_STORAGE_DELETE, MSG_STORAGE_INSERT, MSG_STORAGE_QUERY, MSG_STORAGE_UPDATE,
-    now_millis,
+    KernelMessage, MSG_STORAGE_ASSOCIATION_QUERY, MSG_STORAGE_DELETE, MSG_STORAGE_INSERT, MSG_STORAGE_QUERY,
+    MSG_STORAGE_UPDATE, now_millis,
 };
 use crate::services::ledger::DatabaseOwner;
 
 mod indexes;
 mod pagination;
+pub(crate) mod associations;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
     #[error("invalid storage query: {0}")]
     InvalidStorageQuery(String),
+    #[error("invalid storage association request: {0}")]
+    InvalidAssociation(String),
+    #[error("{reason}")]
+    AssociationRejected { code: &'static str, reason: String },
     #[error("invalid log query: {0}")]
     InvalidLogQuery(String),
     #[error("kernel resource exhausted: {0}")]
@@ -90,6 +96,12 @@ pub fn verify_sqlite_table_columns(
         });
     }
     Ok(())
+}
+
+pub(crate) fn sqlite_journal_settings(conn: &Connection) -> rusqlite::Result<(String, i64)> {
+    let mode = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    let sync = conn.pragma_query_value(None, "synchronous", |row| row.get(0))?;
+    Ok((mode, sync))
 }
 
 /// Stored row representation returned by `StorageQuery`.
@@ -188,6 +200,7 @@ impl DomainStorageEngine {
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
         )?;
         conn.execute_batch(indexes::SCHEMA)?;
+        associations::initialize(&mut conn)?;
         let cursor_signing_key = pagination::signing_key(&mut conn)?;
         let page_reader = path
             .map(|path| {
@@ -203,6 +216,10 @@ impl DomainStorageEngine {
             warned_missing_orders: Mutex::new(HashSet::new()),
             _owner: owner,
         })
+    }
+
+    pub(crate) fn journal_settings(&self) -> rusqlite::Result<(String, i64)> {
+        sqlite_journal_settings(&self.conn.lock())
     }
 
     /// Backfills field discovery and builds outstanding expression indexes during maintenance.
@@ -232,6 +249,7 @@ impl DomainStorageEngine {
         let conn = self.conn.lock();
         conn.execute_batch(&ddl)?;
         verify_sqlite_table_columns(&conn, &table, DOMAIN_TABLE_COLUMNS)?;
+        associations::protect_new_table(&conn, domain, &table)?;
         Ok(table)
     }
 
@@ -242,10 +260,19 @@ impl DomainStorageEngine {
     /// - `StorageInsert`, `StorageUpdate`, and `StorageDelete` strictly enforce write isolation
     ///   to `msg.source_domain`.
     pub fn execute_message(&self, msg: &KernelMessage) -> Result<Value, StorageError> {
+        self.execute_message_for_generation(msg, associations::AssociationWriteContext {
+            current_generation: true, declaration: None,
+        })
+    }
+
+    pub(crate) fn execute_message_for_generation(
+        &self, msg: &KernelMessage, context: associations::AssociationWriteContext<'_>,
+    ) -> Result<Value, StorageError> {
         let source_domain = &msg.source_domain;
         let requested_domain = Self::requested_target_domain(msg);
 
         match msg.message_type.as_str() {
+            MSG_STORAGE_ASSOCIATION_QUERY => self.association_message(msg),
             MSG_STORAGE_QUERY => {
                 let query_domain = requested_domain.unwrap_or(source_domain);
                 self.handle_query(query_domain, msg)
@@ -261,9 +288,9 @@ impl DomainStorageEngine {
                 }
                 let table = self.ensure_domain_table(source_domain)?;
                 match msg.message_type.as_str() {
-                    MSG_STORAGE_INSERT => self.handle_insert(source_domain, &table, msg),
-                    MSG_STORAGE_UPDATE => self.handle_update(&table, msg),
-                    MSG_STORAGE_DELETE => self.handle_delete(&table, msg),
+                    MSG_STORAGE_INSERT => self.handle_insert(source_domain, &table, msg, context),
+                    MSG_STORAGE_UPDATE => self.handle_update(&table, msg, context),
+                    MSG_STORAGE_DELETE => self.handle_delete(&table, msg, context.declaration),
                     _ => unreachable!(),
                 }
             }
@@ -285,6 +312,7 @@ impl DomainStorageEngine {
         domain: &str,
         table: &str,
         msg: &KernelMessage,
+        context: associations::AssociationWriteContext<'_>,
     ) -> Result<Value, StorageError> {
         let record_id = msg
             .params
@@ -307,21 +335,22 @@ impl DomainStorageEngine {
             .unwrap_or(false);
 
         let params_str = serde_json::to_string(&msg.params)?;
-        let data_str = serde_json::to_string(&msg.data)?;
         let now = now_millis();
 
         let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         // Check existing record for idempotency on `message_id` or `record_id`.
-        let existing_msg_id: Option<String> = conn
+        let existing: Option<(String, String)> = tx
             .query_row(
-                &format!("SELECT message_id FROM {table} WHERE record_id = ?1"),
+                &format!("SELECT message_id, data FROM {table} WHERE record_id = ?1"),
                 params![record_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
 
-        if let Some(prev_msg_id) = existing_msg_id {
+        let mut data = msg.data.clone();
+        if let Some((prev_msg_id, previous_data)) = existing {
             if prev_msg_id == msg.message_id {
                 return Ok(json!({
                     "domain": domain,
@@ -336,7 +365,7 @@ impl DomainStorageEngine {
                     domain.to_string(),
                 ));
             }
-            let tx = conn.transaction()?;
+            let initialized = associations::synchronize(&tx, msg, record_id, Some(&previous_data), &mut data, now, context)?;
             tx.execute(
                 &format!(
                     "UPDATE {table}
@@ -348,12 +377,13 @@ impl DomainStorageEngine {
                     category,
                     msg.message_type,
                     params_str,
-                    data_str,
+                    serde_json::to_string(&data)?,
                     now,
                     record_id
                 ],
             )?;
-            indexes::discover_write(&tx, table, &msg.data, Some(&msg.params))?;
+            indexes::discover_write(&tx, table, &data, Some(&msg.params))?;
+            associations::complete_initialization(&tx, initialized)?;
             tx.commit()?;
             return Ok(json!({
                 "domain": domain,
@@ -363,7 +393,7 @@ impl DomainStorageEngine {
             }));
         }
 
-        let tx = conn.transaction()?;
+        let initialized = associations::synchronize(&tx, msg, record_id, None, &mut data, now, context)?;
         tx.execute(
             &format!(
                 "INSERT INTO {table} (record_id, message_id, category, message_type, params, data, created_at, updated_at)
@@ -375,12 +405,13 @@ impl DomainStorageEngine {
                 category,
                 msg.message_type,
                 params_str,
-                data_str,
+                serde_json::to_string(&data)?,
                 now,
                 now
             ],
         )?;
-        indexes::discover_write(&tx, table, &msg.data, Some(&msg.params))?;
+        indexes::discover_write(&tx, table, &data, Some(&msg.params))?;
+        associations::complete_initialization(&tx, initialized)?;
         tx.commit()?;
 
         Ok(json!({
@@ -644,7 +675,9 @@ impl DomainStorageEngine {
         })
     }
 
-    fn handle_update(&self, table: &str, msg: &KernelMessage) -> Result<Value, StorageError> {
+    fn handle_update(
+        &self, table: &str, msg: &KernelMessage, context: associations::AssociationWriteContext<'_>,
+    ) -> Result<Value, StorageError> {
         let record_id = msg
             .params
             .get("record_id")
@@ -659,7 +692,8 @@ impl DomainStorageEngine {
             .unwrap_or(true);
 
         let mut conn = self.conn.lock();
-        let existing_data: Option<String> = conn
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing_data: Option<String> = tx
             .query_row(
                 &format!("SELECT data FROM {table} WHERE record_id = ?1"),
                 params![record_id],
@@ -668,13 +702,19 @@ impl DomainStorageEngine {
             .optional()?;
 
         let Some(existing_raw) = existing_data else {
+            if msg.params.get("expected_revision").is_some() {
+                return Err(StorageError::AssociationRejected {
+                    code: "association_revision_conflict",
+                    reason: "conditional update requires an existing record".into(),
+                });
+            }
             return Ok(json!({
                 "record_id": record_id,
                 "updated_count": 0,
             }));
         };
 
-        let final_data = if patch_mode {
+        let mut final_data = if patch_mode {
             let mut value = Self::decode_record_json(table, record_id, "data", 0, &existing_raw)?;
             merge_json_objects(&mut value, &msg.data);
             value
@@ -682,20 +722,19 @@ impl DomainStorageEngine {
             msg.data.clone()
         };
 
-        let new_data_str = serde_json::to_string(&final_data)?;
         let now = now_millis();
-
-        let tx = conn.transaction()?;
+        let initialized = associations::synchronize(&tx, msg, record_id, Some(&existing_raw), &mut final_data, now, context)?;
         let updated = tx.execute(
             &format!(
                 "UPDATE {table}
                  SET message_id = ?1, data = ?2, updated_at = ?3
                  WHERE record_id = ?4"
             ),
-            params![msg.message_id, new_data_str, now, record_id],
+            params![msg.message_id, serde_json::to_string(&final_data)?, now, record_id],
         )?;
         if updated != 0 {
             indexes::discover_write(&tx, table, &final_data, None)?;
+            associations::complete_initialization(&tx, initialized)?;
         }
         tx.commit()?;
 
@@ -706,24 +745,30 @@ impl DomainStorageEngine {
         }))
     }
 
-    fn handle_delete(&self, table: &str, msg: &KernelMessage) -> Result<Value, StorageError> {
+    fn handle_delete(
+        &self, table: &str, msg: &KernelMessage,
+        declaration: Option<&associations::PreparedAssociationDeclaration>,
+    ) -> Result<Value, StorageError> {
         let record_id = msg.params.get("record_id").and_then(Value::as_str);
         let category = msg.params.get("category").and_then(Value::as_str);
 
-        let conn = self.conn.lock();
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        associations::reject_delete(&tx, &msg.source_domain, table, record_id, category, declaration)?;
         let deleted = if let Some(rid) = record_id {
-            conn.execute(
+            tx.execute(
                 &format!("DELETE FROM {table} WHERE record_id = ?1"),
                 params![rid],
             )?
         } else if let Some(cat) = category {
-            conn.execute(
+            tx.execute(
                 &format!("DELETE FROM {table} WHERE category = ?1"),
                 params![cat],
             )?
         } else {
             return Err(StorageError::MissingParameter("record_id or category"));
         };
+        tx.commit()?;
 
         Ok(json!({
             "deleted_count": deleted,

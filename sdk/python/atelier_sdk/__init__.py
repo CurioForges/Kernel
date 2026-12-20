@@ -4,7 +4,7 @@
 本模块只负责协议与能力，不关心 Windows 命名管道 / Unix domain socket 的差异。
 """
 
-__version__ = "0.0.9"
+__version__ = "0.0.10"
 
 import asyncio
 import io
@@ -291,6 +291,9 @@ class AtelierDomain:
 
     # ── 能力 6：上报回执 ──────────────────────────────────────────────
     def report_receipt(self, message_id, target, status, data=_UNSET):
+        self._report_receipt(message_id, target, status, data)
+
+    def _report_receipt(self, message_id, target, status, data, *, handler_result=False):
         self._write(
             {
                 "frame_type": "receipt",
@@ -298,7 +301,8 @@ class AtelierDomain:
                 "target": target,
                 "status": status,
                 "data": {} if data is _UNSET else data,
-            }
+            },
+            handler_result=handler_result,
         )
 
     # ── 能力 8：本域存储（唯一实现 `_storage`，其余只转发）──────────────
@@ -306,15 +310,33 @@ class AtelierDomain:
         result = (await self.request("kernel.storage", message_type, params, data or {}))["data"]
         return await self._decode_files(result)
 
-    async def storage_insert(self, record_id, category, data, upsert=True):
-        return await self._storage(
-            "StorageInsert",
-            {"record_id": record_id, "category": category, "upsert": upsert},
-            data,
+    async def storage_insert(
+        self, record_id, category, data, upsert=True,
+        *, expected_revision=_UNSET, initialize_associations=_UNSET,
+    ):
+        return await self._storage_write(
+            "StorageInsert", {"record_id": record_id, "category": category, "upsert": upsert},
+            data, expected_revision, initialize_associations,
         )
 
-    async def storage_update(self, record_id, data, patch=True):
-        return await self._storage("StorageUpdate", {"record_id": record_id, "patch": patch}, data)
+    async def storage_update(
+        self, record_id, data, patch=True,
+        *, expected_revision=_UNSET, initialize_associations=_UNSET,
+    ):
+        return await self._storage_write(
+            "StorageUpdate", {"record_id": record_id, "patch": patch},
+            data, expected_revision, initialize_associations,
+        )
+
+    async def _storage_write(self, kind, params, data, expected_revision, initialize_associations):
+        if expected_revision is not _UNSET:
+            params["expected_revision"] = expected_revision
+        if initialize_associations is not _UNSET:
+            params["initialize_associations"] = initialize_associations
+        return await self._storage(kind, params, data)
+
+    async def storage_association_query(self, group_id):
+        return await self._storage("StorageAssociationQuery", {"group_id": group_id})
 
     async def storage_delete(self, record_id=None, category=None):
         params = {}
@@ -683,7 +705,7 @@ class AtelierDomain:
         return value
 
     # ── 能力 1：生命周期 ──────────────────────────────────────────────
-    async def run_async(self, *, on_start=None, on_close=None):
+    async def run_async(self, *, on_start=None, on_close=None, storage_associations=None):
         if self._read_pipe is None or self._write_pipe is None:
             raise RuntimeError("IPC endpoints are not configured (ATELIER_IPC_IN / ATELIER_IPC_OUT)")
         self._loop = asyncio.get_running_loop()
@@ -703,8 +725,10 @@ class AtelierDomain:
             except Exception as error:  # noqa: BLE001
                 self._write({"frame_type": "ready", "error": str(error)})
                 raise
-        if os.environ.get("ATELIER_MANAGED_READY") == "1":
-            self._write({"frame_type": "ready"})
+        ready = {"frame_type": "ready"}
+        if storage_associations is not None:
+            ready["storage_associations"] = list(storage_associations)
+        self._write(ready)
         try:
             await self._done
         finally:
@@ -725,13 +749,20 @@ class AtelierDomain:
         return seq
 
     # ── 传输 ──────────────────────────────────────────────────────────
-    def _write(self, frame):
+    def _write(self, frame, *, handler_result=False):
         if self._closed or self._write_pipe is None:
             self._stats["dropped_frames"] += 1
             return
-        line = json.dumps(frame, ensure_ascii=False) + "\n"
+        try:
+            encoded = json.dumps(frame, ensure_ascii=False, allow_nan=not handler_result)
+            line = (encoded + "\n").encode("utf-8")
+        except (TypeError, ValueError, RecursionError) as error:
+            if not handler_result:
+                raise
+            failure = {**frame, "status": "execution_failed", "data": _handler_exception(error)}
+            line = (json.dumps(failure, ensure_ascii=False) + "\n").encode("utf-8")
         with self._lock:
-            self._write_pipe.write(line.encode("utf-8"))
+            self._write_pipe.write(line)
 
     def _deliver_sync_receipt(self, frame):
         """同步桥回执在 reader 线程直接交付，避免 close/open 阻塞事件循环。"""
@@ -874,31 +905,37 @@ class AtelierDomain:
             self._stats["unmatched_receipts"] += 1
 
     async def _dispatch(self, frame):
+        message_id = frame.get("message_id")
         target = frame.get("target", "")
         name = target.split(".", 1)[-1]
         fn = self._handlers.get(name)
         if fn is None:
             self.report_receipt(
-                frame.get("message_id"), target, "target_invalid", {"error": "unknown handler"}
+                message_id, target, "target_invalid", {"error": "unknown handler"}
             )
             return
-        self.report_receipt(frame.get("message_id"), target, "received")
-        self.report_receipt(frame.get("message_id"), target, "started")
+        self.report_receipt(message_id, target, "received")
+        self.report_receipt(message_id, target, "started")
+        status = "completed"
         try:
             frame["data"] = await self._decode_files(frame.get("data"))
             result = fn(_Message(frame))
             if asyncio.iscoroutine(result):
                 result = await result
-            self.report_receipt(frame.get("message_id"), target, "completed", result)
         except DomainExecutionFailed as error:
-            self.report_receipt(frame.get("message_id"), target, "execution_failed", error.payload)
+            status, result = "execution_failed", error.payload
         except Exception as error:  # noqa: BLE001
-            self.report_receipt(
-                frame.get("message_id"),
-                target,
-                "execution_failed",
-                {"error": "handler_exception", "reason": str(error)},
-            )
+            status, result = "execution_failed", _handler_exception(error)
+        self._report_receipt(message_id, target, status, result, handler_result=True)
+
+
+def _handler_exception(error):
+    try:
+        reason = str(error)
+    except Exception:  # noqa: BLE001
+        reason = "could not format exception"
+    reason = str.encode(reason, "utf-8", errors="backslashreplace").decode("utf-8")
+    return {"error": "handler_exception", "reason": reason}
 
 
 SYSTEM_EVENTS = {

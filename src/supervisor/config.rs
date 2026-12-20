@@ -314,4 +314,6 @@ pub struct DomainUpdateResult {
     pub old_pid: Option<u32>,
     pub instance_id: u64,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub association_warnings: Vec<crate::AssociationWarning>,
 }

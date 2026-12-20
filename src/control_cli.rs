@@ -224,6 +224,7 @@ fn print_help(command: Option<&Command>) {
         }
         if cmd.op == "handlers" {
             println!("\nDiscovery options  {}\nLegacy JSON  --view full --json --scope business", discovery_cli::OPTIONS);
+            println!("Runtime guarantees and responsibilities: {}", discovery_cli::TRUST_HELP);
         }
         let example = match cmd.op {
             "attach" => " --spec ./worker.json",

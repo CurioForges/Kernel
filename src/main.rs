@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 mod discovery_cli;
 mod control_cli;
-#[cfg(windows)]
 mod shutdown;
 
 use atelier_kernel::core::protocol::{now_secs_f64, parse_target_address};
@@ -94,7 +93,7 @@ fn run_variant_smoke_test(
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("[SmokeTest] Booting variant from config: {}", config_path);
     let kernel =
-        AtelierKernel::open_with_db_and_root(&boot_config.db_path, &boot_config.project_root)?;
+        AtelierKernel::open_cli_host(&boot_config.db_path, &boot_config.project_root)?;
 
     if boot_config.domains.is_empty() {
         return Err("No domains declared in boot configuration".into());
@@ -259,6 +258,7 @@ fn print_help() {
     println!("  atelier-kernel [OPTIONS]");
     println!("  atelier-kernel control <OP> [ARGS] --pipe <NAME>");
     println!("  atelier-kernel handlers --builtin {}", discovery_cli::OPTIONS);
+    println!("  {}", discovery_cli::TRUST_HELP);
     println!("  atelier-kernel call <domain>.<handler> '<JSON>' [--config <path> | --db <path>] [--envelope]");
     println!("  atelier-kernel <domain>.<handler> '<JSON>' [--config <path> | --db <path>] [--envelope]");
     println!();
@@ -343,12 +343,13 @@ fn run_control_host(
         return Err("--control-pipe requires an explicit --root <path>".into());
     };
     let token = flag_value(args, "--control-token").filter(|token| !token.is_empty());
+    let shutdown_event = shutdown::ShutdownEvent::new()?;
 
     let boot_config = KernelBootConfig::for_control_host(
         absolute_path(&db_path),
         absolute_path(&project_root),
     );
-    let kernel = std::sync::Arc::new(AtelierKernel::open_with_db_and_root(
+    let kernel = std::sync::Arc::new(AtelierKernel::open_cli_host(
         &boot_config.db_path,
         &boot_config.project_root,
     )?);
@@ -368,20 +369,12 @@ fn run_control_host(
         boot_config.project_root
     );
 
-    #[cfg(windows)]
-    {
-        let shutdown_event = shutdown::ShutdownEvent::new()?;
-        shutdown_event.wait()?;
-        channel.stop();
-        Ok(()) // Dropping the kernel runs the existing supervisor shutdown and reclamation.
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = &channel;
-        loop {
-            thread::sleep(Duration::from_secs(3600));
-        }
-    }
+    let result = shutdown_event.wait();
+    channel.stop();
+    drop(kernel); // Signal the supervisor before joining workers with in-flight lifecycle calls.
+    channel.close();
+    result?;
+    Ok(())
 }
 
 fn run_invocation(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
@@ -389,9 +382,10 @@ fn run_invocation(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         || args.get(1).is_some_and(|arg| control_cli::is_help(arg))
         || args.get(2..).is_some_and(|opts| opts.iter().any(|arg| control_cli::is_help(arg)))
     {
-        println!("Send one business message to a running kernel over local IPC.\n\n\
+        println!("Send one message to a running kernel over local IPC.\n\n\
             Usage: atelier-kernel call <domain>.<handler> '<JSON>' [OPTIONS]\n\n\
             Legacy form: omit 'call'.\n\n\
+            Targets use the kernel's normal routing, including built-in handlers.\n\n\
             Options:\n\
             \x20 --db <PATH>      Select the running kernel by its ledger path.\n\
             \x20 --config <PATH>  Read the ledger path from a boot config (default: ./kernel_boot.json).\n\
@@ -403,8 +397,7 @@ fn run_invocation(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             Examples (probe.echo must be registered on the selected kernel):\n\
             \x20 atelier-kernel call probe.echo '{{}}' --db ./data/atelier_kernel.db\n\
             \x20 atelier-kernel call probe.echo '{{\"message_type\":\"Probe\",\"params\":{{\"origin\":42}},\"data\":{{\"value\":17}}}}' --envelope --db ./data/atelier_kernel.db\n\n\
-            Prints the terminal receipt. Exit 0 means completed; other results are nonzero.\n\
-            This entry point is for business handlers, not kernel control operations.");
+            Prints the terminal receipt. Exit 0 means completed; other results are nonzero.");
         return Ok(());
     }
     let target = args.first().ok_or("expected a <domain>.<handler> address; see 'atelier-kernel call --help'")?;
@@ -430,6 +423,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
 
     match args.get(1).map(String::as_str) {
+        Some("--kernel-preflight-fixture") if args.len() == 3 => {
+            return AtelierKernel::run_preflight_fixture(&args[2]);
+        }
         Some("control") => {
             if !control_cli::run(&args[2..])? {
                 std::process::exit(1);
@@ -546,14 +542,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if args.iter().any(|a| a == "--auto" || a == "-a") {
-        let kernel = AtelierKernel::open_with_db_and_root(&boot_config.db_path, &boot_config.project_root)?;
+        let kernel = AtelierKernel::open_cli_host(&boot_config.db_path, &boot_config.project_root)?;
         let frontend = InteractiveFrontendDomain::attach_and_boot(&kernel);
         frontend.run_all_automated_demos();
         return Ok(());
     }
 
     if args.iter().any(|a| a == "--cli") {
-        let kernel = AtelierKernel::open_with_db_and_root(&boot_config.db_path, &boot_config.project_root)?;
+        let kernel = AtelierKernel::open_cli_host(&boot_config.db_path, &boot_config.project_root)?;
         let frontend = InteractiveFrontendDomain::attach_and_boot(&kernel);
         frontend.run_repl();
         return Ok(());
@@ -562,7 +558,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listen = http_listen(&args)?;
     #[cfg(windows)]
     let shutdown_event = shutdown::ShutdownEvent::new()?;
-    let kernel = AtelierKernel::open_with_db_and_root(&boot_config.db_path, &boot_config.project_root)?;
+    let kernel = AtelierKernel::open_cli_host(&boot_config.db_path, &boot_config.project_root)?;
     let _invocation = InvocationHost::start(&kernel, &boot_config.db_path, listen)
         .map_err(std::io::Error::other)?;
     let spawned = kernel.supervisor().boot_from_config(&boot_config);

@@ -294,13 +294,15 @@ fn storage() -> Vec<Value> {
         "then":{"properties":{"limit":{"minimum":1,"maximum":2000},"domain":{"pattern":"\\S"},"target_domain":{"pattern":"\\S"}}},
         "else":{"not":{"anyOf":[{"required":["order_by"]},{"required":["cursor"]}]}}
     });
-    vec![
+    let mut messages = vec![
         message(
             MSG_STORAGE_INSERT,
-            "Insert in the calling domain's store. A missing or blank record_id/category uses the message ID/type. An existing record_id is an idempotent replay when its stored message_id matches the incoming message_id. A different message_id for that record_id yields storage_execution_failed (DuplicateRecord) unless upsert=true, which replaces the stored record.",
+            "Insert in the calling domain's store. Blank record_id/category use the message ID/type. An existing record_id is an idempotent replay when its stored message_id matches the incoming message_id. A different message_id yields DuplicateRecord unless upsert=true. Active association changes are atomic.",
             object(
                 &[],
-                json!({"domain":string(),"target_domain":string(),"record_id":string(),"category":string(),"upsert":{"type":"boolean","default":false}}),
+                json!({"domain":string(),"target_domain":string(),"record_id":string(),"category":string(),
+                    "upsert":{"type":"boolean","default":false},"expected_revision":association_revisions(),
+                    "initialize_associations":boolean()}),
             ),
             json!(true),
             json!({"type":"object","required":["domain","record_id","inserted"],"properties":{
@@ -329,10 +331,11 @@ fn storage() -> Vec<Value> {
         ),
         message(
             MSG_STORAGE_UPDATE,
-            "Patch data recursively by default, or replace it with patch=false. Writes stay in the calling domain.",
+            "Patch data recursively by default, or replace it with patch=false. Active associations synchronize atomically. expected_revision maps group IDs to revisions and initialize_associations permits explicitly filling absent pending fields.",
             object(
                 &["record_id"],
-                json!({"domain":string(),"target_domain":string(),"record_id":id,"patch":{"type":"boolean","default":true}}),
+                json!({"domain":string(),"target_domain":string(),"record_id":id,"patch":{"type":"boolean","default":true},
+                    "expected_revision":association_revisions(),"initialize_associations":boolean()}),
             ),
             json!(true),
             json!({"type":"object","required":["record_id","updated_count"],"properties":{
@@ -346,7 +349,7 @@ fn storage() -> Vec<Value> {
         ),
         query(
             MSG_STORAGE_DELETE,
-            "Delete matching records from the calling domain; record_id takes precedence over category.",
+            "Delete matching records from the calling domain. record_id takes precedence over category. A matching association member rejects the entire delete.",
             json!({"type":"object","anyOf":[{"required":["record_id"]},{"required":["category"]}],
                 "properties":{"domain":string(),"target_domain":string(),"record_id":string(),"category":string()}}),
             object(&["deleted_count"], json!({"deleted_count":count()})),
@@ -388,7 +391,43 @@ fn storage() -> Vec<Value> {
             json!({"owner":"worker"}),
             json!({"objects":[file_example]}),
         ),
-    ]
+    ];
+    messages.push(association_query());
+    messages
+}
+
+fn association_revisions() -> Value {
+    json!({"type":"object","maxProperties":crate::services::storage::associations::MAX_RECORD_MEMBERS,
+           "additionalProperties":{"type":"string","minLength":1}})
+}
+
+fn association_query() -> Value {
+    use crate::services::storage::associations::{MAX_ID, MAX_MEMBERS, MAX_PATH};
+
+    let id = json!({"type":"string","pattern":"\\S","maxLength":MAX_ID});
+    let mut member = json!({"type":"object","additionalProperties":false,
+        "required":["domain","record_id","path"],
+        "properties":{"domain":{"type":"string","pattern":"^[A-Za-z0-9_]+$","maxLength":MAX_ID},
+        "record_id":id,"path":{"type":"string","pattern":"^(/([^~/]|~[01])*)+$","maxLength":MAX_PATH}}});
+    let reference = json!({"type":"object","required":["group_id"],"additionalProperties":false,
+        "properties":{"group_id":id}});
+    member["required"].as_array_mut().unwrap().push(json!("authorized"));
+    member["properties"]["authorized"] = boolean();
+    let result = |states: &[&str]| json!({"type":"object","additionalProperties":false,
+        "required":["group_id","state","revision","members"],"properties":{
+        "group_id":id,"state":{"enum":states},"revision":string(),
+        "members":{"type":"array","maxItems":MAX_MEMBERS,"items":member}}});
+    let pending = json!({"group_id":"job-status","state":"pending","revision":"9fb2ce64-fe85-4499-a901-4effc600ce11","members":[
+        {"domain":"dashboard","record_id":"row9","path":"/item/status","authorized":false},
+        {"domain":"worker","record_id":"r1","path":"/state","authorized":true},
+    ]});
+    let states = ["pending", "active", "suspended"];
+    let reference_example = json!({"group_id":"job-status"});
+    message(MSG_STORAGE_ASSOCIATION_QUERY,
+        "Read a member's startup-declared association metadata and revision without business values. Uses ephemeral delivery by default.",
+        reference, exact(json!({})), result(&states),
+        example(reference_example, json!({}), pending))
+
 }
 
 fn logger() -> Vec<Value> {
@@ -734,7 +773,9 @@ fn supervisor() -> Vec<Value> {
                 json!({"domain_id":"worker","status":status,"was_running":true})),
             MSG_UPDATE_DOMAIN => (
                 object(&["domain_id","status","new_pid","old_pid","instance_id"],json!({"domain_id":string(),
-                    "status":{"const":status},"new_pid":count(),"old_pid":{"type":["integer","null"]},"instance_id":count()})),
+                    "status":{"const":status},"new_pid":count(),"old_pid":{"type":["integer","null"]},"instance_id":count(),
+                    "association_warnings":array(object(&["domain","reason","state"],
+                        json!({"domain":string(),"group_id":string(),"reason":string(),"state":string()})))})),
                 json!({"domain_id":"worker","status":status,"new_pid":7001,"old_pid":7000,"instance_id":2})),
             _ => (object(&["domain_id","status","pid"],json!({"domain_id":string(),"status":{"const":status},"pid":count()})),
                 json!({"domain_id":"worker","status":status,"pid":7000})),

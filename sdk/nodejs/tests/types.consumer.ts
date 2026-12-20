@@ -1,6 +1,6 @@
 // TypeScript 消费方：把 index.d.ts 当真实包来用，验证声明面可用且类型正确。
 // 只做类型检查（--noEmit），不执行。
-import { AtelierDomain, DomainRequestError } from "../index";
+import { AtelierDomain, DomainRequestError, StorageAssociationDeclaration } from "../index";
 
 async function main(): Promise<void> {
   // SDK 没有策略开关：构造只接收域名。
@@ -10,6 +10,18 @@ async function main(): Promise<void> {
   const closed: boolean = transport.transport_closed;
   void pending;
   void closed;
+  const storageAssociations: StorageAssociationDeclaration[] = [{
+    group_id: "order-status",
+    members: [
+      { domain: "order", record_id: "order1", path: "/status" },
+      { domain: "billing", record_id: "bill1", path: "/order_status" },
+    ],
+  }];
+  const association = await domain.storageAssociationQuery("order-status");
+  await domain.storageUpdate("order1", { status: "paid" }, true, {
+    expected_revision: { "order-status": association.revision },
+  });
+  void (() => domain.runAsync({ storageAssociations }));
 
   // 2. 注册处理器
   domain.handler("create", async (msg) => ({ ok: true, got: msg.data }), {

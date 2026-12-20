@@ -38,6 +38,22 @@ pub async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             let name = name_for_call.clone();
             async move {
                 match name.as_str() {
+                    "terminal_encoding" => match msg.data["kind"].as_str() {
+                        Some("legal") => Err(DomainExecutionFailed(
+                            json!({"code": "expected", "details": [null, false, 4]}),
+                        )),
+                        Some("conversion") => serde_json::to_value(
+                            std::collections::BTreeMap::from([(vec![1], 2)]),
+                        )
+                        .map_err(|error| {
+                            DomainExecutionFailed(
+                                json!({"error": "conversion", "reason": error.to_string()}),
+                            )
+                        }),
+                        Some("panic") => panic!("fixture handler panic"),
+                        Some("exit") => std::process::exit(17),
+                        _ => unreachable!(),
+                    },
                     "read" => Ok(json!({"calls": count.load(Ordering::Relaxed)})),
                     "scalar" | "collision" => Ok(msg.data),
                     "events" => Ok(json!(*events.lock().unwrap())),

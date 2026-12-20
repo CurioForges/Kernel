@@ -33,6 +33,16 @@ class DomainExecutionFailed extends Error {
   }
 }
 
+function handlerException(error) {
+  let reason;
+  try {
+    reason = String(error?.message || error);
+  } catch {
+    reason = "could not format exception";
+  }
+  return { error: "handler_exception", reason };
+}
+
 class FileNamespace {
   constructor(root, submit, prefix = "vfs://") {
     this.root = path.resolve(root);
@@ -220,18 +230,31 @@ class AtelierDomain {
 
   // 能力 6：上报回执
   reportReceipt(messageId, target, status, data = {}) {
-    this._write({ frame_type: "receipt", message_id: messageId, target, status, data });
+    this._reportReceipt(messageId, target, status, data);
+  }
+
+  _reportReceipt(messageId, target, status, data = {}, handlerResult = false) {
+    this._write({ frame_type: "receipt", message_id: messageId, target, status, data }, handlerResult);
   }
 
   // 能力 8：本域存储
   async _storage(messageType, params, data = {}) {
     return (await this.request("kernel.storage", messageType, params, data)).data;
   }
-  async storageInsert(recordId, category, data, upsert = true) {
-    return this._storage("StorageInsert", { record_id: recordId, category, upsert }, data);
+  async storageInsert(recordId, category, data, upsert = true, options = {}) {
+    return this._storageWrite("StorageInsert", { record_id: recordId, category, upsert }, data, options);
   }
-  async storageUpdate(recordId, data, patch = true) {
-    return this._storage("StorageUpdate", { record_id: recordId, patch }, data);
+  async storageUpdate(recordId, data, patch = true, options = {}) {
+    return this._storageWrite("StorageUpdate", { record_id: recordId, patch }, data, options);
+  }
+  async _storageWrite(messageType, params, data, options) {
+    for (const key of ["expected_revision", "initialize_associations"]) {
+      if (options[key] !== undefined) params[key] = options[key];
+    }
+    return this._storage(messageType, params, data);
+  }
+  async storageAssociationQuery(groupId) {
+    return this._storage("StorageAssociationQuery", { group_id: groupId });
   }
   async storageDelete(recordId, category) {
     const params = {};
@@ -638,7 +661,7 @@ class AtelierDomain {
   }
 
   // 能力 1：生命周期
-  async runAsync({ onStart, onClose } = {}) {
+  async runAsync({ onStart, onClose, storageAssociations } = {}) {
     if (!this._paths) throw new Error("IPC endpoints are not configured (ATELIER_IPC_IN / ATELIER_IPC_OUT)");
     this._streams = openStreams(this._paths);
     this._input = this._streams.input;
@@ -665,9 +688,9 @@ class AtelierDomain {
         throw error;
       }
     }
-    if (process.env.ATELIER_MANAGED_READY === "1") {
-      this._write({ frame_type: "ready" });
-    }
+    const ready = { frame_type: "ready" };
+    if (storageAssociations !== undefined) ready.storage_associations = storageAssociations;
+    this._write(ready);
     this._done = new Promise((resolve) => { this._finish = resolve; });
     await this._done;
     if (onClose) await onClose();
@@ -682,12 +705,19 @@ class AtelierDomain {
     if (this._streams?.output) this._streams.output.destroy();
   }
 
-  _write(frame) {
+  _write(frame, handlerResult = false) {
     if (this._closed || !this._output) {
       this._stats.dropped_frames += 1;
       return;
     }
-    this._output.write(JSON.stringify(frame) + "\n");
+    let line;
+    try {
+      line = JSON.stringify(frame);
+    } catch (error) {
+      if (!handlerResult) throw error;
+      line = JSON.stringify({ ...frame, status: "execution_failed", data: handlerException(error) });
+    }
+    this._output.write(line + "\n");
   }
 
   _readLoop() {
@@ -780,21 +810,25 @@ class AtelierDomain {
   }
 
   async _dispatch(frame) {
-    const name = String(frame.target || "").split(".").slice(1).join(".");
+    const { message_id: messageId, target } = frame;
+    const name = String(target || "").split(".").slice(1).join(".");
     const fn = this._handlers.get(name);
     if (!fn) {
-      this.reportReceipt(frame.message_id, frame.target, "target_invalid", { error: "unknown handler" });
+      this.reportReceipt(messageId, target, "target_invalid", { error: "unknown handler" });
       return;
     }
-    this.reportReceipt(frame.message_id, frame.target, "received");
-    this.reportReceipt(frame.message_id, frame.target, "started");
+    this.reportReceipt(messageId, target, "received");
+    this.reportReceipt(messageId, target, "started");
+    let status = "completed";
+    let result;
     try {
       frame.data = await this._decodeFiles(frame.data);
-      const result = await fn(frame);
-      this.reportReceipt(frame.message_id, frame.target, "completed", result);
+      result = await fn(frame);
     } catch (error) {
-      this.reportReceipt(frame.message_id, frame.target, "execution_failed", error instanceof DomainExecutionFailed ? error.payload : { error: "handler_exception", reason: String(error?.message || error) });
+      status = "execution_failed";
+      result = error instanceof DomainExecutionFailed ? error.payload : handlerException(error);
     }
+    this._reportReceipt(messageId, target, status, result, true);
   }
 }
 

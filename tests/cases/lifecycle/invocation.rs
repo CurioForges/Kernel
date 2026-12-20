@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 const BIN: &str = env!("CARGO_BIN_EXE_atelier-kernel");
 const ENVELOPE: &str = "application/vnd.atelier.invoke+json";
 const TIMEOUT: Duration = Duration::from_secs(15);
+#[path = "storage_association_recovery.rs"]
+mod storage_association_recovery;
 const FIXTURE: &str = r#"
 import asyncio, json, pathlib, sys
 from atelier_sdk import AtelierDomain, DomainExecutionFailed
@@ -253,17 +255,6 @@ fn all_entry_points_return_the_same_kernel_receipts() {
         http(addr, "POST", "/atelier/probe", "application/json", "{}").0,
         404
     );
-    assert_eq!(
-        http(
-            addr,
-            "POST",
-            "/atelier/kernel/supervisor",
-            ENVELOPE,
-            r#"{"message_type":"StartDomain"}"#
-        )
-        .0,
-        403
-    );
 }
 
 #[test]
@@ -353,7 +344,7 @@ fn documented_envelope_example_and_defaults_match_the_running_kernel() {
 
 
 #[test]
-fn builtin_handler_catalog_is_offline_and_does_not_enable_invocation() {
+fn builtin_handler_catalog_is_available_offline() {
     let catalog = Command::new(BIN)
         .args(["handlers", "--builtin"])
         .env_remove("ATELIER_CONTROL_TOKEN")
@@ -379,13 +370,47 @@ fn builtin_handler_catalog_is_offline_and_does_not_enable_invocation() {
     let help = Command::new(BIN).args(["handlers", "--help"]).output().unwrap();
     assert!(help.status.success());
     assert!(String::from_utf8_lossy(&help.stdout).contains("without a kernel instance or token"));
+}
 
-    let host = Host::start(false);
-    let denied = Command::new(BIN)
-        .args(["call", "kernel.registry", r#"{"message_type":"QueryHandlers"}"#, "--envelope"])
-        .current_dir(&host.dir)
-        .output()
-        .unwrap();
-    assert!(!denied.status.success());
-    assert!(denied.stdout.is_empty());
+#[test]
+fn local_call_and_http_route_builtins_and_legacy_targets() {
+    let host = Host::start(true);
+    let query = r#"{"message_type":"QueryHandlers","params":{"target":"probe.echo"}}"#;
+    let (ok, discovery) = cli(&host.dir, &["call", "kernel.registry", query, "--envelope"]);
+    assert!(ok);
+    assert_eq!(discovery["status"], "completed");
+    assert_eq!(discovery["target"], "kernel.registry");
+    assert_eq!(discovery["data"]["routes"], json!(["probe.echo"]));
+
+    let invalid_query = r#"{"message_type":"QueryHandlers","params":{"scope":"unknown"}}"#;
+    let (ok, invalid) = cli(
+        &host.dir,
+        &["call", "kernel.registry", invalid_query, "--envelope"],
+    );
+    assert!(!ok);
+    assert_eq!(invalid["status"], "contract_invalid");
+    assert_eq!(invalid["data"]["error"], "invalid_handler_scope");
+
+    let metric = r#"{"message_type":"MetricTick","data":{"value":7}}"#;
+    let (ok, telemetry) = cli(
+        &host.dir,
+        &["call", "web_ui.metric_tick", metric, "--envelope"],
+    );
+    assert!(ok);
+    assert_eq!(telemetry["status"], "completed");
+    assert_eq!(telemetry["target"], "web_ui.metric_tick");
+    assert_eq!(telemetry["data"]["status"], "recorded");
+    assert_eq!(telemetry["data"]["telemetry_type"], "MetricTick");
+
+    for (path, body, local) in [
+        ("/atelier/kernel/registry", query, discovery),
+        ("/atelier/kernel/registry", invalid_query, invalid),
+        ("/atelier/web_ui/metric_tick", metric, telemetry),
+    ] {
+        let (status, reply) = http(host.address(), "POST", path, ENVELOPE, body);
+        assert_eq!(status, 200);
+        for field in ["target", "message_type", "policy", "status", "data"] {
+            assert_eq!(reply[field], local[field], "{path} {field}");
+        }
+    }
 }

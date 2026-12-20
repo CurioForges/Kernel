@@ -58,6 +58,10 @@ mod imp {
             Self { pid, job }
         }
 
+        pub(crate) fn has_job(&self) -> bool {
+            self.job.is_some()
+        }
+
         /// 不附加 Job，正常停域时按进程快照回收。
         pub fn detached(pid: u32) -> Self {
             Self { pid, job: None }

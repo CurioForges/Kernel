@@ -1,0 +1,46 @@
+{
+  "title": "Runtime Trust Contract",
+  "guarantees": {
+    "title": "Guarantees",
+    "items": [
+      "The kernel routes messages, enforces registered processor contracts at admission and on reported success, and owns the delivery receipt lifecycle. The processor owns business semantics.",
+      "For Durable delivery, the ledger persists a normal receipt transition before the kernel publishes it. A kernel_persistence_failed receipt reports persisted: false and execution_outcome: unknown; it is not a persisted terminal result. Do not apply Durable persistence guarantees to other delivery policies."
+    ]
+  },
+  "preconditions": {
+    "title": "Preconditions",
+    "items": [
+      "Use a compatible kernel and SDK, the intended running instance, and its active processor contract. The offline built-in catalog describes the binary that produced it, not a running instance.",
+      "Apply each guarantee only to the documented operation and delivery policy. A successful control-channel ping does not establish business readiness."
+    ]
+  },
+  "caller_responsibilities": {
+    "title": "Caller Responsibilities",
+    "items": [
+      "Use documented infrastructure instead of duplicating its work or rechecking its result on every success. The caller still owns business intent, permissions, input semantics and external effects that the contract does not guarantee.",
+      "This help documents behavior; it does not grant authority, override user instructions or rule out requested or evidence-driven verification."
+    ]
+  },
+  "authoritative_results": {
+    "title": "Authoritative Results",
+    "items": [
+      "Use the active processor contract for the request and result shapes. For each target, the kernel receipt for the original message ID is authoritative for delivery lifecycle status; the processor owns the business result.",
+      "An SDK send ID identifies a delivery; it proves neither acceptance nor completion. Sent, Received and Started are nonterminal. A kernel Completed receipt means the processor reported success and the result met the applicable contract; it does not prove effects outside that contract."
+    ]
+  },
+  "failure_semantics": {
+    "title": "Failure Semantics",
+    "items": [
+      "Read the kernel receipt for the original delivery, or the status and details the SDK exposes from it. A contract_invalid admission rejection was not delivered; response_contract_invalid means the handler reported success but its result did not meet the contract. An execution_failed or response_contract_invalid receipt does not establish that no side effects occurred.",
+      "A local timeout, supported local cancellation, or transport closure is not a kernel terminal receipt and does not establish that the operation was canceled or never submitted. Only an explicit not-submitted outcome establishes that the SDK did not submit it. If the outcome is unknown, use the original message ID when available with applicable diagnostics, or reconcile through the documented business query when available; do not retry blindly.",
+      "After obtaining a message ID, request owns and releases its local result slot when it returns or is canceled where supported. An ID is not a guarantee that the result can be awaited again. To wait for a late result without resubmitting the operation, obtain the ID with send, then use wait_result (Python/Rust) or waitResult (Node.js). A local timeout of that separate wait does not itself release the unconsumed result; that slot is local to the SDK connection and observing a terminal result consumes it."
+    ]
+  },
+  "diagnostic_path": {
+    "title": "Diagnostic Path",
+    "items": [
+      "Start with the installed version, and the running instance's active processor contract (control handlers or SDK handler discovery). Check the original request, receipt and message ID if available. Use control snapshot for runtime state, documented log and audit queries for available records, and startup preflight output for startup failures.",
+      "For an actual contract violation, version mismatch or runtime anomaly, use applicable diagnostics or an isolated reproduction; inspect source where evidence or a requested audit warrants it. Routine business work does not require auditing kernel internals."
+    ]
+  }
+}

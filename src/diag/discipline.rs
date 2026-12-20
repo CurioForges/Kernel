@@ -253,6 +253,19 @@ fn check_sqlite_schema_drift(
             });
         }
     }
+    use crate::services::storage::associations;
+    if associations::schema_present(&conn).unwrap_or(true) {
+        for (table, columns) in associations::TABLES {
+            report.checked_tables += 1;
+            if let Err(error) = verify_sqlite_table_columns(&conn, table, columns) {
+                report.violations.push(ConstitutionViolation {
+                    rule: "M7".into(),
+                    location: format!("{}::{table}", db_path.display()),
+                    detail: error.to_string(),
+                });
+            }
+        }
+    }
     // Check `messages` if it exists
     if table_exists(&conn, KERNEL_LEDGER_TABLE) {
         report.checked_tables += 1;

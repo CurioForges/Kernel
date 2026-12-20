@@ -1,7 +1,7 @@
 name: Kernel release
 
 # 仅从 master 手动发版：
-# 1. prepare：版本递增、打包三语言 SDK、创建 Tag 与草稿 Release
+# 1. prepare：从已合并的版本提交打包 SDK，创建 Tag 和草稿 Release
 # 2. build-runtime：编译 Gitea 支持的运行时，上传产物到草稿
 # 3. publish：核对产物清单并公开 Release
 # 4. notify-domains：按 topic 通知域仓库重建
@@ -13,13 +13,8 @@ on:
         description: 仅重新通知域仓库使用已发布的版本（例如 v0.0.5）
         type: string
         required: false
-      bump:
-        description: 版本递增类型
-        type: choice
-        options: [patch, minor, major]
-        default: patch
-      resume_tag:
-        description: 续发已提交版本（例如 v0.0.5，留空则递增版本）
+      release_tag:
+        description: 发布主分支已有版本提交对应的版本（例如 v0.0.10）
         type: string
         required: false
 
@@ -36,7 +31,7 @@ jobs:
       version: ${{ steps.ver.outputs.version }}
       tag: ${{ steps.ver.outputs.tag }}
       release_id: ${{ steps.rel.outputs.release_id }}
-      commit_sha: ${{ steps.source.outputs.commit_sha }}
+      commit_sha: ${{ steps.ver.outputs.commit_sha }}
     env:
       GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
       GITEA_URL: ${{ github.server_url }}
@@ -70,7 +65,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Resolve next version and notes
+      - name: Resolve committed version and notes
         id: ver
         shell: bash
         run: |
@@ -81,40 +76,24 @@ jobs:
           def git(*args):
               return subprocess.check_output(["git", *args], text=True).strip()
 
-          bump = (os.environ.get("INPUT_BUMP") or "patch").strip() or "patch"
-          tags = git("tag", "--list", "v*", "--sort=-v:refname").splitlines()
+          tag = os.environ.get("RELEASE_TAG", "").strip()
+          if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+              raise SystemExit("Specify release_tag (vMAJOR.MINOR.PATCH) for an already merged version")
+          subject = f"release: {tag} [skip ci]"
+          candidates = git("log", "--first-parent", "--format=%H", "--fixed-strings", f"--grep={subject}")
+          commit = next(
+              (sha for sha in candidates.splitlines() if git("show", "-s", "--format=%s", sha) == subject),
+              "",
+          )
+          if not commit:
+              raise SystemExit(f"No version commit for {tag} on master")
+          ver = tag[1:]
+          commit_version = tomllib.loads(git("show", f"{commit}:Cargo.toml"))["package"]["version"]
+          if commit_version != ver:
+              raise SystemExit(f"{commit} has version {commit_version}, expected {ver}")
+          notes_head = f"{commit}^"
+          tags = git("tag", "--merged", notes_head, "--list", "v*", "--sort=-v:refname").splitlines()
           latest = tags[0] if tags else "v0.0.0"
-          tag = os.environ.get("RESUME_TAG", "").strip()
-          resume_commit = ""
-          notes_head = "HEAD"
-          if tag:
-              if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
-                  raise SystemExit(f"Invalid resume_tag: {tag}")
-              subject = f"release: {tag} [skip ci]"
-              candidates = git("log", "--first-parent", "--format=%H", "--fixed-strings", f"--grep={subject}")
-              for sha in candidates.splitlines():
-                  if git("show", "-s", "--format=%s", sha) == subject:
-                      resume_commit = sha
-                      break
-              if not resume_commit:
-                  raise SystemExit(f"No version commit for {tag} on master")
-              ver = tag[1:]
-              commit_version = tomllib.loads(git("show", f"{resume_commit}:Cargo.toml"))["package"]["version"]
-              if commit_version != ver:
-                  raise SystemExit(f"{resume_commit} has version {commit_version}, expected {ver}")
-              notes_head = f"{resume_commit}^"
-              tags = git("tag", "--merged", notes_head, "--list", "v*", "--sort=-v:refname").splitlines()
-              latest = tags[0] if tags else "v0.0.0"
-          else:
-              major, minor, patch = (int(x) for x in latest.lstrip("v").split(".")[:3])
-              if bump == "major":
-                  major, minor, patch = major + 1, 0, 0
-              elif bump == "minor":
-                  minor, patch = minor + 1, 0
-              else:
-                  patch += 1
-              ver = f"{major}.{minor}.{patch}"
-              tag = f"v{ver}"
 
           subject = git("log", "-1", "--pretty=%s", notes_head)
           body = git("log", "-1", "--pretty=%b", notes_head)
@@ -128,57 +107,19 @@ jobs:
               out.write(f"prev={latest}\n")
               out.write(f"tag={tag}\n")
               out.write(f"version={ver}\n")
-              out.write(f"resume_commit={resume_commit}\n")
-          print(f"release: {latest} -> {tag}" + (f" (resume {resume_commit})" if resume_commit else f" (bump={bump})"))
+              out.write(f"commit_sha={commit}\n")
+          print(f"release: {latest} -> {tag} ({commit})")
           PY
         env:
-          INPUT_BUMP: ${{ inputs.bump }}
-          RESUME_TAG: ${{ inputs.resume_tag }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
 
       - name: Check out existing version commit
-        if: steps.ver.outputs.resume_commit != ''
         shell: bash
         env:
-          RESUME_COMMIT: ${{ steps.ver.outputs.resume_commit }}
+          COMMIT_SHA: ${{ steps.ver.outputs.commit_sha }}
         run: |
           cp ci/kernel_release.py "$RUNNER_TEMP/kernel_release.py"
-          git checkout --detach "$RESUME_COMMIT"
-
-      - name: Bump package versions
-        if: steps.ver.outputs.resume_commit == ''
-        shell: bash
-        run: |
-          set -euo pipefail
-          VERSION="${{ steps.ver.outputs.version }}" python3 - <<'PY'
-          import json, os, pathlib, re
-
-          v = os.environ["VERSION"]
-          for p in [pathlib.Path("Cargo.toml"), pathlib.Path("sdk/rust/Cargo.toml")]:
-              t = p.read_text(encoding="utf-8")
-              t = re.sub(r'(?m)^version = "[^"]+"', f'version = "{v}"', t, count=1)
-              p.write_text(t, encoding="utf-8")
-
-          lock = pathlib.Path("Cargo.lock")
-          t = lock.read_text(encoding="utf-8")
-          t = re.sub(r'(?m)(^name = "atelier_kernel"\r?\nversion = ")[^"]+', r'\g<1>' + v, t)
-          lock.write_text(t, encoding="utf-8")
-
-          pj = pathlib.Path("sdk/nodejs/package.json")
-          if pj.exists():
-              j = json.loads(pj.read_text(encoding="utf-8"))
-              j["version"] = v
-              pj.write_text(json.dumps(j, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-
-          for init in pathlib.Path("sdk/python").rglob("__init__.py"):
-              txt = init.read_text(encoding="utf-8")
-              if "__version__" in txt:
-                  txt = re.sub(r'(__version__\s*=\s*)"[^"]+"', r'\g<1>"' + v + '"', txt)
-                  init.write_text(txt, encoding="utf-8")
-          PY
-          git config user.name 'Atelier Release'
-          git config user.email 'release@atelier.local'
-          git add -A Cargo.toml Cargo.lock sdk
-          git commit -q -m "release: v${{ steps.ver.outputs.version }} [skip ci]"
+          git checkout --detach "$COMMIT_SHA"
 
       - name: Package three-language SDKs
         shell: bash
@@ -198,32 +139,16 @@ jobs:
                   print(f"  {p.name} ({p.stat().st_size} bytes)")
           PY
 
-      - name: Record release commit
-        id: source
-        shell: bash
-        env:
-          RESUME_COMMIT: ${{ steps.ver.outputs.resume_commit }}
-        run: |
-          set -euo pipefail
-          if [ -z "$RESUME_COMMIT" ]; then
-            git push origin HEAD:master
-          fi
-          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
       - name: Create draft and upload SDK assets
         id: rel
         shell: bash
         env:
           TAG: ${{ steps.ver.outputs.tag }}
-          COMMIT_SHA: ${{ steps.source.outputs.commit_sha }}
-          RESUME_COMMIT: ${{ steps.ver.outputs.resume_commit }}
+          COMMIT_SHA: ${{ steps.ver.outputs.commit_sha }}
         run: |
           set -euo pipefail
-          helper=ci/kernel_release.py
-          if [ -n "$RESUME_COMMIT" ]; then
-            helper="$RUNNER_TEMP/kernel_release.py"
-          fi
-          python3 "$helper" prepare
+          python3 "$RUNNER_TEMP/kernel_release.py" prepare
+
 
   build-runtime:
     needs: prepare
@@ -379,6 +304,38 @@ jobs:
           import runpy, sys
           sys.argv = ['ci/kernel_release.py', 'publish']
           runpy.run_path('ci/kernel_release.py', run_name='__main__')
+
+  sdk-packages:
+    needs: [prepare, publish]
+    runs-on: local
+    timeout-minutes: 5
+    env:
+      GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
+      GITEA_URL: ${{ github.server_url }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - name: Queue native SDK package publishing
+        shell: ${{ runner.os == 'Windows' && 'python {0}' || 'python3 {0}' }}
+        run: |
+          import json, os, urllib.request
+
+          base = "https://git.curioforge.top"
+          if os.environ["GITEA_URL"].rstrip("/") != base or os.environ["GITHUB_REPOSITORY"].lower() != "atelier/core-kernel":
+              raise SystemExit("Not the official Kernel release repository")
+          payload = json.dumps({"ref": "master", "inputs": {"release_tag": os.environ["TAG"]}}).encode()
+          req = urllib.request.Request(
+              f"{base}/api/v1/repos/Atelier/core-kernel/actions/workflows/publish-sdk-packages.yml/dispatches",
+              data=payload,
+              headers={"Authorization": "token " + os.environ["GITEA_TOKEN"], "Content-Type": "application/json"},
+              method="POST",
+          )
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+
+          with urllib.request.build_opener(NoRedirect).open(req, timeout=20) as res:
+              if res.status != 204:
+                  raise SystemExit(f"Unexpected package dispatch status: {res.status}")
 
   notify-domains:
     needs: [prepare, publish]
