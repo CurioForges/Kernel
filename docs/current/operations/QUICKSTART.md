@@ -4,6 +4,24 @@ The installation commands below use the published v0.0.9 bundle as a worked exam
 
 [中文](#中文) · [Distribution and checksums](GITHUB_DISTRIBUTION.md)
 
+## Install an SDK with a development build
+
+Use the executable and the three SDK packages from the same build. For an
+extracted runtime bundle that includes the SDK CLI, use its adjacent `sdk/`
+directory. Create the target project directory before running these commands.
+
+```sh
+mkdir demo
+atelier-kernel sdk install python --project demo
+atelier-kernel sdk status python --project demo
+atelier-kernel sdk python --help AtelierDomain.send --project demo
+```
+
+When running the binary from the bundle directory on Windows, use
+`.\atelier-kernel.exe`. On Linux/macOS use `./atelier-kernel`. The SDK commands
+are independent of the runtime smoke test below. See the [SDK CLI reference](cli.md#sdk-project-commands)
+for Node, Rust, local packages and explicit toolchains.
+
 Download the runtime archive for your OS/architecture from [v0.0.9](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9). Save its `.sha256` file next to it. Compare `Get-FileHash <archive> -Algorithm SHA256` (PowerShell) or `shasum -a 256 <archive>` (macOS/Linux) against the checksum before extracting. Open a terminal in the extracted runtime directory. The `sdk/` directory contains all three SDKs.
 
 **Windows PowerShell** (with Python on PATH):

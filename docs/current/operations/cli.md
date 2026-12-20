@@ -49,3 +49,44 @@ Check the control reply's `ok` flag; read its error information when false. For 
 Python 根据所在词法作用域识别内置名称与显式导入，局部同名业务绑定按其自身作用域处理。JavaScript 依据 Oxc 符号区分同名变量，重绑定的别名不再推定为标准库。Rust 在词法作用域中区分显式导入和同名局部绑定，包括函数及闭包参数、匹配分支和循环或条件中的模式绑定。涉及分支或执行顺序的动态重绑定需要另行审查。
 
 持久内核宿主启动时执行[环境预检](preflight.md)。诊断经标准错误流输出，便于与正常 CLI 返回值分别读取。
+## SDK project commands
+
+The development build provides these commands before runtime startup. They use
+the current directory unless `--project DIR` is supplied.
+
+```sh
+atelier-kernel sdk install python --project ./domain
+atelier-kernel sdk install node --project ./domain
+atelier-kernel sdk install rust --project ./domain
+atelier-kernel sdk status --project ./domain --json
+atelier-kernel sdk python --help AtelierDomain.send --project ./domain
+atelier-kernel sdk node --help AtelierDomain.send --project ./domain --json
+atelier-kernel sdk rust --help AtelierDomain::send --project ./domain
+```
+
+`status` reads the project SDK version, path, toolchain and availability of source
+descriptions. Omit the symbol to list all declarations. JSON output uses stdout and
+tool diagnostics use stderr. Invalid arguments return exit status 2. Failed
+queries and installation errors return 1. An installed version conflict must be
+resolved in the project before installation can proceed.
+
+`install` uses uv, npm or Cargo and pins the exact kernel version. A fresh
+Python project uses `pyproject.toml`, `uv.lock` and `.venv`. An existing plain
+virtual environment stays in place. Node records a project-local tarball in its
+dependency lock. Cargo records a project-local Rust source dependency. When a
+toolchain must be downloaded, the command shows its official source and
+user-level destination. Use `--runtime X.Y.Z` to request a stable runtime version.
+`--env PATH` selects an existing Python virtual environment or a specific Node or
+Cargo executable. Cargo workspaces that would route writes to an ancestor are
+reported before installation.
+
+The executable checks its adjacent `sdk/` directory first. Use
+`--artifacts DIR` to supply a directory with the versioned SDK packages and
+their `.sha256` files. This supports builds from the same checkout before a release
+exists. `--offline` disables toolchain and package downloads, so native dependency
+caches must already contain anything the project needs. Published SDK packages
+that predate self-description cannot provide help for this development build.
+
+Python and Node query the selected installation's native `describe` API. Rust
+calls the linked SDK library after Cargo confirms the project resolves the same
+version and source. SDK commands operate without a running kernel.
