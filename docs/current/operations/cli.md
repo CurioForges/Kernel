@@ -21,6 +21,15 @@ atelier-kernel handlers --builtin --target kernel.storage
 
 With no target, the CLI prints a directory. With a target, it prints schemas and examples. Scripts that parsed the former JSON default can append `--view full --json --scope business`. The offline catalog works without a kernel or token. Online queries use the existing control handshake. Help displays examples without running them. Run the installed binary's handler help for its supported filters and output options.
 
+### Runtime Trust Contract
+
+```text
+atelier-kernel handlers --runtime-trust
+atelier-kernel handlers --runtime-trust --json
+```
+
+This opt-in help describes the installed kernel's guarantees, their preconditions, caller responsibilities, authoritative results, failure semantics and diagnostics. It reads no local instance or database, does not execute requests, and does not change the handler directory or its existing JSON. Text and JSON use the same [contract source](../protocol/runtime-trust.json); JSON reports the installed version as `data.kernel_version`. For business calls, discover the active processor's own contract rather than treating this offline reference as its schema.
+
 Check the control reply's `ok` flag; read its error information when false. For a processor call, inspect the receipt status before consuming its business `data`. Refer to the [SDK and message contract](../protocol/SDK_CONTRACT.md) for envelopes and errors. Storage and process supervision options on unmerged branches are not part of this reference.
 
 ## 域源码静态检查（开发分支，未随 v0.0.9 发布）

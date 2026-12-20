@@ -1,5 +1,7 @@
 # atelier-sdk (Node.js)
 
+Runtime guarantees and responsibility boundaries for the installed kernel: `atelier-kernel handlers --runtime-trust` (append `--json` for structured help).
+
 Atelier Kernel 的官方 Node.js 域 SDK：**单层 `AtelierDomain`**、全异步、15 项能力，无门面类、无遗留别名。
 
 > 完整能力表、传输模型与 C4 用法见 [docs/sdk/nodejs.md](https://github.com/CurioForges/Kernel/blob/master/docs/current/sdk/nodejs.md)。
