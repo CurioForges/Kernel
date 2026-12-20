@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 mod discovery_cli;
 mod control_cli;
 mod shutdown;
+mod sdk_cli;
 
 use atelier_kernel::core::protocol::{now_secs_f64, parse_target_address};
 use atelier_kernel::frontend::invocation::{self, InvocationHost};
@@ -257,6 +258,7 @@ fn print_help() {
     println!("USAGE:");
     println!("  atelier-kernel [OPTIONS]");
     println!("  atelier-kernel control <OP> [ARGS] --pipe <NAME>");
+    println!("  atelier-kernel sdk --help");
     println!("  atelier-kernel handlers --builtin {}", discovery_cli::OPTIONS);
     println!("  {}", discovery_cli::TRUST_HELP);
     println!("  atelier-kernel call <domain>.<handler> '<JSON>' [--config <path> | --db <path>] [--envelope]");
@@ -433,6 +435,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         Some("call") => return run_invocation(&args[2..]),
+        Some("sdk") => {
+            let code = sdk_cli::run(&args[2..]);
+            if code != 0 {
+                std::process::exit(code);
+            }
+            return Ok(());
+        }
         Some("handlers") => {
             if !discovery_cli::run_offline(&args[2..])? {
                 std::process::exit(1);
