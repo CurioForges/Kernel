@@ -302,14 +302,14 @@ fn directory(path: &Path) -> Probe {
     })
 }
 
-fn required_scratch_failure(error: io::Error) -> Outcome {
+fn required_directory_access_failure(error: io::Error, reason: &'static str) -> Outcome {
     let kind = error.kind();
     let outcome = Outcome::from(error);
     match kind {
         io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => Outcome {
             status: Status::Failed,
-            reason: "required_directory_not_writable",
-            suggestion: "Make the required directory writable by the kernel and restart.",
+            reason,
+            suggestion: "Check the kernel access and write permissions on the required directory.",
             ..outcome
         },
         _ => outcome,
@@ -369,7 +369,12 @@ pub(crate) fn prerequisites(
             let mut object_dir = None;
             p.check("E01", root, || {
                 directory(root)?;
-                object_dir = Some(root.canonicalize()?);
+                object_dir = Some(root.canonicalize().map_err(|error| {
+                    required_directory_access_failure(
+                        error,
+                        "required_directory_cannot_be_resolved",
+                    )
+                })?);
                 Ok(())
             });
             let mut scratches = Vec::new();
@@ -377,7 +382,12 @@ pub(crate) fn prerequisites(
                 if let Some(dir) = dir {
                     let mut scratch = None;
                     p.check("E02", dir, || {
-                        let created = Scratch::new(dir).map_err(required_scratch_failure)?;
+                        let created = Scratch::new(dir).map_err(|error| {
+                            required_directory_access_failure(
+                                error,
+                                "required_directory_not_writable",
+                            )
+                        })?;
                         let result = file_probe(&created.0);
                         scratch = Some(created);
                         result
@@ -471,11 +481,19 @@ mod tests {
             io::ErrorKind::PermissionDenied,
             io::ErrorKind::ReadOnlyFilesystem,
         ] {
-            let outcome = required_scratch_failure(io::Error::from(kind));
-            assert!(outcome.status == Status::Failed);
-            assert_eq!(outcome.reason, "required_directory_not_writable");
+            for reason in [
+                "required_directory_cannot_be_resolved",
+                "required_directory_not_writable",
+            ] {
+                let outcome = required_directory_access_failure(io::Error::from(kind), reason);
+                assert!(outcome.status == Status::Failed);
+                assert_eq!(outcome.reason, reason);
+            }
         }
-        let outcome = required_scratch_failure(io::Error::from(io::ErrorKind::WouldBlock));
+        let outcome = required_directory_access_failure(
+            io::Error::from(io::ErrorKind::WouldBlock),
+            "required_directory_not_writable",
+        );
         assert!(outcome.status == Status::Warning);
         assert_eq!(outcome.reason, "os_operation_failed");
     }
