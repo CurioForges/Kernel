@@ -89,7 +89,8 @@ fn no_downloads(opts: &Options, tool: &str) -> Result<()> {
 pub fn uv_command(uv: &Path, opts: &Options) -> Result<Command> {
     let dir = home()?;
     let mut cmd = process::command(uv, &opts.project);
-    cmd.args(["--no-config", "--no-progress", "--no-python-downloads"])
+    cmd.args(["--no-config", "--no-progress"])
+        .env("UV_PYTHON_DOWNLOADS", "never")
         .env("UV_CACHE_DIR", dir.join("uv-cache"))
         .env("UV_PYTHON_INSTALL_DIR", dir.join("python"));
     if opts.offline {
@@ -222,7 +223,8 @@ pub fn python_interpreter(opts: &Options, uv: &Path, requirement: &str) -> Resul
             home()?.join("python").display()
         );
         let mut cmd = uv_command(uv, opts)?;
-        cmd.args(["python", "install", "--no-bin", &request]);
+        cmd.args(["python", "install", "--no-bin", &request])
+            .env("UV_PYTHON_DOWNLOADS", "manual");
         process::run(&mut cmd)?;
     }
     let mut cmd = uv_command(uv, opts)?;
