@@ -12,7 +12,7 @@ I02	Endpoint address length	endpoint::endpoint_address_length_matches_native_bin
 I03	Listener readiness	registration::smoke_only_invokes_the_explicit_probe_and_checks_its_receipts_and_log	Higher-level readiness sample only
 I04	Blocking reads/writes	outbox::unread_real_process_spools_durable_work_without_blocking_other_domains	-
 I05	Message framing	endpoint::endpoint_round_trip	Round trip; split/coalesced frame combinations pending
-I06	Large messages and broken pipe	large_response::large_checkpoint_query_returns_over_real_pipe_without_replacing_domain	Large response only; explicit peer-disconnect diagnostic pending
+I06	Large messages and broken pipe	large_response::large_checkpoint_query_returns_over_real_pipe_without_replacing_domain,endpoint::endpoint_distinguishes_peer_close_from_an_empty_live_connection	Real transport-level EOF and native write error after orderly peer close, with an idle live control and same-address reconnect; higher-level domain receipt diagnostics not covered
 I07	Concurrent connection bounds	control_detach::authorized_control_sessions_reuse_bounded_capacity_and_close	-
 I08	Endpoint cleanup	control_detach::control_host_stop_closes_sessions_and_reaps_attached_domain,control_detach::control_endpoint_can_be_rebound_after_orderly_close	-
 M01	Shared mapping create/open		Await #35 integration

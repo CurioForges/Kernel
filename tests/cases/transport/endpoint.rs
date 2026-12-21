@@ -64,6 +64,59 @@ fn endpoint_round_trip() {
     assert_eq!(&reply, b"world\n");
 }
 
+
+#[test]
+fn endpoint_distinguishes_peer_close_from_an_empty_live_connection() {
+    let path = endpoint::endpoint_path("peer-close", &uuid::Uuid::new_v4().simple().to_string());
+    for close_peer in [true, false] {
+        let mut listener = endpoint::bind(&path).unwrap();
+        #[cfg(windows)]
+        let mut peer = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        #[cfg(unix)]
+        let mut peer = std::os::unix::net::UnixStream::connect(&path).unwrap();
+        let (mut reader, mut writer) = listener.accept().unwrap().into_split();
+        #[cfg(unix)]
+        reader.set_nonblocking(true).unwrap();
+
+        let mut byte = [0u8; 1];
+        assert_eq!(reader.read(&mut byte).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        peer.write_all(b"a").unwrap();
+        assert_eq!(read_exact_polling(&mut reader, 1), b"a");
+        writer.write_all(b"b").unwrap();
+        peer.read_exact(&mut byte).unwrap();
+        assert_eq!(&byte, b"b");
+
+        if close_peer {
+            drop(peer);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match reader.read(&mut byte) {
+                    Ok(0) => break,
+                    Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted)
+                        && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    other => panic!("expected EOF after ordinary peer close, got {other:?}"),
+                }
+            }
+            let error = writer.write_all(b"c").unwrap_err();
+            #[cfg(windows)]
+            assert!(
+                matches!(error.raw_os_error(), Some(109 | 232)),
+                "unexpected named-pipe write error: {error:?}"
+            );
+            #[cfg(unix)]
+            assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+            println!("closed peer produces EOF and write failure: {error:?}");
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn native_open_resources() -> usize {
     std::fs::read_dir("/proc/self/fd")
