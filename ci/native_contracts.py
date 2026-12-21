@@ -33,6 +33,30 @@ LINUX_FAULTS = {
 }
 COMMON = ("kernel-suite", "release-build", "check-config", "runtime-smoke")
 FULL = ("rust-sdk-suite", "rust-sdk-fixture", "rust-sdk-interop", "sdk-contracts")
+SDK_INTEROP_CASES = ("rust_python_node_roundtrip", "rust_managed_ports_ready_and_failed_update")
+SDK_CONTRACT_CASES = tuple("strict_contracts::" + name for name in (
+    "strict_contracts_across_three_sdk_processes", "sdk_handler_terminal_receipts",
+    "system_event_names_also_work_as_business_messages_in_all_sdks",
+))
+
+def cargo_outcomes(log):
+    # Ordered libtest output (--test-threads=1): child process logs can be printed
+    # between the case name and its outcome, including on the same line.
+    outcomes, active = {}, None
+    for line in log.splitlines():
+        match = re.fullmatch(r"test (\S+) \.\.\. (.*)", line)
+        if match:
+            active, line = match.groups()
+        elif line.startswith(("test result:", "running ", "failures:")):
+            active = None
+        outcome = line.strip()
+        if active and (outcome in {"ok", "FAILED"} or re.match(r"^ignored(?:,|$)", outcome)):
+            outcomes[active] = outcome
+            active = None
+    return outcomes
+
+def cargo_passed(log):
+    return {case for case, state in cargo_outcomes(log).items() if state == "ok"}
 
 def inventory():
     rows = []
@@ -49,7 +73,7 @@ def coverage(out, evidence):
         row = evidence["checks"].get(path.stem, {})
         if row.get("log") == filename and row.get("status") in {"passed", "failed", "timeout"} and path.exists():
             result = path.read_text(encoding="utf-8", errors="replace")
-            available.update(re.findall(r"^test (\S+) \.\.\. ok\s*$", result, re.MULTILINE))
+            available.update(cargo_passed(result))
     return {key: {"contract": label, "status": ("partial" if note else "observed")
                   if refs and all(ref in available for ref in refs) else ("not-run" if refs else "not-implemented"),
                   "evidence": [ref for ref in refs if ref in available], "remaining": note}
@@ -136,7 +160,12 @@ def run_lane(args):
             row["exit_code"] = process.returncode
             if not process.returncode:
                 row["status"] = "passed"
-                if expected is not None:
+                if isinstance(expected, tuple):
+                    row["missing_tests"] = sorted(set(expected) - cargo_passed(
+                        log.read_text(encoding="utf-8", errors="replace")))
+                    if row["missing_tests"]:
+                        row["status"] = "not-run"
+                elif expected is not None:
                     counts = re.findall(r"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored",
                                         log.read_text(encoding="utf-8", errors="replace"))
                     row["passed_tests"] = sum(int(passed) for passed, _, _ in counts)
@@ -150,6 +179,12 @@ def run_lane(args):
         row["seconds"] = round(time.monotonic() - start, 3)
         evidence["checks"][name] = row
         print(f"{name}: {row['status']}", flush=True)
+        if row['status'] != "passed" and log.is_file():
+            for case, state in cargo_outcomes(log.read_text(encoding="utf-8", errors="replace")).items():
+                if state == "FAILED":
+                    print(f"  failed test: {case}", flush=True)
+            if row.get("missing_tests"):
+                print("  missing expected tests: " + ", ".join(row["missing_tests"]), flush=True)
         save()
         return row["status"] == "passed"
 
@@ -182,8 +217,9 @@ def run_lane(args):
             sdk = ["--manifest-path", "sdk/rust/Cargo.toml"]
             step("rust-sdk-suite", ["cargo", "test", *sdk, "--all-targets"], 600, 1, sdk_env)
             if step("rust-sdk-fixture", ["cargo", "build", *sdk, "--example", "domain"], 600, env=sdk_env):
-                step("rust-sdk-interop", [*base, "--test", "rust_sdk_e2e", "--", "--ignored", "--test-threads=1"], 300, 2, env)
-                step("sdk-contracts", [*base, "--test", "sdk_e2e", "--", "--ignored", "--test-threads=1"], 300, 3, env)
+                sdk_cases = [*base, "--test", "rust_sdk_e2e", "--", "--ignored", "--test-threads=1"]
+                step("rust-sdk-interop", [*sdk_cases, "--skip", "strict_contracts::"], 300, SDK_INTEROP_CASES, env)
+                step("sdk-contracts", [*sdk_cases, "strict_contracts::"], 300, SDK_CONTRACT_CASES, env)
         if step("release-build", ["cargo", "build", "--release", "--locked"], 1200, env=env):
             exe = ROOT / "target/release" / ("atelier-kernel.exe" if os.name == "nt" else "atelier-kernel")
             with exe.open("rb") as stream:

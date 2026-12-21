@@ -64,6 +64,16 @@ class NativeGateTests(unittest.TestCase):
         self.assertEqual(self.gate(), 1)
 
 class CoverageInventoryTests(unittest.TestCase):
+    def test_sdk_evidence_requires_named_successes_not_just_successful_harness_exit(self):
+        unrelated = "test unrelated ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored\n"
+        self.assertTrue(set(native.SDK_CONTRACT_CASES).isdisjoint(native.cargo_passed(unrelated)))
+        output = "\n".join(f"test {case} ... ok" for case in native.SDK_CONTRACT_CASES)
+        self.assertEqual(native.cargo_passed(output), set(native.SDK_CONTRACT_CASES))
+        self.assertEqual(native.cargo_outcomes(
+            'test first ... {"fixture":"diagnostic"}\nok\ntest second ... FAILED\n'
+            'test third ... ignored, requires fixture\n'),
+            {"first": "ok", "second": "FAILED", "third": "ignored, requires fixture"})
+
     def test_issue_inventory_is_complete_and_keeps_open_items_visible(self):
         cases = native.inventory()
         self.assertEqual(len(cases), 72)
