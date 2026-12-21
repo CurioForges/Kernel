@@ -326,3 +326,122 @@ fn logical_names_do_not_inherit_native_filename_limits() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+// The filesystem decides if an open native handle permits unlink. This fixture
+// holds a real file reader, and checks the C4 result against a same-volume control.
+#[test]
+#[cfg(any(unix, windows))]
+fn deleting_an_open_object_preserves_index_on_native_unlink_failure() {
+    use std::io::{Read, Seek, SeekFrom};
+
+    fn held_reader(path: &Path) -> fs::File {
+        let mut opts = fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_SHARE_READ | FILE_SHARE_WRITE, deliberately omit FILE_SHARE_DELETE.
+            opts.share_mode(0x0000_0003);
+        }
+        opts.open(path).unwrap()
+    }
+
+    let root = temp_root("delete-open-file");
+    let logical = "out/read-held.bin";
+    let bytes = b"fixture bytes held by a reader";
+    {
+        let k = kernel_with_root(&root);
+        let owner = k.attach_domain("producer");
+        let obj = put(&owner, &root, "producer", logical, bytes);
+        let physical = PathBuf::from(obj["physical_path"].as_str().unwrap());
+        let sibling = put(
+            &owner,
+            &root,
+            "producer",
+            "out/sibling.bin",
+            b"other object",
+        );
+        let rows = || -> i64 {
+            let db = rusqlite::Connection::open_with_flags(
+                root.join("kernel.db"),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            db.query_row(
+                "SELECT count(*) FROM objects WHERE owner = ?1 AND virtual_path = ?2",
+                ["producer", logical],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(rows(), 1);
+        let control = physical.parent().unwrap().join("unlink-control");
+        fs::write(&control, bytes).unwrap();
+        let mut native_control = held_reader(&control);
+        let unlink_control = fs::remove_file(&control);
+        #[cfg(windows)]
+        assert_eq!(
+            unlink_control.as_ref().unwrap_err().raw_os_error(),
+            Some(32)
+        );
+        #[cfg(unix)]
+        assert!(unlink_control.is_ok(), "{unlink_control:?}");
+
+        let mut held = held_reader(&physical);
+        let outcome = delete(&owner, logical, None);
+        if unlink_control.is_ok() {
+            assert_eq!(outcome.status, S::Completed, "{:?}", outcome.data);
+            assert_eq!(outcome.data.unwrap()["deleted"], true);
+            assert!(
+                !physical.exists(),
+                "native unlink did not remove the directory entry"
+            );
+        } else {
+            assert_eq!(outcome.status, S::ExecutionFailed, "{:?}", outcome.data);
+            assert_eq!(outcome.data.unwrap()["error"], "object_unlink_failed");
+            let still_there = get(&owner, logical, None);
+            assert_eq!(still_there.status, S::Completed);
+            assert_eq!(
+                still_there.data.unwrap()["physical_path"],
+                obj["physical_path"]
+            );
+        }
+        assert_eq!(rows(), i64::from(unlink_control.is_err()));
+        for handle in [&mut native_control, &mut held] {
+            handle.seek(SeekFrom::Start(0)).unwrap();
+            let mut read = Vec::new();
+            handle.read_to_end(&mut read).unwrap();
+            assert_eq!(read, bytes);
+        }
+        drop(held);
+        drop(native_control);
+        if unlink_control.is_err() {
+            fs::remove_file(control).unwrap();
+            let retry = delete(&owner, logical, None);
+            assert_eq!(retry.status, S::Completed, "{:?}", retry.data);
+            assert_eq!(retry.data.unwrap()["deleted"], true);
+        }
+        assert!(!physical.exists());
+        assert_eq!(rows(), 0);
+        let gone = get(&owner, logical, None);
+        assert_eq!(gone.status, S::ExecutionFailed);
+        assert_eq!(gone.data.unwrap()["error"], "object_not_found");
+        let repeat = delete(&owner, logical, None);
+        assert_eq!(repeat.status, S::Completed);
+        assert_eq!(repeat.data.unwrap()["deleted"], false);
+        assert_eq!(
+            fs::read(sibling["physical_path"].as_str().unwrap()).unwrap(),
+            b"other object"
+        );
+    }
+    {
+        let k = kernel_with_root(&root);
+        let owner = k.attach_domain("producer");
+        let gone = get(&owner, logical, None);
+        assert_eq!(gone.status, S::ExecutionFailed);
+        assert_eq!(gone.data.unwrap()["error"], "object_not_found");
+        let sibling = get(&owner, "out/sibling.bin", None);
+        assert_eq!(sibling.status, S::Completed);
+    }
+    fs::remove_dir_all(root).unwrap();
+}

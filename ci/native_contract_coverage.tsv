@@ -36,7 +36,7 @@ F03	Unicode and non-UTF-8 paths	runtime-smoke	Unicode plus spaces in sample path
 F04	Path length and reserved names	objects::logical_names_do_not_inherit_native_filename_limits	C4 logical CON/NUL.txt and a 304-byte component retain their exact names while actual files use flat generated IDs; not physical OS path limits
 F05	Symlink/hard-link identity	regressions::database_symlink_uses_same_owner_and_log_spool_path,regressions::hard_linked_database_is_rejected_before_recovery_even_without_live_owner	Windows/Unix hard-link diagnostic, unchanged closed database and no sidecars; open recovers after removing alias. Symlink shared ownership covered on Unix only
 F06	Rename and overwrite	objects::overwrite_reuses_the_same_object_path	Logical overwrite; replacement while reader open pending
-F07	Delete open file		Need define product-level result across open-file unlink differences
+F07	Delete open file	objects::deleting_an_open_object_preserves_index_on_native_unlink_failure	Same-volume native control: Unix unlink with open reader; Windows non-delete-sharing reader rejects unlink and preserves index until close and retry. No claim about other sharing modes or filesystems
 F08	Cross-volume move		Need second isolated volume and contract for fallback/errors
 F09	Filesystem permissions	c4-directory-permissions	Unix owner write denial on the C4 root with unchanged contents and successful retry; Windows ACLs and other paths not covered
 F10	Temporary file cleanup	runtime-smoke	Real preflight E20 scratch directories absent after clean exit before harness cleanup; forced exit and blocked I/O not covered
