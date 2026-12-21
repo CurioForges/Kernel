@@ -115,12 +115,10 @@ async function main(): Promise<void> {
 
   // 13. C4
   const configured: AtelierDomain = domain.enableFileInterception();
-  configured.stats();
-  await domain.putObject("vfs://out/a.bin");
-  await domain.getObject("obj_1");
-  await domain.deleteObject("obj_1");
-  const objId: string | null = domain.fileObjectId("vfs://out/a.bin");
-  await domain.refreshFileIndex();
+  await configured.putObject("out/a.bin");
+  await configured.getObject("out/a.bin");
+  await configured.deleteObject("out/a.bin");
+  await configured.listObjects();
 
   // 14. 日志（多状态走 options）
   domain.logger.info("plain");
@@ -151,7 +149,6 @@ async function main(): Promise<void> {
   void payload;
   void waited;
   void total;
-  void objId;
   void bindings;
 }
 
