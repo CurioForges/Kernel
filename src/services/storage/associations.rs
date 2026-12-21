@@ -1155,10 +1155,10 @@ pub(super) fn synchronize(
 
 pub(super) fn complete_initialization(
     tx: &Transaction,
-    groups: BTreeSet<String>,
+    groups: &BTreeSet<String>,
 ) -> Result<(), StorageError> {
     for group in groups {
-        refresh_group(tx, &group)?;
+        refresh_group(tx, group)?;
     }
     Ok(())
 }

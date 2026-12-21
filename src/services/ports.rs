@@ -1,4 +1,5 @@
 //! Kernel-owned byte forwarding. Public listeners outlive domain generations.
+use crate::transactions::{Prepare, Reader, Transaction, Version};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -9,7 +10,7 @@ use std::{
     process::{Child, ChildStdin, Command, Stdio},
     sync::{Arc, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -20,6 +21,29 @@ pub struct PortBinding {
 struct Control {
     input: ChildStdin,
     replies: mpsc::Receiver<serde_json::Value>,
+    request_id: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+enum RelayCommand {
+    Switch(Option<SocketAddr>),
+    Join {
+        current: Version,
+        backend: Option<SocketAddr>,
+    },
+    Prepare {
+        current: Version,
+        candidate: Version,
+        backend: SocketAddr,
+    },
+    Abort(Version),
+    Count(SocketAddr),
+}
+
+#[derive(Deserialize, Serialize)]
+struct Request {
+    id: u64,
+    command: RelayCommand,
 }
 pub(crate) struct Forwarder {
     child: Mutex<Child>,
@@ -35,16 +59,25 @@ fn relay_executable(current: &Path) -> io::Result<PathBuf> {
     if current.file_stem().and_then(|s| s.to_str()) == Some("atelier-kernel") {
         return Ok(current.to_path_buf());
     }
-    let name = if cfg!(windows) { "atelier-kernel.exe" } else { "atelier-kernel" };
+    let name = if cfg!(windows) {
+        "atelier-kernel.exe"
+    } else {
+        "atelier-kernel"
+    };
     current
         .ancestors()
         .skip(1)
         .map(|dir| dir.join(name))
         .find(|candidate| candidate.is_file())
-        .ok_or_else(|| io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("cannot locate {name} in ancestor directories of {}", current.display()),
-        ))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "cannot locate {name} in ancestor directories of {}",
+                    current.display()
+                ),
+            )
+        })
 }
 
 impl Forwarder {
@@ -73,7 +106,11 @@ impl Forwarder {
         });
         let relay = Arc::new(Self {
             child: Mutex::new(child),
-            control: Mutex::new(Control { input, replies }),
+            control: Mutex::new(Control {
+                input,
+                replies,
+                request_id: 0,
+            }),
             listen,
             backend: Mutex::new(None),
             recovery: Mutex::new(()),
@@ -89,37 +126,111 @@ impl Forwarder {
         }
         Ok(relay)
     }
-    fn request(&self, value: serde_json::Value) -> io::Result<serde_json::Value> {
+    fn request(&self, command: RelayCommand) -> io::Result<serde_json::Value> {
         let mut c = self.control.lock();
-        writeln!(c.input, "{value}")?;
+        c.request_id = c
+            .request_id
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("relay request IDs exhausted"))?;
+        let id = c.request_id;
+        serde_json::to_writer(&mut c.input, &Request { id, command })?;
+        writeln!(c.input)?;
         c.input.flush()?;
-        c.replies
-            .recv_timeout(Duration::from_secs(2))
-            .map_err(|e| io::Error::other(e.to_string()))
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let reply = c
+                .replies
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map_err(io::Error::other)?;
+            if reply["id"].as_u64() == Some(id) {
+                if let Some(error) = reply["error"].as_str() {
+                    return Err(io::Error::other(error.to_owned()));
+                }
+                return Ok(reply);
+            }
+        }
     }
     pub fn switch(&self, backend: Option<SocketAddr>) -> io::Result<()> {
-        self.request(serde_json::json!({"switch":backend.map(|a|a.to_string())}))?;
+        self.request(RelayCommand::Switch(backend))?;
         *self.backend.lock() = backend;
         Ok(())
     }
-    pub fn ensure_alive(&self) -> io::Result<()> {
+    pub fn ensure_alive(
+        &self,
+        publication: Option<Version>,
+        backend: Option<SocketAddr>,
+    ) -> io::Result<()> {
         let _guard = self.recovery.lock();
         if self.child.lock().try_wait()?.is_none() {
             return Ok(());
         }
         let replacement = Self::spawn(self.listen)?;
-        replacement.switch(*self.backend.lock())?;
+        match publication {
+            Some(current) => {
+                replacement.request(RelayCommand::Join { current, backend })?;
+            }
+            None => replacement.switch(backend)?,
+        }
         std::mem::swap(&mut *self.child.lock(), &mut *replacement.child.lock());
         std::mem::swap(&mut *self.control.lock(), &mut *replacement.control.lock());
         Ok(())
     }
     pub(crate) fn forwards_to(&self, backend: SocketAddr) -> bool {
-        *self.backend.lock() == Some(backend)
+        self.configured_backend() == Some(backend)
+    }
+
+    pub(crate) fn configured_backend(&self) -> Option<SocketAddr> {
+        *self.backend.lock()
     }
 
     pub fn connections(&self, backend: SocketAddr) -> io::Result<u64> {
-        let v = self.request(serde_json::json!({"count":backend.to_string()}))?;
-        Ok(v["count"].as_u64().unwrap_or(0))
+        let v = self.request(RelayCommand::Count(backend))?;
+        v["count"]
+            .as_u64()
+            .ok_or_else(|| io::Error::other("missing relay count"))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn terminate_for_test(&self) {
+        let mut child = self.child.lock();
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn listen_address(&self) -> SocketAddr {
+        self.listen
+    }
+}
+
+pub(crate) struct PrepareRelay<'a> {
+    pub(crate) relay: &'a Forwarder,
+    pub(crate) current: Version,
+    pub(crate) backend: SocketAddr,
+    #[cfg(test)]
+    pub(crate) terminate_before_prepare: bool,
+}
+
+impl Prepare for PrepareRelay<'_> {
+    type Error = io::Error;
+
+    fn prepare(&mut self, tx: Transaction) -> io::Result<()> {
+        #[cfg(test)]
+        if self.terminate_before_prepare {
+            self.relay.terminate_for_test();
+        }
+        self.relay.request(RelayCommand::Prepare {
+            current: self.current,
+            candidate: tx.version,
+            backend: self.backend,
+        })?;
+        Ok(())
+    }
+
+    fn abort(&mut self, tx: Transaction) {
+        // A lost reply may leave an unreachable slot. The next Prepare discards
+        // it and its version cannot be published by another attempt.
+        let _ = self.relay.request(RelayCommand::Abort(tx.version));
     }
 }
 impl Drop for Forwarder {
@@ -129,10 +240,64 @@ impl Drop for Forwarder {
         let _ = c.wait();
     }
 }
-#[derive(Default)]
 struct Routes {
-    backend: Option<SocketAddr>,
+    selection: Selection,
     connections: HashMap<SocketAddr, u64>,
+}
+
+enum Selection {
+    Direct(Option<SocketAddr>),
+    Published {
+        reader: Reader,
+        backends: HashMap<Version, SocketAddr>,
+    },
+}
+
+impl Selection {
+    fn backend(&self) -> Option<SocketAddr> {
+        match self {
+            Self::Direct(backend) => *backend,
+            Self::Published { reader, backends } => backends.get(&reader.view().pin()?).copied(),
+        }
+    }
+
+    fn join(&mut self, reader: Reader, current: Version, backend: Option<SocketAddr>) {
+        let backends = backend
+            .into_iter()
+            .map(|address| (current, address))
+            .collect();
+        *self = Self::Published { reader, backends };
+    }
+
+    fn switch(&mut self, backend: Option<SocketAddr>) {
+        match self {
+            Self::Direct(selected) => *selected = backend,
+            Self::Published { reader, backends } => {
+                if let Some(current) = reader.view().pin() {
+                    backends.remove(&current);
+                    backends.extend(backend.into_iter().map(|address| (current, address)));
+                }
+            }
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        reader: Option<Reader>,
+        current: Version,
+        candidate: Version,
+        backend: SocketAddr,
+    ) {
+        if let (Self::Direct(address), Some(reader)) = (&*self, reader) {
+            let address = *address;
+            self.join(reader, current, address);
+        }
+        let Self::Published { backends, .. } = self else {
+            unreachable!()
+        };
+        backends.retain(|version, _| *version == current);
+        backends.insert(candidate, backend);
+    }
 }
 fn forward(mut client: TcpStream, backend: SocketAddr) {
     if let Ok(mut upstream) = TcpStream::connect_timeout(&backend, Duration::from_secs(5)) {
@@ -153,14 +318,18 @@ fn forward(mut client: TcpStream, backend: SocketAddr) {
 /// Executed only as a thin child of the kernel. EOF on its private control pipe ends it.
 pub fn run(listen: SocketAddr) -> io::Result<()> {
     let listener = TcpListener::bind(listen)?;
-    let routes = Arc::new(Mutex::new(Routes::default()));
+    let routes = Arc::new(Mutex::new(Routes {
+        selection: Selection::Direct(None),
+        connections: HashMap::new(),
+    }));
     let shared = routes.clone();
     thread::spawn(move || {
         for client in listener.incoming() {
             let Ok(client) = client else { break };
             let target = {
                 let mut s = shared.lock();
-                s.backend
+                s.selection
+                    .backend()
                     .inspect(|b| *s.connections.entry(*b).or_default() += 1)
             };
             if let Some(backend) = target {
@@ -181,30 +350,50 @@ pub fn run(listen: SocketAddr) -> io::Result<()> {
     println!("{{\"ready\":true}}");
     io::stdout().flush()?;
     for line in io::stdin().lock().lines() {
-        let value: serde_json::Value = serde_json::from_str(&line?).map_err(io::Error::other)?;
-        let response = {
-            let mut s = routes.lock();
-            if let Some(v) = value.get("switch") {
-                s.backend = if v.is_null() {
-                    None
-                } else {
-                    Some(
-                        v.as_str()
-                            .ok_or_else(|| io::Error::other("invalid backend"))?
-                            .parse::<SocketAddr>()
-                            .map_err(io::Error::other)?,
-                    )
-                };
-                serde_json::json!({"ok":true})
-            } else {
-                let key = value["count"]
-                    .as_str()
-                    .unwrap_or("")
-                    .parse::<SocketAddr>()
-                    .map_err(io::Error::other)?;
-                serde_json::json!({"count":s.connections.get(&key).copied().unwrap_or(0)})
+        let Request { id, command } = serde_json::from_str(&line?).map_err(io::Error::other)?;
+        let mut response = serde_json::json!({"id": id});
+        let open = match &command {
+            RelayCommand::Join { current, .. } => Some(*current),
+            RelayCommand::Prepare { current, .. }
+                if matches!(routes.lock().selection, Selection::Direct(_)) =>
+            {
+                Some(*current)
             }
+            _ => None,
         };
+        // Only the control loop changes the selection representation. Opening
+        // the mapping can therefore happen before taking the accept/count lock.
+        let result = open
+            .map(|version| Reader::open(version.session()))
+            .transpose()
+            .map(|reader| {
+                let mut s = routes.lock();
+                match command {
+                    RelayCommand::Switch(backend) => {
+                        s.selection.switch(backend);
+                    }
+                    RelayCommand::Join { current, backend } => {
+                        s.selection.join(reader.unwrap(), current, backend)
+                    }
+                    RelayCommand::Prepare {
+                        current,
+                        candidate,
+                        backend,
+                    } => s.selection.prepare(reader, current, candidate, backend),
+                    RelayCommand::Abort(version) => {
+                        if let Selection::Published { backends, .. } = &mut s.selection {
+                            backends.remove(&version);
+                        }
+                    }
+                    RelayCommand::Count(backend) => {
+                        response["count"] =
+                            serde_json::json!(s.connections.get(&backend).copied().unwrap_or(0));
+                    }
+                }
+            });
+        if let Err(error) = result {
+            response["error"] = serde_json::json!(error.to_string());
+        }
         println!("{response}");
         io::stdout().flush()?;
     }
@@ -218,14 +407,22 @@ mod executable_tests {
 
     #[test]
     fn relay_location_does_not_depend_on_cargo_internal_depth() {
-        let root = std::env::temp_dir().join(format!("atelier-relay-location-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("atelier-relay-location-{}", uuid::Uuid::new_v4()));
         let profile = root.join("target/debug");
-        let name = if cfg!(windows) { "atelier-kernel.exe" } else { "atelier-kernel" };
+        let name = if cfg!(windows) {
+            "atelier-kernel.exe"
+        } else {
+            "atelier-kernel"
+        };
         std::fs::create_dir_all(&profile).unwrap();
         let binary = profile.join(name);
         std::fs::write(&binary, b"fixture").unwrap();
         assert_eq!(relay_executable(&binary).unwrap(), binary);
-        for relative in ["deps/lifecycle-123", "build/atelier_kernel/hash/out/lifecycle-456"] {
+        for relative in [
+            "deps/lifecycle-123",
+            "build/atelier_kernel/hash/out/lifecycle-456",
+        ] {
             assert_eq!(relay_executable(&profile.join(relative)).unwrap(), binary);
         }
         std::fs::remove_dir_all(root).unwrap();
