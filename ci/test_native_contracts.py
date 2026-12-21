@@ -295,6 +295,21 @@ class CoverageInventoryTests(unittest.TestCase):
         self.assertEqual(coverage["M01"]["status"], "not-run")
         self.assertEqual(coverage["P03"]["status"], "not-run")
 
+    def test_realtime_jump_evidence_does_not_substitute_for_suspend_resume(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / "kernel-suite.log"
+            case, = next(refs for key, _, refs, _ in native.inventory() if key == "A02")
+            log.write_text(f"test {case} ... ok\n", encoding="utf-8")
+            for lane in native.LANES:
+                with self.subTest(lane=lane):
+                    evidence = {"lane": lane, "checks": {"kernel-suite": {
+                        "status": "passed", "log": log.name}}}
+                    rows = native.coverage(root, evidence)
+                    self.assertEqual(rows["A02"]["status"],
+                                     "partial" if lane.startswith("linux-") else "not-implemented")
+                    self.assertEqual(rows["A03"]["status"], "not-implemented")
+
     def test_identity_evidence_requires_real_role_step_on_unix_full_only(self):
         with tempfile.TemporaryDirectory() as directory:
             for lane in native.LANES:

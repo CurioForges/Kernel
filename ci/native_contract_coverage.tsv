@@ -52,7 +52,7 @@ C03	Condition variable wait and wake	services::outbox::tests::blocked_outbox_rec
 C04	Blocked worker exit	control_detach::control_host_stop_closes_sessions_and_reaps_attached_domain,services::outbox::tests::blocked_outbox_receiver_wakes_for_enqueue_and_close,supervisor::native_contract_io_tests::idle_native_reader_exits_on_stop_and_on_orderly_peer_close	-
 C05	Queue backpressure	outbox::unread_real_process_spools_durable_work_without_blocking_other_domains	-
 A01	Monotonic time	services::outbox::tests::empty_outbox_uses_elapsed_deadlines_and_recovers_after_timeout,services::outbox::native_outbox_wait_tests::false_wakes_neither_return_early_nor_restart_the_elapsed_deadline	-
-A02	Wall clock changes		On a disposable native VM, change the wall clock in both directions during an active deadline; compare elapsed expiry and wall-clock records against an unchanged control. Do not change shared hosts
+A02	Wall clock changes	services::outbox::native_outbox_wait_tests::elapsed_outbox_deadline_survives_process_realtime_jumps	GNU/Linux process-local forward/backward realtime injection checks the actual outbox timeout against a no-shift control; real OS clock transitions and wall-clock records remain unverified
 A03	Suspend/resume		Requires a dedicated native machine or VM with a real suspend/resume witness; record each supported timer policy before and after resume, not a sleep substitute
 A04	Timer resolution	services::outbox::tests::empty_outbox_uses_elapsed_deadlines_and_recovers_after_timeout,services::outbox::native_outbox_wait_tests::false_wakes_neither_return_early_nor_restart_the_elapsed_deadline	-
 S01	Interpreter discovery	runtime-smoke,python-path-launch,sdk-install-python	-

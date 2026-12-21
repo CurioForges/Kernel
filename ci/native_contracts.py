@@ -84,6 +84,9 @@ def coverage(out, evidence):
     rows = {}
     for key, label, refs, note in inventory():
         applicable = refs
+        if key == "A02" and lane_os != "linux":
+            rows[key] = {"contract": label, "status": "not-implemented", "evidence": [], "remaining": note}
+            continue
         if key == "R01" and lane_os == "windows":
             rows[key] = {"contract": label, "status": "not-implemented", "evidence": [], "remaining": note}
             continue
@@ -417,7 +420,8 @@ def run_lane(args):
             native_cases += ("control_detach::authorized_control_sessions_reuse_bounded_capacity_and_close",)
             if args.lane.startswith("linux-"):
                 native_cases += ("regressions::database_owner_reopens_while_forked_child_holds_inherited_descriptor",
-                                 "native_thread_limit::control_listener_reports_native_thread_limit_and_recovers")
+                                 "native_thread_limit::control_listener_reports_native_thread_limit_and_recovers",
+                                 "services::outbox::native_outbox_wait_tests::elapsed_outbox_deadline_survives_process_realtime_jumps")
         step("kernel-suite", [*base, "--no-fail-fast", "--", "--test-threads=1"], 1500,
              native_cases, env)
         if args.profile == "full":

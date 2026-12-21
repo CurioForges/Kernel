@@ -7,6 +7,16 @@ complete mappings, 44 partial, and 7 no mapping. These are construction statuses
 not six-platform qualification results. The 51 open IDs below stay fixed; record
 delivery against them in the live coverage table rather than deleting them here.
 
+### A02: process-local realtime jumps
+
+The Linux release lanes require a test of the real empty-outbox deadline.
+A disposable child receives an injected one-hour realtime jump in each
+direction while the receiver is parked. It verifies the changed realtime
+reading, unchanged monotonic clock behavior, and timeout against a separate
+unchanged control. It never sets the host clock. This is partial evidence:
+real operating-system clock changes, wall-clock event records, Windows,
+macOS, and actual suspend/resume (A03) are not covered by this fixture.
+
 ### R01: real Unix identity comparison
 
 Linux and macOS full lanes launch the same release executable under a real

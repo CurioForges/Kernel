@@ -106,3 +106,114 @@ fn dropping_last_sender_wakes_receiver_without_waiting_for_timeout() {
         );
     });
 }
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn elapsed_outbox_deadline_survives_process_realtime_jumps() {
+    use std::{fs, process::Command, time::SystemTime};
+
+    const CHILD: &str = "ATELIER_CI52_REALTIME_CHILD";
+    const EXACT: &str = "services::outbox::native_outbox_wait_tests::elapsed_outbox_deadline_survives_process_realtime_jumps";
+
+    if std::env::var_os(CHILD).is_none() {
+        let fixture = tempfile::tempdir().unwrap();
+        let library = fixture.path().join("clock.so");
+        let build = Command::new("cc")
+            .args(["-shared", "-fPIC", "-std=c11", "-o"])
+            .arg(&library)
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/ci/native_wall_clock.c"
+            ))
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let log = fixture.path().join("result.log");
+        let stdout = fs::File::create(&log).unwrap();
+        let stderr = stdout.try_clone().unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", EXACT, "--nocapture"])
+            .env("LD_PRELOAD", library)
+            .env(CHILD, "1")
+            .stdout(stdout)
+            .stderr(stderr)
+            .spawn()
+            .unwrap();
+        let max = Instant::now() + Duration::from_secs(15);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() >= max {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!(
+                    "isolated clock test timed out: {}",
+                    fs::read_to_string(log).unwrap()
+                );
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        let evidence = fs::read_to_string(log).unwrap();
+        assert!(
+            status.success() && evidence.contains("clock-shift-witness: 3"),
+            "{status}: {evidence}"
+        );
+        for line in evidence
+            .lines()
+            .filter(|line| line.starts_with("shift_seconds="))
+        {
+            eprintln!("{line}");
+        }
+        return;
+    }
+
+    let symbol = unsafe {
+        libc::dlsym(
+            libc::RTLD_DEFAULT,
+            c"atelier_fixture_set_realtime_shift".as_ptr(),
+        )
+    };
+    assert!(!symbol.is_null());
+    let shift: unsafe extern "C" fn(libc::c_long) = unsafe { std::mem::transmute(symbol) };
+    let budget = Duration::from_millis(400);
+    let mut durations = Vec::new();
+    for signed_seconds in [0, 3600, -3600] {
+        with_parked_empty_receiver(budget, |tx, result| {
+            let before = SystemTime::now();
+            let mono = Instant::now();
+            unsafe { shift(signed_seconds) };
+            let after = SystemTime::now();
+            assert!(mono.elapsed() < Duration::from_secs(1));
+            match signed_seconds {
+                3600 => assert!(
+                    (3599..=3601).contains(&after.duration_since(before).unwrap().as_secs())
+                ),
+                -3600 => assert!(
+                    (3599..=3601).contains(&before.duration_since(after).unwrap().as_secs())
+                ),
+                _ => assert!(after.duration_since(before).unwrap() < Duration::from_secs(1)),
+            }
+            let woke = tx.0.state.lock().pending == 0 && tx.0.wake.notify_one();
+            assert!(woke, "no real parked receiver observed the clock variant");
+            let observed = result.recv_timeout(Duration::from_secs(2));
+            unsafe { shift(0) };
+            let (outcome, elapsed) = observed.unwrap();
+            assert!(matches!(outcome, Err(RecvTimeoutError::Timeout)));
+            assert!((budget..budget + Duration::from_millis(750)).contains(&elapsed));
+            durations.push(elapsed);
+            eprintln!(
+                "shift_seconds={signed_seconds} elapsed_us={}",
+                elapsed.as_micros()
+            );
+        });
+    }
+    for shifted in &durations[1..] {
+        assert!(shifted.abs_diff(durations[0]) < Duration::from_millis(750));
+    }
+    eprintln!("clock-shift-witness: 3");
+}
