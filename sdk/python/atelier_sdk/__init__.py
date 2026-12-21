@@ -130,9 +130,15 @@ class _VfsTextWriter(io.TextIOWrapper):
 
 
 class AtelierDomain:
-    """单层公开面。全异步，snake_case，无 `_async` 后缀。"""
+    """Domain client for kernel requests, storage, events and process lifecycle.
+
+    Kernel request helpers return the completed receipt or its data. Failed
+    receipts raise DomainRequestError. Local callbacks and kernel subscriptions
+    are separate operations.
+    """
 
     def __init__(self, domain):
+        """Create a client and open the inherited IPC endpoints when both are configured."""
         self.domain = domain
         # 显式超时后帧已经写进管道：内核仍可能回执，归属必须保留，不能丢弃内核发出的回执。
         self._orphan_limit = _ORPHAN_LIMIT
@@ -178,7 +184,7 @@ class AtelierDomain:
 
     # ── 能力 2：注册处理器 ──────────────────────────────────────────────
     def handler(self, name, contract):
-        """Return a decorator registering the handler and its explicit contract."""
+        """Return a decorator that stores a local handler and contract for submission by run_async."""
         def register(fn):
             self._handlers[name] = fn
             self._contracts.append({**contract, "name": name})
@@ -253,7 +259,9 @@ class AtelierDomain:
     async def request(self, target, message_type, params=None, data=_UNSET, *, timeout=None):
         """Submit and return the completed receipt, releasing the local result on exit.
 
-        Raises the same transport, timeout and terminal errors as send and wait_result.
+        Timeout is in seconds and applies separately to the initial and terminal
+        waits. None sets no local deadline. Raises the same transport, timeout
+        and terminal errors as send and wait_result.
         """
         message_id = await self.send(target, message_type, params, data, timeout=timeout)
         try:
@@ -266,7 +274,8 @@ class AtelierDomain:
         """Return the completed receipt for a locally tracked message ID.
 
         Raises DomainRequestError for an unknown ID or a failed terminal receipt.
-        A local asyncio.TimeoutError leaves the result available for a later wait.
+        Timeout is in seconds. None sets no local deadline. A local
+        asyncio.TimeoutError leaves the result available for a later wait.
         """
         entry = self._results.get(message_id)
         if entry is None:
@@ -288,7 +297,11 @@ class AtelierDomain:
                 self._results.pop(message_id, None)
 
     async def wait_results(self, message_ids, *, timeout=None):
-        """Wait concurrently and return completed receipts in input order."""
+        """Wait concurrently and return completed receipts in input order.
+
+        Each wait uses the same timeout in seconds, with None for no deadline.
+        An individual failure raises from the combined wait.
+        """
         return await asyncio.gather(*(self.wait_result(mid, timeout=timeout) for mid in message_ids))
 
     def forget_result(self, message_id):
@@ -315,6 +328,7 @@ class AtelierDomain:
 
     # ── 能力 6：上报回执 ──────────────────────────────────────────────
     def report_receipt(self, message_id, target, status, data=_UNSET):
+        """Write a receipt frame with empty data by default. The call returns no acknowledgement."""
         self._report_receipt(message_id, target, status, data)
 
     def _report_receipt(self, message_id, target, status, data, *, handler_result=False):
@@ -338,6 +352,14 @@ class AtelierDomain:
         self, record_id, category, data, upsert=True,
         *, expected_revision=_UNSET, initialize_associations=_UNSET,
     ):
+        """Insert a record in the calling domain's store.
+
+        upsert=True allows replacing an existing ID. With upsert=False, an ID
+        written by another message rejects the insert. Returns record_id and
+        insertion, upsert or replay status. Association options are forwarded
+        when supplied. expected_revision maps group IDs to known revision
+        strings, and initialize_associations=True allows filling missing fields.
+        """
         return await self._storage_write(
             "StorageInsert", {"record_id": record_id, "category": category, "upsert": upsert},
             data, expected_revision, initialize_associations,
@@ -347,6 +369,12 @@ class AtelierDomain:
         self, record_id, data, patch=True,
         *, expected_revision=_UNSET, initialize_associations=_UNSET,
     ):
+        """Recursively patch stored data by default. Pass patch=False to replace it.
+
+        Returns record_id, updated_count and the resulting data when updated.
+        Supplied association options constrain the write. Association conflicts
+        reject the operation as a whole.
+        """
         return await self._storage_write(
             "StorageUpdate", {"record_id": record_id, "patch": patch},
             data, expected_revision, initialize_associations,
@@ -360,9 +388,15 @@ class AtelierDomain:
         return await self._storage(kind, params, data)
 
     async def storage_association_query(self, group_id):
+        """Read state, revision and visible members of a group. Unknown groups return association_not_found in the error data."""
         return await self._storage("StorageAssociationQuery", {"group_id": group_id})
 
     async def storage_delete(self, record_id=None, category=None):
+        """Delete matches from the calling domain and return deleted_count.
+
+        Supply record_id or category. record_id takes precedence if both are
+        given. A match protected by an association rejects the entire delete.
+        """
         params = {}
         if record_id is not None:
             params["record_id"] = record_id
@@ -374,7 +408,20 @@ class AtelierDomain:
         self, domain=None, record_id=None, category=None, filter=None, limit=_UNSET,
         *, page=_UNSET, order_by=_UNSET, cursor=_UNSET, aggregate: Literal["count", "exists"] = _UNSET,
     ):
-        """Use aggregate='count' or 'exists' without pagination to query the whole match set."""
+        """Read records, or aggregate all matches within one read.
+
+        The domain defaults to the caller. Non-aggregate queries default to
+        limit=500 and return domain, count and items. count is the number of
+        returned items. With page=True, the result also contains has_more and
+        next_cursor. Pass that cursor unchanged to continue the same selection and order.
+
+        With aggregate='count' or aggregate='exists', the SDK does not add a
+        default limit. Omit limit, page, order_by and cursor. The result contains
+        the domain and the requested field. Conflicting options or invalid
+        cursors raise DomainRequestError with invalid_storage_query in its data.
+
+        Example: await domain.storage_query(category="jobs", aggregate="count")
+        """
         params = {}
         if limit is not _UNSET or aggregate is _UNSET:
             params["limit"] = 500 if limit is _UNSET else limit
@@ -396,21 +443,30 @@ class AtelierDomain:
         return (await self.request(target, message_type, params or {}))["data"]
 
     async def query_logs(self, **params):
+        """Read persisted logs newest-first, with a kernel default limit of 200.
+
+        Returns logs, total, has_more and next_before_id. Pass that ID as
+        before_id to continue when has_more is true.
+        """
         return await self._query("kernel.logger", "QueryLogs", params)
 
     async def query_handlers(self, **params: Union[str, bool]) -> HandlerQueryResult:
         """Discover handlers with view, scope, domain, target, handler, message_type
         or include_inactive. Defaults to full business contracts.
+        Returns count, routes, handlers and description for the selected view.
         """
         return await self._query("kernel.registry", "QueryHandlers", params)
 
     async def query_runtime(self, **params):
+        """Read topology, process state and runtime counts. Supply domain or domain_id to select a domain."""
         return await self._query("kernel.runtime", "QueryRuntime", params)
 
     async def query_observer(self, **params):
+        """Read recent observations as count and events. The kernel defaults to 100 and caps the limit at 1000."""
         return await self._query("kernel.observer", "QueryObserver", params)
 
     async def query_progress(self):
+        """Read active progress records as progress and count."""
         return await self._query("kernel.logger", "QueryProgress", {})
 
     # ── 能力 10：监督（唯一实现 `_supervisor`，其余只转发）──────────────
@@ -418,18 +474,39 @@ class AtelierDomain:
         return (await self.request("kernel.supervisor", action, params))["data"]
 
     async def supervisor_start(self, domain, spec=None):
+        """Start with the supplied spec or use the saved spec when spec is None.
+
+        Returns the PID and started status. Invalid specs and spawn failures
+        raise DomainRequestError.
+        """
         params = {"domain": domain}
         if spec is not None:
             params["spec"] = spec
         return await self._supervisor("StartDomain", params)
 
     async def supervisor_stop(self, domain):
+        """Stop the process and keep its saved spec. Returns was_running with the stopped status."""
         return await self._supervisor("StopDomain", {"domain": domain})
 
     async def supervisor_restart(self, domain):
+        """Respawn with the saved spec and return the PID and restarted status. Failure raises DomainRequestError."""
         return await self._supervisor("RestartDomain", {"domain": domain})
 
     async def supervisor_update(self, domain, spec=None, probe_handler=None):
+        """Roll out a candidate under the requested domain identity.
+
+        A supplied spec must include domain_id and command. The domain argument
+        supplies the effective identity. With spec=None, file-backed domains reread
+        the boot config and dynamic domains use their saved spec. The SDK forwards
+        a supplied probe_handler for compatibility. The kernel ignores it and
+        checks candidate readiness directly.
+
+        A running domain switches only after candidate readiness, with a kernel
+        deadline of 5000 ms. Changing an active public port binding rejects the
+        update. Success returns status, new_pid, old_pid and instance_id, with
+        association_warnings when present. A stopped domain can return started.
+        A failed candidate raises DomainRequestError and preserves the active process.
+        """
         params = {"domain": domain}
         if spec is not None:
             params["spec"] = spec
@@ -443,31 +520,44 @@ class AtelierDomain:
         return (await self.request(f"kernel.{kind}", message_type, {}))["data"]
 
     async def subscribe_logs(self):
+        """Enable live logs and progress using the kernel's default filters. Returns subscribed status."""
         return await self._subscribe("logger", "Logs", True)
 
     async def unsubscribe_logs(self):
+        """Stop live logs and progress. Local on_log callbacks remain registered."""
         return await self._subscribe("logger", "Logs", False)
 
     async def subscribe_telemetry(self):
+        """Enable live telemetry and return subscribed status."""
         return await self._subscribe("telemetry", "Telemetry", True)
 
     async def unsubscribe_telemetry(self):
+        """Stop live telemetry. Local on_telemetry callbacks remain registered."""
         return await self._subscribe("telemetry", "Telemetry", False)
 
     async def subscribe_notify(self):
+        """Enable live notifications and return subscribed status."""
         return await self._subscribe("notify", "Notify", True)
 
     async def unsubscribe_notify(self):
+        """Stop live notifications. Local on_notify callbacks remain registered."""
         return await self._subscribe("notify", "Notify", False)
 
     async def subscribe_observer(self):
+        """Enable observations and receive the current domain-state snapshot. Register on_observation first."""
         return await self._subscribe("observer", "Observer", True)
 
     async def unsubscribe_observer(self):
+        """Stop observations. Local on_observation callbacks remain registered."""
         return await self._subscribe("observer", "Observer", False)
 
     # ── 能力 12：通知（唯一实现 `notify`）───────────────────────────────
     async def notify(self, level, message, title="", details=None):
+        """Send a notification and return the kernel's delivery result.
+
+        An empty title uses Notification as the message type. Omitted details
+        are sent as an empty object.
+        """
         return (
             await self.request(
                 "kernel.notify",
@@ -479,22 +569,27 @@ class AtelierDomain:
 
     # ── 能力 7：事件回调（唯一实现 `_emit`）────────────────────────────
     def on_receipt(self, fn):
+        """Append a local callback for incoming delivery receipts and return fn."""
         self._events["receipt"].append(fn)
         return fn
 
     def on_log(self, fn):
+        """Append a local callback for log and progress frames and return fn. Start delivery with subscribe_logs."""
         self._events["log"].append(fn)
         return fn
 
     def on_notify(self, fn):
+        """Append a local notification callback and return fn. Start delivery with subscribe_notify."""
         self._events["notify"].append(fn)
         return fn
 
     def on_observation(self, fn):
+        """Append a local observation callback and return fn. Register it before subscribing to receive the initial snapshot."""
         self._events["observation"].append(fn)
         return fn
 
     def on_telemetry(self, fn):
+        """Append a local telemetry callback and return fn. Start delivery with subscribe_telemetry."""
         self._events["telemetry"].append(fn)
         return fn
 
@@ -510,11 +605,13 @@ class AtelierDomain:
     # ── 能力 14：日志（唯一实例 `_logger`）─────────────────────────────
     @property
     def logger(self):
+        """Structured logger for this client. It writes log frames without delivery receipts."""
         return self._logger
 
     # ── 能力 15：端口 ─────────────────────────────────────────────────
     @property
     def bindings(self):
+        """Read the assigned backend addresses by name, with an empty mapping for absent or invalid JSON."""
         raw = os.environ.get("ATELIER_PORT_BINDINGS")
         if not raw:
             return {}
@@ -604,10 +701,11 @@ class AtelierDomain:
         return meta
 
     def enable_file_interception(self, root=None):
-        """vfs:// 写模式落到暂存区并在 close 时自动归档；读模式解析后返回原生句柄。
+        """Install open and io.open hooks for vfs:// paths and return this client.
 
-        只拦截 `vfs://` 前缀：非 vfs 路径原样放行，第三方库完全不受影响。
-        写模式返回的是 io 原生类的子类（isinstance 兼容），业务无需调用任何非原生操作。
+        Reads return native handles. Writes use staging files and request
+        adoption on close. Mixed read/write modes raise ValueError. Staging
+        uses ATELIER_FILES_ROOT. The root argument is accepted but unused.
         """
         import builtins
 
@@ -657,7 +755,7 @@ class AtelierDomain:
         return handle
 
     async def put_object(self, virtual_path):
-        """显式归档：把该路径的暂存文件立即交给内核（close 钩子已自动调用）。"""
+        """Adopt the tracked staging file and return metadata. With no tracked staging file, look up the existing object."""
         staging = self._staging_files.pop(virtual_path, None)
         if staging is None:
             return await self.get_object(virtual_path)
@@ -672,6 +770,7 @@ class AtelierDomain:
         return meta
 
     async def get_object(self, virtual_path, owner=None):
+        """Return object metadata by virtual path. The caller is the default owner and that lookup populates the local cache."""
         params = {"virtual_path": virtual_path}
         if owner:
             params["owner"] = owner
@@ -681,6 +780,11 @@ class AtelierDomain:
         return meta
 
     async def delete_object(self, virtual_path, owner=None):
+        """Delete an indexed object, with the caller as default owner.
+
+        A missing object returns deleted=False. After a successful request,
+        clear the local path mapping and attempt to remove any staging file.
+        """
         params = {"virtual_path": virtual_path}
         if owner:
             params["owner"] = owner
@@ -695,6 +799,7 @@ class AtelierDomain:
         return result
 
     async def list_objects(self, owner=None):
+        """Return objects for the selected owner. Omit owner for the caller's objects and cache the returned entries."""
         params = {"owner": owner} if owner else {}
         data = (await self.request("kernel.storage", "StorageObjectList", params))["data"]
         if not owner:
@@ -730,6 +835,13 @@ class AtelierDomain:
 
     # ── 能力 1：生命周期 ──────────────────────────────────────────────
     async def run_async(self, *, on_start=None, on_close=None, storage_associations=None):
+        """Register handlers and run until shutdown or transport end.
+
+        Calls on_start after registration, and includes supplied associations
+        in the ready frame. Calls on_close when leaving the run wait. Coroutine
+        results from the hooks are awaited. Missing IPC raises RuntimeError,
+        and registration or startup failures are reported and raised.
+        """
         if self._read_pipe is None or self._write_pipe is None:
             raise RuntimeError("IPC endpoints are not configured (ATELIER_IPC_IN / ATELIER_IPC_OUT)")
         self._loop = asyncio.get_running_loop()
@@ -762,6 +874,7 @@ class AtelierDomain:
                     await result
 
     def shutdown(self):
+        """Mark this client closed and schedule completion of its run wait when active."""
         self._closed = True
         if self._done is not None and not self._done.done() and self._loop is not None:
             self._loop.call_soon_threadsafe(self._done.set_result, True)
@@ -1022,22 +1135,27 @@ class _Logger:
         self._domain._write({"frame_type": "log", "record": record})
 
     def debug(self, message, **fields):
+        """Write a DEBUG log frame with optional structured fields."""
         self._log("debug", message, **fields)
 
     def info(self, message, **fields):
+        """Write an INFO log frame. Omitted layer and component default to DOMAIN and the domain ID."""
         self._log("info", message, **fields)
 
     def warn(self, message, **fields):
+        """Write a WARN log frame with optional structured fields."""
         self._log("warn", message, **fields)
 
     def error(self, message, **fields):
+        """Write an ERROR log frame with optional structured fields."""
         self._log("error", message, **fields)
 
 
 class _FileNamespace:
-    """唯一的 C4 命名空间实现：虚拟路径 → `<域根>/<uuid>` 平铺文件。"""
+    """Local mapping from virtual paths to flat files under a root directory."""
 
     def __init__(self, root, submit, prefix="vfs://"):
+        """Initialize a local path mapping with an absolute root and the selected prefix."""
         self.root = os.path.abspath(root)
         self._submit = submit
         self.prefix = prefix
@@ -1045,14 +1163,17 @@ class _FileNamespace:
         self._by_physical = {}
 
     def matches(self, path):
+        """Check whether a string starts with this namespace's prefix."""
         return isinstance(path, str) and path.startswith(self.prefix)
 
     def normalize(self, path):
+        """Normalize separators and strip empty, dot and parent components. An empty name becomes unnamed."""
         raw = str(path)[len(self.prefix) :].replace("\\", "/").lstrip("/")
         parts = [part for part in raw.split("/") if part not in ("", ".", "..")]
         return "/".join(parts) or "unnamed"
 
     def resolve(self, path, for_write):
+        """Resolve a cached path. A missing read raises FileNotFoundError. A missing write allocates an ID and calls submit."""
         virtual = self.normalize(path)
         physical = self._cache.get(virtual)
         if physical is None:
@@ -1067,10 +1188,12 @@ class _FileNamespace:
         return physical
 
     def object_id(self, path):
+        """Look up a cached object ID by virtual path, or return None."""
         physical = self._cache.get(self.normalize(path))
         return self._by_physical.get(os.path.abspath(physical)) if physical else None
 
     def object_id_for_physical(self, physical):
+        """Look up a cached object ID by physical path, or return None."""
         try:
             return self._by_physical.get(os.path.abspath(physical))
         except Exception:  # noqa: BLE001

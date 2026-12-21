@@ -114,7 +114,8 @@ async function main(): Promise<void> {
   await domain.notify("info", "hello", "title", { k: 1 });
 
   // 13. C4
-  domain.enableFileInterception();
+  const configured: AtelierDomain = domain.enableFileInterception();
+  configured.stats();
   await domain.putObject("vfs://out/a.bin");
   await domain.getObject("obj_1");
   await domain.deleteObject("obj_1");
