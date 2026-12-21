@@ -150,5 +150,21 @@ class CoverageInventoryTests(unittest.TestCase):
         self.assertTrue(all(refs or note for _, _, refs, note in cases))
         with tempfile.TemporaryDirectory() as directory:
             coverage = native.coverage(Path(directory), {"checks": {}})
-        self.assertEqual(coverage["M01"]["status"], "not-implemented")
+        self.assertEqual(coverage["M02"]["status"], "not-implemented")
+        self.assertEqual(coverage["M01"]["status"], "not-run")
         self.assertEqual(coverage["P03"]["status"], "not-run")
+
+    def test_shared_publish_needs_named_primitive_and_runtime_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            log = out / "kernel-suite.log"
+            evidence = {"checks": {"kernel-suite": {"status": "passed", "log": log.name}}}
+            refs = next(refs for key, _, refs, _ in native.inventory() if key == "M06")
+            self.assertTrue(any(ref.startswith("transactions::tests::") for ref in refs))
+            self.assertTrue(any(ref.startswith("supervisor::transaction_cutover::") for ref in refs))
+
+            log.write_text("\n".join(f"test {case} ... ok" for case in refs[:-1]), encoding="utf-8")
+            self.assertEqual(native.coverage(out, evidence)["M06"]["status"], "not-run")
+
+            log.write_text("\n".join(f"test {case} ... ok" for case in refs), encoding="utf-8")
+            self.assertEqual(native.coverage(out, evidence)["M06"]["status"], "observed")
