@@ -1,9 +1,13 @@
-use std::{collections::HashSet, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashSet},
+    path::Path,
+    sync::Arc,
+};
 
 use parking_lot::Mutex;
 use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, TransactionBehavior, params, params_from_iter,
-    types::Value as SqlValue,
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+    params_from_iter, types::Value as SqlValue,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -14,6 +18,7 @@ use crate::core::protocol::{
     MSG_STORAGE_UPDATE, now_millis,
 };
 use crate::services::ledger::DatabaseOwner;
+use crate::transactions::commit_after;
 
 mod indexes;
 mod pagination;
@@ -349,8 +354,7 @@ impl DomainStorageEngine {
             )
             .optional()?;
 
-        let mut data = msg.data.clone();
-        if let Some((prev_msg_id, previous_data)) = existing {
+        let previous_data = if let Some((prev_msg_id, previous_data)) = existing {
             if prev_msg_id == msg.message_id {
                 return Ok(json!({
                     "domain": domain,
@@ -365,7 +369,22 @@ impl DomainStorageEngine {
                     domain.to_string(),
                 ));
             }
-            let initialized = associations::synchronize(&tx, msg, record_id, Some(&previous_data), &mut data, now, context)?;
+            Some(previous_data)
+        } else {
+            None
+        };
+        let mut data = msg.data.clone();
+        let initialized = associations::synchronize(
+            &tx,
+            msg,
+            record_id,
+            previous_data.as_deref(),
+            &mut data,
+            now,
+            context,
+        )?;
+        let upserted = previous_data.is_some();
+        if upserted {
             tx.execute(
                 &format!(
                     "UPDATE {table}
@@ -382,9 +401,26 @@ impl DomainStorageEngine {
                     record_id
                 ],
             )?;
-            indexes::discover_write(&tx, table, &data, Some(&msg.params))?;
-            associations::complete_initialization(&tx, initialized)?;
-            tx.commit()?;
+        } else {
+            tx.execute(
+                &format!(
+                    "INSERT INTO {table} (record_id, message_id, category, message_type, params, data, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
+                ),
+                params![
+                    record_id,
+                    msg.message_id,
+                    category,
+                    msg.message_type,
+                    params_str,
+                    serde_json::to_string(&data)?,
+                    now,
+                    now
+                ],
+            )?;
+        }
+        Self::commit_record_write(tx, table, &data, Some(&msg.params), initialized, true)?;
+        if upserted {
             return Ok(json!({
                 "domain": domain,
                 "record_id": record_id,
@@ -392,27 +428,6 @@ impl DomainStorageEngine {
                 "upserted": true,
             }));
         }
-
-        let initialized = associations::synchronize(&tx, msg, record_id, None, &mut data, now, context)?;
-        tx.execute(
-            &format!(
-                "INSERT INTO {table} (record_id, message_id, category, message_type, params, data, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
-            ),
-            params![
-                record_id,
-                msg.message_id,
-                category,
-                msg.message_type,
-                params_str,
-                serde_json::to_string(&data)?,
-                now,
-                now
-            ],
-        )?;
-        indexes::discover_write(&tx, table, &data, Some(&msg.params))?;
-        associations::complete_initialization(&tx, initialized)?;
-        tx.commit()?;
 
         Ok(json!({
             "domain": domain,
@@ -732,17 +747,33 @@ impl DomainStorageEngine {
             ),
             params![msg.message_id, serde_json::to_string(&final_data)?, now, record_id],
         )?;
-        if updated != 0 {
-            indexes::discover_write(&tx, table, &final_data, None)?;
-            associations::complete_initialization(&tx, initialized)?;
-        }
-        tx.commit()?;
+        Self::commit_record_write(tx, table, &final_data, None, initialized, updated != 0)?;
 
         Ok(json!({
             "record_id": record_id,
             "updated_count": updated,
             "data": final_data,
         }))
+    }
+
+    fn commit_record_write(
+        tx: Transaction<'_>,
+        table: &str,
+        data: &Value,
+        params: Option<&Value>,
+        initialized: BTreeSet<String>,
+        written: bool,
+    ) -> Result<(), StorageError> {
+        let discover = |tx: &Transaction<'_>| indexes::discover_write(tx, table, data, params);
+        let initialize =
+            |tx: &Transaction<'_>| associations::complete_initialization(tx, &initialized);
+        let steps: [&dyn Fn(&Transaction<'_>) -> Result<(), StorageError>; 2] =
+            [&discover, &initialize];
+        commit_after(
+            tx,
+            if written { &steps } else { &[] },
+            |tx| Ok(tx.commit()?),
+        )
     }
 
     fn handle_delete(

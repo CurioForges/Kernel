@@ -113,6 +113,40 @@ Supervisor 使用既有每域 operation 锁持有发布者。实际 relay 首次
 
 四份变更源码在两端测试时的 SHA-256 一致。Windows 日志在 `%TEMP%\kernel-pr35-review-e613631c`（`full.log`、`fault.log`、`release-build.log`、`rust-sdk-e2e.log`）。Debian 日志在 `/var/tmp/atelier-tx06-QbXIYO`（`review-source.sha256`、`review-full.log`、`review-fault.log`、`review-rust-sdk-e2e-local.log`、`review-release-build.log`）。`git diff --check`、`rustfmt --edition 2024 --check tests/cases/lifecycle/transaction_cutover.rs` 和 `scripts/check_docs.py` 通过。全仓 `cargo fmt --check` 报告既有格式差异。
 
+### 局部事务协调接入
+
+接线基线为 `22c6041b7902dff454214f685c0b0f10cddb6f00`，GitHub 和正式 Gitea `master` 均为 `ea5e9b34344f89426702ae88d29c31930da76730`。按 TX-15、16、18、17、10、11、12、13 的顺序核对现有编排。
+
+Storage 移除了新增、upsert、更新中的三份收尾顺序。源记录、关联派生写和版本处理仍在原 `BEGIN IMMEDIATE` 内，由 Storage 和关联代码执行。`commit_record_write` 提供索引发现和关联初始化这两项有序操作，`commit_after` 在原事务上依次执行，全部成功后只调用一次 SQLite COMMIT。任一步或 COMMIT 失败，SQLite 事务回滚。命中已有记录的幂等重放、非 upsert 重复拒绝、更新零行以及插入与更新各自的索引字段范围保持原语义。协调入口不持有业务数据、持久记录、版本字或锁。 [Storage](../../src/services/storage.rs#L759) · [协调入口](../../src/transactions.rs#L15)
+
+| 顺序 | 接线或保留依据 | 真实入口和失败判据 |
+| --- | --- | --- |
+| TX-15 新增 / upsert | 同一次关联同步按是否存在旧记录取其旧值，保留各自的 INSERT / UPDATE 和回执。两分支共用收尾。 | `StorageInsert` 正常写入及 upsert 仍发现原字段。索引操作注错后新行不存在，已有行保留旧数据，事务内新增的索引发现也回滚。 |
+| TX-16 更新 | 将同一收尾交给协调入口。保留 patch / 整体替换、条件版本检查及目标不存在时提前返回。已执行的 UPDATE 若影响零行，仍走原 COMMIT，并跳过索引发现与关联初始化。 | `StorageUpdate` 的索引失败、延迟外键在 COMMIT 拒绝和 SDK 关联写入失败，分别检查源记录、索引发现和派生记录。去掉故障后正常调用成功。 |
+| TX-18 关联写入 | `synchronize` 在同一 SQLite 事务内写派生记录与关联 revision，初始化收尾仍取得同一个事务。#25 的启动声明由原 `apply_difference` 确认。 | 真实 Rust、Python、Node SDK 链路中，初始化的最后一项失败后新源记录、索引项均不可见，关联状态和 revision 保留。活动关联的源索引失败后所有副本和 revision 保留。原声明失败与重新确认回归继续运行。 |
+| TX-17 删除 | `reject_delete`、按记录或类别删除和 COMMIT 构成一个独有操作，无重复收尾可删，生产逻辑保留。 | `StorageDelete` 在存在受保护成员时拒绝按 ID、按类别删除；快照仍见原关联值。普通删除仍返回原已删除行数。 |
+| TX-10 注册 | 编译整批契约后，Router 以目录锁下的单次登记更新处理器与路由。候选仅登记到候选项，代际检查在原有位置。生产逻辑保留。 | 正常 `RegisterHandlers` 整批可用，超限或无效批次维持原路由与契约；跨 SDK 注册和发现走原入口。 |
+| TX-11 撤销 | Router 在原 domains → routes 写锁下按来源代际清除契约和路由。生产逻辑保留。 | 当前代通过 `UnregisterHandlers` 一次撤销两个路由，随后目录及普通投递均不可用。既有旧代注销回归验证它不会撤销当前代。 |
+| TX-12 账本准入 | `record_delivery` 已将 Durable 活行与完整信封写于同一事务，COMMIT 才允许正常投递。这里没有可删除的重复编排。 | 信封插入失败时没有提交活行且接收方未执行，失败回执按原身份复用。已提交信封的重启行为由原恢复测试验收。 |
+| TX-13 账本终态 | `persist_advance` 已在单次 COMMIT 内移除活行和信封、写审计。`commit_advance` 此后推进内存态。保留原消息锁及终态编排。 | 乱序/重复终态不覆盖已提交结果。强制 audit 写入失败时，存储仍读到原活行，未观察到 `Completed`，本次失败保留可重放身份。 |
+
+源码入口见 [关联写入](../../src/services/storage/associations.rs#L983)、[删除保护](../../src/services/storage.rs#L779)、[Router 注册与撤销](../../src/router.rs#L1347)、[Ledger 准入](../../src/services/ledger.rs#L698) 和 [Ledger 终态](../../src/services/ledger.rs#L1060)。新增 SQLite 故障由测试夹具的独立连接注入，业务请求按原入口提交。TX-06 继续使用其原共享发布机制。 [索引与 COMMIT 故障](../../tests/cases/reliability/storage_indexes.rs#L202) · [跨 SDK 关联故障](../../tests/cases/sdk/storage_associations.rs#L120) · [真实撤销入口](../../tests/cases/lifecycle/integration.rs#L541)
+
+| 实际命令 | HUR Windows x64 通过 / 失败 / 忽略 | 原生 Debian 12 x64 通过 / 失败 / 忽略 |
+| --- | --- | --- |
+| `cargo test --locked --test reliability storage_index_discovery -- --test-threads=1` | 2 / 0 / 0 | 2 / 0 / 0 |
+| `cargo test --locked --test rust_sdk_e2e registration_byte_budget_is_inclusive_and_atomic -- --test-threads=1` | 1 / 0 / 0 | 1 / 0 / 0 |
+| `cargo test --locked --test lifecycle unregister_handlers_withdraws -- --test-threads=1` | 1 / 0 / 0 | 1 / 0 / 0 |
+| `cargo test --locked --test reliability ledger:: -- --test-threads=1` | 7 / 0 / 1 | 10 / 0 / 1 |
+| `cargo test --locked --lib receipt_publication_failure_tests -- --test-threads=1` | 1 / 0 / 0 | 1 / 0 / 0 |
+| `cargo test --locked --test rust_sdk_e2e -- --ignored --test-threads=1` | 5 / 0 / 0 | 5 / 0 / 0 |
+| `cargo test --locked -- --test-threads=2` | 245 / 0 / 14 | 261 / 0 / 14 |
+| `cargo build --locked --release` | 退出码 0 | 退出码 0 |
+
+Debian 命令以 `cargo +1.97.1` 执行。两端以 `cargo build --manifest-path sdk/rust/Cargo.toml --example domain` 构建 SDK 示例，Debian 把 SDK 示例构建到隔离工作区的 `sdk/rust/target`。全量只计顶层测试，14 项默认忽略中有 5 项单独跑过的 Rust SDK 用例、5 个由父回归触发的子进程夹具和 4 项手动 StorageQuery 基准。ARM64、macOS、手动基准和长期运行检查未执行。
+
+两端六份代码与测试文件 SHA-256 一致。HUR 日志在 `%TEMP%\kernel-pr35-local-transactions-20d0b744`，最终日志名为 `final-*.log`。Debian 日志位于 `/var/tmp/atelier-tx06-QbXIYO/local-transactions-final-*.log`，源码摘要为同目录的 `local-transactions-final-source.sha256`。文档检查、新增 Rust 代码格式与 `git diff --check` 通过。全仓 `cargo fmt --check` 仍有既有格式差异。
+
 ## 组件依赖与事实归属
 
 | 事实生产者 | 权威状态、依赖与消费者 |

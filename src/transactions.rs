@@ -1,5 +1,5 @@
-//! Runtime publication for kernel-owned transactions. Participants own candidate
-//! data and its lifetime. The publisher owns only the session and selection word.
+//! Coordination for kernel-owned transactions. Participants own candidate data
+//! and its lifetime. The runtime publisher owns the session and selection word.
 
 use std::mem::size_of;
 use std::num::NonZeroU64;
@@ -9,6 +9,19 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use shared_memory::{Shmem, ShmemConf, ShmemError};
 use uuid::Uuid;
+
+/// Run ordered steps on an already-open local transaction, then call its own
+/// commit once. The resource owns rollback on drop, including partial preparation.
+pub(crate) fn commit_after<T, E>(
+    transaction: T,
+    steps: &[impl Fn(&T) -> Result<(), E>],
+    commit: impl FnOnce(T) -> Result<(), E>,
+) -> Result<(), E> {
+    for step in steps {
+        step(&transaction)?;
+    }
+    commit(transaction)
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub(crate) struct Version {
