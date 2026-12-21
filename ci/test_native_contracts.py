@@ -295,6 +295,21 @@ class CoverageInventoryTests(unittest.TestCase):
         self.assertEqual(coverage["M01"]["status"], "not-run")
         self.assertEqual(coverage["P03"]["status"], "not-run")
 
+    def test_identity_evidence_requires_real_role_step_on_unix_full_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for lane in native.LANES:
+                with self.subTest(lane=lane):
+                    unix = not lane.startswith("windows-")
+                    self.assertEqual("native-unix-roles" in native.checks(lane, "full"), unix)
+                    self.assertNotIn("native-unix-roles", native.checks(lane, "basic"))
+                    evidence = {"lane": lane, "checks": {
+                        "native-resource-permissions": {"status": "passed"}}}
+                    self.assertEqual(native.coverage(Path(directory), evidence)["R01"]["status"],
+                                     "not-run" if unix else "not-implemented")
+                    evidence["checks"]["native-unix-roles"] = {"status": "passed"}
+                    self.assertEqual(native.coverage(Path(directory), evidence)["R01"]["status"],
+                                     "partial" if unix else "not-implemented")
+
     def test_thread_resources_require_capacity_and_linux_native_refusal(self):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)

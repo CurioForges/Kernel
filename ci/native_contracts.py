@@ -84,6 +84,9 @@ def coverage(out, evidence):
     rows = {}
     for key, label, refs, note in inventory():
         applicable = refs
+        if key == "R01" and lane_os == "windows":
+            rows[key] = {"contract": label, "status": "not-implemented", "evidence": [], "remaining": note}
+            continue
         if key == "C01" and lane_os != "linux":
             applicable = [ref for ref in refs if not ref.startswith("native_thread_limit::")]
         if key == "R04" and lane_os == "macos":
@@ -130,6 +133,7 @@ def checks(lane, profile):
     return COMMON + (FULL + tuple(FAULTS) + (tuple(LINUX_FAULTS) if lane.startswith("linux-") else ())
                      + ("native-libraries",)
                       + ("native-resource-permissions", "native-cross-volume")
+                     + (("native-unix-roles",) if not lane.startswith("windows-") else ())
                      + (("runtime-bundle",) if lane in RELEASE_LANES else ())
                      if profile == "full" else ())
 
@@ -445,6 +449,10 @@ def run_lane(args):
             if args.profile == "full":
                 step("native-resource-permissions", [sys.executable, ROOT / "ci/native_c4_permissions.py", exe],
                      120, env=env)
+                if not args.lane.startswith("windows-"):
+                    step("native-unix-roles", ["sudo", "-n", sys.executable,
+                                               ROOT / "ci/native_unix_roles.py", exe],
+                         120, env=env)
             if args.profile == "full" and args.lane in RELEASE_LANES:
                 step("runtime-bundle", [sys.executable, ROOT / "ci/native_runtime_bundle.py", args.lane, exe],
                      480, env=env)

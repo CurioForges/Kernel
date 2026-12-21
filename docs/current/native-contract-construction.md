@@ -7,6 +7,18 @@ complete mappings, 44 partial, and 7 no mapping. These are construction statuses
 not six-platform qualification results. The 51 open IDs below stay fixed; record
 delivery against them in the live coverage table rather than deleting them here.
 
+### R01: real Unix identity comparison
+
+Linux and macOS full lanes launch the same release executable under a real
+ordinary uid and effective uid 0. Ordinary startup must work with its own
+directories and be denied before readiness when the database and C4
+directories are private to root. The same privileged-only fixture must then
+reach readiness under root. The fixture checks the live process identity and
+ledger owner for both successful boots. It uses disposable hosted machines
+with the existing noninteractive sudo capability; no users or policy are
+changed. Windows remains open: an administrator runner alone is not evidence
+of ordinary-user behavior.
+
 ### C01: control listener thread resources
 
 Every release lane requires the existing control-session test: sixteen active
