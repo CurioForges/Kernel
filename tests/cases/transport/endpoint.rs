@@ -167,3 +167,130 @@ fn split_endpoint_releases_native_resources() {
     std::fs::write(witness, "32").unwrap();
     println!("32 endpoint lifetimes returned to native baseline {baseline}");
 }
+
+#[cfg(unix)]
+fn native_endpoint_limit() -> usize {
+    // A pathname must fit the platform's sun_path including its terminating NUL.
+    std::mem::size_of::<libc::sockaddr_un>() - std::mem::offset_of!(libc::sockaddr_un, sun_path) - 1
+}
+
+#[cfg(windows)]
+fn native_endpoint_limit() -> usize {
+    // CreateNamedPipeW's documented full name length. Use ASCII so UTF-16
+    // units and character count agree.
+    256
+}
+
+#[cfg(unix)]
+fn native_bind_error(path: &str) -> Option<(std::io::ErrorKind, Option<i32>)> {
+    match std::os::unix::net::UnixListener::bind(path) {
+        Ok(listener) => {
+            drop(listener);
+            std::fs::remove_file(path).unwrap();
+            None
+        }
+        Err(error) => Some((error.kind(), error.raw_os_error())),
+    }
+}
+
+#[cfg(windows)]
+fn native_bind_error(path: &str) -> Option<(std::io::ErrorKind, Option<i32>)> {
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateNamedPipeW(
+            name: *const u16,
+            open_mode: u32,
+            pipe_mode: u32,
+            max_instances: u32,
+            output_size: u32,
+            input_size: u32,
+            default_timeout_ms: u32,
+            security: *const std::ffi::c_void,
+        ) -> HANDLE;
+    }
+    const PIPE_ACCESS_DUPLEX: u32 = 3;
+    const PIPE_TYPE_BYTE: u32 = 0;
+    let name: Vec<u16> = path.encode_utf16().chain([0]).collect();
+    let handle = unsafe {
+        CreateNamedPipeW(
+            name.as_ptr(),
+            PIPE_ACCESS_DUPLEX,
+            PIPE_TYPE_BYTE,
+            1,
+            4096,
+            4096,
+            0,
+            std::ptr::null(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        let error = std::io::Error::last_os_error();
+        Some((error.kind(), error.raw_os_error()))
+    } else {
+        assert_ne!(unsafe { CloseHandle(handle) }, 0);
+        None
+    }
+}
+
+#[test]
+fn endpoint_address_length_matches_native_bind() {
+    #[cfg(unix)]
+    let scratch = tempfile::Builder::new()
+        .prefix("atl-addr-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    #[cfg(unix)]
+    let base = format!("{}/", scratch.path().to_str().unwrap());
+    #[cfg(windows)]
+    let base = format!(r"\\.\pipe\atl-addr-{}-", uuid::Uuid::new_v4().simple());
+
+    let limit = native_endpoint_limit();
+    for len in [limit - 1, limit, limit + 1] {
+        let path = format!("{base}{}", "a".repeat(len - base.len()));
+        assert_eq!(path.len(), len);
+        // The direct native listener is closed before the application listener
+        // binds the identical address, so an allocator collision cannot pass.
+        let native_error = native_bind_error(&path);
+        let bound = endpoint::bind(&path);
+        println!("address length {len}: direct native bind {native_error:?}");
+        match (native_error, bound) {
+            (Some(expected), Err(error)) => {
+                assert_eq!((error.kind(), error.raw_os_error()), expected)
+            }
+            (None, Ok(mut listener)) => {
+                #[cfg(windows)]
+                let mut client = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&path)
+                    .unwrap();
+                #[cfg(unix)]
+                let mut client = std::os::unix::net::UnixStream::connect(&path).unwrap();
+                let (mut reader, mut writer) = listener.accept().unwrap().into_split();
+                client.write_all(b"length\n").unwrap();
+                assert_eq!(read_exact_polling(&mut reader, 7), b"length\n");
+                writer.write_all(b"ok\n").unwrap();
+                let mut reply = [0; 3];
+                client.read_exact(&mut reply).unwrap();
+                assert_eq!(&reply, b"ok\n");
+                drop(listener);
+                #[cfg(unix)]
+                assert!(!std::path::Path::new(&path).exists());
+            }
+            (native, _) => {
+                panic!("kernel endpoint disagrees with native bind for {len} bytes: {native:?}")
+            }
+        }
+        if len == limit - 1 {
+            assert!(
+                native_error.is_none(),
+                "the below-limit positive control must bind"
+            );
+        }
+        #[cfg(unix)]
+        assert_eq!(native_error.is_none(), len <= limit);
+    }
+}
