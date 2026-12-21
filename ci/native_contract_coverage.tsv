@@ -27,9 +27,9 @@ T01	Managed TCP binding	ports::python_ports_survive_updates_and_failed_startup	-
 T02	IPv4/IPv6 dual stack	ports::managed_tcp_preserves_half_close_in_both_directions,ports::managed_tcp_ipv6_loopback_uses_the_same_stream_contract,ports::managed_tcp_native_ipv6_wildcard_matches_host_family_reachability	-
 T03	Port reuse and allocation	ports::python_ports_survive_updates_and_failed_startup,ports::managed_tcp_retries_after_external_bind_owner_releases_port,ports::managed_tcp_native_ipv6_port_reuses_address_after_contention,ports::managed_tcp_native_ipv6_wildcard_matches_host_family_reachability	-
 T04	TCP half close	ports::managed_tcp_preserves_half_close_in_both_directions	-
-T05	Timeout wakes blocked connection	ports::managed_tcp_closes_held_stream_at_rolling_drain_deadline	Rolling retirement closes a held stream (actual EOF or reset, not local read timeout); unrelated timeout classes not covered
+T05	Timeout wakes blocked connection	ports::managed_tcp_closes_held_stream_at_rolling_drain_deadline	-
 T06	Relay recovery	ports::python_ports_survive_updates_and_failed_startup,supervisor::transaction_cutover::tx06_fault_matrix_restores_only_the_published_generation	-
-T07	Old connection drain	ports::python_ports_survive_updates_and_failed_startup,ports::managed_tcp_closes_held_stream_at_rolling_drain_deadline	Holds one IPv4 connection on the old Python generation through the 25s checkpoint and observes close at the retirement deadline; other timing and platform variants need native evidence
+T07	Old connection drain	ports::python_ports_survive_updates_and_failed_startup,ports::managed_tcp_closes_held_stream_at_rolling_drain_deadline,ports::managed_tcp_retires_after_both_old_clients_drain_before_deadline	-
 F01	Logical and physical path separation	objects::logical_path_is_the_only_address_and_ids_stay_inside_the_kernel	-
 F02	Case sensitivity	objects::case_distinct_logical_paths_keep_separate_objects_across_restart,objects::native_filesystem_unicode_keys_ignore_host_case_and_normalization	-
 F03	Unicode and non-UTF-8 paths	runtime-smoke	Unicode plus spaces in sample path; OS byte-path variant pending
