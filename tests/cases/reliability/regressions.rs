@@ -139,12 +139,29 @@ fn database_owner_reopens_while_forked_child_holds_inherited_descriptor() {
 
     let contention = AtelierKernel::open_with_db(&path).err();
     drop(kernel);
+
+    // Inspect only the direct fixture child. Reopening alone would also
+    // succeed if the child had never inherited the owner's lock descriptor.
+    let owner_path = path.with_file_name("kernel.db.kernel-owner.lock").canonicalize();
+    let child_owner_fd = owner_path.and_then(|owner_path| {
+        for entry in std::fs::read_dir(format!("/proc/{pid}/fd"))? {
+            let fd = entry?.path();
+            if std::fs::read_link(&fd)? == owner_path {
+                return Ok(Some(fd));
+            }
+        }
+        Ok(None)
+    });
     let reopened = AtelierKernel::open_with_db(&path);
     // Release the child and reap it before asserting.
     parent_socket.write_all(&[0]).unwrap();
     let mut status = 0;
     assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
     assert_eq!(status, 0);
+    let inherited = child_owner_fd
+        .expect("inspect the isolated child's descriptors")
+        .expect("child still holds the original owner descriptor after parent drop");
+    println!("fork fixture retained database owner descriptor: {}", inherited.display());
     assert!(
         contention
             .unwrap()

@@ -63,7 +63,7 @@ S05	Node/npm and Rust/cargo	rust-sdk-suite,rust-sdk-interop,npm-package	Real npm
 S06	Working directory	runtime-smoke	-
 R01	Normal vs elevated users		Native jobs do not establish both effective roles
 R02	Resource access permissions		Need genuine denial under controlled unprivileged identity
-R03	Handle inheritance		Need child using a controlled inherited/non-inherited descriptor oracle
+R03	Handle inheritance	regressions::database_owner_reopens_while_forked_child_holds_inherited_descriptor	Linux pre-exec fork child demonstrably retains the database owner descriptor after parent drop while a new owner can open; post-exec inheritance and other platforms not covered
 R04	Resource exhaustion diagnostic		Need bounded isolated fixture and recovery evidence
 B01	Conditional compilation	kernel-suite,release-build	Host target compilation; individual cfg path coverage separately tracked
 B02	Dynamic dependencies		Need package dependency enumeration and clean-host verification
