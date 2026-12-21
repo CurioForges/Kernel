@@ -58,7 +58,7 @@ A04	Timer resolution		Need supported contractual granularity and native measurem
 S01	Interpreter discovery	runtime-smoke,python-path-launch	Explicit executable and actual PATH lookup for bare python3 (Windows maps it to python); SDK installer discovery and fallback order are not covered
 S02	Environment variables	environment::defaults_and_invalid_environment_are_checked_before_spawn	-
 S03	Command argument quoting	runtime-smoke	-
-S04	Python venv	sdk_cli::sdk_help_never_uses_an_ancestor_venv	Selection boundary only; package provisioning not qualified by this case
+S04	Python venv	sdk_cli::sdk_help_never_uses_an_ancestor_venv,python-wheel	Selection boundary and actual offline pip installation of the production wheel into a clean native venv; Kernel SDK installer provisioning and registry access untested
 S05	Node/npm and Rust/cargo	rust-sdk-suite,rust-sdk-interop,npm-package	Real npm pack and offline install into a clean consumer; registry transport and independent Cargo package installation remain untested
 S06	Working directory	runtime-smoke	-
 R01	Normal vs elevated users		Native jobs do not establish both effective roles

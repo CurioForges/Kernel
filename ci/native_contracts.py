@@ -38,7 +38,7 @@ LINUX_FAULTS = {
 LINUX_LOADER_LANES = frozenset(lane for lane in LANES if lane.startswith("linux-"))
 UNIX_PERMISSION_LANES = frozenset(lane for lane, (os_name, *_) in LANES.items() if os_name != "Windows")
 COMMON = ("kernel-suite", "release-build", "check-config", "runtime-smoke", "python-path-launch")
-FULL = ("rust-sdk-suite", "rust-sdk-fixture", "rust-sdk-interop", "sdk-contracts", "npm-package")
+FULL = ("rust-sdk-suite", "rust-sdk-fixture", "rust-sdk-interop", "sdk-contracts", "python-wheel", "npm-package")
 SDK_INTEROP_CASES = ("rust_python_node_roundtrip", "rust_managed_ports_ready_and_failed_update")
 SDK_CONTRACT_CASES = tuple("strict_contracts::" + name for name in (
     "strict_contracts_across_three_sdk_processes", "sdk_handler_terminal_receipts",
@@ -342,6 +342,7 @@ def run_lane(args):
                 sdk_cases = [*base, "--test", "rust_sdk_e2e", "--", "--ignored", "--test-threads=1"]
                 step("rust-sdk-interop", [*sdk_cases, "--skip", "strict_contracts::"], 300, SDK_INTEROP_CASES, env)
                 step("sdk-contracts", [*sdk_cases, "strict_contracts::"], 300, SDK_CONTRACT_CASES, env)
+            step("python-wheel", [sys.executable, ROOT / "ci/native_python_wheel.py"], 120, env=env)
             step("npm-package", [sys.executable, __file__, "npm-package"], 100, env=env)
         if step("release-build", ["cargo", "build", "--release", "--locked"], 1200, env=env):
             exe = ROOT / "target/release" / ("atelier-kernel.exe" if os.name == "nt" else "atelier-kernel")

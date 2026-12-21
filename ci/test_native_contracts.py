@@ -66,6 +66,12 @@ class NativeGateTests(unittest.TestCase):
                 self.assertIn("npm-package", native.checks(lane, "full"))
                 self.assertNotIn("npm-package", native.checks(lane, "basic"))
 
+    def test_full_requires_offline_python_wheel_on_every_lane(self):
+        for lane in native.LANES:
+            with self.subTest(lane=lane):
+                self.assertIn("python-wheel", native.checks(lane, "full"))
+                self.assertNotIn("python-wheel", native.checks(lane, "basic"))
+
     def test_distribution_bundle_runs_only_where_a_release_archive_exists(self):
         expected = {"linux-x64", "linux-arm64", "windows-x64", "macos-arm64"}
         self.assertEqual({lane for lane in native.LANES if "runtime-bundle" in native.checks(lane, "full")}, expected)
