@@ -168,6 +168,93 @@ fn split_endpoint_releases_native_resources() {
     println!("32 endpoint lifetimes returned to native baseline {baseline}");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn endpoint_bind_reports_descriptor_exhaustion_and_recovers() {
+    use std::os::unix::net::UnixStream;
+    use std::process::Command;
+
+    const CHILD: &str = "ATELIER_TEST_ENDPOINT_FD_LIMIT_CHILD";
+    let Some(root) = std::env::var_os(CHILD) else {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut worker = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "endpoint::endpoint_bind_reports_descriptor_exhaustion_and_recovers",
+                "--nocapture",
+            ])
+            .env(CHILD, scratch.path())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Some(status) = worker.try_wait().unwrap() {
+                assert!(status.success(), "isolated descriptor limit worker: {status}");
+                break;
+            }
+            if Instant::now() >= deadline {
+                let _ = worker.kill();
+                let _ = worker.wait();
+                panic!("isolated descriptor limit worker timed out");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(std::fs::read(scratch.path().join("result")).unwrap(), b"EMFILE/recovered");
+        return;
+    };
+
+    let root = std::path::PathBuf::from(root);
+    let socket = root.join("isolated.sock");
+    let socket_name = socket.to_str().unwrap();
+    // Change only this dedicated process's soft limit. Never change the host
+    // limit or open unbounded descriptors on a shared runner.
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) }, 0);
+    limit.rlim_cur = limit.rlim_cur.min(32);
+    let baseline = native_open_resources();
+    assert!(baseline + 3 < limit.rlim_cur as usize, "fixture has no descriptor headroom");
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+
+    drop(endpoint::bind(socket_name).unwrap());
+    assert!(!socket.exists());
+
+    let mut occupied = Vec::new();
+    for _ in 0..=limit.rlim_cur {
+        match std::fs::File::open("/dev/null") {
+            Ok(file) => occupied.push(file),
+            Err(error) => {
+                assert_eq!(error.raw_os_error(), Some(libc::EMFILE));
+                break;
+            }
+        }
+    }
+    assert!(!occupied.is_empty() && occupied.len() < limit.rlim_cur as usize);
+    let refused = match endpoint::bind(socket_name) {
+        Ok(_) => panic!("bind succeeded after real process descriptor exhaustion"),
+        Err(error) => error,
+    };
+    assert_eq!(refused.raw_os_error(), Some(libc::EMFILE));
+
+    drop(occupied);
+    assert!(!socket.exists(), "refused bind left a socket behind");
+    {
+        let mut listener = endpoint::bind(socket_name).unwrap();
+        let mut client = UnixStream::connect(&socket).unwrap();
+        let (mut reader, mut writer) = listener.accept().unwrap().into_split();
+        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        client.write_all(b"ping").unwrap();
+        assert_eq!(read_exact_polling(&mut reader, 4), b"ping");
+        writer.write_all(b"pong").unwrap();
+        let mut observed = [0; 4];
+        client.read_exact(&mut observed).unwrap();
+        assert_eq!(&observed, b"pong");
+    }
+    assert!(!socket.exists());
+    assert_eq!(native_open_resources(), baseline);
+    std::fs::write(root.join("result"), b"EMFILE/recovered").unwrap();
+    println!("native descriptor limit {}: bind EMFILE, same path recovered", limit.rlim_cur);
+}
+
 #[cfg(unix)]
 fn native_endpoint_limit() -> usize {
     // A pathname must fit the platform's sun_path including its terminating NUL.
