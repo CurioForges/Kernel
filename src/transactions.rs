@@ -1,0 +1,241 @@
+//! Runtime publication for kernel-owned transactions. Participants own candidate
+//! data and its lifetime. The publisher owns only the session and selection word.
+
+use std::mem::size_of;
+use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use shared_memory::{Shmem, ShmemConf, ShmemError};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct Version {
+    session: Uuid,
+    epoch: NonZeroU64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Phase {
+    Preparing,
+    Committed,
+    Aborted,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Transaction {
+    pub(crate) version: Version,
+    pub(crate) phase: Phase,
+}
+
+pub(crate) trait Prepare {
+    type Error;
+
+    /// Install candidate data under the supplied version without publishing it.
+    fn prepare(&mut self, transaction: Transaction) -> Result<(), Self::Error>;
+
+    /// Release the candidate, including any partial work from a failing step.
+    /// This cleanup must not unwind.
+    fn abort(&mut self, transaction: Transaction);
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum TransactionError<E> {
+    StaleVersion,
+    VersionExhausted,
+    Prepare { transaction: Transaction, error: E },
+    PublishConflict(Transaction),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum MappingError {
+    #[error(transparent)]
+    SharedMemory(#[from] ShmemError),
+    #[error("invalid transaction word mapping layout")]
+    InvalidLayout,
+}
+
+// The v1 layout is exactly one native AtomicU64 at offset zero. The UUID is
+// the session identity and is sent only after initialization, over a trusted
+// control channel. Future incompatible layouts use a different name prefix.
+fn mapping_config(session: Uuid) -> ShmemConf {
+    let name = if cfg!(unix) {
+        // Keep the complete UUID within Darwin's 31-byte shm name limit.
+        format!("/atx1-{}", URL_SAFE_NO_PAD.encode(session.as_bytes()))
+    } else {
+        // Windows uses a backing filename, which may be case insensitive.
+        format!("atelier-tx-v1-{}", session.simple())
+    };
+    ShmemConf::new().os_id(name)
+}
+
+pub(crate) struct Reader {
+    session: Uuid,
+    mapping: Shmem,
+}
+
+impl Reader {
+    /// Open the initialized session identified by the publisher's control message.
+    /// Opening an object does not establish publisher liveness. In particular,
+    /// an abrupt exit may leave the backing object addressable by its old name.
+    pub(crate) fn open(session: Uuid) -> Result<Self, MappingError> {
+        Self::from_mapping(session, mapping_config(session).open()?)
+    }
+
+    fn from_mapping(session: Uuid, mapping: Shmem) -> Result<Self, MappingError> {
+        let word = mapping.as_ptr().cast::<AtomicU64>();
+        if mapping.len() < size_of::<AtomicU64>() || !word.is_aligned() {
+            return Err(MappingError::InvalidLayout);
+        }
+        Ok(Self { session, mapping })
+    }
+
+    fn word_ptr(&self) -> *mut AtomicU64 {
+        self.mapping.as_ptr().cast()
+    }
+
+    pub(crate) fn view(&self) -> ReadView<'_> {
+        // SAFETY: The owner initializes the aligned word before handing out
+        // its session ID. All subsequent accesses are atomic and the borrow
+        // keeps this process's mapping alive. Rust references never span processes.
+        let word = unsafe { &*self.word_ptr() };
+        ReadView {
+            session: self.session,
+            word,
+        }
+    }
+}
+
+/// A read-only atomic reference can be used by scoped reader threads without
+/// moving or sharing Shmem itself. Keep the returned version for the entire
+/// logical read, and pin the participant's data under its own lifetime rules.
+pub(crate) struct ReadView<'a> {
+    session: Uuid,
+    word: &'a AtomicU64,
+}
+
+impl ReadView<'_> {
+    pub(crate) fn pin(&self) -> Option<Version> {
+        NonZeroU64::new(self.word.load(Ordering::Acquire)).map(|epoch| Version {
+            session: self.session,
+            epoch,
+        })
+    }
+}
+
+/// Single writer. A new session starts at baseline epoch 1. Zero means a
+/// normally closed session. A hard owner exit cannot store zero: surviving
+/// readers must discard that session on loss of the owner control connection.
+/// shared_memory can use file-backed mappings, but publication only accesses
+/// the mapped atomic. It does not flush or use a backing file for recovery.
+pub(crate) struct Publisher {
+    reader: Reader,
+    allocated: NonZeroU64,
+}
+
+impl Publisher {
+    pub(crate) fn new() -> Result<Self, MappingError> {
+        let session = Uuid::new_v4();
+        let mapping = mapping_config(session)
+            .size(size_of::<AtomicU64>())
+            .create()?;
+        let reader = Reader::from_mapping(session, mapping)?;
+        // SAFETY: create is exclusive and the session ID has not been handed
+        // to any reader. from_mapping checked the word's size and alignment.
+        unsafe { reader.word_ptr().write(AtomicU64::new(0)) };
+        reader.view().word.store(1, Ordering::Release);
+        Ok(Self {
+            reader,
+            allocated: NonZeroU64::MIN,
+        })
+    }
+
+    pub(crate) fn session(&self) -> Uuid {
+        self.reader.session
+    }
+
+    pub(crate) fn view(&self) -> ReadView<'_> {
+        self.reader.view()
+    }
+
+    pub(crate) fn execute<E>(
+        &mut self,
+        expected: Version,
+        steps: &mut [&mut dyn Prepare<Error = E>],
+    ) -> Result<Transaction, TransactionError<E>> {
+        if self.view().pin() != Some(expected) {
+            return Err(TransactionError::StaleVersion);
+        }
+        let epoch = self
+            .allocated
+            .checked_add(1)
+            .ok_or(TransactionError::VersionExhausted)?;
+        self.allocated = epoch;
+        let mut preparation = Preparation {
+            steps,
+            started: 0,
+            transaction: Transaction {
+                phase: Phase::Preparing,
+                version: Version {
+                    session: self.session(),
+                    epoch,
+                },
+            },
+        };
+        for step in preparation.steps.iter_mut() {
+            preparation.started += 1;
+            if let Err(error) = step.prepare(preparation.transaction) {
+                return Err(TransactionError::Prepare {
+                    transaction: preparation.abort(),
+                    error,
+                });
+            }
+        }
+
+        let published = self.view().word.compare_exchange(
+            expected.epoch.get(),
+            epoch.get(),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        if published.is_err() {
+            return Err(TransactionError::PublishConflict(preparation.abort()));
+        }
+        preparation.transaction.phase = Phase::Committed;
+        Ok(preparation.transaction)
+    }
+}
+
+impl Drop for Publisher {
+    fn drop(&mut self) {
+        self.view().word.store(0, Ordering::Release);
+    }
+}
+
+struct Preparation<'plan, 'step, E> {
+    steps: &'plan mut [&'step mut dyn Prepare<Error = E>],
+    started: usize,
+    transaction: Transaction,
+}
+
+impl<E> Preparation<'_, '_, E> {
+    fn abort(&mut self) -> Transaction {
+        self.transaction.phase = Phase::Aborted;
+        for step in self.steps[..self.started].iter_mut().rev() {
+            step.abort(self.transaction);
+        }
+        self.transaction
+    }
+}
+
+impl<E> Drop for Preparation<'_, '_, E> {
+    fn drop(&mut self) {
+        if self.transaction.phase == Phase::Preparing {
+            self.abort();
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/cases/lifecycle/atomic_transactions.rs"]
+mod tests;

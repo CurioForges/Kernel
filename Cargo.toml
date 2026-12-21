@@ -33,6 +33,7 @@ jsonschema = { version = "0.66.0", default-features = false }
 chrono = { version = "0.4.45", features = ["serde"] }
 thiserror = "2.0.21"
 parking_lot = "0.12.5"
+shared_memory = "0.12.4"
 uuid = { version = "1.27.0", features = ["v4", "serde"] }
 rusqlite = { version = "0.40.2", features = ["bundled", "functions"] }
 ruff_python_parser = "0.0.15"

@@ -11,6 +11,8 @@ pub mod handler_discovery;
 mod handler_fixture;
 pub mod supervisor;
 mod preflight;
+#[allow(dead_code, reason = "transaction primitive awaiting its first kernel-internal caller")]
+mod transactions;
 
 use std::path::Path;
 use std::sync::Arc;
