@@ -2,19 +2,6 @@ name: Build Kernel and SDKs
 
 on:
   workflow_dispatch:
-  pull_request:
-    branches: [master]
-    paths:
-      - '.github/workflows/build-kernel.yml'
-      - 'ci/github_distribution.py'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'src/**'
-      - 'sdk/**'
-      - 'tests/**'
-      - 'docs/**'
-      - 'README.md'
-      - 'kernel_boot.json'
 
 permissions:
   contents: read
