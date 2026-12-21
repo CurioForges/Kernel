@@ -18,7 +18,7 @@ fn checked_directory(project: &Path, dir: &Path) -> Result<()> {
 }
 
 fn toml(path: &Path) -> Result<toml::Value> {
-    Ok(fs::read_to_string(path)?.parse()?)
+    Ok(toml::from_str(&fs::read_to_string(path)?)?)
 }
 
 fn metadata<'a>(header: &'a str, key: &str) -> Result<&'a str> {
@@ -369,11 +369,6 @@ pub fn install(opts: &Options, lang: Language) -> Result<Value> {
         Some("ready") => {
             if let Some(runtime) = &opts.runtime {
                 let actual = current["runtime_version"].as_str().unwrap_or_default();
-                let actual = if lang == Language::Rust {
-                    actual.split_whitespace().nth(1).unwrap_or(actual)
-                } else {
-                    actual
-                };
                 if actual != runtime {
                     return Err(fail(
                         "runtime_incompatible",

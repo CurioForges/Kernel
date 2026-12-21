@@ -31,7 +31,7 @@ pub fn cargo_command(executable: &Path, opts: &Options) -> Command {
 }
 
 fn rust_probe(opts: &Options, cargo: &Path) -> Result<Value> {
-    let mut result = json!({"runtime_version": process::run(cargo_command(cargo, opts).arg("--version"))?.trim()});
+    let mut result = json!({"runtime_version": toolchain::cargo_version(opts, cargo)?});
     let manifest = opts.project.join("Cargo.toml");
     if !manifest.is_file() {
         return Ok(result);
