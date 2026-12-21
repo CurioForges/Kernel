@@ -15,15 +15,19 @@ fn cli(project: &Path, args: &[&str]) -> (std::process::ExitStatus, Value) {
     (output.status, body)
 }
 
-#[test]
-fn node_help_describes_timeout_units_and_wait_lifetimes() {
-    let root = tempfile::tempdir().unwrap();
-    let package = root.path().join("node_modules/atelier-sdk");
+fn install_node_sources(project: &Path) {
+    let package = project.join("node_modules/atelier-sdk");
     fs::create_dir_all(&package).unwrap();
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/nodejs");
     for file in ["package.json", "index.js", "index.d.ts", "describe.js"] {
         fs::copy(source.join(file), package.join(file)).unwrap();
     }
+}
+
+#[test]
+fn node_help_describes_timeout_units_and_wait_lifetimes() {
+    let root = tempfile::tempdir().unwrap();
+    install_node_sources(root.path());
 
     let read_doc = |symbol| {
         let (status, body) = cli(root.path(), &["node", "--help", symbol]);
@@ -65,6 +69,51 @@ fn node_help_describes_timeout_units_and_wait_lifetimes() {
 }
 
 #[test]
+fn node_help_explains_storage_overloads_and_supervisor_updates() {
+    let root = tempfile::tempdir().unwrap();
+    install_node_sources(root.path());
+    let (status, body) = cli(
+        root.path(),
+        &["node", "--help", "AtelierDomain.storageQuery"],
+    );
+    assert!(status.success(), "{body}");
+    let entries = body["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 3, "{body}");
+    for (entry, field) in entries[..2].iter().zip(["count", "exists"]) {
+        let doc = entry["documentation"].as_str().unwrap();
+        assert!(doc.contains(&format!("{{ domain, {field} }}")), "{doc}");
+        assert!(
+            doc.contains("does not add a default")
+                && doc.contains("limit, page, order_by and cursor"),
+            "{doc}"
+        );
+    }
+    let list = entries[2]["documentation"].as_str().unwrap();
+    assert!(
+        list.contains("limit=500") && list.contains("next_cursor"),
+        "{list}"
+    );
+
+    let (status, body) = cli(
+        root.path(),
+        &["node", "--help", "AtelierDomain.supervisorUpdate"],
+    );
+    assert!(status.success(), "{body}");
+    let update = body["entries"][0]["documentation"].as_str().unwrap();
+    for fact in [
+        "supplied spec",
+        "domain_id and command",
+        "reread their boot config",
+        "use the saved spec",
+        "forwarded as probe_handler",
+        "ignored by the kernel",
+        "preserves the active process",
+    ] {
+        assert!(update.contains(fact), "{update}");
+    }
+}
+
+#[test]
 fn node_status_requires_the_public_help_export() {
     let root = tempfile::tempdir().unwrap();
     let package = root.path().join("node_modules/atelier-sdk");
@@ -90,10 +139,8 @@ fn node_status_requires_the_public_help_export() {
     assert_eq!(body["error"]["code"], "help_unavailable");
 }
 
-#[test]
-fn python_status_requires_the_public_help_export() {
-    let root = tempfile::tempdir().unwrap();
-    let venv = root.path().join(".venv");
+fn python_sdk_location(project: &Path) -> std::path::PathBuf {
+    let venv = project.join(".venv");
     let python = if cfg!(windows) { "python" } else { "python3" };
     let created = Command::new(python)
         .args(["-I", "-m", "venv", "--without-pip"])
@@ -134,6 +181,55 @@ fn python_status_requires_the_public_help_export() {
         format!("Name: atelier-sdk\nVersion: {version}\n"),
     )
     .unwrap();
+    package
+}
+
+#[test]
+fn python_help_explains_storage_defaults_and_aggregate_shape() {
+    let root = tempfile::tempdir().unwrap();
+    let package = python_sdk_location(root.path());
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python/atelier_sdk");
+    for file in ["__init__.py", "_describe.py"] {
+        fs::copy(source.join(file), package.join(file)).unwrap();
+    }
+    let (status, body) = cli(
+        root.path(),
+        &["python", "--help", "AtelierDomain.storage_query"],
+    );
+    assert!(status.success(), "{body}");
+    let doc = body["entries"][0]["documentation"]
+        .as_str()
+        .unwrap()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for fact in [
+        "default to limit=500",
+        "does not add a default limit",
+        "Omit limit, page, order_by and cursor",
+        "the domain and the requested field",
+        "invalid_storage_query",
+    ] {
+        assert!(doc.contains(fact), "{doc}");
+    }
+}
+
+#[test]
+fn rust_description_attributes_the_storage_default_to_the_kernel() {
+    let body = atelier_sdk::describe(Some("AtelierDomain::storage_query")).unwrap();
+    let doc = body["entries"][0]["documentation"].as_str().unwrap();
+    assert!(doc.contains("forwards params as supplied"), "{doc}");
+    assert!(doc.contains("kernel defaults to limit=500"), "{doc}");
+    assert!(
+        doc.contains("Omit limit, page, order_by and cursor"),
+        "{doc}"
+    );
+}
+
+#[test]
+fn python_status_requires_the_public_help_export() {
+    let root = tempfile::tempdir().unwrap();
+    let package = python_sdk_location(root.path());
     fs::write(
         package.join("_describe.py"),
         "def describe(symbol=None): pass\n",
