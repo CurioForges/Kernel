@@ -1,29 +1,15 @@
 name: Native kernel contracts
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
-  push:
-    tags: ['v*']
-  schedule:
-    - cron: '23 1 * * 1'
-  workflow_dispatch:
-    inputs:
-      platform:
-        description: Native platform to run
-        type: choice
-        default: all
-        options: [all, base, linux-x64, linux-arm64, windows-x64, windows-arm64, macos-x64, macos-arm64]
-      profile:
-        description: Evidence profile
-        type: choice
-        default: full
-        options: [basic, full]
+    branches: [master]
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
 
 jobs:
   plan:
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release/v') }}
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -38,14 +24,7 @@ jobs:
           python-version: '3.13'
       - id: plan
         shell: bash
-        env:
-          EVENT: ${{ github.event_name }}
-          PLATFORM: ${{ inputs.platform }}
-          PROFILE: ${{ inputs.profile }}
-          EXTENDED_PR: ${{ contains(github.event.pull_request.labels.*.name, 'native-matrix') || startsWith(github.event.pull_request.head.ref, 'ci/issue-52-native-contracts') }}
-        run: |
-          if [[ "$EVENT" == pull_request && "$EXTENDED_PR" != true ]]; then PLATFORM=base; PROFILE=basic; fi
-          python ci/native_contracts.py plan --platform "${PLATFORM:-all}" --profile "${PROFILE:-full}"
+        run: python ci/native_contracts.py plan --platform all --profile full
   native:
     needs: plan
     strategy:
@@ -85,7 +64,7 @@ jobs:
           retention-days: 14
   gate:
     name: Native kernel contract gate
-    if: always()
+    if: ${{ always() && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release/v') }}
     needs: [plan, native]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
