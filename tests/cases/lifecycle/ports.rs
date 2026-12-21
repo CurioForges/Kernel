@@ -180,7 +180,11 @@ d.run(on_start=start)
         held.set_read_timeout(Some(remaining)).unwrap();
         match held.read(&mut [0]) {
             Ok(0) => {}
-            Err(e) if matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+                ) => {}
             other => panic!("old TCP connection must close by the rolling deadline: {other:?}"),
         }
         assert_eq!(line(&mut fresh), "new");
@@ -375,9 +379,45 @@ asyncio.run(d.run_async(on_start=start))
 
 #[test]
 fn managed_tcp_retries_after_external_bind_owner_releases_port() {
+    exercise_bind_conflict("127.0.0.1:0", false);
+}
+
+#[test]
+fn managed_tcp_native_ipv6_port_reuses_address_after_contention() {
+    exercise_bind_conflict("[::1]:0", false);
+}
+
+#[test]
+fn managed_tcp_native_ipv6_wildcard_matches_host_family_reachability() {
+    exercise_bind_conflict("[::]:0", true);
+}
+
+fn exercise_bind_conflict(reservation: &str, wildcard: bool) {
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+
     let _guard = PORT_TEST_LOCK.lock().unwrap();
-    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+    let occupied = TcpListener::bind(reservation).unwrap();
     let public = occupied.local_addr().unwrap();
+    let primary = if wildcard {
+        SocketAddr::from((Ipv6Addr::LOCALHOST, public.port()))
+    } else {
+        public
+    };
+    let secondary = SocketAddr::from((Ipv4Addr::LOCALHOST, public.port()));
+    // The product follows the host's native IPv6 socket default. A wildcard
+    // does not promise IPv4 reachability on hosts whose default is IPv6-only.
+    // The only destinations contacted by the fixture are loopback addresses.
+    let native_accepts_v4 = wildcard
+        && match TcpStream::connect_timeout(&secondary, Duration::from_secs(1)) {
+            Ok(client) => {
+                let (accepted, _) = occupied.accept().unwrap();
+                drop(accepted);
+                drop(client);
+                true
+            }
+            Err(error) if error.kind() == ErrorKind::ConnectionRefused => false,
+            Err(error) => panic!("unexpected native IPv4 reachability result: {error:?}"),
+        };
     let native_error = TcpListener::bind(public).unwrap_err();
     assert_eq!(native_error.kind(), ErrorKind::AddrInUse);
     let scratch = tempfile::tempdir().unwrap();
@@ -430,8 +470,17 @@ asyncio.run(d.run_async(on_start=start))
     drop(occupied);
 
     let pid = supervisor.spawn_process_domain(spec).unwrap();
-    let through_relay = connect(&public.to_string(), "after-release");
-    assert_eq!(through_relay.peer_addr().unwrap(), public);
+    let through_relay = connect(&primary.to_string(), "after-release");
+    assert_eq!(through_relay.peer_addr().unwrap(), primary);
+    if wildcard {
+        if native_accepts_v4 {
+            let also_through_relay = connect(&secondary.to_string(), "after-release");
+            assert_eq!(also_through_relay.peer_addr().unwrap(), secondary);
+        } else {
+            let error = TcpStream::connect_timeout(&secondary, Duration::from_secs(1)).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::ConnectionRefused);
+        }
+    }
     assert_eq!(supervisor.get_pid("contention"), Some(pid));
     assert_eq!(std::fs::read_to_string(marker).unwrap(), "started");
     drop(through_relay);
