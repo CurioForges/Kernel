@@ -30,6 +30,10 @@ mod shutdown;
 #[path = "cases/lifecycle/parent_death.rs"]
 mod parent_death;
 
+#[cfg(unix)]
+#[path = "cases/lifecycle/native_resource_limit.rs"]
+mod native_resource_limit;
+
 #[path = "cases/lifecycle/preflight.rs"]
 mod preflight;
 

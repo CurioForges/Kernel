@@ -7,6 +7,16 @@ complete mappings, 44 partial, and 7 no mapping. These are construction statuses
 not six-platform qualification results. The 51 open IDs below stay fixed; record
 delivery against them in the live coverage table rather than deleting them here.
 
+### R04: Unix domain startup resource diagnostics
+
+Only a disposable test subprocess lowers its own soft descriptor limit,
+reserves at most 48 descriptors, and exposes just one slot for the two
+managed-domain endpoints. The real supervisor reports the domain and EMFILE,
+marks it Faulted, and leaves no PID, fixture side effect or socket path.
+After restoring the process budget, the same domain starts and detaches.
+The Unix case supplements the Linux transport-level test. It is not Windows
+handle exhaustion, a host limit change or a thread-resource test.
+
 ### R03: native handle inheritance
 
 The test uses the actual ledger database owner file with a native process

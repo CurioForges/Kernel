@@ -84,6 +84,8 @@ def coverage(out, evidence):
     rows = {}
     for key, label, refs, note in inventory():
         applicable = refs
+        if key == "R04" and lane_os == "macos":
+            applicable = [ref for ref in refs if not ref.startswith("endpoint::")]
         if key == "R03" and lane_os != "linux":
             applicable = [ref for ref in refs if not ref.startswith("regressions::")]
         if key == "B01":
@@ -404,6 +406,8 @@ def run_lane(args):
             native_cases = (*CFG_CASES[args.lane.split("-", 1)[0]],
                             "transactions::tests::native_read_only_mapping_cannot_be_promoted_to_shared_write",
                             "services::ledger::tests::native_inheritance::database_owner_is_not_inherited_across_native_spawn")
+            if not args.lane.startswith("windows-"):
+                native_cases += ("native_resource_limit::descriptor_limit_preserves_spawn_fault_and_allows_retry",)
             if args.lane.startswith("linux-"):
                 native_cases += ("regressions::database_owner_reopens_while_forked_child_holds_inherited_descriptor",)
         step("kernel-suite", [*base, "--no-fail-fast", "--", "--test-threads=1"], 1500,
