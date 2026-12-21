@@ -450,7 +450,17 @@ fn fixture_process() {
     }
 
     let session = Uuid::parse_str(&std::env::var(FIXTURE_SESSION).unwrap()).unwrap();
+    if mode == "reader-abi-v1" {
+        read_raw_v1_word(session, input);
+        return;
+    }
     let reader = Reader::open(session).unwrap();
+    if mode == "reader-ordering" {
+        let payload = Uuid::parse_str(&input.next().unwrap().unwrap()).unwrap();
+        read_ordering_publications(&reader, payload);
+        assert!(input.next().is_none());
+        return;
+    }
     if mode == "reader-layout" {
         assert_native_atomic_word(&reader);
         assert_eq!(reader.view().pin().unwrap().epoch.get(), 1);
@@ -473,16 +483,27 @@ fn native_mapping_rejects_unknown_session_and_duplicate_create() {
     let owner = Publisher::new().unwrap();
     let unknown = Uuid::new_v4();
     assert_ne!(unknown, owner.session());
-    assert!(matches!(Reader::open(unknown), Err(MappingError::SharedMemory(_))));
+    assert!(matches!(
+        Reader::open(unknown),
+        Err(MappingError::SharedMemory(_))
+    ));
 
     let observer = Reader::open(owner.session()).unwrap();
     let before = observer.view().pin().unwrap();
-    let duplicate = mapping_config(owner.session()).size(size_of::<AtomicU64>()).create();
+    let duplicate = mapping_config(owner.session())
+        .size(size_of::<AtomicU64>())
+        .create();
     assert!(matches!(duplicate, Err(ShmemError::MappingIdExists)));
     assert_eq!(observer.view().pin(), Some(before));
-    assert_eq!(Reader::open(owner.session()).unwrap().view().pin(), Some(before));
+    assert_eq!(
+        Reader::open(owner.session()).unwrap().view().pin(),
+        Some(before)
+    );
 
-    let independent = mapping_config(unknown).size(size_of::<AtomicU64>()).create().unwrap();
+    let independent = mapping_config(unknown)
+        .size(size_of::<AtomicU64>())
+        .create()
+        .unwrap();
     assert_eq!(independent.len(), size_of::<AtomicU64>());
     assert_eq!(observer.view().pin(), Some(before));
 }
@@ -493,14 +514,156 @@ fn native_atomic_word_rejects_an_undersized_mapping() {
     // Use the real owner view: its length is the requested byte count on
     // Windows as well as Unix. Windows re-open uses a page-rounded region
     // length, so do not claim that a reopened view knows the file byte count.
-    let mapping = mapping_config(session).size(size_of::<AtomicU64>() - 1).create().unwrap();
+    let mapping = mapping_config(session)
+        .size(size_of::<AtomicU64>() - 1)
+        .create()
+        .unwrap();
     assert_eq!(mapping.len(), size_of::<AtomicU64>() - 1);
     #[cfg(unix)]
-    assert!(matches!(Reader::open(session), Err(MappingError::InvalidLayout)));
-    assert!(matches!(Reader::from_mapping(session, mapping), Err(MappingError::InvalidLayout)));
+    assert!(matches!(
+        Reader::open(session),
+        Err(MappingError::InvalidLayout)
+    ));
+    assert!(matches!(
+        Reader::from_mapping(session, mapping),
+        Err(MappingError::InvalidLayout)
+    ));
 
     let valid = Publisher::new().unwrap();
     let word = Reader::open(valid.session()).unwrap();
     assert!(word.word_ptr().is_aligned());
     assert_eq!(word.view().pin(), valid.view().pin());
+}
+
+// Fixture data lives in a separate mapping: the product ABI remains exactly
+// one epoch word. There is one immutable slot per publication, so reusing a
+// slot or racing a reader's reclamation cannot mask a visibility failure.
+const ORDERING_ROUNDS: usize = 128;
+
+fn ordering_slot(mapping: &Shmem, index: usize) -> &AtomicU64 {
+    assert!(index < ORDERING_ROUNDS);
+    assert!(mapping.len() >= ORDERING_ROUNDS * size_of::<AtomicU64>());
+    let base = mapping.as_ptr().cast::<AtomicU64>();
+    assert!(base.is_aligned());
+    // SAFETY: The owner initializes all these slots before the child opens the
+    // mapping. Every subsequent access is atomic and the borrow keeps it live.
+    unsafe { &*base.add(index) }
+}
+
+fn ordering_marker(index: usize) -> u64 {
+    0x12_34_56_78_90_ab_cd_00 | (index as u64 + 1)
+}
+
+#[test]
+fn native_child_acquires_prepared_payload_on_each_publication() {
+    let mut owner = Publisher::new().unwrap();
+    let mut version = owner.view().pin().unwrap();
+    let payload_id = Uuid::new_v4();
+    let payload = mapping_config(payload_id)
+        .size(ORDERING_ROUNDS * size_of::<AtomicU64>())
+        .create()
+        .unwrap();
+    let base = payload.as_ptr().cast::<AtomicU64>();
+    assert!(base.is_aligned());
+    // SAFETY: The newly created mapping is private, aligned and large enough
+    // for the entire array; do not expose the object until it is initialized.
+    for index in 0..ORDERING_ROUNDS {
+        unsafe { base.add(index).write(AtomicU64::new(0)) };
+    }
+    let mut child = Fixture::spawn("reader-ordering", Some(owner.session()));
+    child.send(&payload_id.to_string()).unwrap();
+    assert_eq!(child.receive(), "polling");
+    for index in 0..ORDERING_ROUNDS {
+        let mut prepare = Step(
+            |tx: Transaction| {
+                assert_eq!(tx.version.epoch.get(), index as u64 + 2);
+                ordering_slot(&payload, index).store(ordering_marker(index), Ordering::Relaxed);
+                Ok(())
+            },
+            |_| panic!("successful preparation must not be undone"),
+        );
+        version = owner.execute(version, &mut [&mut prepare]).unwrap().version;
+        // The child must see the epoch before checking this slot. There is no
+        // parent-to-child pipe notification after preparation or commit.
+        assert_eq!(child.receive(), format!("observed {}", index + 2));
+    }
+    child.close_control();
+    assert!(child.wait().success());
+}
+
+fn read_ordering_publications(reader: &Reader, id: Uuid) {
+    let payload = mapping_config(id).open().unwrap();
+    assert_eq!(reader.view().pin().unwrap().epoch.get(), 1);
+    announce("polling");
+    for index in 0..ORDERING_ROUNDS {
+        let deadline = Instant::now() + TIMEOUT;
+        let expected = index as u64 + 2;
+        loop {
+            let epoch = reader.view().pin().expect("publisher closed").epoch.get();
+            if epoch == expected {
+                break;
+            }
+            assert!(epoch < expected, "skipped publication {expected}: {epoch}");
+            assert!(Instant::now() < deadline, "missing publication {expected}");
+            thread::yield_now();
+        }
+        assert_eq!(
+            ordering_slot(&payload, index).load(Ordering::Relaxed),
+            ordering_marker(index),
+            "epoch {expected} exposed unprepared payload"
+        );
+        announce(format_args!("observed {expected}"));
+    }
+}
+
+#[test]
+fn native_v1_word_has_same_layout_in_an_independent_child_view() {
+    let mut owner = Publisher::new().unwrap();
+    let other = Publisher::new().unwrap();
+    let mut child = Fixture::spawn("reader-abi-v1", Some(owner.session()));
+    let mut other_child = Fixture::spawn("reader-abi-v1", Some(other.session()));
+    assert_eq!(child.receive(), "1");
+    assert_eq!(other_child.receive(), "1");
+    // Exercise significant bits above u32 rather than just epochs 1 and 2.
+    owner.allocated = NonZeroU64::new(0x0102_0304_0506_0707).unwrap();
+    let old = owner.view().pin().unwrap();
+    let committed = owner.execute::<&str>(old, &mut []).unwrap();
+    assert_eq!(committed.version.epoch.get(), 0x0102_0304_0506_0708);
+    child.send("read").unwrap();
+    assert_eq!(child.receive(), "102030405060708");
+    other_child.send("read").unwrap();
+    assert_eq!(other_child.receive(), "1");
+
+    drop(owner);
+    child.send("read").unwrap();
+    assert_eq!(child.receive(), "0");
+    other_child.send("read").unwrap();
+    assert_eq!(other_child.receive(), "1");
+
+    child.close_control();
+    other_child.close_control();
+    assert!(child.wait().success());
+    assert!(other_child.wait().success());
+}
+
+fn read_raw_v1_word(session: Uuid, mut input: impl Iterator<Item = io::Result<String>>) {
+    let name = if cfg!(unix) {
+        format!("/atx1-{}", URL_SAFE_NO_PAD.encode(session.as_bytes()))
+    } else {
+        format!("atelier-tx-v1-{}", session.simple())
+    };
+    // Open through the native mapping dependency without Reader or a Version
+    // round trip; interpret offset zero as the native v1 atomic word.
+    let mapping = ShmemConf::new().os_id(name).open().unwrap();
+    assert!(mapping.len() >= 8);
+    let word = mapping.as_ptr().cast::<AtomicU64>();
+    assert!(word.is_aligned());
+    // SAFETY: The v1 publisher initializes the word before announcing the
+    // session, keeps its own accesses atomic, and this mapping stays live.
+    let word = unsafe { &*word };
+    announce(format_args!("{:x}", word.load(Ordering::Acquire)));
+    for command in &mut input {
+        assert_eq!(command.unwrap(), "read");
+        announce(format_args!("{:x}", word.load(Ordering::Acquire)));
+    }
 }

@@ -7,6 +7,20 @@ complete mappings, 44 partial, and 7 no mapping. These are construction statuses
 not six-platform qualification results. The 51 open IDs below stay fixed; record
 delivery against them in the live coverage table rather than deleting them here.
 
+### M04/M05: native ordering and v1 layout
+
+The release profile checks 128 consecutive publications in a native child.
+After the initial setup the child observes each commit through the epoch word
+alone, then checks an immutable fixture payload written during preparation; no
+pipe message from the writer signals a commit. This is an ordering witness on
+each native lane, not an exhaustive proof of the architecture's memory model.
+
+A separate child opens the v1 native name without using the product reader.
+It checks the 64-bit word at offset zero through baseline, a high-bit epoch and
+orderly close, while a second session remains unchanged. A lane tests the
+publisher/reader ABI of its own build: interoperation between different
+architectures or incompatible layout versions is not a supported contract.
+
 ## Completion rule
 
 - To close a point for construction, supply executable cases through the release profile
