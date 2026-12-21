@@ -191,6 +191,24 @@ impl LogSpool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn persistent_log_spool_writer_uses_wal_full_sync() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("ledger.sqlite");
+        let target = Connection::open(&path).unwrap();
+        let spool = LogSpool::open(Some(&path), &target).unwrap();
+        let writer = spool.db.lock();
+        let journal: String = writer
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        let sync: i64 = writer
+            .query_row("PRAGMA synchronous", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal, "wal");
+        assert_eq!(sync, 2, "the live spool writer must use SQLite FULL sync");
+    }
+
     fn target() -> Connection {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("CREATE TABLE hub_logs(ts REAL,level TEXT,layer TEXT,component TEXT,message TEXT,phase TEXT,source_domain TEXT);").unwrap();

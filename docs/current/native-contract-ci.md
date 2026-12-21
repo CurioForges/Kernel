@@ -11,6 +11,9 @@ This workflow tests the Kernel checkout; it neither publishes artifacts to a reg
 - A second release-binary smoke boot deliberately uses bare python3. The actual SDK child records its executable, arguments and working directory. These must match the provisioned native interpreter and the fixture (Kernel maps python3 to python on Windows). This is process launch through PATH, not SDK-installer discovery or fallback selection.
 - The isolated failure profile executes real candidate start rejection, managed TCP update rejection, owner exit/recovery, persistent ledger recovery, and SQLite contention. Linux additionally verifies native parent-death behavior. It reuses Kernel-Lab acceptance predicates (B271 candidate rejection preserves old generation; B297 rejected TCP candidate leaves service available), with the current Kernel checkout rather than the Lab's frozen binary. It does not write into production service state and does not relabel historic Lab evidence as results for current sources.
 
+- Native elapsed-time checks exercise real outbox deadlines (0/1/10/40 ms), reject early expiry, and check that the same channel remains usable. Recorded duration is a sample, not a timing SLA. Wall-clock changes and suspend/resume require separate isolated native environments; this workflow does not perform them.
+- The ledger and log spool tests inspect journal and synchronization settings on the actual disk-backed SQLite writer connections: WAL and FULL. This records the requested SQLite durability policy, not physical flush completion or power-loss survival.
+
 ## Release handoff: test the exact tree selected by Gitea
 
 - The release PR head must not contain a [GitHub Actions skip directive](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/skip-workflow-runs). In particular, do not open or update it with `release: v<version> [skip ci]` as its head: GitHub skips the `pull_request` workflow in that case.

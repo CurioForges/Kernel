@@ -1268,6 +1268,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn persistent_ledger_writer_uses_wal_full_sync() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("ledger.sqlite");
+        let ledger = KernelLedger::open_with_db(Some(&path)).unwrap();
+        let writer = ledger.db_conn.as_ref().unwrap().lock();
+        let journal: String = writer
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        let sync: i64 = writer
+            .query_row("PRAGMA synchronous", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal, "wal");
+        assert_eq!(sync, 2, "the live writer must use SQLite FULL sync");
+    }
+
+    #[test]
     fn terminal_ingress_durable_lands_in_audit_only() {
         let ledger = KernelLedger::new();
         let (logical, ids, dup) = ledger.allocate_submission("sender#1", 1, 1);

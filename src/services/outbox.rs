@@ -635,6 +635,39 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn empty_outbox_uses_elapsed_deadlines_and_recovers_after_timeout() {
+        let db = Arc::new(Mutex::new(Connection::open_in_memory().unwrap()));
+        initialize(&db.lock()).unwrap();
+        let (tx, rx) = channel(db);
+
+        for milliseconds in [0, 1, 10, 40] {
+            let budget = Duration::from_millis(milliseconds);
+            let start = Instant::now();
+            let result = rx.recv_timeout(budget);
+            let elapsed = start.elapsed();
+            eprintln!(
+                "outbox timeout requested_ms={milliseconds} elapsed_us={}",
+                elapsed.as_micros()
+            );
+            assert!(matches!(result, Err(RecvTimeoutError::Timeout)));
+            assert!(
+                elapsed >= budget,
+                "timeout returned early: {elapsed:?} < {budget:?}"
+            );
+            assert!(tx.failure().is_none());
+        }
+
+        // An expired receive is not a channel close or a consumed message.
+        tx.send(frame("Ephemeral", 53)).unwrap();
+        assert!(matches!(
+            rx.recv_timeout(Duration::ZERO).unwrap(),
+            KernelToDomainFrame::Deliver(message) if message.message_id == "m53"
+        ));
+        rx.acknowledge().unwrap();
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
     fn blocked_outbox_receiver_wakes_for_enqueue_and_close() {
         let kernel = AtelierKernel::new_in_memory().unwrap();
         let db = kernel.ledger().db_conn.as_ref().unwrap().clone();

@@ -43,7 +43,7 @@ F10	Temporary file cleanup	runtime-smoke	Real preflight E20 scratch directories 
 D01	Database lock and exclusive owner	regressions::exclusive_database_owner_releases_after_exit_and_clears_old_terminal_rows	-
 D02	WAL	storage_indexes::kernel_storage_wal_checkpoint_preserves_a_pinned_reader_and_committed_rows	Live kernel storage writes and pinned read snapshot across blocked and recovered TRUNCATE checkpoint; not crash or power-loss durability
 D03	Crash recovery	ledger::process_recovery_closes_every_old_nonterminal_and_clears_old_terminal_rows	-
-D04	Durability sync		Normal restart is not proof of sync across sudden power loss
+D04	Durability sync	services::ledger::tests::persistent_ledger_writer_uses_wal_full_sync,services::logs::log_spool::tests::persistent_log_spool_writer_uses_wal_full_sync	Reads WAL and FULL from the two live SQLite writers, not a second connection. VFS/device flush behavior and acknowledged commits after abrupt power loss require separate isolated storage evidence
 D05	Live database contention	preflight::live_sqlite_contention_reports_pending_initialization_and_recovers	-
 D06	Native dependency usable	release-build,runtime-smoke	Runtime launches and opens SQLite; packaging-library inspection separately pending
 C01	Thread resource limits		Need controlled and isolated limit, not exhaustion on shared runner
@@ -51,10 +51,10 @@ C02	Lock contention	registration::runtime_queries_finish_while_handler_registrat
 C03	Condition variable wait and wake	services::outbox::tests::blocked_outbox_receiver_wakes_for_enqueue_and_close	Real empty outbox waiter wakes on enqueue and explicit close before the receive deadline; does not cover every wake site, spurious wakes, or last-sender drop
 C04	Blocked worker exit	control_detach::control_host_stop_closes_sessions_and_reaps_attached_domain	Control sessions only
 C05	Queue backpressure	outbox::unread_real_process_spools_durable_work_without_blocking_other_domains	-
-A01	Monotonic time		Need non-wall-clock test hook or isolated timing fixture
-A02	Wall clock changes		Do not alter shared runner clock
-A03	Suspend/resume		Requires dedicated host with trustworthy resume observation
-A04	Timer resolution		Need supported contractual granularity and native measurements
+A01	Monotonic time	services::outbox::tests::empty_outbox_uses_elapsed_deadlines_and_recovers_after_timeout	Actual outbox elapsed deadlines (0/1/10/40 ms) never return early and expiry leaves the channel usable; no external clock perturbation or other wait sites
+A02	Wall clock changes		On a disposable native VM, change the wall clock in both directions during an active deadline; compare elapsed expiry and wall-clock records against an unchanged control. Do not change shared hosts
+A03	Suspend/resume		Requires a dedicated native machine or VM with a real suspend/resume witness; record each supported timer policy before and after resume, not a sleep substitute
+A04	Timer resolution	services::outbox::tests::empty_outbox_uses_elapsed_deadlines_and_recovers_after_timeout	Measures 0/1/10/40 ms waits through the native outbox; no precision SLA, platform minimum, or latency percentile is asserted
 S01	Interpreter discovery	runtime-smoke,python-path-launch	Explicit executable and actual PATH lookup for bare python3 (Windows maps it to python); SDK installer discovery and fallback order are not covered
 S02	Environment variables	environment::defaults_and_invalid_environment_are_checked_before_spawn	-
 S03	Command argument quoting	runtime-smoke	-
