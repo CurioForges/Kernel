@@ -220,3 +220,48 @@ fn index_survives_restart() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn case_distinct_logical_paths_keep_separate_objects_across_restart() {
+    let root = temp_root("logical-case");
+    let upper = "output/Clip.bin";
+    let lower = "output/clip.bin";
+    let missing = "output/CLIP.bin";
+    let paths = {
+        let kernel = kernel_with_root(&root);
+        let owner = kernel.attach_domain("producer");
+        let first = put(&owner, &root, "producer", upper, b"upper");
+        let second = put(&owner, &root, "producer", lower, b"lower-case");
+        let missing_result = get(&owner, missing, None);
+        assert_eq!(missing_result.status, S::ExecutionFailed);
+        assert_eq!(missing_result.data.unwrap()["error"], "object_not_found");
+        [first, second].map(|obj| PathBuf::from(obj["physical_path"].as_str().unwrap()))
+    };
+
+    {
+        let kernel = kernel_with_root(&root);
+        let owner = kernel.attach_domain("producer");
+        assert_ne!(paths[0], paths[1]);
+        for (logical, expected, physical) in [
+            (upper, &b"upper"[..], &paths[0]),
+            (lower, &b"lower-case"[..], &paths[1]),
+        ] {
+            let receipt = get(&owner, logical, None);
+            assert_eq!(receipt.status, S::Completed);
+            let object = receipt.data.unwrap();
+            assert_eq!(object["virtual_path"], logical);
+            assert_eq!(
+                Path::new(object["physical_path"].as_str().unwrap()),
+                physical
+            );
+            assert_eq!(physical.parent(), Some(root.join("producer").as_path()));
+            assert_eq!(fs::read(physical).unwrap(), expected);
+        }
+
+        let missing_result = get(&owner, missing, None);
+        assert_eq!(missing_result.status, S::ExecutionFailed);
+        assert_eq!(missing_result.data.unwrap()["error"], "object_not_found");
+    }
+
+    fs::remove_dir_all(root).unwrap();
+}

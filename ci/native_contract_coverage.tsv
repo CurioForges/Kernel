@@ -31,7 +31,7 @@ T05	Timeout wakes blocked connection		Need loopback deadline oracle
 T06	Relay recovery	ports::python_ports_survive_updates_and_failed_startup	Candidate start failure only; Kernel-Lab managed_port_relay_recovery fixture to adapt
 T07	Old connection drain	ports::python_ports_survive_updates_and_failed_startup	Kernel-Lab managed_port_drain_budget covers more timing variants
 F01	Logical and physical path separation	objects::logical_path_is_the_only_address_and_ids_stay_inside_the_kernel	-
-F02	Case sensitivity		Need contract around collisions on case-folding filesystems
+F02	Case sensitivity	objects::case_distinct_logical_paths_keep_separate_objects_across_restart	C4 ASCII case variants remain distinct across reopen; does not cover Unicode folding or literal filesystem filename policies
 F03	Unicode and non-UTF-8 paths	runtime-smoke	Unicode plus spaces in sample path; OS byte-path variant pending
 F04	Path length and reserved names		Need contract-based lengths and names
 F05	Symlink/hard-link identity	regressions::database_symlink_uses_same_owner_and_log_spool_path	Unix symlink case only; Windows/later hard-link variants pending
