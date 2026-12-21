@@ -37,6 +37,24 @@ orderly close, while a second session remains unchanged. A lane tests the
 publisher/reader ABI of its own build: interoperation between different
 architectures or incompatible layout versions is not a supported contract.
 
+### M07/M08: participant death and recurring generations
+
+The native module tests distinguish forced owner death during preparation and
+after commit from reader death after commit. On reader loss, existing readers
+retain the published session and a replacement can attach at the current
+epoch; a later commit advances both without reinitializing. Candidate and
+relay failure remain covered by the existing TX-06 test. Automatic
+orphan-object reclamation is an independent capability tracked in #54 and is not
+claimed by these tests; the contract discards the old session, not its OS name
+on abnormal owner death.
+
+The runtime case rolls the same managed domain and public ports through
+blue/green/blue/green/blue. Each old pinned TCP connection finishes on its
+original instance. A new call and fresh connections agree on the committed
+generation; after drainage, retired instance IDs stay invalid even when the
+same logical configuration appears again. Restart isolation and epoch wrap
+refusal retain their independent module cases.
+
 ## Completion rule
 
 - To close a point for construction, supply executable cases through the release profile

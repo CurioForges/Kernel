@@ -667,3 +667,34 @@ fn read_raw_v1_word(session: Uuid, mut input: impl Iterator<Item = io::Result<St
         announce(format_args!("{:x}", word.load(Ordering::Acquire)));
     }
 }
+
+#[test]
+fn abruptly_lost_reader_does_not_reset_the_committed_session() {
+    let mut owner = Publisher::new().unwrap();
+    let session = owner.session();
+    let initial = owner.view().pin().unwrap();
+    let mut reader = Fixture::participant(session);
+    let mut survivor = Fixture::participant(session);
+    assert_eq!(reader.receive(), "1 1");
+    assert_eq!(survivor.receive(), "1 1");
+    let current = owner.execute::<&str>(initial, &mut []).unwrap().version;
+    reader.send("read").unwrap();
+    assert_eq!(reader.receive(), "1 2");
+    reader.child.kill().unwrap();
+    assert!(!reader.wait().success());
+
+    // Losing a reader after publication is not the owner dying or a rollback.
+    let mut replacement = Fixture::participant(session);
+    assert_eq!(replacement.receive(), "2 2");
+    survivor.send("read").unwrap();
+    assert_eq!(survivor.receive(), "1 2");
+    assert_eq!(owner.view().pin(), Some(current));
+    let next = owner.execute::<&str>(current, &mut []).unwrap().version;
+    assert_eq!(next.epoch.get(), 3);
+    for (reader, expected) in [(&mut survivor, "1 3"), (&mut replacement, "2 3")] {
+        reader.send("read").unwrap();
+        assert_eq!(reader.receive(), expected);
+        reader.close_control();
+        assert!(reader.wait().success());
+    }
+}
