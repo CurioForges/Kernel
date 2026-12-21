@@ -303,15 +303,19 @@ class CoverageInventoryTests(unittest.TestCase):
             for lane in native.LANES:
                 with self.subTest(lane=lane):
                     linux, windows = lane.startswith("linux-"), lane.startswith("windows-")
+                    macos = lane.startswith("macos-")
+                    self.assertEqual("native-macos-pid-reuse" in native.checks(lane, "full"), macos)
+                    self.assertNotIn("native-macos-pid-reuse", native.checks(lane, "basic"))
                     self.assertEqual("native-pid-reuse" in native.checks(lane, "full"), linux)
                     self.assertNotIn("native-pid-reuse", native.checks(lane, "basic"))
                     evidence = {"lane": lane, "checks": {"native-pid-reuse": {"status": "passed"}}}
                     self.assertEqual(native.coverage(root, evidence)["P06"]["status"],
-                                     "partial" if linux else "not-run" if windows else "not-implemented")
+                                     "observed" if linux else "not-run")
+                    evidence["checks"]["native-macos-pid-reuse"] = {"status": "passed"}
                     evidence["checks"]["kernel-suite"] = {"status": "passed", "log": log.name}
                     log.write_text(f"test {win} ... ok\n", encoding="utf-8")
                     row = native.coverage(root, evidence)["P06"]
-                    self.assertEqual(row["evidence"], ["native-pid-reuse"] if linux else [win] if windows else [])
+                    self.assertEqual(row["evidence"], ["native-pid-reuse"] if linux else [win] if windows else ["native-macos-pid-reuse"])
 
     def test_realtime_jump_evidence_does_not_substitute_for_suspend_resume(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -364,7 +368,7 @@ class CoverageInventoryTests(unittest.TestCase):
                         "status": "passed", "log": log.name}}}
                     powers = {"linux": ("native_thread_limit::", ("endpoint::", "native_resource_limit::")),
                               "windows": ("native_windows_limits::", ("native_windows_limits::",)),
-                              "macos": (None, ("native_resource_limit::",))}
+                              "macos": ("native_macos_limits::", ("native_resource_limit::",))}
                     thread_prefix, process_prefixes = powers[lane.split("-", 1)[0]]
                     cap = refs["C01"][0]
                     log.write_text(f"test {cap} ... ok\n", encoding="utf-8")
@@ -376,7 +380,7 @@ class CoverageInventoryTests(unittest.TestCase):
                     rows = native.coverage(root, evidence)
                     threads = [name for name in refs["C01"][1:] if thread_prefix and name.startswith(thread_prefix)]
                     self.assertEqual(rows["C01"]["evidence"], [cap, *threads])
-                    self.assertEqual(rows["C01"]["status"], "partial")
+                    self.assertEqual(rows["C01"]["status"], "observed")
                     self.assertEqual(rows["R04"]["evidence"], [name for name in refs["R04"] if name.startswith(process_prefixes)])
                     self.assertEqual(rows["R04"]["status"], "observed")
 

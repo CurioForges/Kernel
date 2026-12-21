@@ -1742,6 +1742,9 @@ mod domain_resource_acceptance {
     }
 }
 
+#[cfg(all(test, target_os = "macos"))]
+mod native_macos_pid_reuse;
+
 #[cfg(test)]
 mod exit_drain_regression {
     use super::*;

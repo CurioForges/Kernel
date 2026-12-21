@@ -91,17 +91,17 @@ def coverage(out, evidence):
         if key == "A02" and evidence["lane"] == "linux-arm64":
             applicable = [ref for ref in refs if ref != "native-time-guest"]
         if key == "P06":
-            if lane_os == "macos":
-                rows[key] = {"contract": label, "status": "not-implemented", "evidence": [], "remaining": note}
-                continue
-            applicable = [ref for ref in refs if ("::" in ref) == (lane_os == "windows")]
+            selectors = {"linux": "native-pid-reuse", "macos": "native-macos-pid-reuse",
+                         "windows": "supervisor::job::imp::native_pid_reuse::stale_windows_job_cannot_signal_a_reused_pid"}
+            applicable = [selectors[lane_os]]
         if key == "A02" and lane_os != "linux":
             rows[key] = {"contract": label, "status": "not-implemented", "evidence": [], "remaining": note}
             continue
         if key == "R01":
             applicable = ["native-windows-roles" if lane_os == "windows" else "native-unix-roles"]
         if key == "C01":
-            prefixes = {"linux": "native_thread_limit::", "windows": "native_windows_limits::"}
+            prefixes = {"linux": "native_thread_limit::", "windows": "native_windows_limits::",
+                        "macos": "native_macos_limits::"}
             applicable = [ref for ref in refs if ref.startswith("control_detach::") or
                           (lane_os in prefixes and ref.startswith(prefixes[lane_os]))]
         if key == "R04":
@@ -149,6 +149,7 @@ def coverage(out, evidence):
 def checks(lane, profile):
     return COMMON + (FULL + tuple(FAULTS) + (tuple(LINUX_FAULTS) if lane.startswith("linux-") else ())
                      + (("native-pid-reuse",) if lane.startswith("linux-") else ())
+                     + (("native-macos-pid-reuse",) if lane.startswith("macos-") else ())
                      + (("native-time-guest",) if lane == "linux-x64" else ())
                      + ("native-libraries",)
                       + ("native-resource-permissions", "native-cross-volume")
@@ -437,6 +438,8 @@ def run_lane(args):
                                  "native_windows_limits::reserved_address_space_refuses_a_control_listener_thread_then_recovers")
             else:
                 native_cases += ("native_resource_limit::descriptor_limit_preserves_spawn_fault_and_allows_retry",)
+            if args.lane.startswith("macos-"):
+                native_cases += ("native_macos_limits::reserved_address_space_refuses_a_control_listener_thread_then_recovers",)
             native_cases += ("control_detach::authorized_control_sessions_reuse_bounded_capacity_and_close",)
             if args.lane.startswith("linux-"):
                 native_cases += ("regressions::database_owner_reopens_while_forked_child_holds_inherited_descriptor",
@@ -452,6 +455,11 @@ def run_lane(args):
             if args.lane.startswith("linux-"):
                 step("native-pid-reuse", [sys.executable, ROOT / "ci/native_pid_reuse.py"],
                      225, (PID_REUSE_CASE,), env)
+            if args.lane.startswith("macos-"):
+                case = "supervisor::native_macos_pid_reuse::reaped_macos_domain_cleanup_does_not_signal_reused_group"
+                step("native-macos-pid-reuse",
+                     [*base, "--lib", "--", "--ignored", "--exact", case, "--nocapture"],
+                     420, (case,), env)
             if args.lane == "linux-x64":
                 guest_kernel = env.get("ATELIER_NATIVE_TIME_GUEST_KERNEL", "")
                 step("native-time-guest", [sys.executable, ROOT / "ci/native_time_guest.py",

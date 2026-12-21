@@ -7,7 +7,7 @@ complete mappings, 44 partial, and 7 no mapping. These are construction statuses
 not six-platform qualification results. The 51 open IDs below stay fixed; record
 delivery against them in the live coverage table rather than deleting them here.
 
-### P06: real Linux and Windows PID reuse
+### P06: real native PID reuse
 
 A separate Linux release check runs the actual guard in a private PID namespace
 and mounts a procfs for that namespace only. It observes that the leader's
@@ -18,7 +18,13 @@ reply over its own pipe. The test never changes the host PID allocator.
 Windows uses a bounded churn fixture with one live child, retaining retired
 Job handles but closing exited process handles. It requires actual numeric PID
 reuse and verifies that terminating and closing the old Job cannot affect the
-replacement. This passed on native Windows x64. macOS reuse remains open.
+replacement. This passed on native Windows x64. The macOS release lanes
+run a separate bounded fork/reap fixture, one child at a time. After the actual
+supervisor observes the old domain exit, a fixture child must reacquire that
+numeric PID and PGID; invoking the production retirement path on the old
+instance must leave the new group able to receive its sentinel. Failure to
+observe real reuse fails rather than becoming a P06 pass. This code has not
+been run on macOS during construction.
 
 ### A02/A03: isolated system time changes and suspend/resume
 
@@ -65,7 +71,10 @@ stack. The test checks the native OS error, cleanup of the listener endpoint,
 and a successful control ping after restoring the limit. Windows reserves
 address space without committing memory inside an isolated test process and
 checks native thread-start refusal and recovery on the same pipe. This passed
-on Windows x64. macOS still only has the session-cap case.
+on Windows x64. The macOS case likewise reserves virtual addresses only,
+requires a native thread-start error, then checks cleanup and same-endpoint
+recovery. It bounds reservation count and subprocess lifetime, and has not
+been run on macOS during construction.
 
 ### R04: native domain startup resource diagnostics
 
