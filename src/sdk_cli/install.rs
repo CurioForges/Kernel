@@ -57,19 +57,19 @@ fn python(opts: &Options, wheel: &Path, cache: &Path) -> Result<()> {
             "Existing Python environment has no interpreter",
         ));
     }
-    let project_requires = if config.is_file() {
+    let manifest = if config.is_file() {
         toml(&config)?
-            .get("project")
-            .and_then(|p| p.get("requires-python"))
-            .and_then(|req| req.as_str())
-            .unwrap_or_default()
-            .to_owned()
     } else {
-        String::new()
+        toml::Value::Table(Default::default())
     };
+    let project_requires = manifest
+        .get("project")
+        .and_then(|p| p.get("requires-python"))
+        .and_then(|req| req.as_str())
+        .unwrap_or_default();
     let mut requirements = vec![sdk_requires];
     if !project_requires.is_empty() {
-        requirements.push(&project_requires);
+        requirements.push(project_requires);
     }
     let pin_path = opts.project.join(".python-version");
     let pin = if opts.env.is_none() && !existing && pin_path.is_file() {
@@ -96,7 +96,12 @@ fn python(opts: &Options, wheel: &Path, cache: &Path) -> Result<()> {
     }
     let requirement = requirements.join(",");
     let uv = toolchain::uv(opts)?;
-    let uv_project = config.is_file() || !existing;
+    let uv_project = !existing
+        || opts.project.join("uv.lock").is_file()
+        || manifest
+            .get("tool")
+            .and_then(|tool| tool.get("uv"))
+            .is_some();
     let interpreter = if existing {
         // uv performs its native PEP 440 check against this interpreter; the
         // selected project venv itself is never recreated.
@@ -353,6 +358,13 @@ fn rust(opts: &Options, archive: &Path, cache: &Path, stage: &Path) -> Result<Pa
 pub fn install(opts: &Options, lang: Language) -> Result<Value> {
     let current = project::inspect(opts, lang, None, false)?;
     project::check_version(&current["version"], lang)?;
+    if lang == Language::Node && current["state"] == "tool_missing" {
+        let manifest = opts.project.join("node_modules/atelier-sdk/package.json");
+        if manifest.is_file() {
+            let installed: Value = serde_json::from_slice(&fs::read(manifest)?)?;
+            project::check_version(&installed["version"], lang)?;
+        }
+    }
     match current["state"].as_str() {
         Some("ready") => {
             if let Some(runtime) = &opts.runtime {
