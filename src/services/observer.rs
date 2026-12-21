@@ -70,8 +70,25 @@ impl KernelObserver {
         status: crate::core::protocol::DomainStatus,
         reason: Option<&str>,
     ) {
+        self.record_domain_state_if_current(domain, generation, status, reason, None);
+    }
+
+    pub(crate) fn record_domain_state_if_current(
+        &self,
+        domain: &str,
+        generation: u64,
+        status: crate::core::protocol::DomainStatus,
+        reason: Option<&str>,
+        current: Option<&std::sync::Weak<()>>,
+    ) {
         let change = {
             let mut s = self.state.lock();
+            // The Router invalidates the marker before writing a newer state.
+            // Checking under History's lock also orders delayed notifications
+            // against removal, without acquiring a Router lock here.
+            if current.is_some_and(|marker| marker.strong_count() == 0) {
+                return;
+            }
             let status = serde_json::to_value(status).unwrap();
             if s.domain_states
                 .get(domain)
@@ -127,6 +144,11 @@ impl KernelObserver {
                 serde_json::json!({"stream_id":s.stream_id,"revision":s.state_revision,"domains":s.domain_states.values().collect::<Vec<_>>()}),
             ),
         }
+    }
+    #[cfg(test)]
+    pub(crate) fn with_history_locked(&self, f: impl FnOnce()) {
+        let _history = self.state.lock();
+        f();
     }
     pub fn subscribe(&self) -> Receiver<ObservationEvent> {
         let (tx, rx) = mpsc::sync_channel(self.max_history.min(64));

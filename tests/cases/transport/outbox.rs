@@ -205,18 +205,50 @@ fn real_transient_backlog_keeps_generation_alive() {
 fn abrupt_exit_fixture() {
     let path = std::env::var("ATELIER_OUTBOX_CRASH_FIXTURE").unwrap();
     let k = AtelierKernel::open_with_db(&path).unwrap();
-    let worker = k.attach_domain("worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-    worker.drain_frames();
+    #[cfg(target_os = "linux")]
+    slow_domain(&k, "worker", "Durable");
+    #[cfg(not(target_os = "linux"))]
+    let _worker = {
+        let worker = k.attach_domain("worker");
+        worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
+        worker.drain_frames();
+        worker
+    };
+
     let sender = k.attach_domain("sender");
-    let ids = sender.send(
-        vec!["worker.run".into()],
-        "Durable",
-        json!({}),
-        json!({"payload":"must not silently replay"}),
+    let send = || {
+        sender.send(
+            vec!["worker.run".into()],
+            "Durable",
+            json!({}),
+            json!({"payload":"must not silently replay"}),
+        )[0]
+        .clone()
+    };
+    let ids = [send(), send()];
+    let db = rusqlite::Connection::open(&path).unwrap();
+
+    for id in &ids {
+        k.ledger()
+            .advance_status("worker", id, "worker.run", ContractStatus::Received, None);
+        k.ledger()
+            .advance_status("worker", id, "worker.run", ContractStatus::Started, None);
+        assert_eq!(
+            k.ledger().get_persisted_record(id).unwrap().status,
+            ContractStatus::Started
+        );
+    }
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM kernel_outbox WHERE priority=1",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        2
     );
-    std::fs::write(format!("{path}.id"), &ids[0]).unwrap();
-    // Intentionally skip destructors, as when a host disappears after committing the send.
+    std::fs::write(format!("{path}.id"), ids.join("\n")).unwrap();
+    // Intentionally skip destructors, as when the host exits with committed deliveries.
     std::process::exit(0);
 }
 
@@ -226,19 +258,84 @@ fn actual_host_restart_preserves_failure_record_without_replaying_old_generation
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join(format!("restart-{}.db", uuid::Uuid::new_v4()));
     let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "outbox::abrupt_exit_fixture", "--ignored", "--nocapture"])
+        .args([
+            "--exact",
+            "outbox::abrupt_exit_fixture",
+            "--ignored",
+            "--nocapture",
+        ])
         .env("ATELIER_OUTBOX_CRASH_FIXTURE", &path)
         .status()
         .unwrap();
     assert!(status.success());
-    let id = std::fs::read_to_string(format!("{}.id", path.display())).unwrap();
-    let k = AtelierKernel::open_with_db(&path).unwrap();
-    let record = k.ledger().get_persisted_record(&id).unwrap();
-    assert_eq!(record.status, ContractStatus::ExecutionFailed);
+    let ids = std::fs::read_to_string(format!("{}.id", path.display())).unwrap();
+    let mut ids = ids.lines();
+    let (id, orphan) = (ids.next().unwrap(), ids.next().unwrap());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let count = |sql: &str| db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
     assert_eq!(
-        record.data.unwrap()["error"],
-        "kernel_restarted_with_inflight_delivery"
+        count("SELECT count(*) FROM kernel_outbox WHERE priority=1"),
+        2
     );
+
+    // Model a historical orphan left by an earlier version's restart recovery.
+    db.execute(
+        "INSERT INTO audit(message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at)
+         SELECT message_id,logical_id,seq,source_domain,target,message_type,policy,'execution_failed',?2,created_at
+         FROM messages WHERE message_id=?1",
+        rusqlite::params![orphan, "{}"],
+    ).unwrap();
+    assert_eq!(
+        db.execute("DELETE FROM messages WHERE message_id=?1", [orphan])
+            .unwrap(),
+        1
+    );
+
+    // A failed cleanup must roll back terminalization as well.
+    db.execute_batch(
+        "CREATE TRIGGER refuse_outbox_delete BEFORE DELETE ON kernel_outbox
+         WHEN OLD.priority = 1 BEGIN SELECT RAISE(ABORT, 'outbox cleanup fault'); END;",
+    )
+    .unwrap();
+    let Err(error) = AtelierKernel::open_with_db(&path) else {
+        panic!("recovery unexpectedly committed without reclaiming the outbox");
+    };
+    assert!(
+        error.to_string().contains("outbox cleanup fault"),
+        "{error}"
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM messages WHERE status='started'"),
+        1
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM audit WHERE status='execution_failed'"),
+        1
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM kernel_outbox WHERE priority=1"),
+        2
+    );
+    db.execute_batch("DROP TRIGGER refuse_outbox_delete;")
+        .unwrap();
+
+    let k = AtelierKernel::open_with_db(&path).unwrap();
+    let record = k.ledger().get_persisted_record(id).unwrap();
+    assert_eq!(record.status, ContractStatus::ExecutionFailed);
+    let data = record.data.unwrap();
+    assert_eq!(data["error"], "kernel_restarted_with_inflight_delivery");
+    assert_eq!(data["execution_outcome"], "unknown");
+    let count_old = || db.query_row(
+        "SELECT count(*) FROM kernel_outbox WHERE delivery_id IN (?1, ?2)",
+        rusqlite::params![id, orphan],
+        |r| r.get::<_, i64>(0)
+    ).unwrap();
+    let after_first = count_old();
+    assert_eq!(
+        count("SELECT count(*) FROM audit WHERE status='execution_failed'"),
+        2
+    );
+    assert_eq!(count("SELECT count(*) FROM messages"), 0);
     let worker = k.attach_domain("worker");
     worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
     assert!(
@@ -247,4 +344,28 @@ fn actual_host_restart_preserves_failure_record_without_replaying_old_generation
             .iter()
             .any(|f| matches!(f, Frame::Deliver(_)))
     );
+    let sender = k.attach_domain("sender");
+    let fresh = sender.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));
+    assert!(
+        worker
+            .drain_frames()
+            .iter()
+            .any(|f| matches!(f, Frame::Deliver(m) if m.message_id == fresh))
+    );
+    drop(sender);
+    drop(worker);
+    drop(k);
+    let _again = AtelierKernel::open_with_db(&path).unwrap();
+    let after_second = count_old();
+    eprintln!("old durable outbox: 2 -> {after_first} -> {after_second}; old durable terminal audit preserved");
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM audit WHERE message_id=?1 AND status='execution_failed'",
+            [orphan],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!((after_first, after_second), (0, 0), "stale durable outbox survived restart");
 }

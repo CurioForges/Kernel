@@ -30,6 +30,11 @@ The ledger keys each independent delivery by message_id. Target ownership is sti
 checked for every receipt. Repeated or regressing stages are absorbed; terminal
 results cannot be overwritten. Duplicate target addresses execute once.
 
+The kernel receipt for each original message ID is authoritative for that
+delivery. Use `Completed` data directly under the
+[producer's contract](SDK_CONTRACT.md#completed-and-producer-authority).
+Observation records are a separate view, not a second source for the result.
+
 Delivery, caller receipt, observation and ledger records expose logical_id and
 message_id. Target receipts only need to report message_id; the kernel obtains
 logical_id from its authoritative ledger. Domain implementations cannot choose it.

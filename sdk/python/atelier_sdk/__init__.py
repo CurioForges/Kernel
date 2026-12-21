@@ -259,6 +259,7 @@ class AtelierDomain:
     async def request(self, target, message_type, params=None, data=_UNSET, *, timeout=None):
         """Submit and return the completed receipt, releasing the local result on exit.
 
+        Consume its data directly under the processor contract.
         Timeout is in seconds and applies separately to the initial and terminal
         waits. None sets no local deadline. Raises the same transport, timeout
         and terminal errors as send and wait_result.

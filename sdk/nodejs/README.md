@@ -1,5 +1,7 @@
 # atelier-sdk (Node.js)
 
+`request` 成功时返回完整 `completed` 回执，直接使用 `data` 中的契约结果；执行型处理器完成契约工作后返回，提交型处理器完成声明的提交后返回。
+
 Runtime guarantees and responsibility boundaries for the installed kernel: `atelier-kernel handlers --runtime-trust` (append `--json` for structured help).
 
 Atelier Kernel 的官方 Node.js 域 SDK：**单层 `AtelierDomain`**、全异步、15 项能力，无门面类、无遗留别名。

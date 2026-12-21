@@ -16,6 +16,33 @@ the message boundary. `DomainExecutionFailed` passes the domain's own error payl
 
 For business facts, use the Constitution’s [producer authority rule](../architecture/CONSTITUTION.md#producer-authority).
 
+## Completed and producer authority
+
+A kernel `Completed` receipt is the authoritative success result for the operation
+defined by the processor contract applied to that delivery. Its `data` is the
+producer's contracted result. Consume it directly and continue the workflow; do
+not reread storage, inspect logs, or call the producer again to confirm the same
+fact. The kernel owns the receipt lifecycle and validates declared business
+result schemas; the producer owns the meaning and correctness of the result.
+
+- **Execution contract:** the handler returns after completing the work it
+  promises. In [the Echo example](../examples/README.md), the caller uses the
+  returned echo from `data` and does not read it back from another source.
+- **Submission contract:** if a handler promises to queue a job and return its
+  ID, `Completed` confirms that submission. Any later job success or failure is
+  a separate fact from the job's owner. If the workflow needs that fact, follow
+  the producer's documented completion event (or its documented query when no
+  event is provided); do not recheck the submission.
+
+`Sent`, `Received` and `Started` are milestones, not terminal states. A message
+ID identifies the delivery; use `request` or the wait API for its result.
+`request` returns the complete `completed` receipt on success and exposes
+failure through the language's error API. Handle a failure or a local wait
+ending without a receipt as that distinct outcome; see
+[local transport and waiting](#local-transport-safeguards). Diagnostics for an
+observed anomaly and explicit acceptance tests are separate from normal
+consumption of successful results.
+
 ## Business handler contracts
 
 Pass the explicit contract to `handler(name, contract)` in Python, `handler(name, fn, contract)`
@@ -162,7 +189,7 @@ and connection cleanup. Runtime integration is tested with the installed package
 
 ## 内部执行和观察资源
 
-Python/Node 的现有调用保持不变。SDK **没有独立的入站并发配额**，也不会因为本地容量拒绝内核投递；在途工作量由业务域自己控制（B6：handler 必须快速返回，长任务丢后台任务或队列）。同步阻塞或不响应取消的业务代码由进程停止隔离，SDK 不承诺能强制终止语言运行时中的任意函数。
+Python/Node 的现有调用保持不变。SDK **没有独立的入站并发配额**，也不会因为本地容量拒绝内核投递；在途工作量由业务域自己控制。按 B6 避免阻塞 SDK 的传输与分发；执行型处理器异步等待契约承诺的工作完成后返回，提交型处理器在完成契约定义的提交后返回。同步阻塞或不响应取消的业务代码由进程停止隔离，SDK 不承诺能强制终止语言运行时中的任意函数。
 
 观察与实时日志订阅仍为尽力副本，内核历史、每个订阅和进程出口均有内部资源上限。慢订阅、超大事件、订阅资源不足或断开可能产生缺口；不提供持久重放保证，不新增队列/背压/重连参数。普通日志的持久接收独立于这些副本，主库写入落后可由独立 WAL 缓冲及游标恢复。
 
@@ -218,7 +245,7 @@ Naming rules:
 |---|---|---|---|
 | Lifecycle and readiness | `run_async(on_start=, on_close=)`; `shutdown` | `runAsync({onStart, onClose})`; `run`; `shutdown` | `run`; `run_with(on_start, on_close)`; `shutdown` |
 | Register handler | `handler(name, contract)` decorator | `handler(name, fn, contract)` | `handler(name, contract, f)` |
-| Send or request | `send` (one or many); `request` (one target, terminal receipt) | `send` (one or many); `request` (one target, terminal receipt) | `send` (one), `send_many` (many); `request` returns a typed terminal `Receipt` |
+| Send or request | `send` (one or many); `request` (one target, returns completed receipt) | `send` (one or many); `request` (one target, returns completed receipt) | `send` (one), `send_many` (many); `request` returns a typed completed `Receipt` |
 | Wait or forget | `wait_result`, `wait_results`, `forget_result` | `waitResult`, `waitResults`, `forgetResult` | `wait_result`, `wait_results`, `forget_result`; waits take explicit optional `Duration` and `wait_results` returns ordered per-ID results |
 | Report and observe | `report_receipt` and `on_receipt/log/notify/observation/telemetry` | `reportReceipt` and `onReceipt/Log/Notify/Observation/Telemetry` | `report_receipt` and `on_receipt/log/notify/observation/telemetry` |
 | Domain storage | `storage_insert/update/delete/query` | `storageInsert/Update/Delete/Query` | `storage_insert/update/delete/query`; use JSON values for query parameters |
@@ -232,7 +259,7 @@ Naming rules:
 ### Result ownership
 
 - **本地时限**：不传超时不会设置 SDK 默认时限（Python `timeout=None`、Node.js 不传 `options.timeout`、Rust `Option<Duration>::None`）。显式超时或语言支持的本地取消只停止等待；不取消已经投递的业务，也不授权重发。
-- **尚未取得 ID**：停止等待初始回执后，SDK 可以有界保留提交与迟到回执的关联。孤儿提交保留上限为 4096，超限可淘汰；相关计数只描述本地状态。保留关联不保证回执到达，也不会把 ID 补交给已经返回的调用。
+- **尚未取得 ID**：停止等待初始回执后，SDK 可以有界保留提交与迟到回执的关联。孤儿提交保留上限为 4096，超限可淘汰；相关计数只描述本地状态。这个关联只用于本地处理迟到回执，不会把 ID 补交给已经返回的调用。
 - **`request` 已取得 ID**：`request` 自己拥有结果槽，调用结束时负责释放，包括超时及支持的本地取消。错误即使带 ID，也不保证该 ID 还能再等。
 - **调用方持有 ID**：需要等待迟到结果时，用 `send`（Rust 多目标用 `send_many`）取得 ID，再用独立的 `wait_result`／`waitResult`。仅本地超时不会释放该已知 ID 的未消费结果。观察到终态（含失败）后，待现有等待者退出即消费结果；也可在无等待者时显式 `forget_result`／`forgetResult`。这不提供跨连接或跨代际保留；连接失效参见[本地传输边界](#local-transport-safeguards)。
 

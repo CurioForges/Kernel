@@ -30,7 +30,7 @@ atelier-kernel handlers --runtime-trust --json
 
 This opt-in help describes the installed kernel's guarantees, their preconditions, caller responsibilities, authoritative results, failure semantics and diagnostics. It reads no local instance or database, does not execute requests, and does not change the handler directory or its existing JSON. Text and JSON use the same [contract source](../protocol/runtime-trust.json); JSON reports the installed version as `data.kernel_version`. For business calls, discover the active processor's own contract rather than treating this offline reference as its schema.
 
-Check the control reply's `ok` flag; read its error information when false. For a processor call, inspect the receipt status before consuming its business `data`. Refer to the [SDK and message contract](../protocol/SDK_CONTRACT.md) for envelopes and errors. Storage and process supervision options on unmerged branches are not part of this reference.
+Check the control reply's `ok` flag; read its error information when false. For a processor call, `completed` supplies the authoritative business `data` under the processor contract. Consume it directly. Other terminal statuses report failure; a local argument or IPC error can end the call without a receipt. See [Completed and producer authority](../protocol/SDK_CONTRACT.md#completed-and-producer-authority). Storage and process supervision options on unmerged branches are not part of this reference.
 
 ## 域源码静态检查（开发分支，未随 v0.0.9 发布）
 

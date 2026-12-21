@@ -30,7 +30,7 @@
   <div class="home-mechanisms">
     <a class="panel" href="{{base}}docs/contract/"><small>01 / COMMUNICATION</small><h3>Call the contract</h3><p>Separate processes call named handlers through the SDK. The kernel routes messages and returns receipts; domains own the shape and meaning of their JSON.</p></a>
     <a class="panel" href="{{base}}docs/storage/"><small>02 / DATA</small><h3>Keep state with its owner</h3><p>Domains write their own records through the SDK. The kernel handles queries, indexes and paging, without making business decisions about the data.</p></a>
-    <a class="panel" href="{{base}}docs/lifecycle/"><small>03 / OPERATIONS</small><h3>Verify and update one domain</h3><p>Call the registered handler, inspect its receipt and logs, then update the domain through the control plane, subject to its readiness contract.</p></a>
+    <a class="panel" href="{{base}}docs/lifecycle/"><small>03 / OPERATIONS</small><h3>Verify and update one domain</h3><p>Call the registered handler and use its contracted result. Update the domain through the control plane under its readiness contract.</p></a>
   </div>
 </section>
 
@@ -41,8 +41,8 @@
   <ol class="home-steps">
     <li><span>01</span><h3>Scope</h3><p>Hand over the domain source, its message contract, the SDK guide and the acceptance criteria.</p></li>
     <li><span>02</span><h3>Edit</h3><p>Implement the handler in its own domain. Run <code>--check</code> and the domain’s tests.</p></li>
-    <li><span>03</span><h3>Verify</h3><p>Invoke the registered handler. Read its terminal receipt and check the business result in <code>data</code>.</p></li>
-    <li><span>04</span><h3>Update</h3><p>Use the authenticated control plane to update that domain. Verify readiness and re-run the call.</p></li>
+    <li><span>03</span><h3>Run the example</h3><p>Invoke the example handler and use the result in <code>data</code> from its <code>completed</code> receipt.</p></li>
+    <li><span>04</span><h3>Update</h3><p>Use the authenticated control plane to update that domain. When the replacement is ready, run the example against it.</p></li>
   </ol>
   <div class="home-terminal">
     <div class="terminal-top"><span>TERMINAL / RUNNABLE EXAMPLE</span><a href="{{base}}docs/examples/">Get the full example <span aria-hidden="true">↗</span></a></div>

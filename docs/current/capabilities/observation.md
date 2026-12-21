@@ -27,7 +27,7 @@ await domain.unsubscribe_notify()
 
 事件字段：`event_id`、`timestamp`（Unix 毫秒）、`logical_id`、`message_id`、`source_domain`、`target`、`seq`、`message_type`、`status`、`details`。
 
-阶段与异常终态见[宪法 C3](../architecture/CONSTITUTION.md#c3--四阶段回执与零盲发契约)。`logical_id` 关联一次提交，`message_id` 标识每个目标。观察缺少某一阶段不能被解释为成功或失败；要判断自己的调用，请使用权威回执。
+阶段与异常终态见[宪法 C3](../architecture/CONSTITUTION.md#c3--四阶段回执与零盲发契约)。`logical_id` 关联一次提交，`message_id` 标识每个目标。调用方直接使用自己那次投递的权威回执；观察流用于观测，不新增或推翻该投递的结果，缺少某一阶段也不产生新的业务事实。
 
 ## 二、执行进度：`kernel.logger`
 

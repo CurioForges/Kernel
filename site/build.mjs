@@ -51,7 +51,7 @@ const legacyAnchors=(slug)=>slug==='contract'
 
 for(const edition of editions){
 const manifest=edition.pages, search=[], searchPath=docsRoot(edition)+'search.json';
-const banner=edition===current?'':('<p><strong>Frozen history.</strong> These pages reflect the tagged source, not current development. Some archived examples can name older packages. Use the <a href="'+repo+'/releases/tag/'+edition.id+'">matching release assets and checksums</a>.</p>');
+const banner=edition===current?'':('<p><strong>Frozen history.</strong> These pages reflect the tagged source, not current development. For current receipt semantics, see the <a href="'+dest('contract')+'#completed-and-producer-authority">current receipt contract</a>. Use the <a href="'+repo+'/releases/tag/'+edition.id+'">matching release assets and checksums</a>.</p>');
 for(const [i,[group,slug,title,source]] of manifest.entries()){
  const env={source,edition};
  const tokens=md.parse(readPage(edition.dir+'/'+source),env);
