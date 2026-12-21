@@ -44,7 +44,7 @@ Run just the guest check with python3 ci/native_time_guest.py --kernel
 /path/to/compatible-linux-x64-kernel on a Linux x64 machine with QEMU,
 cpio and BusyBox. Use a guest kernel with ACPI S3, devtmpfs and the serial
 console built in. Default TCG needs no nested virtualization. The full
-Linux x64 lane reads ATELIER_NATIVE_TIME_GUEST_KERNEL and retains its trace.
+Linux x64 lane gets the guest kernel path from the workflow setup step and retains its trace.
 
 ### R01: native ordinary and elevated identities
 
