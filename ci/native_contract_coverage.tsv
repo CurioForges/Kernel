@@ -34,7 +34,7 @@ F01	Logical and physical path separation	objects::logical_path_is_the_only_addre
 F02	Case sensitivity	objects::case_distinct_logical_paths_keep_separate_objects_across_restart	C4 ASCII case variants remain distinct across reopen; does not cover Unicode folding or literal filesystem filename policies
 F03	Unicode and non-UTF-8 paths	runtime-smoke	Unicode plus spaces in sample path; OS byte-path variant pending
 F04	Path length and reserved names	objects::logical_names_do_not_inherit_native_filename_limits	C4 logical CON/NUL.txt and a 304-byte component retain their exact names while actual files use flat generated IDs; not physical OS path limits
-F05	Symlink/hard-link identity	regressions::database_symlink_uses_same_owner_and_log_spool_path	Unix symlink case only; Windows/later hard-link variants pending
+F05	Symlink/hard-link identity	regressions::database_symlink_uses_same_owner_and_log_spool_path,regressions::hard_linked_database_is_rejected_before_recovery_even_without_live_owner	Windows/Unix hard-link diagnostic, unchanged closed database and no sidecars; open recovers after removing alias. Symlink shared ownership covered on Unix only
 F06	Rename and overwrite	objects::overwrite_reuses_the_same_object_path	Logical overwrite; replacement while reader open pending
 F07	Delete open file		Need define product-level result across open-file unlink differences
 F08	Cross-volume move		Need second isolated volume and contract for fallback/errors

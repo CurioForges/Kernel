@@ -591,16 +591,42 @@ fn revoke_serializes_with_existing_source_frame_without_resurrecting_binding() {
     assert!(!k.router().active_routes().contains(&"source.ghost".into()));
 }
 
+#[cfg(any(unix, windows))]
 #[test]
 fn hard_linked_database_is_rejected_before_recovery_even_without_live_owner() {
-    let base = dir();
-    let path = base.join("kernel.db");
-    let alias = base.join("alias.db");
+    let base = tempfile::tempdir().unwrap();
+    let path = base.path().join("kernel.db");
+    let alias = base.path().join("alias.db");
     let k = AtelierKernel::open_with_db(&path).unwrap();
     std::fs::hard_link(&path, &alias).unwrap();
-    assert!(AtelierKernel::open_with_db(&alias).is_err());
+    let assert_hard_link_diagnostic = |candidate: &std::path::Path| {
+        let error = AtelierKernel::open_with_db(candidate)
+            .err()
+            .expect("hard-linked database unexpectedly opened");
+        assert!(
+            error.to_string().contains("hard-linked SQLite database"),
+            "{candidate:?}: {error}"
+        );
+    };
+    assert_hard_link_diagnostic(&alias);
     drop(k);
-    assert!(AtelierKernel::open_with_db(&path).is_err());
+
+    let before = std::fs::read(&path).unwrap();
+    let names = || {
+        let mut names: Vec<_> = std::fs::read_dir(base.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before_names = names();
+    for candidate in [&path, &alias] {
+        assert_hard_link_diagnostic(candidate);
+        assert_eq!(std::fs::read(candidate).unwrap(), before);
+        assert_eq!(names(), before_names, "refused open created a sidecar");
+    }
+
     std::fs::remove_file(alias).unwrap();
     assert!(AtelierKernel::open_with_db(&path).is_ok());
 }
