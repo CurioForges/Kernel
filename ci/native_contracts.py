@@ -84,6 +84,8 @@ def coverage(out, evidence):
     rows = {}
     for key, label, refs, note in inventory():
         applicable = refs
+        if key == "C01" and lane_os != "linux":
+            applicable = [ref for ref in refs if not ref.startswith("native_thread_limit::")]
         if key == "R04" and lane_os == "macos":
             applicable = [ref for ref in refs if not ref.startswith("endpoint::")]
         if key == "R03" and lane_os != "linux":
@@ -408,8 +410,10 @@ def run_lane(args):
                             "services::ledger::tests::native_inheritance::database_owner_is_not_inherited_across_native_spawn")
             if not args.lane.startswith("windows-"):
                 native_cases += ("native_resource_limit::descriptor_limit_preserves_spawn_fault_and_allows_retry",)
+            native_cases += ("control_detach::authorized_control_sessions_reuse_bounded_capacity_and_close",)
             if args.lane.startswith("linux-"):
-                native_cases += ("regressions::database_owner_reopens_while_forked_child_holds_inherited_descriptor",)
+                native_cases += ("regressions::database_owner_reopens_while_forked_child_holds_inherited_descriptor",
+                                 "native_thread_limit::control_listener_reports_native_thread_limit_and_recovers")
         step("kernel-suite", [*base, "--no-fail-fast", "--", "--test-threads=1"], 1500,
              native_cases, env)
         if args.profile == "full":

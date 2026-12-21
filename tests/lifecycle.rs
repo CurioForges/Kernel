@@ -34,6 +34,10 @@ mod parent_death;
 #[path = "cases/lifecycle/native_resource_limit.rs"]
 mod native_resource_limit;
 
+#[cfg(target_os = "linux")]
+#[path = "cases/lifecycle/native_thread_limit.rs"]
+mod native_thread_limit;
+
 #[path = "cases/lifecycle/preflight.rs"]
 mod preflight;
 

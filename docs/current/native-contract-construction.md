@@ -7,6 +7,16 @@ complete mappings, 44 partial, and 7 no mapping. These are construction statuses
 not six-platform qualification results. The 51 open IDs below stay fixed; record
 delivery against them in the live coverage table rather than deleting them here.
 
+### C01: control listener thread resources
+
+Every release lane requires the existing control-session test: sixteen active
+session workers, the next request held pending, and service resuming when a
+worker slot is freed. On Linux an additional disposable process limits only
+its own virtual address space, so a new listener thread cannot reserve its
+stack. The test checks the native OS error, cleanup of the listener endpoint,
+and a successful control ping after restoring the limit. Windows and macOS
+native thread-start refusal are not demonstrated by the session-cap test.
+
 ### R04: Unix domain startup resource diagnostics
 
 Only a disposable test subprocess lowers its own soft descriptor limit,

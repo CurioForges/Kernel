@@ -290,9 +290,33 @@ class CoverageInventoryTests(unittest.TestCase):
         self.assertTrue(all(refs or note for _, _, refs, note in cases))
         with tempfile.TemporaryDirectory() as directory:
             coverage = native.coverage(Path(directory), {"lane": "linux-x64", "checks": {}})
-        self.assertEqual(coverage["M02"]["status"], "not-implemented")
+        self.assertEqual(coverage["P06"]["status"], "not-implemented")
+        self.assertEqual(coverage["M02"]["status"], "not-run")
         self.assertEqual(coverage["M01"]["status"], "not-run")
         self.assertEqual(coverage["P03"]["status"], "not-run")
+
+    def test_thread_resources_require_capacity_and_linux_native_refusal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            log = out / "kernel-suite.log"
+            cap = "control_detach::authorized_control_sessions_reuse_bounded_capacity_and_close"
+            refusal = "native_thread_limit::control_listener_reports_native_thread_limit_and_recovers"
+            for lane in native.LANES:
+                with self.subTest(lane=lane):
+                    evidence = {"lane": lane, "checks": {
+                        "kernel-suite": {"status": "passed", "log": log.name}}}
+
+                    def observe(*cases):
+                        log.write_text("".join(f"test {case} ... ok\n" for case in cases), encoding="utf-8")
+                        return native.coverage(out, evidence)["C01"]
+
+                    linux = lane.startswith("linux-")
+                    self.assertEqual(observe()["status"], "not-run")
+                    self.assertEqual(observe(refusal)["status"], "not-run")
+                    self.assertEqual(observe(cap)["status"], "not-run" if linux else "partial")
+                    result = observe(cap, refusal)
+                    self.assertEqual(result["status"], "partial")
+                    self.assertEqual(result["evidence"], [cap, refusal] if linux else [cap])
 
     def test_process_evidence_uses_only_applicable_platform_cases(self):
         with tempfile.TemporaryDirectory() as directory:
