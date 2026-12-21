@@ -29,7 +29,10 @@ where
 fn ordered_prepare_keeps_old_data_visible_until_one_publication() {
     let mut owner = Publisher::new().unwrap();
     if cfg!(unix) {
-        assert!(owner.reader.mapping.get_os_id().len() <= 31);
+        let PublicationWord::Shared(reader) = &owner.word else {
+            unreachable!()
+        };
+        assert!(reader.mapping.get_os_id().len() <= 31);
     }
     let reader = Reader::open(owner.session()).unwrap();
     let old = reader.view().pin().unwrap();

@@ -6,13 +6,20 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde::{Deserialize, Serialize};
 use shared_memory::{Shmem, ShmemConf, ShmemError};
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub(crate) struct Version {
     session: Uuid,
     epoch: NonZeroU64,
+}
+
+impl Version {
+    pub(crate) fn session(self) -> Uuid {
+        self.session
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,7 +50,11 @@ pub(crate) trait Prepare {
 pub(crate) enum TransactionError<E> {
     StaleVersion,
     VersionExhausted,
-    Prepare { transaction: Transaction, error: E },
+    Prepare {
+        transaction: Transaction,
+        error: E,
+    },
+    #[cfg(test)]
     PublishConflict(Transaction),
 }
 
@@ -73,6 +84,12 @@ pub(crate) struct Reader {
     session: Uuid,
     mapping: Shmem,
 }
+
+// SAFETY: This wrapper has exclusive ownership of the mapping and exposes only
+// shared atomic access. Moving it moves an OS view and its handles, not the
+// referenced pages. Unix munmap and Windows unmap/close have no thread affinity.
+// A ReadView borrows Reader, preventing a move or unmap while it is in use.
+unsafe impl Send for Reader {}
 
 impl Reader {
     /// Open the initialized session identified by the publisher's control message.
@@ -129,8 +146,14 @@ impl ReadView<'_> {
 /// shared_memory can use file-backed mappings, but publication only accesses
 /// the mapped atomic. It does not flush or use a backing file for recovery.
 pub(crate) struct Publisher {
-    reader: Reader,
+    session: Uuid,
+    word: PublicationWord,
     allocated: NonZeroU64,
+}
+
+enum PublicationWord {
+    Local(AtomicU64),
+    Shared(Reader),
 }
 
 impl Publisher {
@@ -145,24 +168,53 @@ impl Publisher {
         unsafe { reader.word_ptr().write(AtomicU64::new(0)) };
         reader.view().word.store(1, Ordering::Release);
         Ok(Self {
-            reader,
+            session,
+            word: PublicationWord::Shared(reader),
             allocated: NonZeroU64::MIN,
         })
     }
 
+    pub(crate) fn local() -> Self {
+        Self {
+            session: Uuid::new_v4(),
+            word: PublicationWord::Local(AtomicU64::new(1)),
+            allocated: NonZeroU64::MIN,
+        }
+    }
+
+    pub(crate) fn is_shared(&self) -> bool {
+        matches!(self.word, PublicationWord::Shared(_))
+    }
+
+    #[cfg(test)]
     pub(crate) fn session(&self) -> Uuid {
-        self.reader.session
+        self.session
     }
 
     pub(crate) fn view(&self) -> ReadView<'_> {
-        self.reader.view()
+        match &self.word {
+            PublicationWord::Local(word) => ReadView {
+                session: self.session,
+                word,
+            },
+            PublicationWord::Shared(reader) => reader.view(),
+        }
     }
 
+    #[cfg(test)]
     pub(crate) fn execute<E>(
         &mut self,
         expected: Version,
         steps: &mut [&mut dyn Prepare<Error = E>],
     ) -> Result<Transaction, TransactionError<E>> {
+        self.prepare(expected, steps)?.commit()
+    }
+
+    pub(crate) fn prepare<'a, 'plan, 'step, E>(
+        &'a mut self,
+        expected: Version,
+        steps: &'plan mut [&'step mut dyn Prepare<Error = E>],
+    ) -> Result<Prepared<'a, 'plan, 'step, E>, TransactionError<E>> {
         if self.view().pin() != Some(expected) {
             return Err(TransactionError::StaleVersion);
         }
@@ -177,7 +229,7 @@ impl Publisher {
             transaction: Transaction {
                 phase: Phase::Preparing,
                 version: Version {
-                    session: self.session(),
+                    session: self.session,
                     epoch,
                 },
             },
@@ -192,17 +244,50 @@ impl Publisher {
             }
         }
 
-        let published = self.view().word.compare_exchange(
-            expected.epoch.get(),
-            epoch.get(),
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
-        if published.is_err() {
-            return Err(TransactionError::PublishConflict(preparation.abort()));
+        Ok(Prepared {
+            word: self.view().word,
+            expected,
+            preparation,
+        })
+    }
+}
+
+/// The caller may hold its existing participant locks across the final CAS.
+/// Dropping without committing releases the prepared steps in reverse order.
+pub(crate) struct Prepared<'a, 'plan, 'step, E> {
+    word: &'a AtomicU64,
+    expected: Version,
+    preparation: Preparation<'plan, 'step, E>,
+}
+
+impl<E> Prepared<'_, '_, '_, E> {
+    #[cfg(test)]
+    pub(crate) fn commit(mut self) -> Result<Transaction, TransactionError<E>> {
+        if self.publish() {
+            Ok(self.preparation.transaction)
+        } else {
+            Err(TransactionError::PublishConflict(self.preparation.abort()))
         }
-        preparation.transaction.phase = Phase::Committed;
-        Ok(preparation.transaction)
+    }
+
+    pub(crate) fn publish(&mut self) -> bool {
+        if self.preparation.transaction.phase != Phase::Preparing {
+            return false;
+        }
+        if self
+            .word
+            .compare_exchange(
+                self.expected.epoch.get(),
+                self.preparation.transaction.version.epoch.get(),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            return false;
+        }
+        self.preparation.transaction.phase = Phase::Committed;
+        true
     }
 }
 
