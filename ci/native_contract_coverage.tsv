@@ -41,7 +41,7 @@ F08	Cross-volume move		Need second isolated volume and contract for fallback/err
 F09	Filesystem permissions		Need unprivileged fixture for actual access denied
 F10	Temporary file cleanup	runtime-smoke	Real preflight E20 scratch directories absent after clean exit before harness cleanup; forced exit and blocked I/O not covered
 D01	Database lock and exclusive owner	regressions::exclusive_database_owner_releases_after_exit_and_clears_old_terminal_rows	-
-D02	WAL		Need transactional WAL checkpoint with pinned reader
+D02	WAL	storage_indexes::kernel_storage_wal_checkpoint_preserves_a_pinned_reader_and_committed_rows	Live kernel storage writes and pinned read snapshot across blocked and recovered TRUNCATE checkpoint; not crash or power-loss durability
 D03	Crash recovery	ledger::process_recovery_closes_every_old_nonterminal_and_clears_old_terminal_rows	-
 D04	Durability sync		Normal restart is not proof of sync across sudden power loss
 D05	Live database contention	preflight::live_sqlite_contention_reports_pending_initialization_and_recovers	-
