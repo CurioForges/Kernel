@@ -377,6 +377,8 @@ impl KernelLedger {
                 insert_audit_tx(&tx, &rec)?;
             }
         }
+        // These deliveries belong to disconnected generations, including historical orphans.
+        tx.execute("DELETE FROM kernel_outbox WHERE delivery_id IS NOT NULL", [])?;
         tx.commit()?;
 
         // 宪法 C3:54：历史身份及结果直接查 SQLite，启动不建立全量内存索引，
