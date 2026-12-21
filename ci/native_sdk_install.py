@@ -26,6 +26,13 @@ def test_install(exe, language, root):
                NPM_CONFIG_CACHE=str(root / "npm-cache"),
                CARGO_NET_OFFLINE="true")
     env["PATH"] = os.pathsep.join([str(Path(sys.executable).parent), env.get("PATH", "")])
+    if language == "rust":
+        # Give the CLI the native Cargo itself, not a rustup shim that might
+        # select the host default after the CLI clears RUSTUP_TOOLCHAIN.
+        cargo = Path(os.fsdecode(subprocess.check_output(
+            ["rustup", "which", "cargo"], cwd=project, env=env, timeout=30,
+        ).strip())).resolve(strict=True)
+        env["PATH"] = os.pathsep.join([str(cargo.parent), env["PATH"]])
     for key in ("VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONPATH", "PYTHONHOME", "NODE_PATH", "NODE_OPTIONS"):
         env.pop(key, None)
 
