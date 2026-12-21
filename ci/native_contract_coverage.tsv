@@ -1,9 +1,9 @@
 id	contract	evidence	remaining
 P01	Process creation	control_detach::control_cli_translates_authenticated_domain_lifecycle	-
-P02	Unexpected parent death	parent_death::sigkill_of_running_kernel_reclaims_its_domain_group_without_sdk	Linux sample only; Windows/macOS unexpected-death evidence pending
+P02	Unexpected parent death	parent_death::sigkill_of_running_kernel_reclaims_its_domain_group_without_sdk,parent_death::sigkill_of_running_kernel_reclaims_a_stopped_domain_group,shutdown::forced_host_exit_reclaims_windows_job_tree	-
 P03	Process-tree reclamation	process_tree::stopping_a_domain_takes_the_whole_tree_and_does_not_hang	-
 P04	Normal and forced exit	integration::test_explicit_stop_does_not_auto_restart,shutdown::headless_stop_signal_reclaims_domain_before_host_exits	Forced-exit assertion differs by platform; not all signals covered
-P05	Exit status and signal	diagnostics::natural_child_exit_has_original_code,diagnostics::natural_child_signal_is_observed_before_cleanup	Signals are Unix-specific
+P05	Exit status and signal	diagnostics::natural_child_exit_has_original_code,diagnostics::successful_child_exit_has_zero_code_without_signal,diagnostics::natural_child_signal_is_observed_before_cleanup,diagnostics::killed_child_reports_sigkill_not_an_exit_code	-
 P06	PID reuse		No deterministic OS identity reuse test
 P07	Handle release	endpoint::split_endpoint_releases_native_resources	32 isolated transport lifetimes return to the native Windows handle or Linux descriptor baseline; not the full supervisor or macOS
 P08	Retired rolling process cleanup	integration::test_kernel_runtime_observer_supervisor_smooth_update_and_rollback	-

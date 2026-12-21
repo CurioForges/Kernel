@@ -73,3 +73,16 @@ Live mappings: [native_contract_coverage.tsv](../../ci/native_contract_coverage.
 | B02 | Build and distribution | Dynamic dependencies | Partial | Linux release ELF interpreter and DT_NEEDED names resolve to files on the native test host without LD overrides; not clean-host installation, minimum OS, plugin loading, or Windows/macOS |
 | B03 | Build and distribution | Packaging and execute bit | Partial | Runs extracted runtime and compares SDK/template bytes on the four published artifact lanes; Windows Arm and macOS Intel have no release archive |
 | L02 | Diagnostics | Text encoding and line endings | Partial | Valid UTF-8 LF config checks and UTF-8 CRLF config boots; malformed byte inputs and diagnostic stream behavior not covered |
+
+### Native process death and exit status
+
+- **P02:** Linux exercises SIGKILL of the live kernel with both a running and a stopped
+  original domain group, keeping an unrelated process and an escaped session alive.
+  Windows force-terminates the fixture kernel with a known status, checks the domain and
+  its child using the original Windows process handles, and verifies an unrelated process
+  survives. Abnormal parent-death reclamation is not applicable on macOS: the
+  [process-reaping contract](capabilities/process-reaping.md) specifies orderly
+  process-group cleanup rather than the Linux guard or Windows Job ownership.
+- **P05:** All lanes assert child exit code 0 and a nonzero exit code. Unix lanes also
+  assert original SIGTERM and SIGKILL separately with no exit code. POSIX signal numbers
+  do not apply to Windows; no Windows signal test is counted as passing.

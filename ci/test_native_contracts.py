@@ -254,6 +254,39 @@ class CoverageInventoryTests(unittest.TestCase):
         self.assertEqual(coverage["M01"]["status"], "not-run")
         self.assertEqual(coverage["P03"]["status"], "not-run")
 
+    def test_process_evidence_uses_only_applicable_platform_cases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            log = out / "kernel-suite.log"
+            refs = {key: refs for key, _, refs, _ in native.inventory()}
+            for lane in native.LANES:
+                with self.subTest(lane=lane):
+                    evidence = {"lane": lane, "checks": {
+                        "kernel-suite": {"status": "passed", "log": log.name}}}
+                    p02 = [ref for ref in refs["P02"] if ref.startswith(
+                        "shutdown::" if lane.startswith("windows") else "parent_death::")]
+                    posix_only = {
+                        "diagnostics::natural_child_signal_is_observed_before_cleanup",
+                        "diagnostics::killed_child_reports_sigkill_not_an_exit_code",
+                    }
+                    p05 = [ref for ref in refs["P05"] if
+                           not lane.startswith("windows") or ref not in posix_only]
+
+                    def outcomes(cases):
+                        log.write_text("\n".join(f"test {case} ... ok" for case in cases), encoding="utf-8")
+                        return native.coverage(out, evidence)
+
+                    rows = outcomes(p02 + p05[:-1])
+                    self.assertEqual(rows["P05"]["status"], "not-run")
+                    self.assertEqual(outcomes(p02 + p05)["P05"]["status"], "observed")
+                    if lane.startswith("macos"):
+                        self.assertEqual(rows["P02"]["status"], "not-applicable")
+                        self.assertIn("process-group", rows["P02"]["reason"])
+                        self.assertEqual(rows["P02"]["evidence"], [])
+                    else:
+                        self.assertEqual(rows["P02"]["status"], "observed")
+                        self.assertEqual(outcomes(p02[:-1] + p05)["P02"]["status"], "not-run")
+
     def test_shared_publish_needs_named_primitive_and_runtime_evidence(self):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)

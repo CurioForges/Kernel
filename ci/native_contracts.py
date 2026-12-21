@@ -80,10 +80,28 @@ def coverage(out, evidence):
         if row.get("log") == filename and row.get("status") in {"passed", "failed", "timeout"} and path.exists():
             result = path.read_text(encoding="utf-8", errors="replace")
             available.update(cargo_passed(result))
-    rows = {key: {"contract": label, "status": ("partial" if note else "observed")
-                  if refs and all(ref in available for ref in refs) else ("not-run" if refs else "not-implemented"),
-                  "evidence": [ref for ref in refs if ref in available], "remaining": note}
-            for key, label, refs, note in inventory()}
+    lane_os = evidence["lane"].split("-", 1)[0]
+    rows = {}
+    for key, label, refs, note in inventory():
+        applicable = refs
+        if key == "P02":
+            if lane_os == "macos":
+                rows[key] = {"contract": label, "status": "not-applicable", "evidence": [],
+                             "remaining": "",
+                             "reason": "macOS uses normal process-group shutdown, not Linux parent-death "
+                                       "supervision or Windows Job kill-on-close"}
+                continue
+            prefix = "parent_death::" if lane_os == "linux" else "shutdown::"
+            applicable = [ref for ref in refs if ref.startswith(prefix)]
+        if key == "P05" and lane_os == "windows":
+            applicable = [ref for ref in refs if ref not in (
+                "diagnostics::natural_child_signal_is_observed_before_cleanup",
+                "diagnostics::killed_child_reports_sigkill_not_an_exit_code",
+            )]
+        observed = [ref for ref in applicable if ref in available]
+        status = ("partial" if note else "observed") if applicable and observed == applicable else (
+            "not-run" if refs else "not-implemented")
+        rows[key] = {"contract": label, "status": status, "evidence": observed, "remaining": note}
     if evidence["lane"] not in RELEASE_LANES:
         rows["B03"].update(status="not-applicable", evidence=[],
                            reason="The production bundler defines no archive for this lane")
