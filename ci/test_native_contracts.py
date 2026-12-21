@@ -75,6 +75,21 @@ class NativeGateTests(unittest.TestCase):
         self.assertEqual(self.gate(), 1)
 
 class CoverageInventoryTests(unittest.TestCase):
+    def test_bare_python_path_witness_checks_identity_and_is_required_on_each_lane(self):
+        for lane in native.LANES:
+            self.assertIn("python-path-launch", native.checks(lane, "basic"))
+            self.assertIn("python-path-launch", native.checks(lane, "full"))
+        with tempfile.TemporaryDirectory() as directory:
+            cwd = Path(directory)
+            expected = cwd / "expected"
+            other = cwd / "other"
+            expected.touch()
+            other.touch()
+            observed = {"executable": str(expected), "cwd": str(cwd), "args": ["a b"]}
+            self.assertTrue(native.python_path_matches(observed, expected, cwd, ["a b"]))
+            self.assertFalse(native.python_path_matches(dict(observed, executable=str(other)), expected, cwd, ["a b"]))
+            self.assertFalse(native.python_path_matches({}, expected, cwd, ["a b"]))
+
     def test_preflight_oracle_observes_product_residue_before_harness_cleanup(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

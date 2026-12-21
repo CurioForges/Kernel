@@ -35,7 +35,7 @@ FAULTS = {
 LINUX_FAULTS = {
     "parent-death": ("lifecycle", "parent_death::sigkill_of_running_kernel_reclaims_its_domain_group_without_sdk"),
 }
-COMMON = ("kernel-suite", "release-build", "check-config", "runtime-smoke")
+COMMON = ("kernel-suite", "release-build", "check-config", "runtime-smoke", "python-path-launch")
 FULL = ("rust-sdk-suite", "rust-sdk-fixture", "rust-sdk-interop", "sdk-contracts", "npm-package")
 SDK_INTEROP_CASES = ("rust_python_node_roundtrip", "rust_managed_ports_ready_and_failed_update")
 SDK_CONTRACT_CASES = tuple("strict_contracts::" + name for name in (
@@ -151,7 +151,7 @@ def run_smoke(step, env, out, exe, evidence):
         tracer.write_text(
             "import json, os, runpy, sys\n"
             "from pathlib import Path\n"
-            "Path('launch.json').write_text(json.dumps(dict(cwd=os.getcwd(), args=sys.argv[2:])), encoding='utf-8')\n"
+            "Path('launch.json').write_text(json.dumps(dict(cwd=os.getcwd(), args=sys.argv[2:], executable=sys.executable)), encoding='utf-8')\n"
             "runpy.run_path(sys.argv[1], run_name='__main__')\n",
             encoding="utf-8",
         )
@@ -175,6 +175,41 @@ def run_smoke(step, env, out, exe, evidence):
             if not (correct and config_unchanged and cleanup_ok):
                 evidence["checks"]["runtime-smoke"].update(
                     status="failed", error="Child launch, UTF-8 boot config, or preflight cleanup oracle failed")
+
+        # A fresh launch marker prevents the absolute-path boot from
+        # satisfying this independent bare-command check.
+        marker = child_cwd / "launch.json"
+        marker.unlink(missing_ok=True)
+        domain["command"] = "python3"
+        config.write_bytes((json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+        expected = Path(sys.executable).resolve(strict=True)
+        path = os.pathsep.join(filter(None, (str(Path(sys.executable).absolute().parent), smoke_env.get("PATH"))))
+        name = "python.exe" if os.name == "nt" else "python3"
+        selected = shutil.which(name, path=path)
+        if not selected or not expected.samefile(selected):
+            raise ValueError(f"The fixture PATH does not resolve {name} to the provisioned interpreter")
+        if step("python-path-launch", [exe, "--config", config, "--smoke-test",
+                                       "--smoke-probe", "sample_py.ping", "ping", "Received ping"], 120,
+                env=dict(smoke_env, PATH=path)):
+            observed = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else {}
+            correct = python_path_matches(observed, expected, child_cwd, case_argv)
+            (out / "python-path-oracle.json").write_text(
+                json.dumps({"boot_command": domain["command"], "expected": str(expected),
+                            "observed": observed, "matches": correct}, indent=2), encoding="utf-8",
+            )
+            if not correct:
+                evidence["checks"]["python-path-launch"].update(
+                    status="failed", error="Bare python3 launched the wrong interpreter or changed its arguments")
+
+
+def python_path_matches(observed, expected, cwd, arguments):
+    try:
+        return (Path(observed["executable"]).samefile(expected)
+                and Path(observed["cwd"]).samefile(cwd)
+                and observed["args"] == arguments)
+    except (KeyError, OSError, TypeError, ValueError):
+        return False
+
 
 def npm_package():
     """Pack the checked-out SDK and import it from a fresh offline consumer."""

@@ -55,7 +55,7 @@ A01	Monotonic time		Need non-wall-clock test hook or isolated timing fixture
 A02	Wall clock changes		Do not alter shared runner clock
 A03	Suspend/resume		Requires dedicated host with trustworthy resume observation
 A04	Timer resolution		Need supported contractual granularity and native measurements
-S01	Interpreter discovery	runtime-smoke	Explicit executable verified; discovery fallback variants pending
+S01	Interpreter discovery	runtime-smoke,python-path-launch	Explicit executable and actual PATH lookup for bare python3 (Windows maps it to python); SDK installer discovery and fallback order are not covered
 S02	Environment variables	environment::defaults_and_invalid_environment_are_checked_before_spawn	-
 S03	Command argument quoting	runtime-smoke	-
 S04	Python venv	sdk_cli::sdk_help_never_uses_an_ancestor_venv	Selection boundary only; package provisioning not qualified by this case
