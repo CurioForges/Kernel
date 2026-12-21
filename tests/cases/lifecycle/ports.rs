@@ -139,8 +139,8 @@ d.run(on_start=start)
     let old = k.supervisor().get_pid("service").unwrap();
     assert_eq!(runtime()["process"]["active_managed_ports"], json!([]));
     let mut held = connect(&public, "old");
-    let held_other =
-        (after_cutover != AfterCutover::StartupFailure).then(|| connect(&second, "old"));
+    let held_other = connect(&second, "old");
+    let held_other = (after_cutover != AfterCutover::StartupFailure).then_some(held_other);
     let old_view = runtime();
     let old_bindings = addresses(&old_view);
     let _ = connect(&old_bindings[0], "old");
@@ -224,8 +224,8 @@ d.run(on_start=start)
                 let terminal = stream.read(&mut [0]);
                 (Instant::now(), terminal)
             };
-            let first = scope.spawn(|| wait(held));
-            let second = scope.spawn(|| wait(held_other));
+            let first = scope.spawn(move || wait(held));
+            let second = scope.spawn(move || wait(held_other));
             assert_eq!(line(&mut fresh), "new");
             for (observed_at, read) in [first.join().unwrap(), second.join().unwrap()] {
                 assert!(
