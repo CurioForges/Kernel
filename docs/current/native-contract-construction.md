@@ -17,15 +17,24 @@ Repeated cleanup on the old handles must leave the replacement group able to
 reply over its own pipe. The test never changes the host PID allocator.
 Windows and macOS reuse are not covered by this fixture.
 
-### A02: process-local realtime jumps
+### A02/A03: isolated system time changes and suspend/resume
 
-The Linux release lanes require a test of the real empty-outbox deadline.
-A disposable child receives an injected one-hour realtime jump in each
-direction while the receiver is parked. It verifies the changed realtime
-reading, unchanged monotonic clock behavior, and timeout against a separate
-unchanged control. It never sets the host clock. This is partial evidence:
-real operating-system clock changes, wall-clock event records, Windows,
-macOS, and actual suspend/resume (A03) are not covered by this fixture.
+Both Linux release lanes test one-hour process-local realtime jumps in both
+directions against an unchanged control. Linux x64 additionally boots a
+diskless QEMU guest with no network or shared filesystem. In the guest, A02
+changes the actual OS wall clock with a parked outbox deadline and checks
+both its elapsed timeout and timestamps delivered by the real observer.
+A03 enters ACPI S3, requires QEMU suspend and wake events and a
+boottime-minus-monotonic gap, and checks that the outbox is still waiting
+after resume and times out within its original monotonic budget.
+The host clock and power state are never changed. Other native lanes and
+additional timer consumers remain open.
+
+Run just the guest check with python3 ci/native_time_guest.py --kernel
+/path/to/compatible-linux-x64-kernel on a Linux x64 machine with QEMU,
+cpio and BusyBox. Use a guest kernel with ACPI S3, devtmpfs and the serial
+console built in. Default TCG needs no nested virtualization. The full
+Linux x64 lane reads ATELIER_NATIVE_TIME_GUEST_KERNEL and retains its trace.
 
 ### R01: real Unix identity comparison
 
@@ -191,8 +200,8 @@ Live mappings: [native_contract_coverage.tsv](../../ci/native_contract_coverage.
 | C03 | Concurrency | Condition variable wait and wake | Partial | Real empty outbox waiter wakes on enqueue and explicit close before the receive deadline; does not cover every wake site, spurious wakes, or last-sender drop |
 | C04 | Concurrency | Blocked worker exit | Partial | Control sessions only |
 | A01 | Time | Monotonic time | Partial | Actual outbox elapsed deadlines (0/1/10/40 ms) never return early and expiry leaves the channel usable; no external clock perturbation or other wait sites |
-| A02 | Time | Wall clock changes | Unmapped | On a disposable native VM, change the wall clock in both directions during an active deadline; compare elapsed expiry and wall-clock records against an unchanged control. Do not change shared hosts |
-| A03 | Time | Suspend/resume | Unmapped | Requires a dedicated native machine or VM with a real suspend/resume witness; record each supported timer policy before and after resume, not a sleep substitute |
+| A02 | Time | Wall clock changes | Partial | Linux x64 guest checks actual changes and observer timestamps; Linux ARM64 process-local oracle only; Windows/macOS open |
+| A03 | Time | Suspend/resume | Partial | Linux x64 guest S3 power events, clock-gap witness and outbox deadline oracle; other timer policies and native lanes open |
 | A04 | Time | Timer resolution | Partial | Measures 0/1/10/40 ms waits through the native outbox; no precision SLA, platform minimum, or latency percentile is asserted |
 | S01 | SDK and environment | Interpreter discovery | Partial | Explicit executable and actual PATH lookup for bare python3 (Windows maps it to python); SDK installer discovery and fallback order are not covered |
 | S04 | SDK and environment | Python venv | Partial | Selection boundary and actual offline pip installation of the production wheel into a clean native venv; Kernel SDK installer provisioning and registry access untested |

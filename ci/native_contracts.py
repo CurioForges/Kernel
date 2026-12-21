@@ -85,6 +85,11 @@ def coverage(out, evidence):
     rows = {}
     for key, label, refs, note in inventory():
         applicable = refs
+        if key == "A03" and evidence["lane"] != "linux-x64":
+            rows[key] = {"contract": label, "status": "not-implemented", "evidence": [], "remaining": note}
+            continue
+        if key == "A02" and evidence["lane"] == "linux-arm64":
+            applicable = [ref for ref in refs if ref != "native-time-guest"]
         if key in {"A02", "P06"} and lane_os != "linux":
             rows[key] = {"contract": label, "status": "not-implemented", "evidence": [], "remaining": note}
             continue
@@ -136,6 +141,7 @@ def coverage(out, evidence):
 def checks(lane, profile):
     return COMMON + (FULL + tuple(FAULTS) + (tuple(LINUX_FAULTS) if lane.startswith("linux-") else ())
                      + (("native-pid-reuse",) if lane.startswith("linux-") else ())
+                     + (("native-time-guest",) if lane == "linux-x64" else ())
                      + ("native-libraries",)
                       + ("native-resource-permissions", "native-cross-volume")
                      + (("native-unix-roles",) if not lane.startswith("windows-") else ())
@@ -434,6 +440,10 @@ def run_lane(args):
             if args.lane.startswith("linux-"):
                 step("native-pid-reuse", [sys.executable, ROOT / "ci/native_pid_reuse.py"],
                      225, (PID_REUSE_CASE,), env)
+            if args.lane == "linux-x64":
+                guest_kernel = env.get("ATELIER_NATIVE_TIME_GUEST_KERNEL", "")
+                step("native-time-guest", [sys.executable, ROOT / "ci/native_time_guest.py",
+                                           "--kernel", guest_kernel], 280, env=env)
             sdk_env = dict(env, CARGO_TARGET_DIR=str(ROOT / "sdk/rust/target"))
             sdk = ["--manifest-path", "sdk/rust/Cargo.toml"]
             step("rust-sdk-suite", ["cargo", "test", *sdk, "--all-targets"], 600, 1, sdk_env)

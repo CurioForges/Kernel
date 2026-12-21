@@ -314,16 +314,28 @@ class CoverageInventoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             log = root / "kernel-suite.log"
-            case, = next(refs for key, _, refs, _ in native.inventory() if key == "A02")
+            case = next(refs[0] for key, _, refs, _ in native.inventory() if key == "A02")
             log.write_text(f"test {case} ... ok\n", encoding="utf-8")
             for lane in native.LANES:
                 with self.subTest(lane=lane):
                     evidence = {"lane": lane, "checks": {"kernel-suite": {
                         "status": "passed", "log": log.name}}}
                     rows = native.coverage(root, evidence)
+                    self.assertEqual("native-time-guest" in native.checks(lane, "full"),
+                                     lane == "linux-x64")
+                    self.assertNotIn("native-time-guest", native.checks(lane, "basic"))
                     self.assertEqual(rows["A02"]["status"],
-                                     "partial" if lane.startswith("linux-") else "not-implemented")
-                    self.assertEqual(rows["A03"]["status"], "not-implemented")
+                                     {"linux-x64": "not-run", "linux-arm64": "partial"}.get(lane, "not-implemented"))
+                    self.assertEqual(rows["A03"]["status"],
+                                     "not-run" if lane == "linux-x64" else "not-implemented")
+                    evidence["checks"]["native-time-guest"] = {"status": "passed"}
+                    guest = native.coverage(root, evidence)
+                    if lane == "linux-x64":
+                        self.assertEqual(guest["A02"]["status"], "partial")
+                        self.assertEqual(guest["A03"]["status"], "partial")
+                    else:
+                        self.assertNotIn("native-time-guest", guest["A02"]["evidence"])
+                        self.assertNotIn("native-time-guest", guest["A03"]["evidence"])
 
     def test_identity_evidence_requires_real_role_step_on_unix_full_only(self):
         with tempfile.TemporaryDirectory() as directory:

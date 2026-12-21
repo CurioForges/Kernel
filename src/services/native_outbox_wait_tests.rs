@@ -217,3 +217,142 @@ fn elapsed_outbox_deadline_survives_process_realtime_jumps() {
     }
     eprintln!("clock-shift-witness: 3");
 }
+
+#[cfg(target_os = "linux")]
+mod disposable_guest {
+    use super::*;
+    use crate::services::observer::KernelObserver;
+    use std::fs;
+
+    fn assert_guest() {
+        assert!(
+            fs::read_to_string("/proc/cmdline")
+                .unwrap()
+                .split_whitespace()
+                .any(|arg| arg == "atelier_ci52_time_guest=1")
+        );
+        assert!(std::path::Path::new("/.atelier-ci52-disposable-initramfs").is_file());
+    }
+
+    fn clock(id: libc::clockid_t) -> libc::timespec {
+        let mut value = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        assert_eq!(unsafe { libc::clock_gettime(id, &mut value) }, 0);
+        value
+    }
+
+    fn ns(value: libc::timespec) -> i128 {
+        i128::from(value.tv_sec) * 1_000_000_000 + i128::from(value.tv_nsec)
+    }
+
+    #[test]
+    #[ignore = "requires the diskless time-test VM"]
+    fn disposable_guest_wall_clock_changes_preserve_deadline_and_shift_event_time() {
+        assert_guest();
+        let observer = KernelObserver::new(64);
+        let subscribed = observer.subscribe();
+        let record = || {
+            let emitted = observer.emit(
+                "clock-fixture",
+                "clock-fixture.check",
+                "clock",
+                "clock",
+                0,
+                "TestClock",
+                crate::core::protocol::ContractStatus::Completed,
+                None,
+            );
+            let received = subscribed.recv_timeout(Duration::from_millis(500)).unwrap();
+            assert_eq!(received.event_id, emitted.event_id);
+            assert_eq!(received.timestamp, emitted.timestamp);
+            received
+        };
+        let budget = Duration::from_millis(500);
+        let mut baseline = Duration::ZERO;
+        for seconds in [0, 3600, -3600] {
+            with_parked_empty_receiver(budget, |tx, result| {
+                let before = record();
+                let mut wall = clock(libc::CLOCK_REALTIME);
+                let start = Instant::now();
+                if seconds != 0 {
+                    wall.tv_sec += seconds;
+                    assert_eq!(
+                        unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &wall) },
+                        0,
+                        "{}",
+                        std::io::Error::last_os_error()
+                    );
+                }
+                let after = record();
+                assert!(after.event_id > before.event_id);
+                let event_delta = after.timestamp - before.timestamp;
+                assert!(
+                    (event_delta - seconds * 1000).abs() < 250,
+                    "event delta {event_delta}"
+                );
+                assert!(start.elapsed() < Duration::from_millis(250));
+                assert!(
+                    tx.0.wake.notify_one(),
+                    "deadline was not parked during the change"
+                );
+                let (outcome, elapsed) = result.recv_timeout(Duration::from_secs(2)).unwrap();
+                assert!(matches!(outcome, Err(RecvTimeoutError::Timeout)));
+                assert!((budget..budget + Duration::from_millis(500)).contains(&elapsed));
+                if seconds == 0 {
+                    baseline = elapsed;
+                } else {
+                    assert!(elapsed.abs_diff(baseline) < Duration::from_millis(500));
+                }
+                eprintln!(
+                    "A02 guest shift_s={seconds} observer_delta_ms={event_delta} wait_us={}",
+                    elapsed.as_micros()
+                );
+            });
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the diskless time-test VM with ACPI S3"]
+    fn disposable_guest_suspend_pauses_monotonic_deadline() {
+        assert_guest();
+        let budget = Duration::from_secs(3);
+        with_parked_empty_receiver(budget, |tx, result| {
+            assert!(
+                tx.0.wake.notify_one(),
+                "deadline was not parked before suspend"
+            );
+            // Use meaningful pre-suspend budget so restarting the whole timer
+            // on resume would exceed the allowed total monotonic duration.
+            thread::sleep(Duration::from_millis(1350));
+            assert!(matches!(result.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            let before_boot = ns(clock(libc::CLOCK_BOOTTIME));
+            let before_mono = ns(clock(libc::CLOCK_MONOTONIC));
+            fs::write("/sys/power/mem_sleep", "deep").expect("guest does not support ACPI S3");
+            fs::write("/sys/power/state", "mem").expect("guest suspend failed");
+            let after_mono = ns(clock(libc::CLOCK_MONOTONIC));
+            let after_boot = ns(clock(libc::CLOCK_BOOTTIME));
+            let suspended_ns = (after_boot - before_boot) - (after_mono - before_mono);
+            assert!(
+                suspended_ns >= 2_000_000_000,
+                "no native suspend witness: {suspended_ns} ns"
+            );
+            assert!(
+                matches!(result.try_recv(), Err(mpsc::TryRecvError::Empty)),
+                "outbox deadline did not stay pending across suspend"
+            );
+            let (outcome, elapsed) = result.recv_timeout(Duration::from_secs(3)).unwrap();
+            assert!(matches!(outcome, Err(RecvTimeoutError::Timeout)));
+            assert!(
+                (budget..budget + Duration::from_millis(900)).contains(&elapsed),
+                "outbox elapsed {elapsed:?}, expected near {budget:?}"
+            );
+            eprintln!(
+                "A03 guest suspend_ms={} monotonic_wait_us={}",
+                suspended_ns / 1_000_000,
+                elapsed.as_micros()
+            );
+        });
+    }
+}
