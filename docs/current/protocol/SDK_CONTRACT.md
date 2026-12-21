@@ -118,6 +118,10 @@ For CLI usage and JSON migration see [Control Pipe handler discovery](../operati
 
 按 [能力索引](../capabilities/INDEX.md#八大内置设施) 找到八个内置目标和协议说明，再查 [三语言 API 对照](#api-semantics-and-naming-python-nodejs-and-rust)。这些能力由单层 `AtelierDomain` 与各语言 SDK 的对应方法提供，不需要另设门面对象或自行拼接 IPC 帧。
 
+### Lifecycle operation diagnostics
+
+`kernel.supervisor` StartDomain, RestartDomain, and UpdateDomain may return an `operation_id` in successful receipt data. A failed call can carry `data.diagnostics` alongside its existing error and reason. Python, Node.js, and Rust expose that payload as `DomainRequestError.data`. StopDomain retains its existing `completed` envelope and can include diagnostics when process cleanup remains incomplete. Use authenticated host control to query asynchronous failures and subprocess output. See [process diagnostics](../capabilities/process-diagnostics.md).
+
 ## Event Stream Delivery Contract
 
 The SDK identifies each system push by the delivery frame's `target` and `message_type` together. Business handlers may declare these same message types and receive them through the normal four-stage lifecycle.

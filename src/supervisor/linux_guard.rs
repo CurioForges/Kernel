@@ -100,7 +100,7 @@ pub(super) fn spawn(mut cmd: Command) -> io::Result<(Child, DomainTree)> {
         // A child signalled before exec can close Rust's exec-status socket
         // without sending an errno. Never publish a hangup as guard readiness.
         let mut child = child;
-        tree.terminate();
+        let _ = tree.terminate();
         let _ = child.kill();
         let _ = child.wait();
         return Err(error);

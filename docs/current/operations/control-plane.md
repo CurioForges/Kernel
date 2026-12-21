@@ -63,11 +63,11 @@ UTF-8、一行一个 JSON、`\n` 分隔（`\r\n` 也接受）。
 | op | 入参 | `data` | 底层 |
 | :--- | :--- | :--- | :--- |
 | `hello` | `token?` | `{protocol, kernel_version, pid, started_at, uptime_ms}` | 握手（配了令牌时的唯一一次校验点） |
-| `attach` | `spec` | `{domain, pid}` | `supervisor.spawn_process_domain` |
+| `attach` | `spec` | `{domain, pid, operation_id}` | `supervisor.spawn_process_domain` |
 | `detach` | `domain` | `{domain, was_running}` | `supervisor.detach_process_domain`（停进程树、释放端口转发器并从运行态/观察快照中彻底卸载） |
-| `update` | `domain`, `spec?`, `probe_handler?`, `timeout_ms?` | `{domain, status, new_pid, old_pid, instance_id, association_warnings?}` | `supervisor.update_process_domain` |
+| `update` | `domain`, `spec?`, `probe_handler?`, `timeout_ms?` | `{domain, status, new_pid, old_pid, instance_id, operation_id, association_warnings?}` | `supervisor.update_process_domain` |
 | `list` | — | `{domains:[{domain_id, pid, status, restarts}]}` | `list_specs` + router 状态 |
-| `snapshot` | — | `{domains, routes, messages, uptime_ms}` | `list_specs` + `all_domains` + observer 计数 |
+| `snapshot` | `domain?` | 省略域时为 `{domains, routes, messages, uptime_ms}`。指定域时为 `{domain_id, pid, status, restarts, diagnostics}` | Supervisor、router 与 observer |
 | `handlers` | [发现参数](../protocol/SDK_CONTRACT.md#handler-discovery) | `{count, routes, handlers, description}` | registry 的共享描述和投影 |
 | `ping` | — | `{pong, uptime_ms}` | 存活探测 |
 
@@ -87,7 +87,7 @@ Windows 默认尝试把域及其后代纳入独立 Job Object。需要退出该�
 
 ### 3.3 `update` 不带 `spec`
 
-滚动更新期间旧代际继续服务。候选完成契约注册并报告应用启动成功后，内核切换业务路由、契约及已配置的端口。注册拒绝、启动报错、退出或就绪超时均导致更新失败，并保留原服务代际。详见 [SDK 启动握手](../protocol/SDK_CONTRACT.md#application-startup-handshake)。
+滚动更新期间旧代际继续服务。候选完成契约注册并报告应用启动成功后，内核切换业务路由、契约及已配置的端口。候选启动报错、退出或未能在期限内就绪时，更新失败并保留原服务代际。被拒绝的注册可在期限内重新提交。详见 [SDK 启动握手](../protocol/SDK_CONTRACT.md#application-startup-handshake)。
 
 - 该域**来自启动文件**（`--config` 起的内核）→ 重读启动文件，采用文件里的最新规格。文件里删掉了这个域，或文件读不出来 → 显式失败，旧代际保留。
 - 该域是**运行期动态接入**的（不在任何启动文件里）→ 用内存里的规格。
@@ -98,6 +98,8 @@ Windows 默认尝试把域及其后代纳入独立 Job Object。需要退出该�
 ### 3.4 `snapshot` 与 `list` 的区别
 
 `snapshot` 以 supervisor 的**已知域**为基准，刚 attach、还没 `register_handlers` 的域也在列表里（`status` 为 `spawning`）；`routes` 来自 router，所以未注册的域是空数组。`messages` 是观察流的事件计数（`emitted` / `dropped`），**不是**业务消息数——观察流有界且允许丢弃，所以两个数一起给。
+
+`attach` 在进程挂接后返回。调用方可记下 `data.operation_id`，用 `snapshot` 的 `domain` 参数查询该域的启动、退出或自动重启证据。已经返回的回执保持原样。同步失败可在原回执的 `diagnostics` 中读取。字段、输出范围及保留期限见[进程诊断](../capabilities/process-diagnostics.md)。
 
 ---
 

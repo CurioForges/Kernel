@@ -1,3 +1,4 @@
+use crate::diag::process_diagnostics::ProcessDiagnostics;
 use crate::services::outbox::PipeSender;
 use crate::handler_contracts::{self, Handlers};
 use crate::handler_discovery;
@@ -932,6 +933,16 @@ impl KernelRouter {
             .map(|contract| handler_discovery::purpose(&contract.definition).to_owned())
     }
 
+    pub(crate) fn handle_managed_pipe_line(
+        &self,
+        domain: &str,
+        generation: u64,
+        line: &str,
+        diagnostics: &ProcessDiagnostics,
+    ) {
+        self.handle_pipe_line(domain, generation, line, Some(diagnostics));
+    }
+
     /// Processes a raw JSON line from a specific process generation `instance_id` of `authenticated_domain`.
     /// Holds the per-domain serialization gate across both the `instance_id` check and frame execution,
     /// completely eliminating any TOCTOU window against `attach_domain_pipe`.
@@ -941,12 +952,21 @@ impl KernelRouter {
         instance_id: u64,
         raw_line: &str,
     ) {
-        let gate = self.domain_gate(authenticated_domain);
+        self.handle_pipe_line(authenticated_domain, instance_id, raw_line, None);
+    }
+
+    fn handle_pipe_line(
+        &self,
+        domain: &str,
+        generation: u64,
+        line: &str,
+        diagnostics: Option<&ProcessDiagnostics>,
+    ) {
+        let gate = self.domain_gate(domain);
         let _domain_guard = gate.lock();
-        if !self.is_valid_instance_for_domain(authenticated_domain, instance_id) {
-            return;
+        if self.is_valid_instance_for_domain(domain, generation) {
+            self.handle_raw_pipe_line_inner(domain, generation, line, diagnostics);
         }
-        self.handle_raw_pipe_line_inner(authenticated_domain, instance_id, raw_line);
     }
 
     /// Processes a raw JSON line coming from the physical stdout pipe of `authenticated_domain`.
@@ -955,7 +975,7 @@ impl KernelRouter {
         let _domain_guard = gate.lock();
         let instance = self.domain_instance_id(authenticated_domain).unwrap_or(0);
         if self.is_valid_instance_for_domain(authenticated_domain, instance) {
-            self.handle_raw_pipe_line_inner(authenticated_domain, instance, raw_line);
+            self.handle_raw_pipe_line_inner(authenticated_domain, instance, raw_line, None);
         }
     }
 
@@ -964,6 +984,7 @@ impl KernelRouter {
         authenticated_domain: &str,
         instance_id: u64,
         raw_line: &str,
+        diagnostics: Option<&ProcessDiagnostics>,
     ) {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
@@ -971,7 +992,7 @@ impl KernelRouter {
         }
         match serde_json::from_str::<DomainToKernelFrame>(trimmed) {
             Ok(frame) => {
-                self.handle_frame_inner(authenticated_domain, instance_id, frame);
+                self.handle_frame_inner(authenticated_domain, instance_id, frame, diagnostics);
             }
             Err(err) => {
                 let msg_id = self.ledger.generate_message_id();
@@ -1022,7 +1043,7 @@ impl KernelRouter {
         if !self.is_valid_instance_for_domain(authenticated_domain, instance_id) {
             return None;
         }
-        self.handle_frame_inner(authenticated_domain, instance_id, frame)
+        self.handle_frame_inner(authenticated_domain, instance_id, frame, None)
     }
 
     /// Processes a structured `DomainToKernelFrame` from `authenticated_domain`.
@@ -1038,7 +1059,7 @@ impl KernelRouter {
         if !self.is_valid_instance_for_domain(authenticated_domain, instance) {
             return None;
         }
-        self.handle_frame_inner(authenticated_domain, instance, frame)
+        self.handle_frame_inner(authenticated_domain, instance, frame, None)
     }
 
     fn handle_frame_inner(
@@ -1046,6 +1067,7 @@ impl KernelRouter {
         authenticated_domain: &str,
         instance_id: u64,
         frame: DomainToKernelFrame,
+        diagnostics: Option<&ProcessDiagnostics>,
     ) -> Option<Vec<String>> {
         match frame {
             DomainToKernelFrame::Ready { .. } => None,
@@ -1053,6 +1075,7 @@ impl KernelRouter {
                 authenticated_domain,
                 instance_id,
                 outbound,
+                diagnostics,
             )),
             DomainToKernelFrame::Receipt(inbound) => {
                 self.handle_inbound_receipt_inner(authenticated_domain, Some(instance_id), inbound);
@@ -1088,6 +1111,7 @@ impl KernelRouter {
         authenticated_domain: &str,
         instance_id: u64,
         outbound: OutboundMessage,
+        diagnostics: Option<&ProcessDiagnostics>,
     ) -> Vec<String> {
         let invalid_targets = outbound.targets.is_empty() || outbound.targets.len() > 1024;
         let invalid_field = if invalid_targets {
@@ -1257,7 +1281,12 @@ impl KernelRouter {
                     KernelToDomainFrame::Receipt(record.to_receipt()),
                 );
             } else if target == KERNEL_REGISTRY_TARGET {
-                self.dispatch_kernel_registry(authenticated_domain, outbound.seq, &kernel_msg);
+                self.dispatch_kernel_registry(
+                    authenticated_domain,
+                    outbound.seq,
+                    &kernel_msg,
+                    diagnostics,
+                );
             } else if target == KERNEL_STORAGE_TARGET {
                 self.dispatch_kernel_storage(authenticated_domain, instance_id, outbound.seq, &kernel_msg);
             } else if target == KERNEL_LOGGER_TARGET {
@@ -1337,7 +1366,13 @@ impl KernelRouter {
     }
 
     /// Dispatches a message targeting `kernel.registry` (`RegisterHandlers` / `UnregisterHandlers` / `QueryHandlers`).
-    fn dispatch_kernel_registry(&self, source_domain: &str, seq: u64, msg: &KernelMessage) {
+    fn dispatch_kernel_registry(
+        &self,
+        source_domain: &str,
+        seq: u64,
+        msg: &KernelMessage,
+        diagnostics: Option<&ProcessDiagnostics>,
+    ) {
         // Emit Stage 1 (Sent), Stage 2 (Received), Stage 3 (Started)
         if !self.emit_kernel_internal_stages(source_domain, seq, msg) {
             return;
@@ -1355,6 +1390,9 @@ impl KernelRouter {
                         {
                             candidate.ready = false;
                         }
+                        if let Some(diagnostics) = diagnostics {
+                            diagnostics.record("registration", json!({"code":error["error"]}), true);
+                        }
                         self.complete_kernel_internal_target(
                             source_domain, msg, ContractStatus::ContractInvalid, Some(error),
                         );
@@ -1362,6 +1400,9 @@ impl KernelRouter {
                     }
                 };
                 if let Err(error) = self.storage.ensure_domain_table(source_domain) {
+                    if let Some(diagnostics) = diagnostics {
+                        diagnostics.record_error("registration", &error, true);
+                    }
                     self.complete_kernel_internal_target(source_domain,msg,ContractStatus::ExecutionFailed,Some(json!({"error":"domain_storage_unavailable","reason":error.to_string()})));
                     return;
                 }
@@ -1421,12 +1462,22 @@ impl KernelRouter {
                     }
                 };
                 let (status, data) = match registration {
-                    Ok(status) => (ContractStatus::Completed, json!({
-                        "domain": source_domain, "status": status, "registered_routes": registered_routes,
-                        "handlers": registered_handlers,
-                    })),
-                    Err(code) => (ContractStatus::ContractInvalid,
-                        handler_contracts::error(code, source_domain, None, "handlers", "")),
+                    Ok(status) => (
+                        ContractStatus::Completed,
+                        json!({
+                            "domain": source_domain, "status": status, "registered_routes": registered_routes,
+                            "handlers": registered_handlers,
+                        }),
+                    ),
+                    Err(code) => {
+                        if let Some(diagnostics) = diagnostics {
+                            diagnostics.record("registration", json!({"code":code}), true);
+                        }
+                        (
+                            ContractStatus::ContractInvalid,
+                            handler_contracts::error(code, source_domain, None, "handlers", ""),
+                        )
+                    }
                 };
                 self.complete_kernel_internal_target(source_domain, msg, status, Some(data));
             }
@@ -2237,6 +2288,20 @@ impl KernelRouter {
             .or_else(|| msg.data.get("domain_id"))
             .and_then(Value::as_str);
 
+        let operation = match msg.message_type.as_str() {
+            MSG_START_DOMAIN => "start",
+            MSG_STOP_DOMAIN => "stop",
+            MSG_RESTART_DOMAIN => "restart",
+            _ => "update",
+        };
+        let diagnostics = ProcessDiagnostics::operation(operation, target_domain);
+        let failure = |stage, error: &crate::supervisor::SupervisorError| {
+            if !diagnostics.has_fault() {
+                diagnostics.record_error(stage, error, true);
+            }
+            diagnostics.snapshot(false)
+        };
+
         match msg.message_type.as_str() {
             MSG_START_DOMAIN => {
                 let domain_id = match target_domain {
@@ -2258,20 +2323,23 @@ impl KernelRouter {
                     {
                         Ok(mut spec) => {
                             spec.domain_id = domain_id.to_string();
-                            sup.spawn_process_domain(spec)
+                            sup.start_operation(spec, &diagnostics)
                         }
                         Err(e) => {
                             self.complete_kernel_internal_target(
                                 source_domain,
                                 msg,
                                 ContractStatus::ExecutionFailed,
-                                Some(json!({ "error": "invalid_spec", "reason": e.to_string() })),
+                                Some({
+                                    diagnostics.record("validation", json!({}), true);
+                                    json!({"error":"invalid_spec","reason":e.to_string(),"diagnostics":diagnostics.snapshot(false)})
+                                }),
                             );
                             return;
                         }
                     }
                 } else {
-                    sup.respawn_domain(domain_id)
+                    sup.respawn_operation(domain_id, &diagnostics)
                 };
 
                 match res {
@@ -2281,7 +2349,7 @@ impl KernelRouter {
                             msg,
                             ContractStatus::Completed,
                             Some(
-                                json!({ "domain_id": domain_id, "pid": pid, "status": "started" }),
+                                json!({ "domain_id": domain_id, "pid": pid, "status": "started", "operation_id":diagnostics.id }),
                             ),
                         );
                     }
@@ -2290,7 +2358,7 @@ impl KernelRouter {
                             source_domain,
                             msg,
                             ContractStatus::ExecutionFailed,
-                            Some(json!({ "error": "spawn_failed", "reason": e.to_string() })),
+                            Some(json!({ "error": "spawn_failed", "reason": e.to_string(), "diagnostics":failure("start", &e) })),
                         );
                     }
                 }
@@ -2308,12 +2376,17 @@ impl KernelRouter {
                         return;
                     }
                 };
-                let stopped = sup.stop_process_domain(domain_id);
+                let stopped = sup.stop_operation(domain_id, &diagnostics);
+                let mut data =
+                    json!({"domain_id":domain_id,"status":"stopped","was_running":stopped});
+                if diagnostics.has_fault() {
+                    data["diagnostics"] = diagnostics.snapshot(false);
+                }
                 self.complete_kernel_internal_target(
                     source_domain,
                     msg,
                     ContractStatus::Completed,
-                    Some(json!({ "domain_id": domain_id, "status": "stopped", "was_running": stopped })),
+                    Some(data),
                 );
             }
             MSG_RESTART_DOMAIN => {
@@ -2329,13 +2402,13 @@ impl KernelRouter {
                         return;
                     }
                 };
-                match sup.respawn_domain(domain_id) {
+                match sup.respawn_operation(domain_id, &diagnostics) {
                     Ok(pid) => {
                         self.complete_kernel_internal_target(
                             source_domain,
                             msg,
                             ContractStatus::Completed,
-                            Some(json!({ "domain_id": domain_id, "pid": pid, "status": "restarted" })),
+                            Some(json!({ "domain_id": domain_id, "pid": pid, "status": "restarted", "operation_id":diagnostics.id })),
                         );
                     }
                     Err(e) => {
@@ -2343,7 +2416,7 @@ impl KernelRouter {
                             source_domain,
                             msg,
                             ContractStatus::ExecutionFailed,
-                            Some(json!({ "error": "restart_failed", "reason": e.to_string() })),
+                            Some(json!({ "error": "restart_failed", "reason": e.to_string(), "diagnostics":failure("restart", &e) })),
                         );
                     }
                 }
@@ -2375,7 +2448,10 @@ impl KernelRouter {
                                 source_domain,
                                 msg,
                                 ContractStatus::ExecutionFailed,
-                                Some(json!({ "error": "invalid_spec", "reason": e.to_string() })),
+                                Some({
+                                    diagnostics.record("validation", json!({}), true);
+                                    json!({"error":"invalid_spec","reason":e.to_string(),"diagnostics":diagnostics.snapshot(false)})
+                                }),
                             );
                             return;
                         }
@@ -2390,17 +2466,11 @@ impl KernelRouter {
                     .or_else(|| msg.data.get("timeout_ms"))
                     .and_then(Value::as_u64)
                     .unwrap_or(5000);
-                let probe_handler = msg
-                    .params
-                    .get("probe_handler")
-                    .or_else(|| msg.data.get("probe_handler"))
-                    .and_then(Value::as_str);
-
-                match sup.update_process_domain(
+                match sup.update_operation(
                     domain_id,
                     new_spec,
-                    probe_handler,
                     Duration::from_millis(timeout_ms),
+                    &diagnostics,
                 ) {
                     Ok(update_res) => {
                         let mut data = json!({
@@ -2409,6 +2479,7 @@ impl KernelRouter {
                             "old_pid": update_res.old_pid,
                             "instance_id": update_res.instance_id,
                             "status": update_res.status,
+                            "operation_id": diagnostics.id,
                         });
                         if !update_res.association_warnings.is_empty() {
                             data["association_warnings"] = json!(update_res.association_warnings);
@@ -2430,6 +2501,7 @@ impl KernelRouter {
                                 "status": "rolled_back",
                                 "error": "update_failed",
                                 "reason": e.to_string(),
+                                "diagnostics": failure("update_validation", &e),
                             })),
                         );
                     }

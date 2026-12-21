@@ -769,15 +769,15 @@ fn supervisor() -> Vec<Value> {
         }
         let (result, output) = match name {
             MSG_STOP_DOMAIN => (
-                object(&["domain_id","status","was_running"],json!({"domain_id":string(),"status":{"const":status},"was_running":boolean()})),
+                object(&["domain_id","status","was_running"],json!({"domain_id":string(),"status":{"const":status},"was_running":boolean(),"diagnostics":{"type":"object"}})),
                 json!({"domain_id":"worker","status":status,"was_running":true})),
             MSG_UPDATE_DOMAIN => (
                 object(&["domain_id","status","new_pid","old_pid","instance_id"],json!({"domain_id":string(),
-                    "status":{"const":status},"new_pid":count(),"old_pid":{"type":["integer","null"]},"instance_id":count(),
+                    "status":{"enum":["started","updated"]},"operation_id":string(),"new_pid":count(),"old_pid":{"type":["integer","null"]},"instance_id":count(),
                     "association_warnings":array(object(&["domain","reason","state"],
                         json!({"domain":string(),"group_id":string(),"reason":string(),"state":string()})))})),
                 json!({"domain_id":"worker","status":status,"new_pid":7001,"old_pid":7000,"instance_id":2})),
-            _ => (object(&["domain_id","status","pid"],json!({"domain_id":string(),"status":{"const":status},"pid":count()})),
+            _ => (object(&["domain_id","status","pid"],json!({"domain_id":string(),"status":{"const":status},"pid":count(),"operation_id":string()})),
                 json!({"domain_id":"worker","status":status,"pid":7000})),
         };
         let mut description = message(name,purpose,object(&[],fields.clone()),object(&[],fields),result,
