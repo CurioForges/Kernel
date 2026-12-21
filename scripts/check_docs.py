@@ -64,7 +64,10 @@ def src_text():
 
 # ── 参考集：从代码里抽出来的"真实存在的东西" ─────────────────────────────────
 SRC = src_text()
-CLI_SRC = "\n".join(read(os.path.join(ROOT, "src", file)) for file in ("main.rs", "discovery_cli.rs"))
+CLI_SRC = "\n".join(
+    read(os.path.join(ROOT, "src", file))
+    for file in ("main.rs", "discovery_cli.rs", "sdk_cli.rs")
+)
 SDK_PY = read(os.path.join(ROOT, "sdk", "python", "atelier_sdk", "__init__.py"))
 SDK_JS = read(os.path.join(ROOT, "sdk", "nodejs", "index.js"))
 
