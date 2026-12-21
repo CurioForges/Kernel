@@ -629,6 +629,10 @@ impl Drop for PipeReceiver {
     }
 }
 #[cfg(test)]
+#[path = "native_outbox_wait_tests.rs"]
+mod native_outbox_wait_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{AtelierKernel, ContractStatus, KernelMessage};
