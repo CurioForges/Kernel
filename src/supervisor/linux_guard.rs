@@ -429,3 +429,97 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod native_pid_reuse_tests {
+    use super::*;
+    use std::{env, fs, io::Write, process::Stdio, thread};
+
+    #[test]
+    #[ignore = "requires the dedicated native Linux PID namespace fixture"]
+    fn released_domain_guard_cannot_signal_a_reused_process_group() {
+        // The runner makes this binary PID 1 inside a new PID namespace and
+        // mounts its procfs there. Never set a PID cursor on the ordinary host.
+        assert_eq!(std::process::id(), 1);
+        let namespace = fs::read_link("/proc/self/ns/pid").unwrap();
+        assert_eq!(namespace, fs::read_link("/proc/1/ns/pid").unwrap());
+        assert_ne!(
+            namespace,
+            std::path::PathBuf::from(env::var_os("ATELIER_TEST_PARENT_PID_NAMESPACE").unwrap())
+        );
+
+        let mut cmd = Command::new("/bin/true");
+        unsafe { cmd.pre_exec(new_session) };
+        let (mut leader, mut tree) = spawn(cmd).unwrap();
+        let old_pid = leader.id();
+        assert!(leader.wait().unwrap().success());
+        assert!(!std::path::Path::new(&format!("/proc/{old_pid}")).exists());
+
+        let reset_cursor = || {
+            assert!(old_pid > 1);
+            fs::write("/proc/sys/kernel/ns_last_pid", (old_pid - 1).to_string()).unwrap();
+        };
+        reset_cursor();
+        let mut while_pinned = Command::new("/bin/true").spawn().unwrap();
+        let allocated = while_pinned.id();
+        assert!(while_pinned.wait().unwrap().success());
+        assert_ne!(
+            allocated, old_pid,
+            "live guard must reserve the original group ID"
+        );
+
+        tree.release();
+        // The final guard is reparented to this private namespace's PID 1.
+        // Its exit must actually be reaped before the number can be reused.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while reap(-1, libc::WNOHANG).unwrap().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "guard did not exit after release"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        reset_cursor();
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "read -r challenge && printf '%s' \"$challenge\""])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        unsafe { cmd.pre_exec(new_session) };
+        let mut unrelated = cmd.spawn().unwrap();
+        assert_eq!(
+            unrelated.id(),
+            old_pid,
+            "the OS must recycle the actual numeric PID"
+        );
+        assert_eq!(unsafe { libc::getpgid(old_pid as i32) }, old_pid as i32);
+        assert_eq!(unsafe { libc::getsid(old_pid as i32) }, old_pid as i32);
+
+        // Keep the stale tree and Child objects alive across actual numeric
+        // reuse; repeated cleanup must not signal the new session.
+        tree.terminate();
+        tree.release();
+        assert!(leader.wait().unwrap().success());
+        unrelated
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"still alive\n")
+            .unwrap();
+        let output = unrelated.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "old cleanup killed the unrelated group"
+        );
+        assert_eq!(output.stdout, b"still alive");
+        eprintln!(
+            "P06: old PID/PGID {old_pid}, while pinned {allocated}, recycled PID/PGID {old_pid}; new group survived"
+        );
+    }
+
+    fn new_session() -> io::Result<()> {
+        if unsafe { libc::setsid() } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}

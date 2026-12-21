@@ -4,7 +4,7 @@ P02	Unexpected parent death	parent_death::sigkill_of_running_kernel_reclaims_its
 P03	Process-tree reclamation	process_tree::stopping_a_domain_takes_the_whole_tree_and_does_not_hang	-
 P04	Normal and forced exit	integration::test_explicit_stop_does_not_auto_restart,control_detach::control_host_stop_closes_sessions_and_reaps_attached_domain,control_detach::control_host_sigint_closes_sessions_and_reaps_attached_domain,shutdown::headless_stop_signal_reclaims_domain_before_host_exits,shutdown::forced_host_exit_reclaims_windows_job_tree,diagnostics::killed_child_reports_sigkill_not_an_exit_code	-
 P05	Exit status and signal	diagnostics::natural_child_exit_has_original_code,diagnostics::successful_child_exit_has_zero_code_without_signal,diagnostics::natural_child_signal_is_observed_before_cleanup,diagnostics::killed_child_reports_sigkill_not_an_exit_code	-
-P06	PID reuse		No deterministic OS identity reuse test
+P06	PID reuse	native-pid-reuse	Real PID/PGID reuse and stale cleanup are covered for the Linux process guard; deterministic Windows and macOS identity reuse remains open
 P07	Handle release	endpoint::split_endpoint_releases_native_resources,process_tree::supervisor_detach_releases_native_process_resources	-
 P08	Retired rolling process cleanup	integration::test_kernel_runtime_observer_supervisor_smooth_update_and_rollback	-
 I01	Native IPC endpoint	endpoint::endpoint_round_trip	-

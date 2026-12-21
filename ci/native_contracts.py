@@ -14,6 +14,7 @@ import tomllib
 from pathlib import Path
 
 from native_runtime_bundle import RELEASE_LANES
+from native_pid_reuse import CASE as PID_REUSE_CASE
 
 ROOT = Path(__file__).resolve().parents[1]
 LANES = {
@@ -84,7 +85,7 @@ def coverage(out, evidence):
     rows = {}
     for key, label, refs, note in inventory():
         applicable = refs
-        if key == "A02" and lane_os != "linux":
+        if key in {"A02", "P06"} and lane_os != "linux":
             rows[key] = {"contract": label, "status": "not-implemented", "evidence": [], "remaining": note}
             continue
         if key == "R01" and lane_os == "windows":
@@ -134,6 +135,7 @@ def coverage(out, evidence):
 
 def checks(lane, profile):
     return COMMON + (FULL + tuple(FAULTS) + (tuple(LINUX_FAULTS) if lane.startswith("linux-") else ())
+                     + (("native-pid-reuse",) if lane.startswith("linux-") else ())
                      + ("native-libraries",)
                       + ("native-resource-permissions", "native-cross-volume")
                      + (("native-unix-roles",) if not lane.startswith("windows-") else ())
@@ -429,6 +431,9 @@ def run_lane(args):
                  320, ("objects::native_cross_volume_put_refuses_without_publishing_or_replacing",), env)
             for name, (suite, test) in (FAULTS | (LINUX_FAULTS if args.lane.startswith("linux-") else {})).items():
                 step(name, [*base, "--test", suite, "--", "--exact", test, "--test-threads=1"], 180, 1, env)
+            if args.lane.startswith("linux-"):
+                step("native-pid-reuse", [sys.executable, ROOT / "ci/native_pid_reuse.py"],
+                     225, (PID_REUSE_CASE,), env)
             sdk_env = dict(env, CARGO_TARGET_DIR=str(ROOT / "sdk/rust/target"))
             sdk = ["--manifest-path", "sdk/rust/Cargo.toml"]
             step("rust-sdk-suite", ["cargo", "test", *sdk, "--all-targets"], 600, 1, sdk_env)

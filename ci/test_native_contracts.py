@@ -290,10 +290,25 @@ class CoverageInventoryTests(unittest.TestCase):
         self.assertTrue(all(refs or note for _, _, refs, note in cases))
         with tempfile.TemporaryDirectory() as directory:
             coverage = native.coverage(Path(directory), {"lane": "linux-x64", "checks": {}})
-        self.assertEqual(coverage["P06"]["status"], "not-implemented")
+        self.assertEqual(coverage["P06"]["status"], "not-run")
         self.assertEqual(coverage["M02"]["status"], "not-run")
         self.assertEqual(coverage["M01"]["status"], "not-run")
         self.assertEqual(coverage["P03"]["status"], "not-run")
+
+    def test_pid_reuse_release_check_is_linux_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for lane in native.LANES:
+                with self.subTest(lane=lane):
+                    linux = lane.startswith("linux-")
+                    self.assertEqual("native-pid-reuse" in native.checks(lane, "full"), linux)
+                    self.assertNotIn("native-pid-reuse", native.checks(lane, "basic"))
+                    evidence = {"lane": lane, "checks": {"native-pid-reuse": {"status": "passed"}}}
+                    self.assertEqual(native.coverage(root, evidence)["P06"]["status"],
+                                     "partial" if linux else "not-implemented")
+                    evidence["checks"]["native-pid-reuse"]["status"] = "not-run"
+                    self.assertEqual(native.coverage(root, evidence)["P06"]["status"],
+                                     "not-run" if linux else "not-implemented")
 
     def test_realtime_jump_evidence_does_not_substitute_for_suspend_resume(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -7,6 +7,16 @@ complete mappings, 44 partial, and 7 no mapping. These are construction statuses
 not six-platform qualification results. The 51 open IDs below stay fixed; record
 delivery against them in the live coverage table rather than deleting them here.
 
+### P06: real Linux PID reuse
+
+A separate Linux release check runs the actual guard in a private PID namespace
+and mounts a procfs for that namespace only. It observes that the leader's
+numeric PID cannot be recycled while the guard holds the session, and is
+recycled into a new process group after releasing and reaping the guard.
+Repeated cleanup on the old handles must leave the replacement group able to
+reply over its own pipe. The test never changes the host PID allocator.
+Windows and macOS reuse are not covered by this fixture.
+
 ### A02: process-local realtime jumps
 
 The Linux release lanes require a test of the real empty-outbox deadline.
@@ -147,7 +157,7 @@ Live mappings: [native_contract_coverage.tsv](../../ci/native_contract_coverage.
 | P02 | Process lifecycle | Unexpected parent death | Partial | Linux sample only; Windows/macOS unexpected-death evidence pending |
 | P04 | Process lifecycle | Normal and forced exit | Partial | Forced-exit assertion differs by platform; not all signals covered |
 | P05 | Process lifecycle | Exit status and signal | Partial | Signals are Unix-specific |
-| P06 | Process lifecycle | PID reuse | Unmapped | No deterministic OS identity reuse test |
+| P06 | Process lifecycle | PID reuse | Partial | Linux guard passed actual PID/PGID recycling and stale cleanup; Windows/macOS remain open |
 | P07 | Process lifecycle | Handle release | Partial | 32 isolated transport lifetimes return to the native Windows handle or Linux descriptor baseline; not the full supervisor or macOS |
 | I02 | IPC | Endpoint address length | Partial | ASCII lengths around the native pathname or documented pipe boundary: Debian accepts 106/107 and rejects 108, Windows accepts 255/256/257 like direct CreateNamedPipeW. Not a universal Windows ceiling or Unicode test |
 | I03 | IPC | Listener readiness | Partial | Higher-level readiness sample only |
