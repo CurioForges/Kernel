@@ -63,6 +63,13 @@ class NativeGateTests(unittest.TestCase):
         self.record["native"] = False
         self.assertEqual(self.gate(), 1)
 
+    def test_full_requires_native_sdk_cli_installs_on_every_lane(self):
+        expected = {"sdk-install-python", "sdk-install-node", "sdk-install-rust"}
+        for lane in native.LANES:
+            with self.subTest(lane=lane):
+                self.assertTrue(expected.issubset(native.checks(lane, "full")))
+                self.assertTrue(expected.isdisjoint(native.checks(lane, "basic")))
+
     def test_full_requires_real_npm_package_check_on_every_lane(self):
         for lane in native.LANES:
             with self.subTest(lane=lane):

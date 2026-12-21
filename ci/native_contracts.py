@@ -38,7 +38,9 @@ LINUX_FAULTS = {
 LINUX_LOADER_LANES = frozenset(lane for lane in LANES if lane.startswith("linux-"))
 UNIX_PERMISSION_LANES = frozenset(lane for lane, (os_name, *_) in LANES.items() if os_name != "Windows")
 COMMON = ("kernel-suite", "release-build", "check-config", "runtime-smoke", "python-path-launch")
-FULL = ("rust-sdk-suite", "rust-sdk-fixture", "rust-sdk-interop", "sdk-contracts", "python-wheel", "npm-package")
+SDK_INSTALL_CASES = tuple(f"sdk-install-{language}" for language in ("python", "node", "rust"))
+FULL = ("rust-sdk-suite", "rust-sdk-fixture", "rust-sdk-interop", "sdk-contracts", "python-wheel", "npm-package",
+        *SDK_INSTALL_CASES)
 SDK_INTEROP_CASES = ("rust_python_node_roundtrip", "rust_managed_ports_ready_and_failed_update")
 SDK_CONTRACT_CASES = tuple("strict_contracts::" + name for name in (
     "strict_contracts_across_three_sdk_processes", "sdk_handler_terminal_receipts",
@@ -349,6 +351,10 @@ def run_lane(args):
             with exe.open("rb") as stream:
                 evidence["binary_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
             run_smoke(step, env, out, exe, evidence)
+            if args.profile == "full":
+                for check in SDK_INSTALL_CASES:
+                    language = check.removeprefix("sdk-install-")
+                    step(check, [sys.executable, ROOT / "ci/native_sdk_install.py", exe, language], 720, env=env)
             if args.profile == "full" and args.lane in LINUX_LOADER_LANES:
                 step("linux-native-libraries", [sys.executable, ROOT / "ci/native_linux_libraries.py", exe],
                      35, env=env)

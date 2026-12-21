@@ -55,11 +55,11 @@ A01	Monotonic time	services::outbox::tests::empty_outbox_uses_elapsed_deadlines_
 A02	Wall clock changes		On a disposable native VM, change the wall clock in both directions during an active deadline; compare elapsed expiry and wall-clock records against an unchanged control. Do not change shared hosts
 A03	Suspend/resume		Requires a dedicated native machine or VM with a real suspend/resume witness; record each supported timer policy before and after resume, not a sleep substitute
 A04	Timer resolution	services::outbox::tests::empty_outbox_uses_elapsed_deadlines_and_recovers_after_timeout	Measures 0/1/10/40 ms waits through the native outbox; no precision SLA, platform minimum, or latency percentile is asserted
-S01	Interpreter discovery	runtime-smoke,python-path-launch	Explicit executable and actual PATH lookup for bare python3 (Windows maps it to python); SDK installer discovery and fallback order are not covered
+S01	Interpreter discovery	runtime-smoke,python-path-launch,sdk-install-python	-
 S02	Environment variables	environment::defaults_and_invalid_environment_are_checked_before_spawn	-
 S03	Command argument quoting	runtime-smoke	-
-S04	Python venv	sdk_cli::sdk_help_never_uses_an_ancestor_venv,python-wheel	Selection boundary and actual offline pip installation of the production wheel into a clean native venv; Kernel SDK installer provisioning and registry access untested
-S05	Node/npm and Rust/cargo	rust-sdk-suite,rust-sdk-interop,npm-package	Real npm pack and offline install into a clean consumer; registry transport and independent Cargo package installation remain untested
+S04	Python venv	sdk_cli::sdk_help_never_uses_an_ancestor_venv,python-wheel,sdk-install-python	-
+S05	Node/npm and Rust/cargo	rust-sdk-suite,rust-sdk-interop,npm-package,sdk-install-node,sdk-install-rust	-
 S06	Working directory	runtime-smoke	-
 R01	Normal vs elevated users		Native jobs do not establish both effective roles
 R02	Resource access permissions	c4-directory-permissions	Unix release binary refuses boot before ledger initialization with an E02 denial and recovers after restoring access; other resources not covered
