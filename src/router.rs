@@ -175,6 +175,8 @@ struct DomainEntry {
     draining: Vec<DrainingEntry>,
     association_declaration: Option<Arc<PreparedAssociationDeclaration>>,
     association_predecessor_pending: bool,
+    // Only the current rolling transition can still update the observer mirror.
+    rolling_observation: Option<Arc<()>>,
 }
 
 /// Core Atelier Kernel Router: manages domain routes, generates message IDs,
@@ -516,6 +518,7 @@ impl KernelRouter {
                 draining: Vec::new(),
                 association_declaration: None,
                 association_predecessor_pending: false,
+                rolling_observation: None,
             });
         // Clean up any leftover routes from a prior generation before binding the new instance.
         for h in entry.handlers.keys() {
@@ -530,6 +533,7 @@ impl KernelRouter {
         entry.instance_id = instance_id;
         entry.status = DomainStatus::Spawning;
         entry.pipe_tx = Some(pipe_tx);
+        entry.rolling_observation = None;
         self.observer
             .record_domain_state(domain_id, instance_id, DomainStatus::Spawning, None);
 
@@ -556,6 +560,7 @@ impl KernelRouter {
                 draining: Vec::new(),
                 association_declaration: None,
                 association_predecessor_pending: false,
+                rolling_observation: None,
             });
         entry.candidate = Some(CandidateEntry {
             instance_id: candidate_instance_id,
@@ -583,31 +588,69 @@ impl KernelRouter {
     pub fn commit_candidate(&self, domain_id: &str, candidate_instance_id: u64) -> bool {
         let gate = self.domain_gate(domain_id);
         let _domain_guard = gate.lock();
-        self.commit_candidate_locked(domain_id, candidate_instance_id, false, || true).is_some()
+        if let Some((_, observation)) =
+            self.commit_candidate_locked(domain_id, candidate_instance_id, false, || true)
+        {
+            self.observe_candidate_publication(domain_id, candidate_instance_id, &observation);
+            true
+        } else {
+            false
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn commit_candidate_declaration(
-        &self, domain_id: &str, candidate_instance_id: u64,
+        &self,
+        domain_id: &str,
+        candidate_instance_id: u64,
     ) -> Option<Arc<PreparedAssociationDeclaration>> {
         let gate = self.domain_gate(domain_id);
         let _domain_guard = gate.lock();
-        self.publish_managed_candidate_locked(domain_id, candidate_instance_id, || true)
+        let (declaration, observation) =
+            self.publish_managed_candidate_locked(domain_id, candidate_instance_id, || true)?;
+        self.observe_candidate_publication(domain_id, candidate_instance_id, &observation);
+        Some(declaration)
     }
 
     /// Caller holds this domain's frame gate and Supervisor state across the
     /// publication and installation. Router readers are excluded by these
     /// existing directory locks until the selected generation is installed.
     pub(crate) fn publish_managed_candidate_locked(
-        &self, domain_id: &str, candidate_instance_id: u64, publish: impl FnOnce() -> bool,
-    ) -> Option<Arc<PreparedAssociationDeclaration>> {
-        self.commit_candidate_locked(domain_id, candidate_instance_id, true, publish).flatten()
+        &self,
+        domain_id: &str,
+        candidate_instance_id: u64,
+        publish: impl FnOnce() -> bool,
+    ) -> Option<(Arc<PreparedAssociationDeclaration>, Weak<()>)> {
+        let (declaration, observation) =
+            self.commit_candidate_locked(domain_id, candidate_instance_id, true, publish)?;
+        Some((
+            declaration.expect("managed publication confirms omissions"),
+            observation,
+        ))
+    }
+
+    pub(crate) fn observe_candidate_publication(
+        &self,
+        domain_id: &str,
+        generation: u64,
+        observation: &Weak<()>,
+    ) {
+        self.observer.record_domain_state_if_current(
+            domain_id,
+            generation,
+            DomainStatus::Active,
+            Some("rolling_update_committed"),
+            Some(observation),
+        );
     }
 
     fn commit_candidate_locked(
-        &self, domain_id: &str, candidate_instance_id: u64, confirm_omission: bool,
+        &self,
+        domain_id: &str,
+        candidate_instance_id: u64,
+        confirm_omission: bool,
         publish: impl FnOnce() -> bool,
-    ) -> Option<Option<Arc<PreparedAssociationDeclaration>>> {
+    ) -> Option<(Option<Arc<PreparedAssociationDeclaration>>, Weak<()>)> {
         let mut domains = self.domains.write();
         let mut routes = self.routes.write();
         if let Some(entry) = domains.get_mut(domain_id) {
@@ -646,16 +689,13 @@ impl KernelRouter {
                     {
                         declaration.serialize_with_predecessor();
                     }
-                    self.observer.record_domain_state(
-                        domain_id,
-                        candidate_instance_id,
-                        DomainStatus::Active,
-                        Some("rolling_update_committed"),
-                    );
                     for h in entry.handlers.keys() {
                         routes.insert(format!("{domain_id}.{h}"), domain_id.to_string());
                     }
-                    return Some(entry.association_declaration.clone());
+                    let observation = Arc::new(());
+                    let pending = Arc::downgrade(&observation);
+                    entry.rolling_observation = Some(observation);
+                    return Some((entry.association_declaration.clone(), pending));
                 }
             }
         }
@@ -1347,6 +1387,7 @@ impl KernelRouter {
                         draining: Vec::new(),
                         association_declaration: None,
                         association_predecessor_pending: false,
+                        rolling_observation: None,
                     });
                     if let Some(candidate) = entry.candidate.as_mut()
                         .filter(|candidate| Some(candidate.instance_id) == origin)
@@ -1372,7 +1413,9 @@ impl KernelRouter {
                             for target in &registered_routes {
                                 routes.insert(target.clone(), source_domain.to_string());
                             }
-                            self.observer.record_domain_state(source_domain, entry.instance_id, DomainStatus::Active, None);
+                            if entry.rolling_observation.is_none() {
+                                self.observer.record_domain_state(source_domain, entry.instance_id, DomainStatus::Active, None);
+                            }
                             Ok("active")
                         }
                     }
@@ -2769,8 +2812,10 @@ impl KernelRouter {
                 draining: Vec::new(),
                 association_declaration: None,
                 association_predecessor_pending: false,
+                rolling_observation: None,
             });
         entry.status = DomainStatus::Faulted;
+        entry.rolling_observation = None;
         self.observer.record_domain_state(
             domain_id,
             entry.instance_id,
@@ -2797,7 +2842,8 @@ impl KernelRouter {
         let removed_entry = {
             let mut domains = self.domains.write();
             let mut routes = self.routes.write();
-            if let Some(entry) = domains.remove(domain_id) {
+            if let Some(mut entry) = domains.remove(domain_id) {
+                entry.rolling_observation = None;
                 for h in entry.handlers.keys() {
                     routes.remove(&format!("{domain_id}.{h}"));
                 }
@@ -2918,6 +2964,7 @@ impl KernelRouter {
                 entry.instance_id
             );
             entry.status = final_status;
+            entry.rolling_observation = None;
             self.observer
                 .record_domain_state(domain_id, generation, final_status, Some(reason));
             old_pipe = entry.pipe_tx.take();

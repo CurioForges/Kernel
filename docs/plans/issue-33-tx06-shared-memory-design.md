@@ -1,6 +1,6 @@
 # TX-06 · 滚动接任的共享内存设计与验收
 
-配套文档为 [TX-01 至 TX-22 源证据](issue-33-kernel-atomic-transactions.md)。下文保留 TX-06 的动机、未来接入设计和原型证据。本文件保留实施前设计和独立模块验收。当前 TX-06 实际接线与全量测试记录见 [施工与证据](issue-33-kernel-atomic-transactions.md#tx-0122-施工与证据)。Router/Supervisor 实现使用既有临界区内 CAS 与目录物化，relay 直接按共享字读取。
+配套文档为 [TX-01 至 TX-22 源证据](issue-33-kernel-atomic-transactions.md)。下文保留 TX-06 的基线、实施前设计、原型和独立模块证据。当前实现使用既有临界区内 CAS 与目录物化，relay 直接按共享字读取。实际接线、全量测试与最终帧门故障注入见 [施工与证据](issue-33-kernel-atomic-transactions.md#tx-0122-施工与证据) 和 [架构复审修订](issue-33-kernel-atomic-transactions.md#架构复审修订)。发布前已收到所有 Prepare ACK；发布及本地装配无需等待控制面应答、持久确认或观察 History。接任观察延迟时，旧通知失效由 Router 当前条目决定。
 
 当前模块的接口和布局见 [transactions.rs](../../src/transactions.rs)。实现采用锁定的 `shared_memory 0.12.4`，ABI v1 在带会话 UUID 的名称下映射一个 offset 0、自然对齐的本机 `AtomicU64`。POSIX 名称以 URL-safe Base64 保留完整 UUID，含前导斜线仍短于 Darwin 的 31 字节限制。Windows 后备文件名使用小写 UUID 十六进制，避免大小写折叠造成别名。下文的 128 字节/offset 64 属于早期原型示例。 [Darwin XNU 定义](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/posix_shm.h#L52)
 

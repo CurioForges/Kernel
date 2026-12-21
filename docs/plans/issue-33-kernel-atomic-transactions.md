@@ -4,11 +4,11 @@
 
 ## 审计结论
 
-- **TX-06 提供实现动机。** 同一域的滚动接任有多个对外生效点，源码已确认。独立 TCP 转发进程、Router 和 Supervisor 在同一代接任中分别切换。原读路径审计、接入设想和前期原型证据保留在 [TX-06 共享内存设计](issue-33-tx06-shared-memory-design.md)，供后续单独接入时使用。独立模块验收作为前一阶段证据，本阶段接入 TX-06。
-- **保留既有契约。** TX-01–05、TX-07–18、TX-21–22 的现有边界分别是启动/停止阶段、代际清理、各消息交付、SQLite 事务或有界观察。下文列明观察到的窗口及其处置。TX-07 留作未来接入滚动更新时的取消路径参考。
+- **TX-06 接入统一发布。** 基线上的独立 TCP 转发进程、Router 和 Supervisor 在同一代接任中分别切换。现有实现让它们遵循同一个共享提交点。基线读路径、设计和前期原型保留在 [TX-06 共享内存设计](issue-33-tx06-shared-memory-design.md)。
+- **保留既有契约。** TX-01–05、TX-08–18、TX-21–22 各自沿用启动/停止阶段、代际清理、消息交付、SQLite 事务或有界观察的边界。TX-07 是 TX-06 的发布前取消路径，TX-21 沿用既有恢复入口并使用已发布代际。
 - **另行评估 TX-19/20。** 源码给出了文件与索引失配的故障路径。C4 的恢复责任在 ObjectHub，跨持久资源的崩溃恢复需另定契约。
 
-判断口径为同一个契约事实是否必须一起生效、是否已有单一发布点，以及失败后哪一组件能恢复事实。表中“判据”是对基线边界的可执行验收描述，均未在产品运行时执行。源码可达路径与实测、故障路径与产品缺陷分别注明。
+判断口径为同一个契约事实是否必须一起生效、是否已有单一发布点，以及失败后哪一组件能恢复事实。逐项判据说明基线上的可执行验收，真实运行结果以施工表及两轮验收记录为准。
 
 ## #35 独立模块实现
 
@@ -23,7 +23,7 @@
 
 HUR 另执行了仓库 `cargo test --locked`，240 项通过、14 项按套件标记忽略，退出码为 0。`cargo build --locked --release` 通过。新文件的 `rustfmt --edition 2024 --check src/transactions.rs` 通过。全仓 `cargo fmt --check` 仍报告 `src/core` 的基线格式差异，本次未改动这些文件。HUR 日志位于 `%TEMP%\kernel-pr35-final-1a9ae501`。
 
-正常关闭后仍持有的视图可见零值，因而不能选出版本。强制退出前后的测试分别观察到 A 与已提交的 B 遗留在旧视图中，新会话均拒绝旧版本，并从自己的基线发布。测试使用已确认退出的自有子进程和精确的会话 ID 清理夹具遗留对象；这没有增加生产侧的孤儿扫描。其余四个目标为 Linux ARM64、Windows ARM64、macOS x86_64 与 macOS ARM64，均未运行。所有 TX-06 产品接入验收仍属于后续工作。
+正常关闭后仍持有的视图可见零值，因而不能选出版本。强制退出前后的测试分别观察到 A 与已提交的 B 遗留在旧视图中，新会话均拒绝旧版本，并从自己的基线发布。测试使用已确认退出的自有子进程和精确的会话 ID 清理夹具遗留对象；这没有增加生产侧的孤儿扫描。其余四个目标为 Linux ARM64、Windows ARM64、macOS x86_64 与 macOS ARM64，均未运行。下面记录随后的 TX-06 产品接入和验收。
 
 ## TX-01～22 施工与证据
 
@@ -36,8 +36,8 @@ HUR 另执行了仓库 `cargo test --locked`，240 项通过、14 项按套件�
 | TX-03 域启动 | 沿用端点、注册、应用 Ready 和初始 ingress | Python/Node 端口生命周期套件和注册套件 |
 | TX-04 域停止 | 沿用标记、撤入口、进程等待及停止状态 | `test_explicit_stop_does_not_auto_restart`、双端口停止 |
 | TX-05 域重启 | 沿用原进程回收后再启动 | `boot_manual_restart_and_saved_spec_preserve_environment_without_parent_mutation` |
-| TX-06 滚动接任 | 接入单域共享发布，候选到齐才执行 CAS | `supervisor::transaction_cutover` 真实双端口、SDK、控制查询和故障矩阵 |
-| TX-07 候选取消 | TX-06 的同一 Prepare 取消路径 | 坏注册、启动错误、Ready 超时、映射准备失败、各 relay ACK 失败和发布前退出 |
+| TX-06 滚动接任 | 接入单域共享发布，候选到齐才执行 CAS | `supervisor::transaction_cutover` 真实双端口、SDK、控制查询、最终帧门和观察延迟 |
+| TX-07 候选取消 | TX-06 的同一 Prepare 取消路径 | 坏注册、启动错误、Ready 超时、夹具拒绝会话准备、各 relay ACK 失败和发布前退出 |
 | TX-08 动态接入 | 保留独立控制操作和现有有界容量 | `control_detach` 的 attach/detach 与会话释放 |
 | TX-09 运行域故障 | 保持旧进程、路由和在途清理边界 | `test_stale_instance_fault_does_not_revoke_new_domain_instance`、自动重启与退出测试 |
 | TX-10 处理器注册 | 继续在 Router 内批量验证与登记 | 全量严格契约套件，含 `registration_byte_budget_is_inclusive_and_atomic`。Dot 的原生双平台试接各 1 项仅作独立参考 |
@@ -48,11 +48,11 @@ HUR 另执行了仓库 `cargo test --locked`，240 项通过、14 项按套件�
 | TX-15 数据插入 | 继续由 Storage 的局部 SQLite 事务负责 | Storage 可靠性、索引与关联写入回归 |
 | TX-16 数据更新 | 同一事务更新源数据、派生关联及索引 | Storage 可靠性、条件更新和索引回归 |
 | TX-17 数据删除 | 保持 Storage 的保护和持久写入 | Storage 可靠性、删除和受保护数据回归 |
-| TX-18 原子数据关联 | 保持 #25 的运行代际交接、接任后确认与告警 | SDK 的 `storage_associations` 和 `boot_associations_recover_across_native_process_exit` |
+| TX-18 原子数据关联 | 保持 #25 的运行代际交接、接任后确认与告警 | SDK 的 `storage_associations`、`boot_associations_recover_across_native_process_exit` 和真实 SQLite 写锁下的 TX-06 交接 |
 | TX-19 文件对象提交 | 维持文件及索引由 ObjectHub 管理 | C4 实际对象/索引往返和重启加载，见下方恢复决策 |
 | TX-20 文件对象删除 | 保持原 unlink 与索引删除顺序 | C4 删除和缺文件幂等回归，见下方恢复决策 |
-| TX-21 relay 恢复 | 保留 monitor 原恢复入口，恢复后端从当前权威接任取得 | TX-06 发布后杀死实际 relay，另一端口仍用新代，替代进程也恢复新代 |
-| TX-22 订阅与注销 | 保持快照、订阅及有界分发的现有契约 | Python/Node 域状态丢失及重订阅测试 |
+| TX-21 relay 恢复 | 保留 monitor 原恢复入口，恢复后端从当前权威接任取得 | relay 在 Prepare ACK 前退出恢复旧代，在全部 ACK 后或已发布时退出恢复新代 |
+| TX-22 订阅与注销 | 保持快照、订阅及有界分发的现有契约 | Python/Node 域状态丢失及重订阅测试，延迟的 `Active` 不覆盖已记录的同代 `Faulted` |
 
 **C4 决策留待业主。** 当前 Hub 的锁覆盖同一进程的目录操作。现有测试验证文件/索引正常往返、缺失文件处理和重启加载。跨 OS 文件操作与 SQLite 持久提交仍存在故障窗口。需要明确新索引只有在文件就位后可见，还是允许恢复缺失文件/索引。在删除方向，也需要决定 unlink 成功后 SQLite 删除失败时，重启应清理旧索引还是报告待恢复对象。两个问题由 ObjectHub/C4 负责，属于持久恢复契约。TX-06 的运行时提交字无法缩小这些崩溃窗口，本轮没有改动 ObjectHub。
 
@@ -63,7 +63,7 @@ Supervisor 使用既有每域 operation 锁持有发布者。实际 relay 首次
 所有 relay 就绪后，Supervisor 按既有帧门 → 该域 state → Router 目录原写锁的顺序进入短临界区。在 Router 持有既有目录锁、且候选仍有效时调用 CAS；本地进程、契约、路由和旧管道归属在这些锁保护下物化同一发布，释放锁后才做 #25 SQLite 确认及旧代清理。Router 普通投递仍在同一次目录读中取 pipe/contract。运行与控制查询逐域以 Supervisor state 锁内的一次 Router 目录快照取得同代结果；没有跨域全局快照保证。零端口以本进程原子字执行同样的发布，已有连接和旧 IPC 路径继续按旧代排空。
 
 恢复时原操作所有者读取发布者的 epoch，结合既有当前进程的绑定安装新 relay；父进程旧 `backend` 配置仍用于普通未激活端口，已发布的滚动接任以后端的现行进程绑定为准。旧 TCP 连接计数继续使用原地址。准备错误和发布前候选退出不执行 CAS；发布后发现进程或 relay 已退出时，按已发布代进入既有故障或恢复流程。
-### 本轮验收记录
+### 首次接线验收记录
 
 双端 master 均核对为 `ea5e9b34344f89426702ae88d29c31930da76730`，堆叠本地 `1a52301`。最终 Windows 和 Debian 测试的实现及故障夹具文件摘要相符。Debian 第一轮原生全量通过，磁盘上的日志压力用例用时约 229 秒。最终复跑将隔离 checkout 的 `source/tmp` 链到新建的 `/dev/shm/atelier-tx06-data-2Xkguv`，没有改变产品代码或自动化时限。
 
@@ -81,6 +81,36 @@ Supervisor 使用既有每域 operation 锁持有发布者。实际 relay 首次
 证据目录为 HUR 的 `%TEMP%\kernel-pr35-tx06-hur-final-89cdd69d`（`fault-final.log`、`full.log`、`release-build.log`、`rust-sdk-e2e.log`）及 Debian 的 `/var/tmp/atelier-tx06-QbXIYO`（`fault-final.log`、`full-final.log`、`rust-sdk-e2e.log`）。静态检查 `scripts/check_docs.py` 和 `git diff --check` 通过；全仓 `cargo fmt --check` 仍报告既有 `src/core` 格式差异。
 
 未运行 Windows ARM64、Linux ARM64、macOS x64/ARM64 或长期运行检查。故障矩阵只使用正常业务入口和对自有测试进程的控制。C4 跨持久资源的崩溃未注入。
+
+### 架构复审修订
+
+复核双端 `master` 仍为 `ea5e9b34344f89426702ae88d29c31930da76730`。本轮以本地 `bb6ead10d212a75d403dbb96cbe3ebae694aa7ba` 为接线基线，逐项复核上表。统一发布仍只接入 TX-06，TX-07 走同一取消路径。TX-18、TX-21 与 TX-22 是此次回归的相邻边界，各自的事实与恢复仍由原模块负责。TX-19/20 的跨持久资源判据留待业主决定。
+
+最终帧门内先完成候选存活检查，随后 Router 写锁内执行 CAS、物化目录、移动旧 pipe 和交接 #25 内存声明句柄。`supersede` 与前序标记只做原子内存访问。Supervisor 在释放 state 与帧门前安装新进程。TCP 按共享字选代，IPC 在目录释放后可固定已就绪的 pipe 与契约，候选的入站帧仍经过原帧门。控制和装配查询用 state → Router 锁序，等 Supervisor 安装完成才取得同一域的目录与进程。旧 TCP 连接与已投递 IPC 沿旧代完成。`#25` 仍在接任后确认 SQLite，确认失败走现有警告并保留已提交的保护关系。 [Router](../../src/router.rs#L618) · [Supervisor](../../src/supervisor/mod.rs#L1615) · [关联声明](../../src/services/storage/associations.rs#L265) · [SQLite 确认](../../src/services/storage/associations.rs#L390)
+
+接任观察在帧门、state、Router 目录写锁释放后才进入 History。Router 条目持有当前观察标记，状态变更、卸载或下一次发布使旧标记失效。Observer 在自己的锁内判断标记是否仍有效，直接复用已有镜像修订号和事件投递。镜像可晚于进程、端口与路由，仍保持最新真实状态。每域 operation 锁继续串行同域生命周期操作，`UpdateDomain` 的回复在 #25 确认后返回。普通 IPC 与观察历史的现有调用关系沿用原契约。 [Router 观察入口](../../src/router.rs#L632) · [Observer](../../src/services/observer.rs#L76)
+
+| 隔离验证 | 判据与观察 |
+| --- | --- |
+| 最后 Prepare → 帧门 | 夹具在全部 relay ACK 后、最终帧门及 state 锁内暂停，两个端口仍读旧。此处终止候选时，最终存活检查拒绝发布，旧 TCP、IPC、装配保持不变。会话准备拒绝由夹具触发，OS 创建映射失败沿现有错误返回，未注入 OS 映射调用故障。 |
+| relay 控制不可用 | 各 relay 在 ACK 前退出时 Prepare 失败并按旧代恢复。全部 ACK 后，夹具在同一最终帧门终止一个 relay，存活端口接任，替代 relay 加入已提交新代。成功返回后再退出一次 relay，接替仍读新代。另一端口上的旧连接和已启动 IPC 继续归旧代并正常排空。 |
+| SQLite 持写锁、History 延迟 | 候选已准备后，用独立 SQLite 连接持有 `BEGIN IMMEDIATE`，同时锁住真正的 Observer History。两个 TCP 端口和真实控制快照已读到新代 PID/路由。在 SQLite 确认报出既有警告后，旧持久保护仍在；解锁再正常接任，声明确认解除旧保护。 |
+| 延迟观察与候选退出 | 用一次性屏障延迟接任通知，TCP、真实 SDK IPC 与 QueryDomainAssembly 已返回新代。在屏障内终止已接任进程，从原生 IPC EOF 观察到该代 `Faulted`；放行迟到的 `Active` 后，镜像及修订仍为 `Faulted`。 |
+
+故障用例和帧门屏障见 [transaction_cutover.rs](../../tests/cases/lifecycle/transaction_cutover.rs#L190)。四项共同覆盖真实双端口、Windows 命名管道、Debian Unix 域套接字、Python SDK 进程和独立 relay 子进程。History 锁的用例验证已发布 TCP/控制查询可用。业务 IPC 回执以仅延迟接任通知的用例为证据，业务帧继续沿原观察路径。
+
+| 原生目标 | 架构复审后的实跑命令 | 通过 / 失败 / 默认忽略 |
+| --- | --- | --- |
+| HUR Windows x64，Rust 1.97.1 MSVC | `cargo test --locked -- --test-threads=2` | 244 / 0 / 14 |
+| HUR Windows x64，Rust 1.97.1 MSVC | `cargo test --locked --lib supervisor::transaction_cutover:: -- --test-threads=1` | 4 / 0 / 0 |
+| Debian 12 x64，Linux 6.1.0-28-amd64，Rust 1.97.1 | `cargo +1.97.1 test --locked -- --test-threads=2` | 260 / 0 / 14 |
+| Debian 12 x64，Linux 6.1.0-28-amd64，Rust 1.97.1 | `cargo +1.97.1 test --locked --lib supervisor::transaction_cutover:: -- --test-threads=1` | 4 / 0 / 0 |
+| Windows x64 和 Debian 12 x64 | `cargo build --manifest-path sdk/rust/Cargo.toml --example domain` 和 `cargo test --locked --test rust_sdk_e2e -- --ignored --test-threads=1`。Debian 加 `+1.97.1` 并将 SDK 示例构建到 `sdk/rust/target`。 | 两端各 5 / 0 / 0 |
+| Windows x64 和 Debian 12 x64 | `cargo build --locked --release`。Debian 加 `+1.97.1`。 | 两端退出码均为 0 |
+
+全量计数按顶层结果计算。14 个默认忽略项里，5 个 Rust SDK 用例单独执行，5 个子进程夹具由父回归调用，4 个手动 StorageQuery 基准仍按默认忽略。Windows ARM64、Linux ARM64、macOS x64/ARM64、72 小时/30 天长跑和 TX-19/20 的跨持久资源故障均未运行。
+
+四份变更源码在两端测试时的 SHA-256 一致。Windows 日志在 `%TEMP%\kernel-pr35-review-e613631c`（`full.log`、`fault.log`、`release-build.log`、`rust-sdk-e2e.log`）。Debian 日志在 `/var/tmp/atelier-tx06-QbXIYO`（`review-source.sha256`、`review-full.log`、`review-fault.log`、`review-rust-sdk-e2e-local.log`、`review-release-build.log`）。`git diff --check`、`rustfmt --edition 2024 --check tests/cases/lifecycle/transaction_cutover.rs` 和 `scripts/check_docs.py` 通过。全仓 `cargo fmt --check` 报告既有格式差异。
 
 ## 组件依赖与事实归属
 

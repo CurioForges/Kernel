@@ -46,7 +46,8 @@ async def ready():
   server.daemon_threads=True
   binding.append(server)
   threading.Thread(target=server.serve_forever,daemon=True).start()
-asyncio.run(d.run_async(on_start=ready))
+associations=[dict(group_id='cutover',members=[dict(domain=member,record_id='row',path='/value') for member in (name,'peer')])] if tag=='bound' else None
+asyncio.run(d.run_async(on_start=ready,storage_associations=associations))
 "#;
 
 fn specs(name: &str, tag: &str, ports: &[SocketAddr]) -> DomainProcessSpec {
@@ -156,6 +157,35 @@ fn assert_live(reader: &DomainPipeClient, ports: &[SocketAddr], tag: &str) -> Va
     snapshot
 }
 
+fn assert_control(name: &str, tag: &str) -> u32 {
+    let reply =
+        crate::frontend::control::client::request(name, Some("fixture"), json!({"op":"snapshot"}))
+            .unwrap();
+    let body = &reply["data"];
+    let service = body["domains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["domain_id"] == "service")
+        .unwrap();
+    let mut registered = vec![
+        format!("service.{tag}"),
+        "service.ping".to_owned(),
+        "service.hold".to_owned(),
+    ];
+    registered.sort_unstable();
+    assert_eq!(service["routes"], json!(registered));
+    let published: Vec<_> = body["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|route| route.starts_with("service."))
+        .collect();
+    assert_eq!(published, registered);
+    service["pid"].as_u64().unwrap() as u32
+}
+
 #[test]
 fn tx06_fault_matrix_restores_only_the_published_generation() {
     let _serial = CUTOVER_TEST.lock();
@@ -220,7 +250,7 @@ fn tx06_fault_matrix_restores_only_the_published_generation() {
         ),
         (
             CutoverFixture {
-                before_publish: Some(Box::new(|candidate| {
+                at_publish: Some(Box::new(|candidate| {
                     let child = candidate.child.as_mut().unwrap();
                     child.kill().unwrap();
                     child.wait().unwrap();
@@ -251,6 +281,20 @@ fn tx06_fault_matrix_restores_only_the_published_generation() {
         json!({}),
     );
     wait_receipt(&inflight, &pending, ContractStatus::Started);
+    // Acknowledged Prepare is complete. Losing one relay's control channel here
+    // must not trigger a second RPC or undo the publication on the healthy relay.
+    *supervisor.inner.cutover_fixture.lock() = Some(CutoverFixture {
+        at_publish: Some(Box::new(move |candidate| {
+            candidate
+                .bindings
+                .iter()
+                .find(|(relay, _)| relay.listen_address() == ports[0])
+                .unwrap()
+                .0
+                .terminate_for_test();
+        })),
+        ..Default::default()
+    });
     let committed = supervisor
         .update_process_domain(
             "service",
@@ -306,37 +350,6 @@ fn tx06_prepared_ingress_does_not_serialize_other_domain_operations() {
     let mut held = connect_tag(ports[0], "old");
     let name = format!("tx06-{}", uuid::Uuid::new_v4().simple());
     let _channel = crate::frontend::control::spawn(&kernel, &name, Some("fixture".into())).unwrap();
-    let assert_control = |tag: &str, pid: u32| {
-        let reply = crate::frontend::control::client::request(
-            &name,
-            Some("fixture"),
-            json!({"op":"snapshot"}),
-        )
-        .unwrap();
-        let body = &reply["data"];
-        let service = body["domains"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|entry| entry["domain_id"] == "service")
-            .unwrap();
-        assert_eq!(service["pid"], pid);
-        let mut registered = vec![
-            format!("service.{tag}"),
-            "service.ping".to_owned(),
-            "service.hold".to_owned(),
-        ];
-        registered.sort_unstable();
-        assert_eq!(service["routes"], json!(registered));
-        let published: Vec<_> = body["routes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(Value::as_str)
-            .filter(|route| route.starts_with("service."))
-            .collect();
-        assert_eq!(published, registered);
-    };
     let (prepared, wait_prepared) = mpsc::channel();
     let (resume, wait_resume) = mpsc::channel();
     *supervisor.inner.cutover_fixture.lock() = Some(CutoverFixture {
@@ -359,7 +372,10 @@ fn tx06_prepared_ingress_does_not_serialize_other_domain_operations() {
         });
         wait_prepared.recv_timeout(Duration::from_secs(8)).unwrap();
         assert_eq!(assert_live(&reader, &ports, "old"), old);
-        assert_control("old", old["process"]["pid"].as_u64().unwrap() as u32);
+        assert_eq!(
+            u64::from(assert_control(&name, "old")),
+            old["process"]["pid"].as_u64().unwrap()
+        );
         assert!(
             supervisor
                 .inner
@@ -404,7 +420,193 @@ fn tx06_prepared_ingress_does_not_serialize_other_domain_operations() {
             committed.instance_id
         );
         assert_eq!(tcp_read(&mut held).unwrap(), "old");
-        assert_control("new", committed.new_pid);
+        assert_eq!(assert_control(&name, "new"), committed.new_pid);
     });
     finish_connection(held);
+}
+
+#[test]
+fn tx06_final_publish_does_not_wait_for_sqlite_or_observer_history() {
+    let _serial = CUTOVER_TEST.lock();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cutover.sqlite3");
+    let kernel = Arc::new(AtelierKernel::open_with_db_and_root(&path, dir.path()).unwrap());
+    let supervisor = kernel.supervisor();
+    let reader = kernel.attach_domain("reader");
+    let ports = allocate_ports();
+    supervisor
+        .spawn_process_domain(specs("service", "bound", &ports))
+        .unwrap();
+    let old = assert_live(&reader, &ports, "bound");
+    let name = format!("tx06-{}", uuid::Uuid::new_v4().simple());
+    let _channel = crate::frontend::control::spawn(&kernel, &name, Some("fixture".into())).unwrap();
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.busy_timeout(Duration::from_secs(3)).unwrap();
+    let protected = || -> i64 {
+        db.query_row(
+            "SELECT count(*) FROM storage_association_members WHERE group_id='cutover' AND domain='service' AND protected=1",
+            [], |row| row.get(0),
+        ).unwrap()
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while protected() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "old declaration was never confirmed"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    let (ready, wait_ready) = mpsc::channel();
+    let (resume, wait_resume) = mpsc::channel();
+    let (installed, wait_installed) = mpsc::channel();
+    *supervisor.inner.cutover_fixture.lock() = Some(CutoverFixture {
+        at_publish: Some(Box::new(move |candidate| {
+            ready.send(candidate.pid).unwrap();
+            wait_resume.recv_timeout(Duration::from_secs(8)).unwrap();
+        })),
+        before_observation: Some(Box::new(move || installed.send(()).unwrap())),
+        ..Default::default()
+    });
+    let committed = thread::scope(|scope| {
+        let update = scope.spawn(|| {
+            supervisor
+                .update_process_domain(
+                    "service",
+                    Some(specs("service", "new", &ports)),
+                    None,
+                    Duration::from_secs(5),
+                )
+                .unwrap()
+        });
+        let candidate = wait_ready.recv_timeout(Duration::from_secs(8)).unwrap();
+        for port in ports {
+            finish_connection(connect_tag(port, "bound"));
+        }
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        kernel.observer().with_history_locked(|| {
+            resume.send(()).unwrap();
+            wait_installed.recv_timeout(Duration::from_secs(3)).unwrap();
+            for port in ports {
+                finish_connection(connect_tag(port, "new"));
+            }
+            let (report, snapshot) = mpsc::channel();
+            let name = &name;
+            scope.spawn(move || report.send(assert_control(name, "new")).unwrap());
+            assert_eq!(
+                snapshot.recv_timeout(Duration::from_secs(3)).unwrap(),
+                candidate
+            );
+            assert_eq!(protected(), 1);
+            assert!(!update.is_finished());
+        });
+        update.join().unwrap()
+    });
+    assert_ne!(
+        committed.new_pid,
+        old["process"]["pid"].as_u64().unwrap() as u32
+    );
+    assert!(
+        committed
+            .association_warnings
+            .iter()
+            .any(|warning| warning.group_id.as_deref() == Some("cutover")
+                && warning.reason == "association_declaration_failed")
+    );
+    assert_eq!(protected(), 1);
+    db.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(
+        assert_live(&reader, &ports, "new")["instance_id"],
+        committed.instance_id
+    );
+    let recovered = supervisor
+        .update_process_domain(
+            "service",
+            Some(specs("service", "recovered", &ports)),
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    assert!(
+        recovered
+            .association_warnings
+            .iter()
+            .any(|warning| warning.group_id.as_deref() == Some("cutover")
+                && warning.reason == "association_omitted_at_startup")
+    );
+    assert_eq!(protected(), 0);
+    assert_live(&reader, &ports, "recovered");
+}
+
+#[test]
+fn tx06_delayed_observation_cannot_overwrite_a_committed_process_exit() {
+    let _serial = CUTOVER_TEST.lock();
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let supervisor = kernel.supervisor();
+    let reader = kernel.attach_domain("reader");
+    let ports = allocate_ports();
+    supervisor
+        .spawn_process_domain(specs("service", "old", &ports))
+        .unwrap();
+    let old = assert_live(&reader, &ports, "old");
+    let observed = || {
+        let state = kernel.observer().domain_state_snapshot().details.unwrap();
+        state["domains"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["domain_id"] == "service")
+            .unwrap()
+            .clone()
+    };
+    let (installed, wait_installed) = mpsc::channel();
+    let (resume, wait_resume) = mpsc::channel();
+    *supervisor.inner.cutover_fixture.lock() = Some(CutoverFixture {
+        before_observation: Some(Box::new(move || {
+            installed.send(()).unwrap();
+            wait_resume.recv_timeout(Duration::from_secs(10)).unwrap();
+        })),
+        ..Default::default()
+    });
+    thread::scope(|scope| {
+        let update = scope.spawn(|| {
+            supervisor
+                .update_process_domain(
+                    "service",
+                    Some(specs("service", "new", &ports)),
+                    None,
+                    Duration::from_secs(5),
+                )
+                .unwrap()
+        });
+        wait_installed.recv_timeout(Duration::from_secs(8)).unwrap();
+        assert_eq!(observed()["instance_id"], old["instance_id"]);
+        let new = assert_live(&reader, &ports, "new");
+        let control = supervisor.inner.control("service").unwrap();
+        {
+            let mut state = control.state.lock();
+            let child = state.process.as_mut().unwrap().child.as_mut().unwrap();
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let fault = loop {
+            let state = observed();
+            if state["status"] == "faulted" {
+                break state;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "new process exit did not reach the observer"
+            );
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(fault["instance_id"], new["instance_id"]);
+        resume.send(()).unwrap();
+        assert_eq!(
+            update.join().unwrap().instance_id,
+            new["instance_id"].as_u64().unwrap()
+        );
+        assert_eq!(observed(), fault);
+    });
 }

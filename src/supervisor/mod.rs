@@ -38,6 +38,8 @@ struct CutoverFixture {
     reject_session: bool,
     terminate_relay: Option<SocketAddr>,
     before_publish: Option<BeforeCutover>,
+    at_publish: Option<BeforeCutover>,
+    before_observation: Option<Box<dyn FnOnce() + Send>>,
 }
 
 pub(crate) fn configure_process_group(_command: &mut Command) {
@@ -1615,12 +1617,18 @@ impl DomainSupervisor {
             let _frames = gate.lock();
             let mut state = control.state.lock();
             let process = candidate.as_mut().unwrap();
+            #[cfg(test)]
+            if let Some(at_publish) = fixture.at_publish.take() {
+                at_publish(process);
+            }
             if self.is_shutting_down() || process.exited() || process.drain.load(Ordering::Acquire) {
                 return Err("candidate lost readiness before commit".into());
             }
-            let declaration = self.inner.router.publish_managed_candidate_locked(
-                id, generation, || prepared.publish(),
-            ).ok_or_else(|| "candidate lost readiness before commit".to_owned())?;
+            let (declaration, observation) = self
+                .inner
+                .router
+                .publish_managed_candidate_locked(id, generation, || prepared.publish())
+                .ok_or_else(|| "candidate lost readiness before commit".to_owned())?;
             process.ingress_active = true;
             state.spec = spec;
             state.stopped = false;
@@ -1628,9 +1636,9 @@ impl DomainSupervisor {
             state.last_spawn = Some(Instant::now());
             let previous = state.process.take();
             state.process = candidate.take();
-            Ok((previous, declaration))
+            Ok((previous, declaration, observation))
         })();
-        let (previous, association_declaration) = match cutover {
+        let (previous, association_declaration, observation) = match cutover {
             Ok(committed) => committed,
             Err(reason) => {
                 self.inner.router.abort_candidate(id, generation);
@@ -1662,6 +1670,15 @@ impl DomainSupervisor {
                 });
             }
         }
+        // Both authoritative views are installed and retirement has been handed
+        // off. A slow observation must not hold the frame or directory locks.
+        #[cfg(test)]
+        if let Some(before_observation) = fixture.before_observation.take() {
+            before_observation();
+        }
+        self.inner
+            .router
+            .observe_candidate_publication(id, generation, &observation);
         let association_warnings = self.inner.router.confirm_association_declaration(id, &association_declaration);
         Ok(DomainUpdateResult {
             domain_id: id.into(),
