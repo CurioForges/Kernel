@@ -60,11 +60,10 @@ def check(exe):
         raise ValueError(f"Native loader omitted required libraries: {sorted(missing)}")
     with exe.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
-    print(json.dumps({"binary_sha256": digest, "interpreter": interpreter,
-                      "direct": needed, "resolved": paths}, sort_keys=True))
+    return {"binary_sha256": digest, "interpreter": interpreter, "direct": needed, "resolved": paths}
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
-    check(parser.parse_args().exe)
+    print(json.dumps(check(parser.parse_args().exe), sort_keys=True))

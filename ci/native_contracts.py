@@ -35,7 +35,6 @@ FAULTS = {
 LINUX_FAULTS = {
     "parent-death": ("lifecycle", "parent_death::sigkill_of_running_kernel_reclaims_its_domain_group_without_sdk"),
 }
-LINUX_LOADER_LANES = frozenset(lane for lane in LANES if lane.startswith("linux-"))
 UNIX_PERMISSION_LANES = frozenset(lane for lane, (os_name, *_) in LANES.items() if os_name != "Windows")
 COMMON = ("kernel-suite", "release-build", "check-config", "runtime-smoke", "python-path-launch")
 SDK_INSTALL_CASES = tuple(f"sdk-install-{language}" for language in ("python", "node", "rust"))
@@ -82,14 +81,18 @@ def coverage(out, evidence):
         if row.get("log") == filename and row.get("status") in {"passed", "failed", "timeout"} and path.exists():
             result = path.read_text(encoding="utf-8", errors="replace")
             available.update(cargo_passed(result))
-    return {key: {"contract": label, "status": ("partial" if note else "observed")
+    rows = {key: {"contract": label, "status": ("partial" if note else "observed")
                   if refs and all(ref in available for ref in refs) else ("not-run" if refs else "not-implemented"),
                   "evidence": [ref for ref in refs if ref in available], "remaining": note}
             for key, label, refs, note in inventory()}
+    if evidence["lane"] not in RELEASE_LANES:
+        rows["B03"].update(status="not-applicable", evidence=[],
+                           reason="The production bundler defines no archive for this lane")
+    return rows
 
 def checks(lane, profile):
     return COMMON + (FULL + tuple(FAULTS) + (tuple(LINUX_FAULTS) if lane.startswith("linux-") else ())
-                     + (("linux-native-libraries",) if lane in LINUX_LOADER_LANES else ())
+                     + ("native-libraries",)
                       + (("c4-directory-permissions",) if lane in UNIX_PERMISSION_LANES else ())
                      + (("runtime-bundle",) if lane in RELEASE_LANES else ())
                      if profile == "full" else ())
@@ -355,9 +358,9 @@ def run_lane(args):
                 for check in SDK_INSTALL_CASES:
                     language = check.removeprefix("sdk-install-")
                     step(check, [sys.executable, ROOT / "ci/native_sdk_install.py", exe, language], 720, env=env)
-            if args.profile == "full" and args.lane in LINUX_LOADER_LANES:
-                step("linux-native-libraries", [sys.executable, ROOT / "ci/native_linux_libraries.py", exe],
-                     35, env=env)
+            if args.profile == "full":
+                step("native-libraries", [sys.executable, ROOT / "ci/native_release_dependencies.py", exe],
+                     45, env=env)
             if args.profile == "full" and args.lane in UNIX_PERMISSION_LANES:
                 step("c4-directory-permissions", [sys.executable, ROOT / "ci/native_c4_permissions.py", exe],
                      60, env=env)

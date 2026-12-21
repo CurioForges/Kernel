@@ -45,7 +45,7 @@ D02	WAL	storage_indexes::kernel_storage_wal_checkpoint_preserves_a_pinned_reader
 D03	Crash recovery	ledger::process_recovery_closes_every_old_nonterminal_and_clears_old_terminal_rows	-
 D04	Durability sync	services::ledger::tests::persistent_ledger_writer_uses_wal_full_sync,services::logs::log_spool::tests::persistent_log_spool_writer_uses_wal_full_sync	Reads WAL and FULL from the two live SQLite writers, not a second connection. VFS/device flush behavior and acknowledged commits after abrupt power loss require separate isolated storage evidence
 D05	Live database contention	preflight::live_sqlite_contention_reports_pending_initialization_and_recovers	-
-D06	Native dependency usable	release-build,runtime-smoke	Runtime launches and opens SQLite; packaging-library inspection separately pending
+D06	Native dependency usable	native-libraries	-
 C01	Thread resource limits		Need controlled and isolated limit, not exhaustion on shared runner
 C02	Lock contention	registration::runtime_queries_finish_while_handler_registration_writes_the_domain_table	-
 C03	Condition variable wait and wake	services::outbox::tests::blocked_outbox_receiver_wakes_for_enqueue_and_close	Real empty outbox waiter wakes on enqueue and explicit close before the receive deadline; does not cover every wake site, spurious wakes, or last-sender drop
@@ -66,8 +66,8 @@ R02	Resource access permissions	c4-directory-permissions	Unix release binary ref
 R03	Handle inheritance	regressions::database_owner_reopens_while_forked_child_holds_inherited_descriptor	Linux pre-exec fork child demonstrably retains the database owner descriptor after parent drop while a new owner can open; post-exec inheritance and other platforms not covered
 R04	Resource exhaustion diagnostic	endpoint::endpoint_bind_reports_descriptor_exhaustion_and_recovers	Linux transport bind reports native EMFILE under an isolated process descriptor budget, then same-path exchange and cleanup recover; not full-runtime diagnostics, other resources, or other platforms
 B01	Conditional compilation	kernel-suite,release-build	Host target compilation; individual cfg path coverage separately tracked
-B02	Dynamic dependencies	linux-native-libraries	Linux release ELF interpreter and DT_NEEDED names resolve to files on the native test host without LD overrides; not clean-host installation, minimum OS, plugin loading, or Windows/macOS
-B03	Packaging and execute bit	runtime-bundle	Runs extracted runtime and compares SDK/template bytes on the four published artifact lanes; Windows Arm and macOS Intel have no release archive
+B02	Dynamic dependencies	native-libraries	-
+B03	Packaging and execute bit	runtime-bundle	-
 B04	Native artifact launch	runtime-smoke	-
 L01	Platform failure diagnostic	diagnostics::natural_child_exit_has_original_code	-
 L02	Text encoding and line endings	supervisor::native_contract_io_tests::diagnostic_reader_preserves_mixed_line_endings_and_unicode,supervisor::log_decode_tests::log_pump_keeps_lines_with_invalid_utf8_but_ipc_pump_rejects_them	-

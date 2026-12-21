@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import native_contracts as native
 import native_linux_libraries as loader
+import native_release_dependencies as native_loader
 
 
 class NativeGateTests(unittest.TestCase):
@@ -94,11 +95,29 @@ class NativeGateTests(unittest.TestCase):
         self.assertTrue(all("c4-directory-permissions" not in native.checks(lane, "basic")
                             for lane in native.LANES))
 
-    def test_linux_loader_observation_is_required_only_on_linux_full_lanes(self):
-        seen = {lane for lane in native.LANES if "linux-native-libraries" in native.checks(lane, "full")}
-        self.assertEqual(seen, {"linux-x64", "linux-arm64"})
-        self.assertTrue(all("linux-native-libraries" not in native.checks(lane, "basic")
-                            for lane in native.LANES))
+    def test_loader_and_sqlite_probe_required_on_all_six_full_lanes(self):
+        for lane in native.LANES:
+            with self.subTest(lane=lane):
+                self.assertIn("native-libraries", native.checks(lane, "full"))
+                self.assertNotIn("native-libraries", native.checks(lane, "basic"))
+
+    def test_system_install_name_extraction_and_separate_sqlite_rejection(self):
+        names = native_loader.macho_install_names(
+            "atelier-kernel:\n"
+            "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1356.0.0)\n")
+        self.assertEqual(names, ["/usr/lib/libSystem.B.dylib"])
+        native_loader.check_no_external_sqlite(names)
+        with self.assertRaises(ValueError):
+            native_loader.macho_install_names("atelier-kernel:\n")
+        for name in ("WINSQLITE3.DLL", "libsqlite3.so.0", "/usr/lib/libsqlite3.0.dylib"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "separate SQLite"):
+                native_loader.check_no_external_sqlite([name])
+
+    def test_bundle_evidence_distinguishes_no_archive_from_unrun_archive(self):
+        for lane in native.LANES:
+            with self.subTest(lane=lane):
+                row = native.coverage(self.output, {"lane": lane, "checks": {}})["B03"]
+                self.assertEqual(row["status"], "not-applicable" if lane not in native.RELEASE_LANES else "not-run")
 
     def test_linux_loader_observation_requires_real_resolution(self):
         with self.assertRaisesRegex(ValueError, "did not resolve"):
@@ -225,7 +244,7 @@ class CoverageInventoryTests(unittest.TestCase):
         self.assertEqual(len({item[0] for item in cases}), 72)
         self.assertTrue(all(refs or note for _, _, refs, note in cases))
         with tempfile.TemporaryDirectory() as directory:
-            coverage = native.coverage(Path(directory), {"checks": {}})
+            coverage = native.coverage(Path(directory), {"lane": "linux-x64", "checks": {}})
         self.assertEqual(coverage["M02"]["status"], "not-implemented")
         self.assertEqual(coverage["M01"]["status"], "not-run")
         self.assertEqual(coverage["P03"]["status"], "not-run")
@@ -234,7 +253,7 @@ class CoverageInventoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)
             log = out / "kernel-suite.log"
-            evidence = {"checks": {"kernel-suite": {"status": "passed", "log": log.name}}}
+            evidence = {"lane": "linux-x64", "checks": {"kernel-suite": {"status": "passed", "log": log.name}}}
             refs = next(refs for key, _, refs, _ in native.inventory() if key == "M06")
             self.assertTrue(any(ref.startswith("transactions::tests::") for ref in refs))
             self.assertTrue(any(ref.startswith("supervisor::transaction_cutover::") for ref in refs))
