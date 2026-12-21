@@ -74,6 +74,124 @@ fn allocate_ports() -> [SocketAddr; 2] {
     [first.local_addr().unwrap(), second.local_addr().unwrap()]
 }
 
+#[cfg(target_os = "linux")]
+const CRASH_PHASE: &str = "ATELIER_TEST_TX06_CRASH_PHASE";
+#[cfg(target_os = "linux")]
+const RELAY_READY: &str = "tx06-publisher-fixture ";
+
+#[cfg(target_os = "linux")]
+#[test]
+fn tx06_publisher_exit_releases_product_relays() {
+    use std::os::unix::process::ExitStatusExt;
+
+    struct Host(Child);
+    impl Drop for Host {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let _serial = CUTOVER_TEST.lock();
+    for (phase, expected) in [("prepared", "old"), ("committed", "new"), ("normal", "new")] {
+        let mut host = Host(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "supervisor::transaction_cutover::tx06_publisher_fixture",
+                    "--nocapture",
+                ])
+                .env(CRASH_PHASE, phase)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let output = host.0.stdout.take().unwrap();
+        let (announce, ready) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(output).lines().map_while(Result::ok) {
+                if let Some(ports) = line.strip_prefix(RELAY_READY) {
+                    let _ = announce.send(serde_json::from_str::<[SocketAddr; 2]>(ports).unwrap());
+                }
+            }
+        });
+        let ports = ready.recv_timeout(Duration::from_secs(20)).unwrap();
+        for port in ports {
+            finish_connection(connect_tag(port, expected));
+        }
+        if phase == "normal" {
+            drop(host.0.stdin.take());
+        } else {
+            host.0.kill().unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            if let Some(status) = host.0.try_wait().unwrap() {
+                if phase == "normal" {
+                    assert!(status.success());
+                } else {
+                    assert_eq!(status.signal(), Some(libc::SIGKILL));
+                }
+                break;
+            }
+            assert!(Instant::now() < deadline, "{phase} publisher stayed alive");
+            thread::sleep(Duration::from_millis(10));
+        }
+        for port in ports {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if TcpStream::connect_timeout(&port, Duration::from_millis(200))
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused)
+                {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{phase} relay still owns {port}");
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn tx06_publisher_fixture() {
+    let Ok(phase) = std::env::var(CRASH_PHASE) else {
+        return;
+    };
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let supervisor = kernel.supervisor();
+    let ports = allocate_ports();
+    supervisor
+        .spawn_process_domain(specs("service", "old", &ports))
+        .unwrap();
+    for port in ports {
+        finish_connection(connect_tag(port, "old"));
+    }
+    let hold = move || {
+        println!("{RELAY_READY}{}", serde_json::to_string(&ports).unwrap());
+        std::io::stdout().flush().unwrap();
+        assert_eq!(std::io::stdin().read_line(&mut String::new()).unwrap(), 0);
+    };
+    if phase == "prepared" {
+        *supervisor.inner.cutover_fixture.lock() = Some(CutoverFixture {
+            before_publish: Some(Box::new(move |_| hold())),
+            ..Default::default()
+        });
+    }
+    supervisor
+        .update_process_domain(
+            "service",
+            Some(specs("service", "new", &ports)),
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    if phase != "prepared" {
+        hold();
+    }
+}
+
 fn tcp_read(stream: &mut TcpStream) -> std::io::Result<String> {
     stream.write_all(b"ping\n")?;
     let mut reply = String::new();

@@ -12,7 +12,11 @@ use uuid::Uuid;
 #[path = "transactions/windows_mapping.rs"]
 mod mapping;
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
+#[path = "transactions/linux_mapping.rs"]
+mod mapping;
+
+#[cfg(all(unix, not(target_os = "linux")))]
 mod mapping {
     use super::*;
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -78,7 +82,11 @@ pub(crate) trait Prepare {
     type Error;
 
     /// Install candidate data under the supplied version without publishing it.
-    fn prepare(&mut self, transaction: Transaction) -> Result<(), Self::Error>;
+    fn prepare(
+        &mut self,
+        transaction: Transaction,
+        publisher: &Publisher,
+    ) -> Result<(), Self::Error>;
 
     /// Release the candidate, including any partial work from a failing step.
     /// This cleanup must not unwind.
@@ -99,10 +107,10 @@ pub(crate) enum TransactionError<E> {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum MappingError {
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "linux")))]
     #[error(transparent)]
     SharedMemory(#[from] shared_memory::ShmemError),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error("invalid transaction word mapping layout")]
@@ -123,12 +131,21 @@ unsafe impl Send for Reader {}
 impl Reader {
     /// Open the initialized session identified by the publisher's control message.
     /// The publisher's control connection determines session liveness.
+    #[cfg(not(target_os = "linux"))]
     pub(crate) fn open(session: Uuid) -> Result<Self, MappingError> {
         Self::from_mapping(session, mapping::open(session)?)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn from_descriptor(
+        session: Uuid,
+        fd: std::os::fd::OwnedFd,
+    ) -> Result<Self, MappingError> {
+        Self::from_mapping(session, mapping::open(fd)?)
+    }
+
     fn from_mapping(session: Uuid, mapping: mapping::Mapping) -> Result<Self, MappingError> {
-        #[cfg(unix)]
+        #[cfg(all(unix, not(target_os = "linux")))]
         if mapping.len() < size_of::<AtomicU64>() {
             return Err(MappingError::InvalidLayout);
         }
@@ -213,6 +230,14 @@ impl Publisher {
         matches!(self.word, PublicationWord::Shared(_))
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn descriptor(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        match &self.word {
+            PublicationWord::Local(_) => None,
+            PublicationWord::Shared(reader) => reader.mapping.descriptor(),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn session(&self) -> Uuid {
         self.session
@@ -263,7 +288,7 @@ impl Publisher {
         };
         for step in preparation.steps.iter_mut() {
             preparation.started += 1;
-            if let Err(error) = step.prepare(preparation.transaction) {
+            if let Err(error) = step.prepare(preparation.transaction, self) {
                 return Err(TransactionError::Prepare {
                     transaction: preparation.abort(),
                     error,

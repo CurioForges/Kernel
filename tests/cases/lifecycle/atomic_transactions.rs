@@ -2,10 +2,15 @@ use super::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[cfg(target_os = "linux")]
+use crate::services::ports::relay_control;
+#[cfg(target_os = "linux")]
+use std::os::fd::OwnedFd;
 
 struct Step<P, A>(P, A);
 
@@ -16,7 +21,7 @@ where
 {
     type Error = &'static str;
 
-    fn prepare(&mut self, transaction: Transaction) -> Result<(), Self::Error> {
+    fn prepare(&mut self, transaction: Transaction, _: &Publisher) -> Result<(), Self::Error> {
         self.0(transaction)
     }
 
@@ -25,17 +30,27 @@ where
     }
 }
 
+fn reader_of(owner: &Publisher) -> Reader {
+    #[cfg(target_os = "linux")]
+    {
+        let fd = owner.descriptor().unwrap().try_clone_to_owned().unwrap();
+        Reader::from_descriptor(owner.session(), fd).unwrap()
+    }
+    #[cfg(not(target_os = "linux"))]
+    Reader::open(owner.session()).unwrap()
+}
+
 #[test]
 fn ordered_prepare_keeps_old_data_visible_until_one_publication() {
     let mut owner = Publisher::new().unwrap();
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "linux")))]
     {
         let PublicationWord::Shared(reader) = &owner.word else {
             unreachable!()
         };
         assert!(reader.mapping.get_os_id().len() <= 31);
     }
-    let reader = Reader::open(owner.session()).unwrap();
+    let reader = reader_of(&owner);
     let old = reader.view().pin().unwrap();
     let data = RefCell::new(HashMap::from([(old, vec!["old"])]));
     let mut first = Step(
@@ -76,7 +91,7 @@ fn ordered_prepare_keeps_old_data_visible_until_one_publication() {
 #[test]
 fn failed_prepare_cleans_partial_and_prior_steps_in_reverse_order() {
     let mut owner = Publisher::new().unwrap();
-    let reader = Reader::open(owner.session()).unwrap();
+    let reader = reader_of(&owner);
     let old = reader.view().pin().unwrap();
     let resources = RefCell::new(Vec::new());
     let reader = &reader;
@@ -156,10 +171,10 @@ fn epoch_exhaustion_does_not_wrap_or_run_prepare() {
 #[test]
 fn concurrent_readers_and_child_pin_across_commit() {
     let mut owner = Publisher::new().unwrap();
-    let reader = Reader::open(owner.session()).unwrap();
+    let reader = reader_of(&owner);
     let view = reader.view();
     let old = view.pin().unwrap();
-    let mut child = Fixture::participant(owner.session());
+    let mut child = Fixture::participant(&owner);
     assert_eq!(child.receive(), "1 1");
 
     thread::scope(|scope| {
@@ -217,10 +232,11 @@ fn concurrent_readers_and_child_pin_across_commit() {
 #[test]
 fn failed_participant_leaves_old_publication_and_replacement_can_join() {
     let mut owner = Publisher::new().unwrap();
+    #[cfg(not(target_os = "linux"))]
     let session = owner.session();
-    let reader = Reader::open(session).unwrap();
+    let reader = reader_of(&owner);
     let old = reader.view().pin().unwrap();
-    let mut gone = Fixture::participant(session);
+    let mut gone = Fixture::participant(&owner);
     assert_eq!(gone.receive(), "1 1");
     gone.child.kill().unwrap();
     assert!(!gone.wait().success());
@@ -250,7 +266,7 @@ fn failed_participant_leaves_old_publication_and_replacement_can_join() {
     assert!(!retained.get());
     assert_eq!(reader.view().pin(), Some(old));
 
-    let mut replacement = Fixture::participant(session);
+    let mut replacement = Fixture::participant(&owner);
     assert_eq!(replacement.receive(), "1 1");
     let next = owner.execute::<&str>(old, &mut []).unwrap();
     assert_eq!(next.version.epoch.get(), 3);
@@ -264,6 +280,7 @@ fn failed_participant_leaves_old_publication_and_replacement_can_join() {
     replacement.close_control();
     assert!(replacement.wait().success());
     drop(reader);
+    #[cfg(not(target_os = "linux"))]
     assert!(Reader::open(session).is_err());
 }
 
@@ -280,12 +297,12 @@ fn normal_owner_exit_closes_the_session_for_new_and_existing_readers() {
 
 fn assert_owner_exit(mode: &str, visible_epoch: u64, abrupt: bool) {
     let mut independent = Fixture::spawn("owner-committed", None);
-    let independent_session = Uuid::parse_str(&independent.receive()).unwrap();
+    let independent_reader = independent.owner_reader();
 
     let mut child = Fixture::spawn(mode, None);
-    let session = Uuid::parse_str(&child.receive()).unwrap();
-    assert_ne!(session, independent_session);
-    let reader = Reader::open(session).unwrap();
+    let reader = child.owner_reader();
+    let session = reader.session;
+    assert_ne!(session, independent_reader.session);
     let old = reader.view().pin().unwrap();
     assert_eq!(old.epoch.get(), visible_epoch);
     if abrupt {
@@ -303,16 +320,25 @@ fn assert_owner_exit(mode: &str, visible_epoch: u64, abrupt: bool) {
         assert_eq!(late.receive(), "missing");
         assert!(late.wait().success());
     }
+    #[cfg(target_os = "linux")]
+    if abrupt {
+        // The held view survives, but the dead publisher cannot hand out
+        // another descriptor over its private channel.
+        assert!(
+            relay_control::receive(
+                child.input.as_ref().unwrap(),
+                &mut [0; relay_control::REQUEST_CAPACITY]
+            )
+            .unwrap()
+            .is_none()
+        );
+    }
+    independent.send("reopen").unwrap();
     assert_eq!(
-        Reader::open(independent_session)
-            .unwrap()
-            .view()
-            .pin()
-            .unwrap()
-            .epoch
-            .get(),
-        2
+        independent.owner_reader().view().pin(),
+        independent_reader.view().pin()
     );
+    assert_eq!(independent_reader.view().pin().unwrap().epoch.get(), 2);
 
     let mut fresh = Publisher::new().unwrap();
     let fresh_baseline = fresh.view().pin().unwrap();
@@ -326,12 +352,13 @@ fn assert_owner_exit(mode: &str, visible_epoch: u64, abrupt: bool) {
     assert_eq!(fresh.view().pin(), Some(new.version));
     assert_eq!(reader.view().pin(), retained_epoch);
     drop(reader);
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "linux")))]
     // Test fixture cleanup only: a force-exited owner can leave an ownerless
     // object. The isolated child's exit is confirmed and this is its exact ID.
     if let Ok(mut orphan) = Reader::open(session) {
         orphan.mapping.set_owner(true);
     }
+    #[cfg(not(target_os = "linux"))]
     assert!(Reader::open(session).is_err());
     independent.close_control();
     assert!(independent.wait().success());
@@ -344,13 +371,34 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 
 struct Fixture {
     child: Child,
-    input: Option<ChildStdin>,
+    #[cfg(target_os = "linux")]
+    input: Option<OwnedFd>,
+    #[cfg(not(target_os = "linux"))]
+    input: Option<std::process::ChildStdin>,
     replies: mpsc::Receiver<String>,
 }
 
 impl Fixture {
-    fn participant(session: Uuid) -> Self {
-        Self::spawn("reader", Some(session))
+    fn participant(owner: &Publisher) -> Self {
+        let fixture = Self::spawn("reader", Some(owner.session()));
+        #[cfg(target_os = "linux")]
+        relay_control::send(fixture.input.as_ref().unwrap(), b"join", owner.descriptor()).unwrap();
+        fixture
+    }
+
+    fn owner_reader(&self) -> Reader {
+        let session = Uuid::parse_str(&self.receive()).unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            let mut packet = [0; relay_control::REQUEST_CAPACITY];
+            let (bytes, fd) = relay_control::receive(self.input.as_ref().unwrap(), &mut packet)
+                .unwrap()
+                .unwrap();
+            assert_eq!(bytes, b"publication");
+            Reader::from_descriptor(session, fd.unwrap()).unwrap()
+        }
+        #[cfg(not(target_os = "linux"))]
+        Reader::open(session).unwrap()
     }
 
     fn spawn(mode: &str, session: Option<Uuid>) -> Self {
@@ -362,12 +410,21 @@ impl Fixture {
                 "--nocapture",
             ])
             .env(FIXTURE_MODE, mode)
-            .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         if let Some(session) = session {
             command.env(FIXTURE_SESSION, session.to_string());
         }
+        #[cfg(target_os = "linux")]
+        let input = {
+            let (parent, child) = relay_control::pair().unwrap();
+            command.stdin(Stdio::from(child));
+            Some(parent)
+        };
+        #[cfg(not(target_os = "linux"))]
+        command.stdin(Stdio::piped());
         let mut child = command.spawn().unwrap();
+        drop(command);
+        #[cfg(not(target_os = "linux"))]
         let input = child.stdin.take();
         let stdout = child.stdout.take().unwrap();
         let (send, replies) = mpsc::channel();
@@ -388,9 +445,14 @@ impl Fixture {
     }
 
     fn send(&mut self, message: &str) -> io::Result<()> {
-        let input = self.input.as_mut().unwrap();
-        writeln!(input, "{message}")?;
-        input.flush()
+        #[cfg(target_os = "linux")]
+        return relay_control::send(self.input.as_ref().unwrap(), message.as_bytes(), None);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let input = self.input.as_mut().unwrap();
+            writeln!(input, "{message}")?;
+            input.flush()
+        }
     }
 
     fn receive(&self) -> String {
@@ -426,26 +488,50 @@ fn announce(output: impl std::fmt::Display) {
     io::stdout().flush().unwrap();
 }
 
+fn announce_owner(owner: &Publisher) {
+    #[cfg(target_os = "linux")]
+    relay_control::send(io::stdin(), b"publication", owner.descriptor()).unwrap();
+    announce(owner.session());
+}
+
 #[test]
 fn fixture_process() {
     let Ok(mode) = std::env::var(FIXTURE_MODE) else {
         return;
     };
-    let mut input = io::stdin().lock().lines();
+    #[cfg(target_os = "linux")]
+    let mut input = {
+        let mut packet = [0; relay_control::REQUEST_CAPACITY];
+        std::iter::from_fn(move || {
+            relay_control::receive(io::stdin(), &mut packet)
+                .unwrap()
+                .map(|(bytes, fd)| (String::from_utf8(bytes.to_vec()).unwrap(), fd))
+        })
+    };
+    #[cfg(not(target_os = "linux"))]
+    let mut input = io::stdin().lock().lines().map(|line| (line.unwrap(), ()));
     if mode == "owner-preparing" {
         let mut owner = Publisher::new().unwrap();
-        let session = owner.session();
         let expected = owner.view().pin().unwrap();
-        let mut step = Step(
-            |tx: Transaction| {
-                assert_eq!(tx.phase, Phase::Preparing);
-                assert_eq!(tx.version.epoch.get(), 2);
-                announce(session);
-                assert!(input.next().is_none());
+        struct HoldPrepare<F>(F);
+        impl<F: FnMut(Transaction, &Publisher)> Prepare for HoldPrepare<F> {
+            type Error = &'static str;
+            fn prepare(
+                &mut self,
+                tx: Transaction,
+                publisher: &Publisher,
+            ) -> Result<(), Self::Error> {
+                self.0(tx, publisher);
                 Err("owner control closed during preparation")
-            },
-            |_| {},
-        );
+            }
+            fn abort(&mut self, _: Transaction) {}
+        }
+        let mut step = HoldPrepare(|tx: Transaction, publisher: &Publisher| {
+            assert_eq!(tx.phase, Phase::Preparing);
+            assert_eq!(tx.version.epoch.get(), 2);
+            announce_owner(publisher);
+            assert!(input.next().is_none());
+        });
         assert!(matches!(
             owner.execute(expected, &mut [&mut step]),
             Err(TransactionError::Prepare { .. })
@@ -457,8 +543,11 @@ fn fixture_process() {
         let expected = owner.view().pin().unwrap();
         let committed = owner.execute::<&str>(expected, &mut []).unwrap();
         assert_eq!(committed.phase, Phase::Committed);
-        announce(owner.session());
-        assert!(input.next().is_none());
+        announce_owner(&owner);
+        for (command, _) in input {
+            assert_eq!(command, "reopen");
+            announce_owner(&owner);
+        }
         return;
     }
 
@@ -475,11 +564,18 @@ fn fixture_process() {
     }
 
     assert_eq!(mode, "reader");
+    #[cfg(target_os = "linux")]
+    let reader = {
+        let (command, fd) = input.next().unwrap();
+        assert_eq!(command, "join");
+        Reader::from_descriptor(session, fd.unwrap()).unwrap()
+    };
+    #[cfg(not(target_os = "linux"))]
     let reader = Reader::open(session).unwrap();
     let pinned = reader.view().pin().unwrap().epoch.get();
     announce(format_args!("{pinned} {pinned}"));
-    for command in input {
-        assert_eq!(command.unwrap(), "read");
+    for (command, _) in input {
+        assert_eq!(command, "read");
         let current = reader.view().pin().map_or(0, |version| version.epoch.get());
         announce(format_args!("{pinned} {current}"));
     }
