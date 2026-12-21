@@ -153,6 +153,28 @@ fn epoch_exhaustion_does_not_wrap_or_run_prepare() {
 }
 
 #[test]
+fn native_atomic_word_is_aligned_in_publisher_and_child() {
+    let owner = Publisher::new().unwrap();
+    let PublicationWord::Shared(mapping) = &owner.word else {
+        panic!("native acceptance requires an actual shared mapping");
+    };
+    assert_native_atomic_word(mapping);
+
+    let mut child = Fixture::spawn("reader-layout", Some(owner.session()));
+    assert_eq!(child.receive(), "aligned-u64 epoch=1");
+    child.close_control();
+    assert!(child.wait().success());
+}
+
+fn assert_native_atomic_word(reader: &Reader) {
+    let ptr = reader.word_ptr();
+    assert_eq!(ptr.cast::<u8>(), reader.mapping.as_ptr());
+    assert!(ptr.is_aligned());
+    assert_eq!(size_of::<AtomicU64>(), 8);
+    assert!(reader.mapping.len() >= size_of::<AtomicU64>());
+}
+
+#[test]
 fn concurrent_readers_and_child_pin_across_commit() {
     let mut owner = Publisher::new().unwrap();
     let reader = Reader::open(owner.session()).unwrap();
@@ -427,9 +449,30 @@ fn fixture_process() {
         return;
     }
 
-    assert_eq!(mode, "reader");
     let session = Uuid::parse_str(&std::env::var(FIXTURE_SESSION).unwrap()).unwrap();
+    if mode == "reader-abi-v1" {
+        read_raw_v1_word(session, input);
+        return;
+    }
+    if mode == "reader-native-access-mode" {
+        assert_scoped_native_read_view(session);
+        return;
+    }
     let reader = Reader::open(session).unwrap();
+    if mode == "reader-ordering" {
+        let payload = Uuid::parse_str(&input.next().unwrap().unwrap()).unwrap();
+        read_ordering_publications(&reader, payload);
+        assert!(input.next().is_none());
+        return;
+    }
+    if mode == "reader-layout" {
+        assert_native_atomic_word(&reader);
+        assert_eq!(reader.view().pin().unwrap().epoch.get(), 1);
+        announce("aligned-u64 epoch=1");
+        assert!(input.next().is_none());
+        return;
+    }
+    assert_eq!(mode, "reader");
     let pinned = reader.view().pin().unwrap().epoch.get();
     announce(format_args!("{pinned} {pinned}"));
     for command in input {
@@ -437,4 +480,320 @@ fn fixture_process() {
         let current = reader.view().pin().map_or(0, |version| version.epoch.get());
         announce(format_args!("{pinned} {current}"));
     }
+}
+
+#[test]
+fn native_mapping_rejects_unknown_session_and_duplicate_create() {
+    let owner = Publisher::new().unwrap();
+    let unknown = Uuid::new_v4();
+    assert_ne!(unknown, owner.session());
+    assert!(matches!(
+        Reader::open(unknown),
+        Err(MappingError::SharedMemory(_))
+    ));
+
+    let observer = Reader::open(owner.session()).unwrap();
+    let before = observer.view().pin().unwrap();
+    let duplicate = mapping_config(owner.session())
+        .size(size_of::<AtomicU64>())
+        .create();
+    assert!(matches!(duplicate, Err(ShmemError::MappingIdExists)));
+    assert_eq!(observer.view().pin(), Some(before));
+    assert_eq!(
+        Reader::open(owner.session()).unwrap().view().pin(),
+        Some(before)
+    );
+
+    let independent = mapping_config(unknown)
+        .size(size_of::<AtomicU64>())
+        .create()
+        .unwrap();
+    assert_eq!(independent.len(), size_of::<AtomicU64>());
+    assert_eq!(observer.view().pin(), Some(before));
+}
+
+#[test]
+fn native_atomic_word_rejects_an_undersized_mapping() {
+    let session = Uuid::new_v4();
+    // Use the real owner view: its length is the requested byte count on
+    // Windows as well as Unix. Windows re-open uses a page-rounded region
+    // length, so do not claim that a reopened view knows the file byte count.
+    let mapping = mapping_config(session)
+        .size(size_of::<AtomicU64>() - 1)
+        .create()
+        .unwrap();
+    assert_eq!(mapping.len(), size_of::<AtomicU64>() - 1);
+    #[cfg(unix)]
+    assert!(matches!(
+        Reader::open(session),
+        Err(MappingError::InvalidLayout)
+    ));
+    assert!(matches!(
+        Reader::from_mapping(session, mapping),
+        Err(MappingError::InvalidLayout)
+    ));
+
+    let valid = Publisher::new().unwrap();
+    let word = Reader::open(valid.session()).unwrap();
+    assert!(word.word_ptr().is_aligned());
+    assert_eq!(word.view().pin(), valid.view().pin());
+}
+
+// Fixture data lives in a separate mapping: the product ABI remains exactly
+// one epoch word. There is one immutable slot per publication, so reusing a
+// slot or racing a reader's reclamation cannot mask a visibility failure.
+const ORDERING_ROUNDS: usize = 128;
+
+fn ordering_slot(mapping: &Shmem, index: usize) -> &AtomicU64 {
+    assert!(index < ORDERING_ROUNDS);
+    assert!(mapping.len() >= ORDERING_ROUNDS * size_of::<AtomicU64>());
+    let base = mapping.as_ptr().cast::<AtomicU64>();
+    assert!(base.is_aligned());
+    // SAFETY: The owner initializes all these slots before the child opens the
+    // mapping. Every subsequent access is atomic and the borrow keeps it live.
+    unsafe { &*base.add(index) }
+}
+
+fn ordering_marker(index: usize) -> u64 {
+    0x12_34_56_78_90_ab_cd_00 | (index as u64 + 1)
+}
+
+#[test]
+fn native_child_acquires_prepared_payload_on_each_publication() {
+    let mut owner = Publisher::new().unwrap();
+    let mut version = owner.view().pin().unwrap();
+    let payload_id = Uuid::new_v4();
+    let payload = mapping_config(payload_id)
+        .size(ORDERING_ROUNDS * size_of::<AtomicU64>())
+        .create()
+        .unwrap();
+    let base = payload.as_ptr().cast::<AtomicU64>();
+    assert!(base.is_aligned());
+    // SAFETY: The newly created mapping is private, aligned and large enough
+    // for the entire array; do not expose the object until it is initialized.
+    for index in 0..ORDERING_ROUNDS {
+        unsafe { base.add(index).write(AtomicU64::new(0)) };
+    }
+    let mut child = Fixture::spawn("reader-ordering", Some(owner.session()));
+    child.send(&payload_id.to_string()).unwrap();
+    assert_eq!(child.receive(), "polling");
+    for index in 0..ORDERING_ROUNDS {
+        let mut prepare = Step(
+            |tx: Transaction| {
+                assert_eq!(tx.version.epoch.get(), index as u64 + 2);
+                ordering_slot(&payload, index).store(ordering_marker(index), Ordering::Relaxed);
+                Ok(())
+            },
+            |_| panic!("successful preparation must not be undone"),
+        );
+        version = owner.execute(version, &mut [&mut prepare]).unwrap().version;
+        // The child must see the epoch before checking this slot. There is no
+        // parent-to-child pipe notification after preparation or commit.
+        assert_eq!(child.receive(), format!("observed {}", index + 2));
+    }
+    child.close_control();
+    assert!(child.wait().success());
+}
+
+fn read_ordering_publications(reader: &Reader, id: Uuid) {
+    let payload = mapping_config(id).open().unwrap();
+    assert_eq!(reader.view().pin().unwrap().epoch.get(), 1);
+    announce("polling");
+    for index in 0..ORDERING_ROUNDS {
+        let deadline = Instant::now() + TIMEOUT;
+        let expected = index as u64 + 2;
+        loop {
+            let epoch = reader.view().pin().expect("publisher closed").epoch.get();
+            if epoch == expected {
+                break;
+            }
+            assert!(epoch < expected, "skipped publication {expected}: {epoch}");
+            assert!(Instant::now() < deadline, "missing publication {expected}");
+            thread::yield_now();
+        }
+        assert_eq!(
+            ordering_slot(&payload, index).load(Ordering::Relaxed),
+            ordering_marker(index),
+            "epoch {expected} exposed unprepared payload"
+        );
+        announce(format_args!("observed {expected}"));
+    }
+}
+
+#[test]
+fn native_v1_word_has_same_layout_in_an_independent_child_view() {
+    let mut owner = Publisher::new().unwrap();
+    let other = Publisher::new().unwrap();
+    let mut child = Fixture::spawn("reader-abi-v1", Some(owner.session()));
+    let mut other_child = Fixture::spawn("reader-abi-v1", Some(other.session()));
+    assert_eq!(child.receive(), "1");
+    assert_eq!(other_child.receive(), "1");
+    // Exercise significant bits above u32 rather than just epochs 1 and 2.
+    owner.allocated = NonZeroU64::new(0x0102_0304_0506_0707).unwrap();
+    let old = owner.view().pin().unwrap();
+    let committed = owner.execute::<&str>(old, &mut []).unwrap();
+    assert_eq!(committed.version.epoch.get(), 0x0102_0304_0506_0708);
+    child.send("read").unwrap();
+    assert_eq!(child.receive(), "102030405060708");
+    other_child.send("read").unwrap();
+    assert_eq!(other_child.receive(), "1");
+
+    drop(owner);
+    child.send("read").unwrap();
+    assert_eq!(child.receive(), "0");
+    other_child.send("read").unwrap();
+    assert_eq!(other_child.receive(), "1");
+
+    child.close_control();
+    other_child.close_control();
+    assert!(child.wait().success());
+    assert!(other_child.wait().success());
+}
+
+fn read_raw_v1_word(session: Uuid, mut input: impl Iterator<Item = io::Result<String>>) {
+    let name = if cfg!(unix) {
+        format!("/atx1-{}", URL_SAFE_NO_PAD.encode(session.as_bytes()))
+    } else {
+        format!("atelier-tx-v1-{}", session.simple())
+    };
+    // Open through the native mapping dependency without Reader or a Version
+    // round trip; interpret offset zero as the native v1 atomic word.
+    let mapping = ShmemConf::new().os_id(name).open().unwrap();
+    assert!(mapping.len() >= 8);
+    let word = mapping.as_ptr().cast::<AtomicU64>();
+    assert!(word.is_aligned());
+    // SAFETY: The v1 publisher initializes the word before announcing the
+    // session, keeps its own accesses atomic, and this mapping stays live.
+    let word = unsafe { &*word };
+    announce(format_args!("{:x}", word.load(Ordering::Acquire)));
+    for command in &mut input {
+        assert_eq!(command.unwrap(), "read");
+        announce(format_args!("{:x}", word.load(Ordering::Acquire)));
+    }
+}
+
+#[test]
+fn abruptly_lost_reader_does_not_reset_the_committed_session() {
+    let mut owner = Publisher::new().unwrap();
+    let session = owner.session();
+    let initial = owner.view().pin().unwrap();
+    let mut reader = Fixture::participant(session);
+    let mut survivor = Fixture::participant(session);
+    assert_eq!(reader.receive(), "1 1");
+    assert_eq!(survivor.receive(), "1 1");
+    let current = owner.execute::<&str>(initial, &mut []).unwrap().version;
+    reader.send("read").unwrap();
+    assert_eq!(reader.receive(), "1 2");
+    reader.child.kill().unwrap();
+    assert!(!reader.wait().success());
+
+    // Losing a reader after publication is not the owner dying or a rollback.
+    let mut replacement = Fixture::participant(session);
+    assert_eq!(replacement.receive(), "2 2");
+    survivor.send("read").unwrap();
+    assert_eq!(survivor.receive(), "1 2");
+    assert_eq!(owner.view().pin(), Some(current));
+    let next = owner.execute::<&str>(current, &mut []).unwrap().version;
+    assert_eq!(next.epoch.get(), 3);
+    for (reader, expected) in [(&mut survivor, "1 3"), (&mut replacement, "2 3")] {
+        reader.send("read").unwrap();
+        assert_eq!(reader.receive(), expected);
+        reader.close_control();
+        assert!(reader.wait().success());
+    }
+}
+
+#[test]
+fn native_read_only_mapping_cannot_be_promoted_to_shared_write() {
+    let mut publisher = Publisher::new().unwrap();
+    let old = publisher.view().pin().unwrap();
+    let commit = publisher.execute::<&str>(old, &mut []).unwrap();
+    let mut child = Fixture::spawn("reader-native-access-mode", Some(publisher.session()));
+    assert_eq!(child.receive(), "read=2 write-on-read-handle=denied readwrite-control=2");
+    child.close_control();
+    assert!(child.wait().success());
+    assert_eq!(publisher.view().pin(), Some(commit.version));
+}
+
+#[cfg(unix)]
+fn assert_scoped_native_read_view(session: Uuid) {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let name = CString::new(format!("/atx1-{}", URL_SAFE_NO_PAD.encode(session.as_bytes()))).unwrap();
+    let open = |flags| {
+        let fd = unsafe { libc::shm_open(name.as_ptr(), flags, 0) };
+        assert!(fd >= 0, "{}", io::Error::last_os_error());
+        unsafe { OwnedFd::from_raw_fd(fd) }
+    };
+    let map = |fd: &OwnedFd, prot| unsafe {
+        libc::mmap(std::ptr::null_mut(), size_of::<AtomicU64>(), prot, libc::MAP_SHARED,
+                   fd.as_raw_fd(), 0)
+    };
+    let value = |address: *mut libc::c_void| {
+        assert_ne!(address, libc::MAP_FAILED, "{}", io::Error::last_os_error());
+        let epoch = unsafe { (*address.cast::<AtomicU64>()).load(Ordering::Acquire) };
+        assert_eq!(unsafe { libc::munmap(address, size_of::<AtomicU64>()) }, 0);
+        epoch
+    };
+    let ro = open(libc::O_RDONLY);
+    let read = value(map(&ro, libc::PROT_READ));
+    let denied = map(&ro, libc::PROT_READ | libc::PROT_WRITE);
+    let error = io::Error::last_os_error();
+    if denied != libc::MAP_FAILED {
+        unsafe { libc::munmap(denied, size_of::<AtomicU64>()) };
+        panic!("read-only descriptor unexpectedly granted MAP_SHARED write");
+    }
+    assert_eq!(error.raw_os_error(), Some(libc::EACCES), "{error}");
+    let rw = open(libc::O_RDWR);
+    let control = value(map(&rw, libc::PROT_READ | libc::PROT_WRITE));
+    announce(format_args!("read={read} write-on-read-handle=denied readwrite-control={control}"));
+}
+
+#[cfg(windows)]
+fn assert_scoped_native_read_view(session: Uuid) {
+    use std::ffi::c_void;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+
+    #[repr(C)]
+    struct ViewAddress { value: *mut c_void }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenFileMappingW(access: u32, inherit: i32, name: *const u16) -> *mut c_void;
+        fn MapViewOfFile(handle: *mut c_void, access: u32, high: u32, low: u32,
+                         bytes: usize) -> ViewAddress;
+        fn UnmapViewOfFile(address: ViewAddress) -> i32;
+    }
+
+    const READ: u32 = 4;
+    const WRITE: u32 = 2;
+    let name: Vec<u16> = format!("atelier-tx-v1-{}", session.simple())
+        .encode_utf16().chain(Some(0)).collect();
+    let open = |access| {
+        let handle = unsafe { OpenFileMappingW(access, 0, name.as_ptr()) };
+        assert!(!handle.is_null(), "{}", io::Error::last_os_error());
+        unsafe { OwnedHandle::from_raw_handle(handle) }
+    };
+    let map = |handle: &OwnedHandle, access| unsafe {
+        MapViewOfFile(handle.as_raw_handle(), access, 0, 0, size_of::<AtomicU64>())
+    };
+    let value = |address: ViewAddress| {
+        assert!(!address.value.is_null(), "{}", io::Error::last_os_error());
+        let epoch = unsafe { (*address.value.cast::<AtomicU64>()).load(Ordering::Acquire) };
+        assert_ne!(unsafe { UnmapViewOfFile(address) }, 0);
+        epoch
+    };
+    let ro = open(READ);
+    let read = value(map(&ro, READ));
+    let denied = map(&ro, READ | WRITE);
+    let error = io::Error::last_os_error();
+    if !denied.value.is_null() {
+        unsafe { UnmapViewOfFile(denied) };
+        panic!("read-only mapping handle unexpectedly granted shared write");
+    }
+    assert_eq!(error.raw_os_error(), Some(ERROR_ACCESS_DENIED as i32), "{error}");
+    let rw = open(READ | WRITE);
+    let control = value(map(&rw, READ | WRITE));
+    announce(format_args!("read={read} write-on-read-handle=denied readwrite-control={control}"));
 }

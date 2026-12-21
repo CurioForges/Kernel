@@ -1267,6 +1267,27 @@ fn insert_audit_tx(db: &Connection, r: &DeliveryRecord) -> Result<(), StorageErr
 mod tests {
     use super::*;
 
+    #[cfg(any(unix, windows))]
+    mod native_inheritance {
+        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/cases/reliability/native_owner_inheritance.rs"));
+    }
+
+    #[test]
+    fn persistent_ledger_writer_uses_wal_full_sync() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("ledger.sqlite");
+        let ledger = KernelLedger::open_with_db(Some(&path)).unwrap();
+        let writer = ledger.db_conn.as_ref().unwrap().lock();
+        let journal: String = writer
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        let sync: i64 = writer
+            .query_row("PRAGMA synchronous", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal, "wal");
+        assert_eq!(sync, 2, "the live writer must use SQLite FULL sync");
+    }
+
     #[test]
     fn terminal_ingress_durable_lands_in_audit_only() {
         let ledger = KernelLedger::new();

@@ -60,3 +60,94 @@ time.sleep(120)
         CloseHandle(domain);
     }
 }
+
+#[test]
+fn forced_host_exit_reclaims_windows_job_tree() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::{
+        Foundation::{HANDLE, WAIT_TIMEOUT},
+        System::Threading::{PROCESS_TERMINATE, TerminateProcess},
+    };
+
+    // Every observation and fallback cleanup operates on a held handle to a
+    // process started by this fixture, never a later owner of the same PID.
+    struct Witness(HANDLE);
+    impl Drop for Witness {
+        fn drop(&mut self) {
+            unsafe {
+                if WaitForSingleObject(self.0, 0) == WAIT_TIMEOUT {
+                    TerminateProcess(self.0, 1);
+                    WaitForSingleObject(self.0, 5000);
+                }
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("boot.json");
+    fs::write(&config, json!({
+        "db_path": root.path().join("kernel.db"),
+        "web_ui_enabled": false,
+        "domains": [{
+            "domain_id": "job_probe", "command": "python", "auto_restart": false,
+            "working_dir": root.path(), "windows_job": true,
+            "args": ["-c", r#"
+import os, pathlib, subprocess, sys, time
+r = open(os.environ['ATELIER_IPC_IN'], 'rb', buffering=0)
+w = open(os.environ['ATELIER_IPC_OUT'], 'wb', buffering=0)
+descendant = subprocess.Popen(
+    [sys.executable, '-c', 'import time; time.sleep(90)'],
+    creationflags=subprocess.CREATE_NO_WINDOW,
+)
+pathlib.Path('job.tmp').write_text(f'{os.getpid()} {descendant.pid}')
+pathlib.Path('job.tmp').replace('job.pids')
+time.sleep(90)
+"#]
+        }]
+    }).to_string()).unwrap();
+    let mut host = Host(Command::new(env!("CARGO_BIN_EXE_atelier-kernel"))
+        .args(["--headless", "--config"]).arg(&config)
+        .current_dir(root.path()).env_remove("ATELIER_CONTROL_TOKEN")
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn().unwrap());
+    let unrelated = Host(Command::new("python")
+        .args(["-c", "import time; time.sleep(90)"])
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let pids = loop {
+        if let Ok(text) = fs::read_to_string(root.path().join("job.pids")) {
+            break text.split_whitespace().map(|pid| pid.parse::<u32>().unwrap()).collect::<Vec<_>>();
+        }
+        assert!(host.0.try_wait().unwrap().is_none(), "kernel exited before publishing fixture PIDs");
+        assert!(Instant::now() < deadline, "Windows Job fixture never started");
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(pids.len(), 2);
+    assert_ne!(pids[0], pids[1]);
+    let witnesses = pids.iter().map(|pid| {
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, *pid) };
+        assert!(!handle.is_null(), "cannot observe fixture PID {pid}: {}", std::io::Error::last_os_error());
+        assert_eq!(unsafe { WaitForSingleObject(handle, 0) }, WAIT_TIMEOUT);
+        Witness(handle)
+    }).collect::<Vec<_>>();
+    let unrelated_handle = unrelated.0.as_raw_handle() as HANDLE;
+    assert_eq!(unsafe { WaitForSingleObject(unrelated_handle, 0) }, WAIT_TIMEOUT);
+
+    const FORCED_EXIT: u32 = 73;
+    assert_ne!(unsafe { TerminateProcess(host.0.as_raw_handle() as HANDLE, FORCED_EXIT) }, 0);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = host.0.try_wait().unwrap() { break status; }
+        assert!(Instant::now() < deadline, "forced host termination did not complete");
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(status.code(), Some(FORCED_EXIT as i32));
+    for (pid, process) in pids.iter().zip(&witnesses) {
+        assert_eq!(unsafe { WaitForSingleObject(process.0, 5000) }, WAIT_OBJECT_0,
+                   "fixture PID {pid} survived forced host exit");
+    }
+    assert_eq!(unsafe { WaitForSingleObject(unrelated_handle, 0) }, WAIT_TIMEOUT,
+               "a process outside the kernel's Job was affected");
+}

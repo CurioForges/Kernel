@@ -149,3 +149,59 @@ fn check_tree_stop(tag: &str, spec: DomainProcessSpec) {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn supervisor_detach_releases_native_process_resources() {
+    use crate::native_resource_census::native_open_resources;
+    use std::process::{Command, Stdio};
+
+    const CHILD: &str = "ATELIER_TEST_SUPERVISOR_RESOURCE_CHILD";
+    let Some(witness) = std::env::var_os(CHILD) else {
+        let scratch = tempfile::tempdir().unwrap();
+        let witness = scratch.path().join("census-complete");
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "process_tree::supervisor_detach_releases_native_process_resources", "--nocapture"])
+            .env(CHILD, &witness)
+            .stdin(Stdio::null())
+            .spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(25);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() { break status; }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("native supervisor census timed out");
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert!(status.success(), "supervisor census subprocess: {status}");
+        assert_eq!(fs::read_to_string(witness).unwrap(), "8");
+        return;
+    };
+
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    kernel.logger().set_console_enabled(false);
+    let domain = "resource_probe";
+    let spec = || DomainProcessSpec {
+        domain_id: domain.into(),
+        command: if cfg!(windows) { "python" } else { "python3" }.into(),
+        args: vec!["-c".into(), "import time; time.sleep(15)".into()],
+        auto_restart: false,
+        ..DomainProcessSpec::default()
+    };
+    // Count live wrapper handles and worker endpoints, not only whether the
+    // visible PID disappeared. Warm lazy per-process initialization once.
+    kernel.spawn_process_domain(spec()).unwrap();
+    assert!(kernel.supervisor().detach_process_domain(domain));
+    let baseline = native_open_resources();
+    for lane in 0..8 {
+        let pid = kernel.spawn_process_domain(spec()).unwrap();
+        assert!(alive(pid), "fixture died before the handle census");
+        assert!(native_open_resources() > baseline, "fixture resources invisible");
+        assert!(kernel.supervisor().detach_process_domain(domain));
+        assert!(!alive(pid), "supervised child remained after successful detach");
+        assert_eq!(native_open_resources(), baseline, "resource leak in round {lane}");
+    }
+    fs::write(witness, "8").unwrap();
+    println!("8 native supervisor detach cycles returned to baseline {baseline}");
+}

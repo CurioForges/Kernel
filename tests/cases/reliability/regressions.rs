@@ -97,20 +97,87 @@ fn exclusive_database_owner_releases_after_exit_and_clears_old_terminal_rows() {
         "OS must release guard after abrupt exit"
     );
 }
-#[cfg(unix)]
+#[test]
+fn native_config_path_is_not_replaced_with_lossy_unicode() {
+    use atelier_kernel::{KernelBootConfig, SupervisorError};
+    use std::{ffi::OsString, io::ErrorKind};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let config = |database: &str| {
+        serde_json::to_vec(&json!({"db_path": database, "project_root": "./files", "domains": []}))
+            .unwrap()
+    };
+    let invalid = root.join("invalid-payload.json");
+    std::fs::write(&invalid, b"{\"db_path\":\"\xff\"}").unwrap();
+    assert!(matches!(
+        KernelBootConfig::load_from_file(&invalid),
+        Err(SupervisorError::ConfigReadFailed { source, .. })
+            if source.kind() == ErrorKind::InvalidData
+    ));
+
+    // This is the native Rust path entry point, not the CLI's Unicode argument parser.
+    #[cfg(unix)]
+    let native_name = {
+        use std::os::unix::ffi::OsStringExt;
+        OsString::from_vec(b"kernel-\xff.json".to_vec())
+    };
+    #[cfg(windows)]
+    let native_name = {
+        use std::os::windows::ffi::OsStringExt;
+        let mut units: Vec<_> = "kernel-".encode_utf16().collect();
+        units.push(0xD800);
+        units.extend(".json".encode_utf16());
+        OsString::from_wide(&units)
+    };
+    assert!(native_name.to_str().is_none());
+    let path = root.join(&native_name);
+    let lossy = root.join(native_name.to_string_lossy().as_ref());
+    std::fs::write(&lossy, config("./different.db")).unwrap();
+    let payload = config("./exact.db");
+    if let Err(error) = std::fs::write(&path, &payload) {
+        // Some macOS volumes reject invalid UTF-8 directory entries at creation.
+        #[cfg(target_os = "macos")]
+        if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::EILSEQ)) {
+            println!("native-non-unicode-name: not-applicable ({error}); UTF-8 payload check passed");
+            return;
+        }
+        panic!("native non-Unicode fixture could not be created: {error}");
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), payload);
+    assert_eq!(std::fs::read(&lossy).unwrap(), config("./different.db"));
+    let loaded = KernelBootConfig::load_from_file(&path).unwrap();
+    assert_eq!(PathBuf::from(loaded.db_path), root.join("exact.db"));
+    println!("native-non-unicode-name: exact path opened");
+}
+
+#[cfg(any(unix, windows))]
 #[test]
 fn database_symlink_uses_same_owner_and_log_spool_path() {
-    let base = dir();
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
     let path = base.join("kernel.db");
     let alias = base.join("alias.db");
     let k = AtelierKernel::open_with_db(&path).unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&path, &alias).unwrap();
-    assert!(AtelierKernel::open_with_db(&alias).is_err());
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(&path, &alias)
+        .expect("Windows runner must allow creation of a file symlink for this fixture");
+    assert!(std::fs::symlink_metadata(&alias).unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::canonicalize(&path).unwrap(), std::fs::canonicalize(&alias).unwrap());
+    let assert_owner_conflict = |candidate: &std::path::Path| {
+        let error = AtelierKernel::open_with_db(candidate).err().expect("second owner opened");
+        assert!(error.to_string().contains("cannot acquire exclusive kernel database owner"), "{error}");
+    };
+    assert_owner_conflict(&alias);
     drop(k);
     let k = AtelierKernel::open_with_db(&alias).unwrap();
-    assert!(AtelierKernel::open_with_db(&path).is_err());
+    assert_owner_conflict(&path);
     drop(k);
-    assert!(!base.join("alias.db.log-spool.sqlite").exists());
+    for suffix in ["-wal", "-shm", ".kernel-owner.lock", ".log-spool.sqlite"] {
+        assert!(!base.join(format!("alias.db{suffix}")).exists(), "{suffix}");
+    }
 }
 #[cfg(target_os = "linux")]
 #[test]
@@ -139,12 +206,29 @@ fn database_owner_reopens_while_forked_child_holds_inherited_descriptor() {
 
     let contention = AtelierKernel::open_with_db(&path).err();
     drop(kernel);
+
+    // Inspect only the direct fixture child. Reopening alone would also
+    // succeed if the child had never inherited the owner's lock descriptor.
+    let owner_path = path.with_file_name("kernel.db.kernel-owner.lock").canonicalize();
+    let child_owner_fd = owner_path.and_then(|owner_path| {
+        for entry in std::fs::read_dir(format!("/proc/{pid}/fd"))? {
+            let fd = entry?.path();
+            if std::fs::read_link(&fd)? == owner_path {
+                return Ok(Some(fd));
+            }
+        }
+        Ok(None)
+    });
     let reopened = AtelierKernel::open_with_db(&path);
     // Release the child and reap it before asserting.
     parent_socket.write_all(&[0]).unwrap();
     let mut status = 0;
     assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
     assert_eq!(status, 0);
+    let inherited = child_owner_fd
+        .expect("inspect the isolated child's descriptors")
+        .expect("child still holds the original owner descriptor after parent drop");
+    println!("fork fixture retained database owner descriptor: {}", inherited.display());
     assert!(
         contention
             .unwrap()
@@ -591,16 +675,42 @@ fn revoke_serializes_with_existing_source_frame_without_resurrecting_binding() {
     assert!(!k.router().active_routes().contains(&"source.ghost".into()));
 }
 
+#[cfg(any(unix, windows))]
 #[test]
 fn hard_linked_database_is_rejected_before_recovery_even_without_live_owner() {
-    let base = dir();
-    let path = base.join("kernel.db");
-    let alias = base.join("alias.db");
+    let base = tempfile::tempdir().unwrap();
+    let path = base.path().join("kernel.db");
+    let alias = base.path().join("alias.db");
     let k = AtelierKernel::open_with_db(&path).unwrap();
     std::fs::hard_link(&path, &alias).unwrap();
-    assert!(AtelierKernel::open_with_db(&alias).is_err());
+    let assert_hard_link_diagnostic = |candidate: &std::path::Path| {
+        let error = AtelierKernel::open_with_db(candidate)
+            .err()
+            .expect("hard-linked database unexpectedly opened");
+        assert!(
+            error.to_string().contains("hard-linked SQLite database"),
+            "{candidate:?}: {error}"
+        );
+    };
+    assert_hard_link_diagnostic(&alias);
     drop(k);
-    assert!(AtelierKernel::open_with_db(&path).is_err());
+
+    let before = std::fs::read(&path).unwrap();
+    let names = || {
+        let mut names: Vec<_> = std::fs::read_dir(base.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before_names = names();
+    for candidate in [&path, &alias] {
+        assert_hard_link_diagnostic(candidate);
+        assert_eq!(std::fs::read(candidate).unwrap(), before);
+        assert_eq!(names(), before_names, "refused open created a sidecar");
+    }
+
     std::fs::remove_file(alias).unwrap();
     assert!(AtelierKernel::open_with_db(&path).is_ok());
 }

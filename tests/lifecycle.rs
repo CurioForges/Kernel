@@ -30,5 +30,24 @@ mod shutdown;
 #[path = "cases/lifecycle/parent_death.rs"]
 mod parent_death;
 
+#[cfg(unix)]
+#[path = "cases/lifecycle/native_resource_limit.rs"]
+mod native_resource_limit;
+
+#[cfg(windows)]
+#[path = "cases/lifecycle/native_windows_limits.rs"]
+mod native_windows_limits;
+
+#[cfg(target_os = "macos")]
+#[path = "cases/lifecycle/native_macos_limits.rs"]
+mod native_macos_limits;
+
+#[cfg(target_os = "linux")]
+#[path = "cases/lifecycle/native_thread_limit.rs"]
+mod native_thread_limit;
+
 #[path = "cases/lifecycle/preflight.rs"]
 mod preflight;
+
+#[path = "cases/native_resource_census.rs"]
+mod native_resource_census;

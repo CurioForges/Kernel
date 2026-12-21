@@ -73,7 +73,7 @@ def prepare():
         })
     if not release["draft"]:
         raise SystemExit(f"{tag} is already published")
-    upload(release, sorted(Path("dist/sdk").iterdir()))
+    upload(release, sorted(Path("qualified").iterdir()))
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         output.write(f"release_id={release['id']}\n")
 
@@ -82,7 +82,7 @@ def publish():
     release_id = os.environ["RELEASE_ID"]
     tag = os.environ["TAG"]
     version = tag[1:]
-    # Gitea builds Windows and Linux. macOS is built and published on GitHub.
+    # This inventory must come from the already verified distribution, not a Gitea build.
     expected = {
         f"atelier_sdk-{version}-py3-none-any.whl",
         f"atelier-sdk-{version}.tgz",
@@ -90,8 +90,9 @@ def publish():
         f"Atelier-Kernel-runtime-linux-x86_64-{tag}.tar.gz",
         f"Atelier-Kernel-runtime-linux-aarch64-{tag}.tar.gz",
         f"Atelier-Kernel-runtime-windows-x86_64-{tag}.zip",
+        f"Atelier-Kernel-runtime-darwin-arm64-{tag}.tar.gz",
     }
-    expected |= {name + ".sha256" for name in expected}
+    expected |= {name + ".sha256" for name in expected} | {"qualified-release.json", "SHA256SUMS.txt"}
     release = request("GET", f"/releases/{release_id}")
     missing = expected - {asset["name"] for asset in release["assets"]}
     if missing:

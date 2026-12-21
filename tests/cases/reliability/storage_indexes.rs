@@ -76,6 +76,82 @@ fn native_indexes(db: &Connection, table: &str) -> Vec<String> {
 }
 
 #[test]
+fn kernel_storage_wal_checkpoint_preserves_a_pinned_reader_and_committed_rows() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("kernel.db");
+    let kernel = AtelierKernel::open_with_db(&path).unwrap();
+    let domain = kernel.attach_domain("wal_owner");
+    let write = |id, revision| {
+        domain.storage_insert(
+            json!({"record_id":id,"category":"checkpoint"}),
+            json!({"revision":revision}),
+        );
+        completed(domain.drain_frames());
+    };
+    let records = |db: &Connection| {
+        db.prepare("SELECT record_id, data FROM store_wal_owner ORDER BY record_id")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .map(|row| {
+                let (id, data) = row.unwrap();
+                (id, serde_json::from_str::<Value>(&data).unwrap())
+            })
+            .collect::<Vec<_>>()
+    };
+    let checkpoint = Connection::open(&path).unwrap();
+    let mode: String = checkpoint
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    checkpoint.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let truncate = || -> (i64, i64, i64) {
+        checkpoint
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap()
+    };
+
+    write("first", 1);
+    // Keep the initial row in the WAL so the read transaction pins real frames.
+    let mut pinned =
+        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let transaction = pinned.transaction().unwrap();
+    let before = vec![("first".to_string(), json!({"revision":1}))];
+    assert_eq!(records(&transaction), before);
+    write("second", 2);
+    assert_eq!(records(&transaction), before);
+    let expected = vec![
+        ("first".to_string(), json!({"revision":1})),
+        ("second".to_string(), json!({"revision":2})),
+    ];
+    assert_eq!(records(&checkpoint), expected);
+    let (busy, frames, flushed) = truncate();
+    assert_eq!(busy, 1, "checkpoint unexpectedly drained a pinned snapshot");
+    assert!(frames > flushed && flushed >= 0, "{frames} vs {flushed}");
+    assert_eq!(records(&transaction), before);
+
+    transaction.commit().unwrap();
+    assert_eq!(truncate(), (0, 0, 0));
+    assert_eq!(
+        std::fs::metadata(path.with_file_name("kernel.db-wal"))
+            .unwrap()
+            .len(),
+        0
+    );
+    drop(pinned);
+    drop(checkpoint);
+    drop(domain);
+    drop(kernel);
+    let reopened =
+        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(records(&reopened), expected);
+}
+
+#[test]
 fn storage_index_maintenance_resumes_after_failed_backfill_and_repairs_dropped_index() {
     let (path, config) = fixture();
     let db = Connection::open(&path).unwrap();

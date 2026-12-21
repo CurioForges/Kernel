@@ -153,6 +153,26 @@ fn assert_control_closed(path: &str, sessions: Vec<ControlClient>) {
     assert!(!std::path::Path::new(path).exists());
 }
 
+#[test]
+fn control_endpoint_can_be_rebound_after_orderly_close() {
+    let name = format!("control-rebind-{}", uuid::Uuid::new_v4().simple());
+    let mut previous_path = None;
+    for _ in 0..2 {
+        let kernel = Arc::new(AtelierKernel::new_in_memory().unwrap());
+        let channel = control::spawn(&kernel, &name, Some("fixture".into())).unwrap();
+        let path = channel.path().to_owned();
+        if let Some(previous) = previous_path.replace(path.clone()) {
+            assert_eq!(path, previous, "second host must bind the identical endpoint");
+        }
+        let mut client = ControlClient::connect(&path);
+        assert_eq!(client.call("hello", json!({"token": "fixture"}))["ok"], true);
+        assert_eq!(client.call("ping", json!({}))["data"]["pong"], true);
+
+        channel.close();
+        assert_control_closed(&path, vec![client]);
+    }
+}
+
 #[cfg(windows)]
 fn sleeper_cmd() -> (String, Vec<String>) {
     (
@@ -172,6 +192,23 @@ fn sleeper_cmd() -> (String, Vec<String>) {
 
 #[test]
 fn control_host_stop_closes_sessions_and_reaps_attached_domain() {
+    assert_control_host_stop(|pid| {
+        #[cfg(windows)]
+        super::shutdown::signal_headless_stop(pid);
+        #[cfg(unix)]
+        assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) }, 0);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn control_host_sigint_closes_sessions_and_reaps_attached_domain() {
+    assert_control_host_stop(|pid| {
+        assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGINT) }, 0);
+    });
+}
+
+fn assert_control_host_stop(request_stop: impl FnOnce(u32)) {
     use std::process::{Child, Command, Stdio};
 
     struct Host(Child);
@@ -258,13 +295,7 @@ fn control_host_stop_closes_sessions_and_reaps_attached_domain() {
     };
     assert!(super::process_tree::alive(candidate_pid));
 
-    #[cfg(windows)]
-    super::shutdown::signal_headless_stop(host.0.id());
-    #[cfg(unix)]
-    assert_eq!(
-        unsafe { libc::kill(host.0.id() as libc::pid_t, libc::SIGTERM) },
-        0
-    );
+    request_stop(host.0.id());
     let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
         if let Some(status) = host.0.try_wait().unwrap() {

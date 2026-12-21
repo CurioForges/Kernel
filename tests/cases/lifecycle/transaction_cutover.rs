@@ -610,3 +610,67 @@ fn tx06_delayed_observation_cannot_overwrite_a_committed_process_exit() {
         assert_eq!(observed(), fault);
     });
 }
+
+#[test]
+fn tx06_repeated_generation_slot_reuse_never_revalidates_a_retired_instance() {
+    let _serial = CUTOVER_TEST.lock();
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let supervisor = kernel.supervisor();
+    let reader = kernel.attach_domain("reader");
+    let ports = allocate_ports();
+    let mut tag = "blue";
+    supervisor
+        .spawn_process_domain(specs("service", tag, &ports))
+        .unwrap();
+    let mut previous = assert_live(&reader, &ports, tag)["instance_id"]
+        .as_u64()
+        .unwrap();
+    let mut retired = Vec::new();
+
+    // The same two logical configurations recur on the same domain and ports.
+    // A previous generation's identity or connection cannot become current
+    // again merely because the published configuration matches.
+    for proposed in ["green", "blue", "green", "blue"] {
+        let mut held = connect_tag(ports[1], tag);
+        let outcome = supervisor
+            .update_process_domain(
+                "service",
+                Some(specs("service", proposed, &ports)),
+                None,
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        let published = assert_live(&reader, &ports, proposed);
+        assert_eq!(published["instance_id"], outcome.instance_id);
+        assert_ne!(outcome.instance_id, previous);
+        assert!(!retired.contains(&outcome.instance_id));
+        assert_eq!(tcp_read(&mut held).unwrap(), tag);
+        finish_connection(held);
+
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while kernel
+            .router()
+            .is_valid_instance_for_domain("service", previous)
+        {
+            assert!(
+                Instant::now() < deadline,
+                "previous generation did not drain"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        retired.push(previous);
+        assert!(
+            retired
+                .iter()
+                .all(|id| !kernel.router().is_valid_instance_for_domain("service", *id))
+        );
+        assert!(
+            kernel
+                .router()
+                .is_valid_instance_for_domain("service", outcome.instance_id)
+        );
+        previous = outcome.instance_id;
+        tag = proposed;
+    }
+    assert!(supervisor.stop_process_domain("service"));
+}

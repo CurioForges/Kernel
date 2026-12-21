@@ -475,6 +475,9 @@ pub(crate) use platform::fixture;
 mod tests {
     use super::*;
 
+    #[path = "native_scratch_fault.rs"]
+    mod native_scratch_fault;
+
     #[test]
     fn scratch_permission_or_read_only_errors_block_but_uncertain_errors_warn() {
         for kind in [

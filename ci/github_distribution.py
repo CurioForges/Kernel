@@ -71,6 +71,8 @@ def verify_files(version, directory, write=False):
     if not write:
         expected |= {name + ".sha256" for name in names} | {"SHA256SUMS.txt"}
     found = {p.name for p in directory.iterdir()}
+    if not write and "qualified-release.json" in found:
+        expected.add("qualified-release.json")
     if found != expected:
         raise SystemExit(f"unexpected package inventory: missing {expected - found}, extra {found - expected}")
     rows = []

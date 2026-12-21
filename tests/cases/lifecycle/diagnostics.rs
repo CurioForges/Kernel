@@ -112,3 +112,24 @@ fn oversized_rx_records_original_error_before_cleanup() {
     );
     assert_eq!(row["first_observed_fault"]["stage"], "rx_read");
 }
+
+#[test]
+fn successful_child_exit_has_zero_code_without_signal() {
+    let row = probe(
+        &format!("{IPC_OPEN}\nr=_ipc('ATELIER_IPC_IN','rb'); w=_ipc('ATELIER_IPC_OUT','wb'); sys.exit(0)"),
+        &["child_exit", "child_exit_after_cleanup"],
+    );
+    assert_eq!(row["diagnostic"]["details"]["code"], 0);
+    assert!(row["diagnostic"]["details"]["signal"].is_null());
+}
+
+#[cfg(unix)]
+#[test]
+fn killed_child_reports_sigkill_not_an_exit_code() {
+    let row = probe(
+        &format!("{IPC_OPEN}\nimport signal\nr=_ipc('ATELIER_IPC_IN','rb'); w=_ipc('ATELIER_IPC_OUT','wb'); os.kill(os.getpid(),signal.SIGKILL)"),
+        &["child_exit", "child_exit_after_cleanup"],
+    );
+    assert_eq!(row["diagnostic"]["details"]["signal"], libc::SIGKILL);
+    assert!(row["diagnostic"]["details"]["code"].is_null());
+}
