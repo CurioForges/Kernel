@@ -716,6 +716,9 @@ asyncio.run(domain.run_async(on_start=start))
         if mode == "error" {
             assert!(reply.to_string().contains("candidate startup rejected"), "{reply}");
         }
+        if mode == "timeout" {
+            assert_eq!(reply["diagnostics"]["stage"], "application_readiness_timeout", "{reply}");
+        }
         assert_eq!(call_pid(), active_pid, "{mode} replaced the serving generation");
         let pid = candidate_pid(mode);
         assert!(!super::process_tree::alive(pid), "failed candidate {pid} ({mode}) survived");

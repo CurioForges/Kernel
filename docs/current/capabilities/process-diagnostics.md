@@ -14,9 +14,9 @@ atelier-kernel control snapshot DOMAIN --pipe NAME
 
 - `first_fault` 和 `stage` 标识该操作及代际最先观察到的故障。工作线程调度、管道关闭和进程轮询都会影响观测顺序。结合退出与传输证据判断原因。
 - `exit` 是发出清理请求前观测到的退出。 `cleanup_exit` 表示清理请求后的状态，`cleanup_errors` 列出已观察到的清理错误。Unix 的退出信号是单独字段。Windows 的 `signal` 为 `null`。
-- `ipc_connected` 分别报告发送、接收端点是否曾被接受。阶段可指向 `ipc_bind`、`tx_accept`、`rx_accept`、`rx_read`、`tx_write`、`registration`、`application_startup` 或候选就绪超时。连接状态仅覆盖该进程的启动操作。拒绝一次注册仍允许按原协议重试。
+- `ipc_connected` 分别报告发送、接收端点是否曾被接受。阶段可指向 `ipc_bind`、`tx_accept`、`rx_accept`、`rx_read`、`tx_write`、`registration` 或 `application_startup`。候选就绪超时时，内核在回滚前按注册状态采集 `registration_timeout` 或 `application_readiness_timeout`。连接状态仅覆盖该进程的启动操作。拒绝一次注册仍允许按原协议重试。
 - `details` 可带 I/O 错误种类、原始 OS 错误码及有界错误链。Linux `process_group_guard` 的嵌套错误保留失败操作和 OS 错误码。
-- `stderr_tail` 最多 8 行，`stdout_tail` 最多 2 行。`*_omitted` 表示淘汰过旧行或丢弃过长行。无效 UTF-8 使用替换字符。子进程输出读自原有 stdout/stderr 管道。每条日志行超过 1024 字节时留下截断标记。包含已知敏感环境变量值或常见凭据标记的行整体脱敏。
+- `stderr_tail` 最多 8 行，`stdout_tail` 最多 2 行。`*_omitted` 表示淘汰过旧行或丢弃过长行。诊断从现有 stdout/stderr 采集复制内容，使用替换字符处理无效 UTF-8。诊断副本中，超过 1024 字节的行保留截断标记，包含已知敏感环境变量值或常见凭据标记的行整体脱敏。Logger 继续按原有行边界记录子进程输出。
 - `output_status` 为 `no_process`、`not_observed` 或 `observed`。快照只收录当时已读取的输出。进程退出、端点关闭和日志采集可并发发生。
 
 内核 stderr 仍输出原有 JSON Lines，每条带 `diagnostic` 和 `first_observed_fault`。事件带操作 ID、域、代际、PID（如已知）、Unix 时间、阶段及细节。一次操作在该代际每个阶段最多记录一次。原有子进程日志仍经 Logger 采集，协议 IPC 继续使用独立端点。长期留存依赖现有日志采集。

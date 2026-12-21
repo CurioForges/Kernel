@@ -175,8 +175,9 @@ fn lifecycle_receipts_and_snapshot_correlate_faults() {
                 r#"import os, sys, time
 for i in range(2000):
     print("flood", file=sys.stderr)
-sys.stderr.buffer.write(b"x" * (17 * 1024 * 1024) + b"\n")
+print("long-line:" + ("x" * 1536), file=sys.stderr)
 sys.stderr.buffer.write(b"stderr-probe \xff\n")
+print("token count: 4", file=sys.stderr)
 print(os.environ["FIXTURE_TOKEN"], file=sys.stderr)
 print("stdout-probe")
 time.sleep(.7)
@@ -213,7 +214,25 @@ import missing_kernel42_fixture
     assert!(stderr.contains("truncated subprocess line"), "{dep}");
     assert!(stderr.contains("[redacted]"), "{dep}");
     assert!(!dep.to_string().contains("fixture-value-9123"), "{dep}");
+    assert!(!stderr.contains("token count: 4"), "{dep}");
     assert_eq!(dep["stdout_tail"], json!(["stdout-probe"]));
+
+    let expected_long = format!("long-line:{}", "x".repeat(1536));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let public = host
+            .logger()
+            .query_logs_filtered(16, None, Some("SUBPROCESS"), None, None, None, Some("dep_probe"))
+            .unwrap();
+        if public.iter().any(|row| row.message == expected_long)
+            && public.iter().any(|row| row.message == "token count: 4")
+            && public.iter().any(|row| row.message == "stderr-probe �")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "Logger did not retain all fixture lines");
+        thread::sleep(Duration::from_millis(20));
+    }
 
     let wrong_registration = format!(
         r#"{IPC_OPEN}

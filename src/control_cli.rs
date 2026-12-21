@@ -35,7 +35,7 @@ const COMMANDS: &[Command] = &[
         op: "attach",
         operands: " --spec <FILE>",
         summary: "Start a domain from a JSON process spec.",
-        detail: "--spec <FILE> is one domain object (domain_id, command, optional args, env,\nworking_dir, ports and restart policy), not an entire boot configuration.\nUse absolute paths for working_dir and file arguments in the spec. Returns\ndomain and pid, not application readiness. A running domain is not replaced\n(already_attached); use update instead. Failures can include diagnostics. Use the returned\noperation_id with the evidence in control snapshot <DOMAIN>.",
+        detail: "--spec <FILE> is one domain object (domain_id, command, optional args, env,\nworking_dir, ports and restart policy), not an entire boot configuration.\nUse absolute paths for working_dir and file arguments in the spec. Returns\ndomain, pid and operation_id after process attachment. Readiness follows\nasynchronously. Use update to replace a running domain. Failures can include\ndiagnostics. Use operation_id to find evidence in control snapshot <DOMAIN>.",
     },
     Command {
         op: "detach",
@@ -47,7 +47,7 @@ const COMMANDS: &[Command] = &[
         op: "update",
         operands: " <DOMAIN> [--spec <FILE>] [--timeout-ms <MS>]",
         summary: "Roll a managed domain to a new process generation.",
-        detail: "--spec <FILE> replaces the saved process spec; omit it to reuse the current\nspec for a dynamically attached domain. Use absolute paths in the spec.\n--timeout-ms <MS> sets the candidate readiness deadline (default: 5000).\nThe old generation serves until the candidate registers and reports startup\ncomplete. Startup error, exit or timeout retains the old generation. Public\nport bindings cannot change. Returns domain, status, new_pid, old_pid and\ninstance_id, operation_id, or a failure with diagnostics.",
+        detail: "--spec <FILE> replaces the saved process spec; omit it to reuse the current\nspec for a dynamically attached domain. Use absolute paths in the spec.\n--timeout-ms <MS> sets the candidate readiness deadline (default: 5000).\nThe old generation serves until the candidate registers and reports startup\ncomplete. Startup error, exit or timeout retains the old generation. Public\nport bindings cannot change. With no managed process, update attaches a process\nand returns status started. Success includes domain, status, new_pid, old_pid,\ninstance_id and operation_id. Failures can include diagnostics.",
     },
     Command {
         op: "list",

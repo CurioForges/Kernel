@@ -196,14 +196,15 @@ impl ProcessDiagnostics {
         result
     }
 
-    pub(crate) fn log_line(&self, label: &str, text: &str, truncated: bool) -> String {
+    pub(crate) fn capture_output(&self, label: &str, text: &str) {
+        let truncated = text.len() > 1024;
         let text = if truncated {
             "[truncated subprocess line]".into()
         } else {
             self.redact(text)
         };
         if text.is_empty() {
-            return text;
+            return;
         }
         let mut evidence = self.evidence.lock();
         let Evidence {
@@ -223,8 +224,7 @@ impl ProcessDiagnostics {
             *omitted = true;
         }
         *omitted |= truncated;
-        tail.push_back(text.clone());
-        text
+        tail.push_back(text);
     }
 
     pub(crate) fn redact(&self, text: &str) -> String {

@@ -148,9 +148,9 @@ fn pump_lines<R: std::io::Read>(
     input: R,
     stop: &AtomicBool,
     drain: Option<&AtomicBool>,
-    mut line: impl FnMut(&str),
+    line: impl FnMut(&str),
 ) -> std::io::Result<()> {
-    pump_lines_impl(input, stop, drain, false, |text, _| line(text))
+    pump_lines_impl(input, stop, drain, false, line)
 }
 
 /// 日志管道专用：非法 UTF-8 不报错，用替换字符解码后照常上报。
@@ -158,12 +158,13 @@ fn pump_lines<R: std::io::Read>(
 /// 域进程的 stdout/stderr 是**日志**，不是协议。一行里混进一个 GBK 字节就整行丢弃，
 /// 会让"为什么失败"永远看不到——实测就吃过这个亏（异常行被吞，只剩 traceback 帧）。
 /// IPC 那条通道仍然严格（见 `pump_lines`），协议帧坏了必须立刻失败。
-fn pump_log_lines<R: std::io::Read>(
+fn pump_lines_lossy<R: std::io::Read>(
     input: R,
     stop: &AtomicBool,
-    line: impl FnMut(&str, bool),
+    drain: Option<&AtomicBool>,
+    line: impl FnMut(&str),
 ) -> std::io::Result<()> {
-    pump_lines_impl(input, stop, None, true, line)
+    pump_lines_impl(input, stop, drain, true, line)
 }
 
 fn pump_lines_impl<R: std::io::Read>(
@@ -171,10 +172,9 @@ fn pump_lines_impl<R: std::io::Read>(
     stop: &AtomicBool,
     drain: Option<&AtomicBool>,
     lossy: bool,
-    mut line: impl FnMut(&str, bool),
+    mut line: impl FnMut(&str),
 ) -> std::io::Result<()> {
     let mut bytes = Vec::new();
-    let mut truncated = false;
     let mut chunk = [0u8; 8192];
     let mut drained = 0usize;
     // 解析一行：严格模式下非法字节直接报错，日志模式下替换后继续。
@@ -190,9 +190,9 @@ fn pump_lines_impl<R: std::io::Read>(
     while !stop.load(Ordering::Acquire) {
         match input.read(&mut chunk) {
             Ok(0) => {
-                if !bytes.is_empty() || truncated {
+                if !bytes.is_empty() {
                     let text = decode(&bytes)?;
-                    line(&text, truncated);
+                    line(&text);
                 }
                 return Ok(());
             }
@@ -204,22 +204,17 @@ fn pump_lines_impl<R: std::io::Read>(
                     }
                 }
                 for part in chunk[..n].split_inclusive(|b| *b == b'\n') {
-                    if lossy && (truncated || bytes.len() + part.len() > 1024) {
-                        bytes.clear();
-                        truncated = true;
-                    } else if bytes.len() + part.len() > MAX_IPC_FRAME {
+                    if bytes.len() + part.len() > MAX_IPC_FRAME {
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::InvalidData,
                             "IPC/diagnostic frame exceeds limit",
                         ));
-                    } else {
-                        bytes.extend_from_slice(part);
                     }
-                    if part.last() == Some(&b'\n') {
+                    bytes.extend_from_slice(part);
+                    if bytes.last() == Some(&b'\n') {
                         let text = decode(&bytes)?;
-                        line(&text, truncated);
+                        line(&text);
                         bytes.clear();
-                        truncated = false;
                     }
                 }
             }
@@ -981,9 +976,9 @@ impl DomainSupervisorInner {
                         thread::Builder::new()
                             .name(format!("kernel-{label}-{id}-{generation}"))
                             .spawn(move || {
-                                let result = pump_log_lines(input, &stop, |text, truncated| {
-                                    let message =
-                                        diagnostics.log_line(label, text.trim_end(), truncated);
+                                let result = pump_lines_lossy(input, &stop, None, |text| {
+                                    let text = text.trim_end();
+                                    diagnostics.capture_output(label, text);
                                     if let Some(router) = weak.upgrade() {
                                         router.logger().reinject_from(
                                             LogRecord {
@@ -996,7 +991,7 @@ impl DomainSupervisorInner {
                                                     "INFO"
                                                 }
                                                 .into(),
-                                                message,
+                                                message: text.into(),
                                                 ..LogRecord::default()
                                             },
                                             Some(generation),
@@ -1759,6 +1754,19 @@ impl DomainSupervisor {
             || !ready_before_deadline
             || !ready(&candidate)
         {
+            let stage = if self.is_shutting_down() {
+                "shutdown"
+            } else if candidate.exit_status.is_some() || candidate.drain.load(Ordering::Acquire) {
+                "candidate_disconnected"
+            } else if !self.inner.router.is_candidate_ready(id, generation) {
+                "registration_timeout"
+            } else {
+                "application_readiness_timeout"
+            };
+            // Classify readiness before rollback removes the candidate and closes its outbox.
+            if stage != "candidate_disconnected" {
+                diagnostics.record(stage, json!({}), true);
+            }
             self.inner.router.abort_candidate(id, generation);
             // Process exit may be observed before the receive worker has consumed
             // the final application-startup error frame already in its pipe.
@@ -1775,16 +1783,9 @@ impl DomainSupervisor {
                     thread::sleep(Duration::from_millis(5));
                 }
             }
-            let stage = if self.is_shutting_down() {
-                "shutdown"
-            } else if candidate.exit_status.is_some() || candidate.drain.load(Ordering::Acquire) {
-                "candidate_disconnected"
-            } else if !self.inner.router.is_candidate_ready(id, generation) {
-                "registration_timeout"
-            } else {
-                "application_readiness_timeout"
-            };
-            diagnostics.record(stage, json!({}), true);
+            if stage == "candidate_disconnected" {
+                diagnostics.record(stage, json!({}), true);
+            }
             let failure = diagnostics.failure_summary();
             candidate.terminate();
             self.inner
@@ -2072,6 +2073,19 @@ mod log_decode_tests {
     use super::*;
 
     #[test]
+    fn log_pump_keeps_its_existing_line_limit() {
+        let mut input = vec![b'x'; MAX_IPC_FRAME];
+        input[MAX_IPC_FRAME - 1] = b'\n';
+        input.extend(std::iter::repeat_n(b'x', MAX_IPC_FRAME + 1));
+        let mut lines = Vec::new();
+        let result = pump_lines_lossy(&input[..], &AtomicBool::new(false), None, |line| {
+            lines.push(line.len());
+        });
+        assert_eq!(lines, [MAX_IPC_FRAME]);
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
     fn log_pump_keeps_lines_with_invalid_utf8_but_ipc_pump_rejects_them() {
         use std::io::Write;
 
@@ -2080,7 +2094,7 @@ mod log_decode_tests {
         writer.write_all(b"before\n\xb4\xed\xce\xf3 boom\nafter\n").unwrap();
         drop(writer);
         let mut lines = Vec::new();
-        let result = pump_log_lines(input, &AtomicBool::new(false), |line, _| {
+        let result = pump_lines_lossy(input, &AtomicBool::new(false), None, |line| {
             lines.push(line.trim_end().to_owned())
         });
         assert!(result.is_ok(), "lossy log pump must not fail: {result:?}");
