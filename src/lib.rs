@@ -11,6 +11,7 @@ pub mod handler_discovery;
 mod handler_fixture;
 pub mod supervisor;
 mod preflight;
+mod transactions;
 
 use std::path::Path;
 use std::sync::Arc;

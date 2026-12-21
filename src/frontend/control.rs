@@ -546,57 +546,52 @@ fn update(supervisor: &DomainSupervisor, id: Value, request: &Value) -> (Value, 
 }
 
 fn list_domains(supervisor: &DomainSupervisor) -> Value {
-    let domains: Vec<Value> = supervisor
-        .list_specs()
-        .into_iter()
-        .map(|spec| {
-            let domain = spec.domain_id;
-            json!({
-                "domain_id": domain,
-                "pid": supervisor.get_pid(&domain),
-                "status": status_value(supervisor.router().domain_status(&domain)),
-                "restarts": supervisor.restart_count(&domain),
-            })
+    let domains: Vec<_> = supervisor.managed_domain_ids().into_iter().filter_map(|id| {
+        supervisor.inspect_domain(&id, |state| {
+            let state = state?;
+            Some(json!({
+                "domain_id": id,
+                "pid": state.pid(),
+                "status": status_value(supervisor.router().domain_status(&id)),
+                "restarts": state.restart_count(),
+            }))
         })
-        .collect();
+    }).collect();
     json!({ "domains": domains })
 }
 
 fn snapshot(host: &ControlHost) -> Value {
     let supervisor = &host.supervisor;
     let router = supervisor.router();
-    // 以 supervisor 的已知域为准：刚 attach、还没 register_handlers 的域不在 router 里，
-    // 但启动器需要看到它们（spawning 也是状态）。
-    let observed: std::collections::BTreeMap<String, (DomainStatus, Vec<String>)> = router
-        .all_domains()
-        .into_iter()
-        .map(|(domain, status, routes)| (domain, (status, routes)))
-        .collect();
-
-    let domains: Vec<Value> = supervisor
-        .list_specs()
-        .into_iter()
-        .map(|spec| {
-            let domain = spec.domain_id;
-            let (status, routes) = match observed.get(&domain) {
-                Some((status, routes)) => (status_value(Some(*status)), routes.clone()),
-                None => (Value::Null, Vec::new()),
-            };
-            json!({
-                "domain_id": domain,
-                "pid": supervisor.get_pid(&domain),
-                "status": status,
-                "restarts": supervisor.restart_count(&domain),
-                "routes": routes,
-            })
+    let ids = supervisor.managed_domain_ids();
+    let mut routes = router.active_routes();
+    routes.retain(|target| target.split_once('.').is_none_or(|(id, _)| {
+        ids.binary_search_by(|managed| managed.as_str().cmp(id)).is_err()
+    }));
+    let domains: Vec<_> = ids.iter().filter_map(|id| {
+        supervisor.inspect_domain(id, |state| {
+            let state = state?;
+            let (status, domain_routes) = router.domain_routes(id)
+                .map_or((None, Vec::new()), |(status, routes)| (Some(status), routes));
+            if status == Some(DomainStatus::Active) {
+                routes.extend(domain_routes.iter().cloned());
+            }
+            Some(json!({
+                "domain_id": id,
+                "pid": state.pid(),
+                "status": status_value(status),
+                "restarts": state.restart_count(),
+                "routes": domain_routes,
+            }))
         })
-        .collect();
+    }).collect();
+    routes.sort_unstable();
 
     let observer = &host.observer;
     json!({
         "domains": domains,
-        "routes": router.active_routes(),
-        // 观察流计数（不是业务消息计数）：有界、允许丢弃，所以两个数一起给。
+        "routes": routes,
+        // Observation counters describe the bounded stream, not business traffic.
         "messages": {
             "emitted": observer.emitted_total(),
             "dropped": observer.dropped_total(),
@@ -604,7 +599,6 @@ fn snapshot(host: &ControlHost) -> Value {
         "uptime_ms": uptime_ms(),
     })
 }
-
 fn hello_payload() -> Value {
     json!({
         // 协议版本：帧格式或 op 语义不兼容变更时递增。

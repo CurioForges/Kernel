@@ -231,6 +231,35 @@ fn storage_index_discovery_and_record_changes_roll_back_together() {
     assert!(!db.query_row("SELECT EXISTS(SELECT 1 FROM kernel_storage_index_fields WHERE field_key IN ('aa_first','zz_reject','upsert'))", [], |row| row.get::<_, bool>(0)).unwrap());
 
     db.execute_batch("DROP TRIGGER reject_field").unwrap();
+    // The row and index steps succeed, but this deferred constraint rejects COMMIT.
+    db.execute_batch(
+        "CREATE TABLE fixture_parent(id INTEGER PRIMARY KEY);
+         CREATE TABLE fixture_child(parent INTEGER REFERENCES fixture_parent(id)
+             DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER reject_commit AFTER UPDATE ON store_index_owner
+             BEGIN INSERT INTO fixture_child VALUES (1); END;",
+    )
+    .unwrap();
+    domain.storage_update(json!({"record_id":"live"}), json!({"zz_reject":3}));
+    let failed = terminal(domain.drain_frames());
+    assert_eq!(failed.status, ContractStatus::ExecutionFailed);
+    assert!(
+        failed.data.unwrap()["reason"]
+            .as_str()
+            .unwrap()
+            .contains("FOREIGN KEY constraint failed")
+    );
+    let committed: (String, bool, bool) = db
+        .query_row(
+            "SELECT data, EXISTS(SELECT 1 FROM kernel_storage_index_fields WHERE field_key='zz_reject'),
+                    EXISTS(SELECT 1 FROM fixture_child)
+             FROM store_index_owner WHERE record_id='live'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(committed, (r#"{"original":1}"#.to_owned(), false, false));
+    db.execute_batch("DROP TRIGGER reject_commit").unwrap();
     domain.storage_update(json!({"record_id":"live"}), json!({"zz_reject":3}));
     completed(domain.drain_frames());
     drop(db);
