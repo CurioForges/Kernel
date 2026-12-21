@@ -433,17 +433,24 @@ fn logical_names_do_not_inherit_native_filename_limits() {
 // holds a real file reader, and checks the C4 result against a same-volume control.
 #[test]
 #[cfg(any(unix, windows))]
-fn deleting_an_open_object_preserves_index_on_native_unlink_failure() {
+fn native_filesystem_delete_open_file_matches_native_unlink() {
+    check_open_object_delete(false);
+    #[cfg(windows)]
+    check_open_object_delete(true);
+}
+
+#[cfg(any(unix, windows))]
+fn check_open_object_delete(_share_delete: bool) {
     use std::io::{Read, Seek, SeekFrom};
 
-    fn held_reader(path: &Path) -> fs::File {
+    fn held_reader(path: &Path, _share_delete: bool) -> fs::File {
         let mut opts = fs::OpenOptions::new();
         opts.read(true);
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
-            // FILE_SHARE_READ | FILE_SHARE_WRITE, deliberately omit FILE_SHARE_DELETE.
-            opts.share_mode(0x0000_0003);
+            // FILE_SHARE_READ | FILE_SHARE_WRITE, optionally FILE_SHARE_DELETE.
+            opts.share_mode(if _share_delete { 7 } else { 3 });
         }
         opts.open(path).unwrap()
     }
@@ -479,24 +486,26 @@ fn deleting_an_open_object_preserves_index_on_native_unlink_failure() {
         assert_eq!(rows(), 1);
         let control = physical.parent().unwrap().join("unlink-control");
         fs::write(&control, bytes).unwrap();
-        let mut native_control = held_reader(&control);
+        let mut native_control = held_reader(&control, _share_delete);
         let unlink_control = fs::remove_file(&control);
         #[cfg(windows)]
-        assert_eq!(
-            unlink_control.as_ref().unwrap_err().raw_os_error(),
-            Some(32)
-        );
+        if !_share_delete {
+            assert_eq!(
+                unlink_control.as_ref().unwrap_err().raw_os_error(),
+                Some(32)
+            );
+        }
         #[cfg(unix)]
         assert!(unlink_control.is_ok(), "{unlink_control:?}");
 
-        let mut held = held_reader(&physical);
+        let mut held = held_reader(&physical, _share_delete);
         let outcome = delete(&owner, logical, None);
         if unlink_control.is_ok() {
             assert_eq!(outcome.status, S::Completed, "{:?}", outcome.data);
             assert_eq!(outcome.data.unwrap()["deleted"], true);
             assert!(
-                !physical.exists(),
-                "native unlink did not remove the directory entry"
+                physical.exists() == control.exists(),
+                "C4 and native unlink disagree on directory-entry visibility"
             );
         } else {
             assert_eq!(outcome.status, S::ExecutionFailed, "{:?}", outcome.data);
@@ -546,4 +555,104 @@ fn deleting_an_open_object_preserves_index_on_native_unlink_failure() {
         assert_eq!(sibling.status, S::Completed);
     }
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn native_filesystem_unicode_keys_ignore_host_case_and_normalization() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let keys = [
+        "output/\u{00c9}.bin",
+        "output/\u{00e9}.bin",
+        "output/e\u{0301}.bin",
+    ];
+    let payloads = [&b"case-upper"[..], &b"case-lower"[..], &b"decomposed"[..]];
+    let paths = {
+        let kernel = kernel_with_root(root);
+        let owner = kernel.attach_domain("producer");
+        std::array::from_fn::<_, 3, _>(|i| {
+            let object = put(&owner, root, "producer", keys[i], payloads[i]);
+            PathBuf::from(object["physical_path"].as_str().unwrap())
+        })
+    };
+    assert_eq!(
+        paths
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        3
+    );
+    let kernel = kernel_with_root(root);
+    let owner = kernel.attach_domain("producer");
+    for ((key, bytes), path) in keys.into_iter().zip(payloads).zip(paths) {
+        let receipt = get(&owner, key, None);
+        assert_eq!(receipt.status, S::Completed, "{:?}", receipt.data);
+        let object = receipt.data.unwrap();
+        assert_eq!(object["virtual_path"], key);
+        assert_eq!(Path::new(object["physical_path"].as_str().unwrap()), path);
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+    let missing = get(&owner, "output/E\u{0301}.bin", None);
+    assert_eq!(missing.status, S::ExecutionFailed);
+    assert_eq!(missing.data.unwrap()["error"], "object_not_found");
+}
+
+#[test]
+fn native_filesystem_staging_respects_native_component_limits() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let kernel = kernel_with_root(root);
+    let owner = kernel.attach_domain("producer");
+    let stage_dir = root.join(".staging").join("producer");
+    fs::create_dir_all(&stage_dir).unwrap();
+    let path = stage_dir.join("x".repeat(1024));
+    // Compare with the actual platform's physical filename limit; C4 keys
+    // themselves have separate coverage for long and reserved logical names.
+    let native_error = fs::write(&path, b"must not appear").unwrap_err();
+    assert!(native_error.raw_os_error().is_some(), "{native_error:?}");
+    assert_eq!(fs::read_dir(&stage_dir).unwrap().count(), 0);
+    let logical = "out/length.bin";
+    let submit = |path: &Path| {
+        owner.send(
+            vec!["kernel.storage".into()],
+            MSG_STORAGE_OBJECT_PUT,
+            json!({"virtual_path": logical, "staging_path": path.to_str().unwrap()}),
+            json!({}),
+        );
+        terminal(owner.drain_frames())
+    };
+    let rejected = submit(&path);
+    assert_eq!(rejected.status, S::ExecutionFailed, "{:?}", rejected.data);
+    let error = rejected.data.unwrap();
+    assert_eq!(error["error"], "object_put_failed");
+    assert!(
+        error["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("object_source_missing:")
+    );
+    assert_eq!(
+        get(&owner, logical, None).data.unwrap()["error"],
+        "object_not_found"
+    );
+    assert_eq!(fs::read_dir(&stage_dir).unwrap().count(), 0);
+
+    // Multiple valid components also exercise a path beyond legacy MAX_PATH,
+    // without relying on an absolute path limit shared by all the OSes.
+    let nested = stage_dir
+        .join("a".repeat(105))
+        .join("b".repeat(105))
+        .join("c".repeat(105));
+    fs::create_dir_all(&nested).unwrap();
+    let valid = nested.join("payload.bin");
+    fs::write(&valid, b"native retry").unwrap();
+    let completion = submit(&valid);
+    assert_eq!(completion.status, S::Completed, "{:?}", completion.data);
+    let object = completion.data.unwrap();
+    assert_eq!(
+        fs::read(object["physical_path"].as_str().unwrap()).unwrap(),
+        b"native retry"
+    );
+    assert!(!valid.exists());
+    assert_eq!(get(&owner, logical, None).status, S::Completed);
 }
