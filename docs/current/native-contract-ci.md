@@ -53,3 +53,7 @@ On the four platforms with a published runtime archive, full mode also builds th
 ### Resource permission evidence
 
 The full-profile `native-resource-permissions` step exercises two separate writable prerequisites: the C4 root and the parent of the SQLite database. Each denial affects only the fixture's new directory. Windows tests a real DACL for the current SID; Linux and macOS use Unix mode bits and require a non-root test identity. Each variant first witnesses native create-file and create-directory denial, then requires the release binary to report E02 for the correct path and exit before creating a ledger. Restoring the permission allows the unchanged configuration to start; unrelated bytes and the C4 directory contents remain unchanged. These checks do not assert privileges of unrelated users or administrator-only operations.
+
+### SQLite WAL and sync evidence
+
+The kernel suite checks a blocked and then released checkpoint with a pinned reader. Its forced-exit fixture confirms a real Durable receipt is still only in the WAL, kills the writer without graceful shutdown, and reopens the same database. It requires the exact receipt, one completed audit row, and a clean SQLite integrity check. The ledger and persistent log-spool tests also verify WAL/FULL on the actual writer connections; normal business storage uses the separate NORMAL policy checked by preflight. This is process-crash recovery, not a host power-loss or storage-controller qualification.

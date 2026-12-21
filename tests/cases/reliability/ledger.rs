@@ -106,6 +106,96 @@ fn process_recovery_closes_every_old_nonterminal_and_clears_old_terminal_rows() 
     );
     assert_eq!(k.ledger().retention_counts()["durable_records"], 0);
 }
+
+#[test]
+#[ignore = "isolated native writer killed by the WAL recovery test"]
+fn uncheckpointed_durable_commit_child() {
+    let root = PathBuf::from(std::env::var_os("ATELIER_TEST_UNCHECKPOINTED_WAL").unwrap());
+    let kernel = AtelierKernel::open_with_db(root.join("kernel.db")).unwrap();
+    let marker = root.file_name().unwrap().to_str().unwrap();
+    let sender = kernel.attach_domain("wal_writer");
+    let worker = kernel.attach_domain("wal_worker");
+    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
+    worker.drain_frames();
+    let id = sender.send_one(
+        vec!["wal_worker.run".into()],
+        "Durable",
+        json!({"required":"input"}),
+        json!({}),
+    );
+    assert!(worker.drain_frames().iter().any(|f| matches!(f, Frame::Deliver(_))));
+    worker.report_receipt(
+        &id, "wal_worker.run", ContractStatus::Completed,
+        Some(json!({"wal_marker": marker})),
+    );
+    assert!(sender.drain_frames().iter().any(|f| matches!(f, Frame::Receipt(r)
+        if r.message_id == id && r.status == ContractStatus::Completed
+            && r.data.as_ref() == Some(&json!({"wal_marker": marker})))));
+    assert_eq!(kernel.ledger().get_persisted_record(&id).unwrap().status, ContractStatus::Completed);
+
+    // Publish the witness after actual completion, while all SQLite
+    // connections remain open and have not performed an exit checkpoint.
+    std::fs::write(root.join("pending-id"), id).unwrap();
+    std::fs::rename(root.join("pending-id"), root.join("confirmed-id")).unwrap();
+    loop {
+        std::thread::park();
+    }
+}
+
+#[test]
+fn native_forced_exit_recovers_confirmed_durable_receipt_from_uncheckpointed_wal() {
+    struct OwnedChild(std::process::Child);
+    impl Drop for OwnedChild {
+        fn drop(&mut self) {
+            if matches!(self.0.try_wait(), Ok(None)) {
+                let _ = self.0.kill();
+            }
+            let _ = self.0.wait();
+        }
+    }
+
+    let temp = tempfile::Builder::new().prefix("atelier-wal-proof-").tempdir().unwrap();
+    let root = temp.path();
+    let path = root.join("kernel.db");
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "ledger::uncheckpointed_durable_commit_child", "--ignored"])
+        .env("ATELIER_TEST_UNCHECKPOINTED_WAL", root)
+        .spawn()
+        .unwrap();
+    let mut child = OwnedChild(child);
+    let confirmation = root.join("confirmed-id");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !confirmation.is_file() {
+        assert_eq!(child.0.try_wait().unwrap(), None, "writer did not reach Completed");
+        assert!(Instant::now() < deadline, "writer did not publish its receipt");
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let id = std::fs::read_to_string(confirmation).unwrap();
+    let marker = root.file_name().unwrap().to_str().unwrap();
+    let contains = |bytes: &[u8]| bytes.windows(marker.len()).any(|part| part == marker.as_bytes());
+    let wal = root.join("kernel.db-wal");
+    let before = std::fs::read(&wal).unwrap();
+    assert!(contains(&before), "the receipt payload did not reach the WAL");
+    assert!(!contains(&std::fs::read(&path).unwrap()), "the receipt already reached the main file");
+    assert!(child.0.try_wait().unwrap().is_none());
+    child.0.kill().unwrap();
+    assert!(!child.0.wait().unwrap().success());
+    assert_eq!(std::fs::read(&wal).unwrap(), before, "an exit checkpoint changed the WAL");
+
+    let reopened = AtelierKernel::open_with_db(&path).unwrap();
+    let receipt = reopened.ledger().get_persisted_record(&id).unwrap();
+    assert_eq!(receipt.status, ContractStatus::Completed);
+    assert_eq!(receipt.data.unwrap(), json!({"wal_marker": marker}));
+    let db = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let integrity: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+    assert_eq!(integrity, "ok");
+    let audit: i64 = db.query_row(
+        "SELECT count(*) FROM audit WHERE message_id=? AND status='completed'",
+        [&id], |r| r.get(0),
+    ).unwrap();
+    assert_eq!(audit, 1, "recovery duplicated the authoritative receipt");
+}
+
 #[test]
 fn outbox_and_ledger_admission_are_one_transaction_and_failure_replay_does_not_execute() {
     let path = database("atomic");

@@ -41,9 +41,9 @@ F08	Cross-volume move		The SDK contract stages below the managed project root an
 F09	Filesystem permissions	native-resource-permissions	-
 F10	Temporary file cleanup	runtime-smoke,objects::overwriting_held_c4_object_matches_native_rename_and_consumes_stage	Clean E20 scratch removal; C4 adopts and consumes only after successful rename, preserving the stage on a retryable refusal. Forced-exit and blocked I/O scratch recovery pending
 D01	Database lock and exclusive owner	regressions::exclusive_database_owner_releases_after_exit_and_clears_old_terminal_rows	-
-D02	WAL	storage_indexes::kernel_storage_wal_checkpoint_preserves_a_pinned_reader_and_committed_rows	Live kernel storage writes and pinned read snapshot across blocked and recovered TRUNCATE checkpoint; not crash or power-loss durability
+D02	WAL	storage_indexes::kernel_storage_wal_checkpoint_preserves_a_pinned_reader_and_committed_rows,ledger::native_forced_exit_recovers_confirmed_durable_receipt_from_uncheckpointed_wal	-
 D03	Crash recovery	ledger::process_recovery_closes_every_old_nonterminal_and_clears_old_terminal_rows	-
-D04	Durability sync	services::ledger::tests::persistent_ledger_writer_uses_wal_full_sync,services::logs::log_spool::tests::persistent_log_spool_writer_uses_wal_full_sync	Reads WAL and FULL from the two live SQLite writers, not a second connection. VFS/device flush behavior and acknowledged commits after abrupt power loss require separate isolated storage evidence
+D04	Durability sync	services::ledger::tests::persistent_ledger_writer_uses_wal_full_sync,services::logs::log_spool::tests::persistent_log_spool_writer_uses_wal_full_sync,ledger::native_forced_exit_recovers_confirmed_durable_receipt_from_uncheckpointed_wal	-
 D05	Live database contention	preflight::live_sqlite_contention_reports_pending_initialization_and_recovers	-
 D06	Native dependency usable	native-libraries	-
 C01	Thread resource limits		Need controlled and isolated limit, not exhaustion on shared runner
