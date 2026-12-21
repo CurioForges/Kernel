@@ -57,3 +57,9 @@ The full-profile `native-resource-permissions` step exercises two separate writa
 ### SQLite WAL and sync evidence
 
 The kernel suite checks a blocked and then released checkpoint with a pinned reader. Its forced-exit fixture confirms a real Durable receipt is still only in the WAL, kills the writer without graceful shutdown, and reopens the same database. It requires the exact receipt, one completed audit row, and a clean SQLite integrity check. The ledger and persistent log-spool tests also verify WAL/FULL on the actual writer connections; normal business storage uses the separate NORMAL policy checked by preflight. This is process-crash recovery, not a host power-loss or storage-controller qualification.
+
+### Native filename and database alias evidence
+
+The Unicode-and-spaces startup smoke test exercises the released CLI. The Rust config loader additionally reads a real non-Unicode native filename (an invalid UTF-8 byte on Unix or an unpaired UTF-16 code unit on Windows), with a different valid configuration at the lossy replacement name as a control. It also rejects an invalid UTF-8 config body. Where a macOS filesystem itself refuses creation with EINVAL/EILSEQ, only the filename variant is not applicable. This does not imply that CLI arguments or JSON string fields support non-Unicode values.
+
+The kernel suite uses an actual file symlink on Windows and Unix. The original path and its alias must canonicalize to the same database, refuse a second owner in either order, and leave no sidecars under the alias. Windows runner symlink privilege is a fixture prerequisite; inability to create the link is a test failure, not a pass or a substitution with a hard link. The separate hard-link refusal test is unchanged.

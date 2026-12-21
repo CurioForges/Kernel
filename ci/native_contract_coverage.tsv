@@ -32,9 +32,9 @@ T06	Relay recovery	ports::python_ports_survive_updates_and_failed_startup,superv
 T07	Old connection drain	ports::python_ports_survive_updates_and_failed_startup,ports::managed_tcp_closes_held_stream_at_rolling_drain_deadline,ports::managed_tcp_retires_after_both_old_clients_drain_before_deadline	-
 F01	Logical and physical path separation	objects::logical_path_is_the_only_address_and_ids_stay_inside_the_kernel	-
 F02	Case sensitivity	objects::case_distinct_logical_paths_keep_separate_objects_across_restart,objects::native_filesystem_unicode_keys_ignore_host_case_and_normalization	-
-F03	Unicode and non-UTF-8 paths	runtime-smoke	Unicode plus spaces in sample path; OS byte-path variant pending
+F03	Unicode and non-UTF-8 paths	runtime-smoke,regressions::native_config_path_is_not_replaced_with_lossy_unicode	-
 F04	Path length and reserved names	objects::logical_names_do_not_inherit_native_filename_limits,objects::native_filesystem_staging_respects_native_component_limits	-
-F05	Symlink/hard-link identity	regressions::database_symlink_uses_same_owner_and_log_spool_path,regressions::hard_linked_database_is_rejected_before_recovery_even_without_live_owner	Windows/Unix hard-link diagnostic, unchanged closed database and no sidecars; open recovers after removing alias. Symlink shared ownership covered on Unix only
+F05	Symlink/hard-link identity	regressions::database_symlink_uses_same_owner_and_log_spool_path,regressions::hard_linked_database_is_rejected_before_recovery_even_without_live_owner	-
 F06	Rename and overwrite	objects::overwrite_reuses_the_same_object_path,objects::overwriting_held_c4_object_matches_native_rename_and_consumes_stage	-
 F07	Delete open file	objects::native_filesystem_delete_open_file_matches_native_unlink	-
 F08	Cross-volume move		The SDK contract stages below the managed project root and commits by native rename. A fixture with staging and object directories on separate devices must distinguish displaced rename from success, check failed create and overwrite leave no partial object or changed index, then retry on one volume

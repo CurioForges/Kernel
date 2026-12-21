@@ -97,20 +97,87 @@ fn exclusive_database_owner_releases_after_exit_and_clears_old_terminal_rows() {
         "OS must release guard after abrupt exit"
     );
 }
-#[cfg(unix)]
+#[test]
+fn native_config_path_is_not_replaced_with_lossy_unicode() {
+    use atelier_kernel::{KernelBootConfig, SupervisorError};
+    use std::{ffi::OsString, io::ErrorKind};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let config = |database: &str| {
+        serde_json::to_vec(&json!({"db_path": database, "project_root": "./files", "domains": []}))
+            .unwrap()
+    };
+    let invalid = root.join("invalid-payload.json");
+    std::fs::write(&invalid, b"{\"db_path\":\"\xff\"}").unwrap();
+    assert!(matches!(
+        KernelBootConfig::load_from_file(&invalid),
+        Err(SupervisorError::ConfigReadFailed { source, .. })
+            if source.kind() == ErrorKind::InvalidData
+    ));
+
+    // This is the native Rust path entry point, not the CLI's Unicode argument parser.
+    #[cfg(unix)]
+    let native_name = {
+        use std::os::unix::ffi::OsStringExt;
+        OsString::from_vec(b"kernel-\xff.json".to_vec())
+    };
+    #[cfg(windows)]
+    let native_name = {
+        use std::os::windows::ffi::OsStringExt;
+        let mut units: Vec<_> = "kernel-".encode_utf16().collect();
+        units.push(0xD800);
+        units.extend(".json".encode_utf16());
+        OsString::from_wide(&units)
+    };
+    assert!(native_name.to_str().is_none());
+    let path = root.join(&native_name);
+    let lossy = root.join(native_name.to_string_lossy().as_ref());
+    std::fs::write(&lossy, config("./different.db")).unwrap();
+    let payload = config("./exact.db");
+    if let Err(error) = std::fs::write(&path, &payload) {
+        // Some macOS volumes reject invalid UTF-8 directory entries at creation.
+        #[cfg(target_os = "macos")]
+        if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::EILSEQ)) {
+            println!("native-non-unicode-name: not-applicable ({error}); UTF-8 payload check passed");
+            return;
+        }
+        panic!("native non-Unicode fixture could not be created: {error}");
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), payload);
+    assert_eq!(std::fs::read(&lossy).unwrap(), config("./different.db"));
+    let loaded = KernelBootConfig::load_from_file(&path).unwrap();
+    assert_eq!(PathBuf::from(loaded.db_path), root.join("exact.db"));
+    println!("native-non-unicode-name: exact path opened");
+}
+
+#[cfg(any(unix, windows))]
 #[test]
 fn database_symlink_uses_same_owner_and_log_spool_path() {
-    let base = dir();
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
     let path = base.join("kernel.db");
     let alias = base.join("alias.db");
     let k = AtelierKernel::open_with_db(&path).unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&path, &alias).unwrap();
-    assert!(AtelierKernel::open_with_db(&alias).is_err());
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(&path, &alias)
+        .expect("Windows runner must allow creation of a file symlink for this fixture");
+    assert!(std::fs::symlink_metadata(&alias).unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::canonicalize(&path).unwrap(), std::fs::canonicalize(&alias).unwrap());
+    let assert_owner_conflict = |candidate: &std::path::Path| {
+        let error = AtelierKernel::open_with_db(candidate).err().expect("second owner opened");
+        assert!(error.to_string().contains("cannot acquire exclusive kernel database owner"), "{error}");
+    };
+    assert_owner_conflict(&alias);
     drop(k);
     let k = AtelierKernel::open_with_db(&alias).unwrap();
-    assert!(AtelierKernel::open_with_db(&path).is_err());
+    assert_owner_conflict(&path);
     drop(k);
-    assert!(!base.join("alias.db.log-spool.sqlite").exists());
+    for suffix in ["-wal", "-shm", ".kernel-owner.lock", ".log-spool.sqlite"] {
+        assert!(!base.join(format!("alias.db{suffix}")).exists(), "{suffix}");
+    }
 }
 #[cfg(target_os = "linux")]
 #[test]
