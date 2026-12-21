@@ -265,3 +265,64 @@ fn case_distinct_logical_paths_keep_separate_objects_across_restart() {
 
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn logical_names_do_not_inherit_native_filename_limits() {
+    let root = temp_root("logical-name-boundaries");
+    // These are storage keys, not names ever opened by the test on the host.
+    let long_path = format!("virtual/{}.bin", "x".repeat(300));
+    let cases = [
+        ("virtual/ordinary.bin", &b"ordinary"[..]),
+        ("virtual/CON", &b"reserved-stem"[..]),
+        ("virtual/NUL.txt", &b"reserved-with-extension"[..]),
+        (long_path.as_str(), &b"long-component"[..]),
+    ];
+    {
+        let kernel = kernel_with_root(&root);
+        let owner = kernel.attach_domain("producer");
+        let owner_root = root.join("producer");
+        let mut paths = std::collections::BTreeSet::new();
+        for (key, bytes) in cases {
+            let stored = put(&owner, &root, "producer", key, bytes);
+            let result = get(&owner, key, None);
+            assert_eq!(result.status, S::Completed);
+            let found = result.data.unwrap();
+            assert_eq!(found["virtual_path"], key);
+            assert_eq!(found["physical_path"], stored["physical_path"]);
+            let physical = PathBuf::from(found["physical_path"].as_str().unwrap());
+            assert_eq!(physical.parent(), Some(owner_root.as_path()));
+            let leaf = physical.file_name().unwrap().to_str().unwrap();
+            assert_eq!(leaf.len(), 32);
+            assert!(leaf.bytes().all(|byte| byte.is_ascii_hexdigit()));
+            assert_eq!(fs::read(&physical).unwrap(), bytes);
+            assert!(paths.insert(physical));
+        }
+        let physical_entries = fs::read_dir(owner_root)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                assert!(entry.file_type().unwrap().is_file());
+                entry.path()
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(physical_entries, paths);
+
+        owner.send(
+            vec!["kernel.storage".into()],
+            MSG_STORAGE_OBJECT_LIST,
+            json!({}),
+            json!({}),
+        );
+        let listed = terminal(owner.drain_frames());
+        assert_eq!(listed.status, S::Completed);
+        let listed = listed.data.unwrap();
+        let keys = listed["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|object| object["virtual_path"].as_str().unwrap())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(keys, cases.map(|(key, _)| key).into_iter().collect());
+    }
+    fs::remove_dir_all(root).unwrap();
+}

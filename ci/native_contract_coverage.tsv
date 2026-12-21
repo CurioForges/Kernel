@@ -33,7 +33,7 @@ T07	Old connection drain	ports::python_ports_survive_updates_and_failed_startup,
 F01	Logical and physical path separation	objects::logical_path_is_the_only_address_and_ids_stay_inside_the_kernel	-
 F02	Case sensitivity	objects::case_distinct_logical_paths_keep_separate_objects_across_restart	C4 ASCII case variants remain distinct across reopen; does not cover Unicode folding or literal filesystem filename policies
 F03	Unicode and non-UTF-8 paths	runtime-smoke	Unicode plus spaces in sample path; OS byte-path variant pending
-F04	Path length and reserved names		Need contract-based lengths and names
+F04	Path length and reserved names	objects::logical_names_do_not_inherit_native_filename_limits	C4 logical CON/NUL.txt and a 304-byte component retain their exact names while actual files use flat generated IDs; not physical OS path limits
 F05	Symlink/hard-link identity	regressions::database_symlink_uses_same_owner_and_log_spool_path	Unix symlink case only; Windows/later hard-link variants pending
 F06	Rename and overwrite	objects::overwrite_reuses_the_same_object_path	Logical overwrite; replacement while reader open pending
 F07	Delete open file		Need define product-level result across open-file unlink differences
