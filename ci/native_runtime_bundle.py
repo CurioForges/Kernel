@@ -29,7 +29,7 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def run(lane, binary):
+def run(lane, binary, candidate=None):
     platform = RELEASE_LANES[lane]
     exe = "atelier-kernel.exe" if platform.startswith("windows") else "atelier-kernel"
     with (ROOT / "Cargo.toml").open("rb") as manifest:
@@ -89,10 +89,18 @@ def run(lane, binary):
         output = subprocess.check_output([install / exe, "--version"], cwd=install, text=True, timeout=20).strip()
         if output != f"atelier-kernel {version}":
             raise ValueError(f"Unexpected extracted runtime version: {output}")
+        if candidate is not None:
+            candidate.mkdir(parents=True)
+            shutil.copy2(archive, candidate / archive.name)
+            if lane == "linux-x64":
+                for name in (wheel, node, crate):
+                    shutil.copy2(sdk / name, candidate / name)
         print(json.dumps({"archive": archive.name, "sha256": digest(archive), "version": output,
                           "binary_sha256": digest(install / exe), "members_verified": list(expected),
+                          "sdk_sha256": {name: digest(sdk / name) for name in (wheel, node, crate)},
                           "unix_exec_mode": PLATFORMS[platform] != "zip"}))
 
 
 if __name__ == "__main__":
-    run(sys.argv[1], Path(sys.argv[2]).resolve(strict=True))
+    run(sys.argv[1], Path(sys.argv[2]).resolve(strict=True),
+        Path(sys.argv[3]).resolve() if len(sys.argv) == 4 else None)

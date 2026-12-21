@@ -18,9 +18,9 @@ from native_pid_reuse import CASE as PID_REUSE_CASE
 
 ROOT = Path(__file__).resolve().parents[1]
 LANES = {
-    "linux-x64": ("Linux", "x64", "x86_64-unknown-linux-gnu", "ubuntu-24.04"),
-    "linux-arm64": ("Linux", "arm64", "aarch64-unknown-linux-gnu", "ubuntu-24.04-arm"),
-    "windows-x64": ("Windows", "x64", "x86_64-pc-windows-msvc", "windows-2025"),
+    "linux-x64": ("Linux", "x64", "x86_64-unknown-linux-gnu", "ubuntu-22.04"),
+    "linux-arm64": ("Linux", "arm64", "aarch64-unknown-linux-gnu", "ubuntu-22.04-arm"),
+    "windows-x64": ("Windows", "x64", "x86_64-pc-windows-msvc", "windows-2022"),
     "windows-arm64": ("Windows", "arm64", "aarch64-pc-windows-msvc", "windows-11-arm"),
     "macos-x64": ("Darwin", "x64", "x86_64-apple-darwin", "macos-15-intel"),
     "macos-arm64": ("Darwin", "arm64", "aarch64-apple-darwin", "macos-15"),
@@ -421,6 +421,7 @@ def run_lane(args):
         for name in ("CARGO_BUILD_TARGET", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"):
             env.pop(name, None)
         env["CARGO_TARGET_DIR"] = str((ROOT / "target").resolve())
+        built = step("release-build", ["cargo", "build", "--release", "--locked"], 1200, env=env)
         # The SDK integration fixtures look for the SDK example in sdk/rust/target.
         base = ["cargo", "test", "--locked"]
         native_cases = 1
@@ -471,7 +472,7 @@ def run_lane(args):
                 step("sdk-contracts", [*sdk_cases, "strict_contracts::"], 300, SDK_CONTRACT_CASES, env)
             step("python-wheel", [sys.executable, ROOT / "ci/native_python_wheel.py"], 120, env=env)
             step("npm-package", [sys.executable, __file__, "npm-package"], 100, env=env)
-        if step("release-build", ["cargo", "build", "--release", "--locked"], 1200, env=env):
+        if built:
             exe = ROOT / "target/release" / ("atelier-kernel.exe" if os.name == "nt" else "atelier-kernel")
             with exe.open("rb") as stream:
                 evidence["binary_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -496,7 +497,10 @@ def run_lane(args):
                                                ROOT / "ci/native_unix_roles.py", exe],
                          120, env=env)
             if args.profile == "full" and args.lane in RELEASE_LANES:
-                step("runtime-bundle", [sys.executable, ROOT / "ci/native_runtime_bundle.py", args.lane, exe],
+                command = [sys.executable, ROOT / "ci/native_runtime_bundle.py", args.lane, exe]
+                if args.candidate:
+                    command += [args.candidate.resolve()]
+                step("runtime-bundle", command,
                      480, env=env)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         evidence["error"] = str(exc)
@@ -561,6 +565,7 @@ def main():
     spec.add_argument("--platform", choices=["all", "base", *LANES], required=True)
     lane = sub.add_parser("run")
     lane.add_argument("--lane", choices=LANES, required=True)
+    lane.add_argument("--candidate", type=Path, help="Retain the tested release archive and SDK packages")
     summary = sub.add_parser("gate")
     summary.add_argument("--lanes", required=True, help="all native lanes or a JSON list for local checks")
     summary.add_argument("--revision", required=True)

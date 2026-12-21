@@ -274,3 +274,11 @@ Live mappings: [native_contract_coverage.tsv](../../ci/native_contract_coverage.
   dependency reports page-rounded reopened view length; it does not expose
   the original byte count for that case. The Windows test deliberately uses
   the exact-length owner view and does not claim rejection on reopen.
+
+
+## Build once, qualify, publish
+
+1. Open the same-repository GitHub `release/v<version>` → `master` PR. Only this PR runs the native qualification matrix. Each lane builds the release binary first; native tests and the package round-trip qualify that exact binary. Test-specific Rust executables still compile separately. The four existing distribution platforms keep their existing release runner OS versions, and Windows ARM64 and macOS x64 still run as native verification lanes.
+2. After all six jobs and the gate succeed, the gate retains the exact four archives and three SDK packages as `qualified-kernel-<attempt>`, with a receipt binding the checksums to the tested source tree, workflow run, and attempt. No publishing happens in the release PR.
+3. After merging and tagging the same source tree, dispatch **Build Kernel and SDKs** on that GitHub tag with `qualification_run` equal to the successful native run ID. This dispatch verifies the workflow, branch, tree, and checksums; it packages the existing files into OCI and publishes the same files to GitHub Releases. It does not compile or rebuild the archives.
+4. On formal Gitea run **Kernel release** on master with `release_tag`. It downloads the already published GitHub assets, rejects a different source tree or changed file, and publishes the very same files. Existing SDK registry publication and domain notifications still happen after the Gitea release. A missing or expired GitHub candidate must be qualified again, never rebuilt in the publisher.

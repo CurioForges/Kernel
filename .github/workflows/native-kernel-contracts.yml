@@ -77,13 +77,14 @@ jobs:
           echo "ATELIER_NATIVE_TIME_GUEST_KERNEL=${kernels[0]}" >> "$GITHUB_ENV"
       - name: Run release binary and native contracts
         shell: bash
-        run: python ci/native_contracts.py run --lane "$NATIVE_LANE" --profile "$PROFILE" --output native-evidence
+        run: python ci/native_contracts.py run --lane "$NATIVE_LANE" --profile "$PROFILE" --output native-evidence --candidate native-evidence/candidate
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: native-${{ matrix.lane }}
           path: native-evidence/
           if-no-files-found: warn
+          overwrite: true
           retention-days: 14
   gate:
     name: Native kernel contract gate
@@ -108,3 +109,14 @@ jobs:
         env:
           JOBS: ${{ needs.native.result }}
         run: python ci/native_contracts.py gate --lanes all --profile full --revision "$GITHUB_SHA" --jobs "$JOBS" --output incoming-evidence
+      - name: Collect only the assets tested by the successful matrix
+        env:
+          ATTEMPT: ${{ github.run_attempt }}
+        shell: bash
+        run: python ci/qualified_release.py collect incoming-evidence qualified "$(git rev-parse HEAD^{tree})" "$GITHUB_RUN_ID" "$ATTEMPT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qualified-kernel-${{ github.run_attempt }}
+          path: qualified/
+          if-no-files-found: error
+          retention-days: 14

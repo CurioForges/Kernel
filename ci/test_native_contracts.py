@@ -182,9 +182,9 @@ class NativeGateTests(unittest.TestCase):
 class ReleaseWorkflowTests(unittest.TestCase):
     def test_release_plan_and_gate_require_six_full_results_from_one_revision(self):
         expected = {
-            "linux-x64": ("ubuntu-24.04", "x86_64-unknown-linux-gnu"),
-            "linux-arm64": ("ubuntu-24.04-arm", "aarch64-unknown-linux-gnu"),
-            "windows-x64": ("windows-2025", "x86_64-pc-windows-msvc"),
+            "linux-x64": ("ubuntu-22.04", "x86_64-unknown-linux-gnu"),
+            "linux-arm64": ("ubuntu-22.04-arm", "aarch64-unknown-linux-gnu"),
+            "windows-x64": ("windows-2022", "x86_64-pc-windows-msvc"),
             "windows-arm64": ("windows-11-arm", "aarch64-pc-windows-msvc"),
             "macos-x64": ("macos-15-intel", "x86_64-apple-darwin"),
             "macos-arm64": ("macos-15", "aarch64-apple-darwin"),
