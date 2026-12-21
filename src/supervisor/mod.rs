@@ -1,5 +1,6 @@
 use crate::services::outbox;
-use crate::services::ports::{Forwarder, PortBinding};
+use crate::services::ports::{Forwarder, PortBinding, PrepareRelay};
+use crate::transactions::{Prepare, Publisher, TransactionError};
 use crate::diag::process_diagnostics::{ProcessDiagnostics, bounded, io_error};
 use job::DomainTree;
 use std::collections::HashMap;
@@ -24,6 +25,22 @@ pub(crate) mod job;
 mod linux_guard;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux_launcher;
+#[cfg(test)]
+#[path = "../../tests/cases/lifecycle/transaction_cutover.rs"]
+mod transaction_cutover;
+
+#[cfg(test)]
+type BeforeCutover = Box<dyn FnOnce(&mut ManagedProcess) + Send>;
+
+#[cfg(test)]
+#[derive(Default)]
+struct CutoverFixture {
+    reject_session: bool,
+    terminate_relay: Option<SocketAddr>,
+    before_publish: Option<BeforeCutover>,
+    at_publish: Option<BeforeCutover>,
+    before_observation: Option<Box<dyn FnOnce() + Send>>,
+}
 
 pub(crate) fn configure_process_group(_command: &mut Command) {
     #[cfg(unix)]
@@ -398,7 +415,7 @@ impl Drop for ManagedProcess {
         self.terminate();
     }
 }
-struct DomainState {
+pub(crate) struct DomainState {
     spec: DomainProcessSpec,
     process: Option<ManagedProcess>,
     forwarders: HashMap<String, (PortBinding, Arc<Forwarder>)>,
@@ -417,12 +434,41 @@ impl DomainState {
         Some(process)
     }
 
-    fn pid(&self) -> Option<u32> {
+    pub(crate) fn pid(&self) -> Option<u32> {
         self.process.as_ref().map(|p| p.pid).or(self.cleanup_pid)
+    }
+
+    pub(crate) fn spec(&self) -> &DomainProcessSpec {
+        &self.spec
+    }
+
+    pub(crate) fn restart_count(&self) -> u32 {
+        self.restart_count
+    }
+
+    pub(crate) fn stopped(&self) -> bool {
+        self.stopped
+    }
+
+    pub(crate) fn active_managed_ports(&self, instance_id: u64) -> Vec<Value> {
+        let Some(process) = self.process.as_ref().filter(|process| {
+            !self.stopped && process.instance_id == instance_id
+        }) else {
+            return Vec::new();
+        };
+        // launch stores bindings in the order of the installed spec.
+        self.spec.ports.iter().zip(&process.bindings)
+            .filter(|(_, (relay, backend))| process.ingress_active || relay.forwards_to(*backend))
+            .map(|(binding, (_, backend))| json!({
+                "name": binding.name,
+                "service_listen": binding.listen,
+                "internal_bind": backend,
+            }))
+            .collect()
     }
 }
 struct DomainControl {
-    operation: Mutex<()>,
+    operation: Mutex<Option<Publisher>>,
     state: Mutex<DomainState>,
 }
 
@@ -438,6 +484,8 @@ struct RetiringProcess {
     deadline: Instant,
 }
 struct DomainSupervisorInner {
+    #[cfg(test)]
+    cutover_fixture: Mutex<Option<CutoverFixture>>,
     #[cfg(target_os = "linux")]
     launcher: linux_launcher::DomainLauncher,
     boot_config_path: RwLock<Option<std::path::PathBuf>>,
@@ -467,7 +515,7 @@ impl DomainSupervisorInner {
         &self,
         id: &str,
         control: &'a Arc<DomainControl>,
-    ) -> Option<MutexGuard<'a, ()>> {
+    ) -> Option<MutexGuard<'a, Option<Publisher>>> {
         let operation = control.operation.lock();
         self.is_current(id, control).then_some(operation)
     }
@@ -491,7 +539,7 @@ impl DomainSupervisorInner {
             .entry(spec.domain_id.clone())
             .or_insert_with(|| {
                 Arc::new(DomainControl {
-                    operation: Mutex::new(()),
+                    operation: Mutex::new(None),
                     state: Mutex::new(DomainState {
                         spec: spec.clone(),
                         process: None,
@@ -1000,21 +1048,29 @@ impl DomainSupervisorInner {
             if self.shutdown.load(Ordering::Acquire) {
                 break;
             }
-            let Some(_operation) = control.operation.try_lock() else {
+            let Some(operation) = control.operation.try_lock() else {
                 continue;
             };
             if !self.is_current(&id, &control) {
                 continue;
             }
-            let forwarders: Vec<_> = control
-                .state
-                .lock()
-                .forwarders
-                .values()
-                .map(|(_, relay)| relay.clone())
-                .collect();
-            for relay in forwarders {
-                if let Err(error) = relay.ensure_alive() {
+            let publication = operation.as_ref().filter(|owner| owner.is_shared())
+                .and_then(|owner| owner.view().pin().map(|version| (version, owner)));
+            let forwarders: Vec<_> = {
+                let state = control.state.lock();
+                state.forwarders.values().map(|(_, relay)| {
+                    let backend = if let Some(process) = state.process.as_ref().filter(|process| process.ingress_active) {
+                        process.bindings.iter().find(|(binding, _)| Arc::ptr_eq(binding, relay)).map(|(_, backend)| *backend)
+                    } else if publication.is_some() && state.process.is_none() {
+                        None
+                    } else {
+                        relay.configured_backend()
+                    };
+                    (relay.clone(), backend)
+                }).collect()
+            };
+            for (relay, backend) in forwarders {
+                if let Err(error) = relay.ensure_alive(publication, backend) {
                     eprintln!("kernel port forwarder recovery failed: {error}");
                 }
             }
@@ -1098,6 +1154,8 @@ pub struct DomainSupervisor {
 impl DomainSupervisor {
     pub fn new(router: Arc<KernelRouter>) -> Self {
         let inner = Arc::new(DomainSupervisorInner {
+            #[cfg(test)]
+            cutover_fixture: Mutex::new(None),
             #[cfg(target_os = "linux")]
             launcher: linux_launcher::DomainLauncher::default(),
             boot_config_path: RwLock::new(None),
@@ -1209,33 +1267,18 @@ impl DomainSupervisor {
     pub fn get_spec(&self, id: &str) -> Option<DomainProcessSpec> {
         self.inner.control(id).map(|c| c.state.lock().spec.clone())
     }
-    pub(crate) fn active_managed_ports(&self, id: &str, instance_id: u64) -> Vec<Value> {
-        let Some(control) = self.inner.control(id) else {
-            return Vec::new();
-        };
-        let state = control.state.lock();
-        let Some(process) = state
-            .process
-            .as_ref()
-            .filter(|process| !state.stopped && process.instance_id == instance_id)
-        else {
-            return Vec::new();
-        };
-        // launch builds the process bindings in the order of the installed spec.
-        state
-            .spec
-            .ports
-            .iter()
-            .zip(&process.bindings)
-            .filter(|(_, (relay, backend))| relay.forwards_to(*backend))
-            .map(|(binding, (_, backend))| {
-                json!({
-                    "name": binding.name,
-                    "service_listen": binding.listen,
-                    "internal_bind": backend,
-                })
-            })
-            .collect()
+    pub(crate) fn inspect_domain<T>(&self, id: &str, read: impl FnOnce(Option<&DomainState>) -> T) -> T {
+        let control = self.inner.control(id);
+        let state = control.as_ref().map(|control| control.state.lock());
+        // The reader may snapshot Router's directory in the same lock order as
+        // publication. Neither the operation lock nor relay control is needed.
+        read(state.as_deref())
+    }
+
+    pub(crate) fn managed_domain_ids(&self) -> Vec<String> {
+        let mut ids: Vec<_> = self.inner.domains.read().keys().cloned().collect();
+        ids.sort();
+        ids
     }
 
     pub fn list_specs(&self) -> Vec<DomainProcessSpec> {
@@ -1436,7 +1479,7 @@ impl DomainSupervisor {
                 .ok_or_else(|| SupervisorError::UnknownDomainSpec(id.into()))?;
             (self.inner.ensure(&spec)?, Some(spec))
         };
-        let _operation = self
+        let mut operation = self
             .inner
             .lock_operation(id, &control)
             .ok_or_else(|| SupervisorError::UnknownDomainSpec(id.into()))?;
@@ -1528,56 +1571,81 @@ impl DomainSupervisor {
                 reason: format!("candidate exited or failed application readiness: {failure}"),
             });
         }
-        let previous_bindings = control
-            .state
-            .lock()
-            .process
-            .as_ref()
-            .map(|p| p.bindings.clone())
-            .unwrap_or_default();
-        let switched = candidate
-            .bindings
-            .iter()
-            .try_for_each(|(relay, backend)| relay.switch(Some(*backend)));
-        if let Err(error) = switched {
-            for (relay, backend) in &previous_bindings {
-                let _ = relay.switch(Some(*backend));
-            }
-            self.inner.router.abort_candidate(id, generation);
-            candidate.terminate();
-            self.inner
-                .router
-                .logger()
-                .clear_instance_progress(id, generation);
-            return Err(SupervisorError::UpdateValidationFailed {
-                domain: id.into(),
-                reason: format!("ingress switch failed: {error}"),
-            });
-        }
-        let Some(association_declaration) = self.inner.router.commit_candidate_declaration(id, generation) else {
-            for (relay, backend) in &previous_bindings {
-                let _ = relay.switch(Some(*backend));
-            }
-            self.inner.router.abort_candidate(id, generation);
-            candidate.terminate();
-            self.inner
-                .router
-                .logger()
-                .clear_instance_progress(id, generation);
-            return Err(SupervisorError::UpdateValidationFailed {
-                domain: id.into(),
-                reason: "candidate lost readiness before commit".into(),
-            });
-        };
-        candidate.ingress_active = true;
         let pid = candidate.pid;
-        let previous = {
+        let mut candidate = Some(candidate);
+        #[cfg(test)]
+        let mut fixture = self.inner.cutover_fixture.lock().take().unwrap_or_default();
+        let cutover = (|| -> Result<_, String> {
+            let bindings = candidate.as_ref().unwrap().bindings.clone();
+            #[cfg(test)]
+            if fixture.reject_session {
+                return Err("fixture: session preparation rejected".into());
+            }
+            if operation.as_ref().is_none_or(|owner| !bindings.is_empty() && !owner.is_shared()) {
+                *operation = Some(if bindings.is_empty() {
+                    Publisher::local()
+                } else {
+                    Publisher::new().map_err(|error| error.to_string())?
+                });
+            }
+            let publisher = operation.as_mut().unwrap();
+            let current = publisher.view().pin().expect("owned publication is active");
+            let mut relays: Vec<_> = bindings.iter().map(|(relay, backend)| PrepareRelay {
+                relay,
+                current,
+                backend: *backend,
+                #[cfg(test)]
+                terminate_before_prepare: fixture.terminate_relay == Some(relay.listen_address()),
+            }).collect();
+            let mut steps: Vec<&mut dyn Prepare<Error = std::io::Error>> = relays.iter_mut()
+                .map(|relay| relay as &mut dyn Prepare<Error = std::io::Error>).collect();
+            let mut prepared = publisher.prepare(current, &mut steps).map_err(|error| {
+                match error {
+                    TransactionError::Prepare { error, .. } => format!("ingress prepare failed: {error}"),
+                    other => format!("cannot prepare publication: {other:?}"),
+                }
+            })?;
+
+            #[cfg(test)]
+            if let Some(before_publish) = fixture.before_publish.take() {
+                before_publish(candidate.as_mut().unwrap());
+            }
+
+            // Follow frame gate -> Supervisor state -> Router directory locks.
+            // No relay or database work is performed while these locks are held.
+            let gate = self.inner.router.domain_gate(id);
+            let _frames = gate.lock();
             let mut state = control.state.lock();
+            let process = candidate.as_mut().unwrap();
+            #[cfg(test)]
+            if let Some(at_publish) = fixture.at_publish.take() {
+                at_publish(process);
+            }
+            if self.is_shutting_down() || process.exited() || process.drain.load(Ordering::Acquire) {
+                return Err("candidate lost readiness before commit".into());
+            }
+            let (declaration, observation) = self
+                .inner
+                .router
+                .publish_managed_candidate_locked(id, generation, || prepared.publish())
+                .ok_or_else(|| "candidate lost readiness before commit".to_owned())?;
+            process.ingress_active = true;
             state.spec = spec;
             state.stopped = false;
             state.restart_count = 0;
             state.last_spawn = Some(Instant::now());
-            state.process.replace(candidate)
+            let previous = state.process.take();
+            state.process = candidate.take();
+            Ok((previous, declaration, observation))
+        })();
+        let (previous, association_declaration, observation) = match cutover {
+            Ok(committed) => committed,
+            Err(reason) => {
+                self.inner.router.abort_candidate(id, generation);
+                candidate.as_mut().unwrap().terminate();
+                self.inner.router.logger().clear_instance_progress(id, generation);
+                return Err(SupervisorError::UpdateValidationFailed { domain: id.into(), reason });
+            }
         };
         if let Some(mut old) = previous {
             let old_instance = old.instance_id;
@@ -1602,6 +1670,15 @@ impl DomainSupervisor {
                 });
             }
         }
+        // Both authoritative views are installed and retirement has been handed
+        // off. A slow observation must not hold the frame or directory locks.
+        #[cfg(test)]
+        if let Some(before_observation) = fixture.before_observation.take() {
+            before_observation();
+        }
+        self.inner
+            .router
+            .observe_candidate_publication(id, generation, &observation);
         let association_warnings = self.inner.router.confirm_association_declaration(id, &association_declaration);
         Ok(DomainUpdateResult {
             domain_id: id.into(),

@@ -216,7 +216,8 @@ export declare class AtelierDomain {
   send(target: string, messageType: string, params?: Json, data?: JsonValue, options?: { timeout?: number }): Promise<string>;
   /** Send to multiple targets and return one ID per distinct target in input order. See the single-target overload for timeout behavior. */
   send(targets: string[], messageType: string, params?: Json, data?: JsonValue, options?: { timeout?: number }): Promise<string[]>;
-  /** Submit and wait for the terminal receipt. Timeout is in seconds and applies separately
+  /** Submit and return the completed receipt. Consume its data directly under the processor contract.
+   * Timeout is in seconds and applies separately
    * to the initial receipt and the terminal receipt. Omit it for no local deadline.
    * Once the initial receipt supplies a message ID, the request releases its result slot
    * on exit, including after a local timeout.

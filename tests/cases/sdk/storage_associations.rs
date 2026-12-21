@@ -119,6 +119,41 @@ pub(super) fn exercise(
         )["data"]["error"],
         "association_inactive"
     );
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let before_init = request(client, NODE, query.clone());
+    db.execute_batch(
+        "CREATE TRIGGER fail_initialization BEFORE UPDATE ON storage_associations
+         WHEN NEW.group_id='values' AND NEW.state='active'
+         BEGIN SELECT RAISE(ABORT, 'fixture initialization failure'); END;",
+    )
+    .unwrap();
+    let failed = request(
+        client,
+        NODE,
+        json!({"op":"insert","id":"node","data":{"x":1,"init_probe":true},
+               "options":{"initialize_associations":true}}),
+    );
+    assert_eq!(failed["data"]["error"], "storage_execution_failed");
+    assert!(
+        failed["data"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("fixture initialization failure")
+    );
+    assert_eq!(request(client, NODE, query.clone()), before_init);
+    let staged: (bool, bool) = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM store_node_peer WHERE record_id='node'),
+                    EXISTS(SELECT 1 FROM kernel_storage_index_fields
+                           WHERE table_name='store_node_peer' AND field_key='init_probe')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(staged, (false, false));
+    db.execute_batch("DROP TRIGGER fail_initialization")
+        .unwrap();
     assert_eq!(
         request(
             client,
@@ -139,8 +174,6 @@ pub(super) fn exercise(
         "association_not_authorized"
     );
 
-    let db = rusqlite::Connection::open(path).unwrap();
-    db.busy_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(snapshot(&db), (1, 1, 1));
     let python_msg_id = || {
         db.query_row(
@@ -151,6 +184,28 @@ pub(super) fn exercise(
         .unwrap()
     };
     let original_message = python_msg_id();
+    let before_write = request(client, RUST, query.clone());
+    db.execute_batch(
+        "CREATE TRIGGER fail_source_index BEFORE INSERT ON kernel_storage_index_fields
+         WHEN NEW.table_name='store_rust_sdk_test' AND NEW.field_key='update_probe'
+         BEGIN SELECT RAISE(ABORT, 'fixture source index failure'); END;",
+    )
+    .unwrap();
+    let failed = request(
+        client,
+        RUST,
+        json!({"op":"update","id":"rust","data":{"n":2,"update_probe":true}}),
+    );
+    assert_eq!(failed["data"]["error"], "storage_execution_failed");
+    assert!(
+        failed["data"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("fixture source index failure")
+    );
+    assert_eq!(snapshot(&db), (1, 1, 1));
+    assert_eq!(request(client, RUST, query.clone()), before_write);
+    db.execute_batch("DROP TRIGGER fail_source_index").unwrap();
     assert_eq!(
         request(
             client,

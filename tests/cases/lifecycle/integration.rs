@@ -537,6 +537,57 @@ for line in ipc_in:
     assert!(observer_rx.try_recv().is_ok());
 }
 
+#[test]
+fn unregister_handlers_withdraws_the_same_routes_from_discovery_and_delivery() {
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let worker = kernel.attach_domain("worker");
+    let caller = kernel.attach_domain("caller");
+    worker.register_handlers(&[
+        crate::handler_fixture::handler("first", &["Probe"]),
+        crate::handler_fixture::handler("second", &["Probe"]),
+    ]);
+    worker.drain_frames();
+    let directory = || {
+        kernel
+            .router()
+            .query_handlers(&json!({"domain":"worker"}))
+            .unwrap()
+    };
+    assert_eq!(directory()["count"], 2);
+
+    let id = worker.send_one(
+        vec!["kernel.registry".into()],
+        "UnregisterHandlers",
+        json!({}),
+        json!({}),
+    );
+    let removed = worker
+        .drain_frames()
+        .into_iter()
+        .find_map(|frame| match frame {
+            KernelToDomainFrame::Receipt(receipt)
+                if receipt.message_id == id && receipt.status == ContractStatus::Completed =>
+            {
+                receipt.data
+            }
+            _ => None,
+        })
+        .unwrap();
+    let mut routes = removed["unregistered_routes"].as_array().unwrap().clone();
+    routes.sort_by(|left, right| left.as_str().cmp(&right.as_str()));
+    assert_eq!(routes, [json!("worker.first"), json!("worker.second")]);
+    assert_eq!(directory()["count"], 0);
+
+    for route in ["worker.first", "worker.second"] {
+        let id = caller.send_one(vec![route.into()], "Probe", json!({}), json!({}));
+        assert!(caller.drain_frames().into_iter().any(|frame| matches!(
+            frame, KernelToDomainFrame::Receipt(receipt)
+            if receipt.message_id == id && receipt.status == ContractStatus::TargetInvalid
+        )));
+    }
+    assert!(worker.drain_frames().is_empty());
+}
+
 /// 5. Tests that a delayed fault or pipe read from a stale process generation (`instance_id`)
 ///    cannot revoke routes or inject frames into a newly respawned instance of the same domain.
 #[test]

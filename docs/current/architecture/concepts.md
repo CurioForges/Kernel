@@ -6,7 +6,7 @@ The kernel is a runtime for a modular application. Each domain is an independent
 
 ## Messages and outcomes
 
-A request addresses one qualified handler. The [receipt stages](CONSTITUTION.md#c3--四阶段回执与零盲发契约) distinguish acceptance at the target outbox from the target receiving and executing the call. Read the [SDK and message contract](../protocol/SDK_CONTRACT.md) before treating receipt completion as business success. A handler that acknowledges asynchronous work can still fail later.
+A request addresses one qualified handler. The [receipt stages](CONSTITUTION.md#c3--四阶段回执与零盲发契约) distinguish acceptance at the target outbox from the target receiving and executing the call. `Completed` is the authoritative success result for the operation defined by the processor contract. Use its `data` directly. An execution handler completes its contracted work before returning; a submission handler completes the contracted submission, and the later job outcome is reported separately by its owner. See [Completed and producer authority](../protocol/SDK_CONTRACT.md#completed-and-producer-authority).
 
 Durable records are written before delivery. Do not assume exactly-once side effects or automatic replay after a restart; see [architecture](ARCHITECTURE.md) and the [message identity contract](../protocol/MESSAGE_IDENTITY.md). Record idempotency at the application boundary when an external operation cannot safely be repeated.
 

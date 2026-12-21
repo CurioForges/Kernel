@@ -63,3 +63,30 @@ fn ordinary_discovery_json_is_unchanged_and_conflicting_modes_are_rejected() {
     assert!(stdout(&run(&["--help"])).contains("handlers --runtime-trust"));
     assert!(stdout(&run(&["control", "handlers", "--help"])).contains("handlers --runtime-trust"));
 }
+
+#[test]
+fn help_states_producer_authority_and_keeps_unknown_outcomes_distinct() {
+    let output = run(&["handlers", "--runtime-trust", "--json"]);
+    let help: Value = serde_json::from_str(stdout(&output)).unwrap();
+    let data = &help["data"];
+    let items = |section: &str| {
+        data[section]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let authority = items("authoritative_results");
+    assert!(authority.contains("Completed receipt is the authoritative success result"));
+    assert!(authority.contains("Use its data directly"));
+    assert!(authority.contains("submission defined by its contract"));
+    assert!(authority.contains("later job outcome is a separate fact from its owner"));
+    assert!(authority.contains("Sent, Received and Started are nonterminal"));
+    let guarantees = items("guarantees");
+    assert!(guarantees.contains("persisted: false and execution_outcome: unknown"));
+    let failures = items("failure_semantics");
+    assert!(failures.contains("response_contract_invalid"));
+    assert!(failures.contains("is not a kernel terminal receipt"));
+}
