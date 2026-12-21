@@ -2,8 +2,8 @@
 use atelier_kernel::{AtelierKernel, ContractStatus, DomainProcessSpec, KernelToDomainFrame};
 use serde_json::{Value, json};
 use std::{
-    io::{BufRead, BufReader, Write},
-    net::{TcpListener, TcpStream},
+    io::{BufRead, BufReader, Read, Write},
+    net::{Shutdown, TcpListener, TcpStream},
     path::PathBuf,
     sync::Mutex,
     time::{Duration, Instant},
@@ -239,4 +239,93 @@ fn python_ports_survive_updates_and_failed_startup() {
 #[test]
 fn node_ports_survive_updates_and_failed_startup() {
     exercise(true)
+}
+
+#[test]
+fn managed_tcp_preserves_half_close_in_both_directions() {
+    let _port_test_guard = PORT_TEST_LOCK.lock().unwrap();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let (public, _) = free_ports();
+    let ledger = tempfile::tempdir().unwrap();
+    let reply = ledger.path().join("upstream-received.bin");
+    let script = r#"import asyncio, pathlib, socket, socketserver, sys, threading
+from atelier_sdk import AtelierDomain
+d=AtelierDomain('half_close')
+@d.handler('ping', dict(purpose="Read fixture health", version=1, messages=[dict(message_type="Ping", params_schema=dict(const=dict()), data_schema=dict(const=dict()), result_schema=dict(type="object"), example=dict(params=dict(), data=dict(), result=dict()))]))
+def ping(m):return {'ok':True}
+class H(socketserver.StreamRequestHandler):
+ def handle(self):
+  self.request.settimeout(5)
+  mode=self.rfile.read(1)
+  if mode==b'p':
+   self.wfile.write(b'ready\n')
+  elif mode==b'c':
+   data=self.rfile.read()
+   self.wfile.write(b'after EOF:'+data)
+   self.request.shutdown(socket.SHUT_WR)
+  elif mode==b's':
+   self.wfile.write(b'server first')
+   self.request.shutdown(socket.SHUT_WR)
+   data=self.rfile.read()
+   path=pathlib.Path(sys.argv[1])
+   temporary=path.with_suffix('.tmp')
+   temporary.write_bytes(data)
+   temporary.replace(path)
+servers=[]
+async def start():
+ ep=d.bindings['stream']
+ srv=socketserver.ThreadingTCPServer((ep['host'],ep['port']),H)
+ srv.daemon_threads=True
+ servers.append(srv)
+ threading.Thread(target=srv.serve_forever,daemon=True).start()
+asyncio.run(d.run_async(on_start=start))
+"#;
+    let spec = serde_json::from_value(json!({
+        "domain_id":"half_close",
+        "command":if cfg!(windows){"python"}else{"python3"},
+        "args":["-c", script, reply.to_str().unwrap()],
+        "env":{"PYTHONPATH":root.join("sdk/python").to_string_lossy()},
+        "auto_restart":false,
+        "ports":[{"name":"stream","listen":public}]
+    }))
+    .unwrap();
+    let k = AtelierKernel::new_in_memory().unwrap();
+    k.supervisor().spawn_process_domain(spec).unwrap();
+    drop(connect(&public, "ready"));
+    let open = || {
+        let stream = TcpStream::connect(&public).unwrap();
+        let timeout = Some(Duration::from_secs(5));
+        stream.set_read_timeout(timeout).unwrap();
+        stream.set_write_timeout(timeout).unwrap();
+        stream
+    };
+
+    let mut client_first = open();
+    client_first.write_all(b"crequest\0\xff").unwrap();
+    client_first.shutdown(Shutdown::Write).unwrap();
+    let mut received = Vec::new();
+    client_first.read_to_end(&mut received).unwrap();
+    assert_eq!(received, b"after EOF:request\0\xff");
+
+    let mut server_first = open();
+    server_first.write_all(b"s").unwrap();
+    received.clear();
+    server_first.read_to_end(&mut received).unwrap();
+    assert_eq!(received, b"server first");
+    server_first.write_all(b"reply\0\xfe").unwrap();
+    server_first.shutdown(Shutdown::Write).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match std::fs::read(&reply) {
+            Ok(bytes) => {
+                assert_eq!(bytes, b"reply\0\xfe");
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                assert!(Instant::now() < deadline, "upstream did not receive reply");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => panic!("cannot read upstream receipt: {error}"),
+        }
+    }
 }
