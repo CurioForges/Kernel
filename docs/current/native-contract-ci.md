@@ -67,3 +67,9 @@ The kernel suite uses an actual file symlink on Windows and Unix. The original p
 ### Native waiting and elapsed deadlines
 
 The kernel unit suite exercises real outbox waits. Enqueue and explicit close wake an already parked receiver; dropping an intermediate sender keeps the receive pending, while dropping the final sender wakes it with a disconnect. A condition-variable notification with no queue change neither completes the receive early nor resets its original elapsed deadline. The zero and short timeout sweep checks native timer granularity as observed at the outbox API (0/1/10/40 ms), including successful channel reuse after expiry. The test watchdog bounds execution; it is not a latency SLA, a platform clock-resolution floor, or a substitute for the separate wall-clock-change and suspend/resume cases.
+
+### Cross-volume commits and scratch ownership
+
+The full-profile cross-volume fixture checks the OS's cross-device rename error before exercising C4. It requires failed create and overwrite to leave the staged bytes, original object, and SQLite index unchanged; retrying on one volume must commit normally. Linux uses a second native mount (/dev/shm by default), macOS mounts a disposable disk image, and Windows requires a second writable volume. An explicit fixture location can be passed using `python ci/native_c4_cross_volume.py --second-volume DIRECTORY`. Missing volume or link permissions fail the test rather than count it as passed; a different drive letter does not replace the native rename control.
+
+The restart test kills a dedicated scratch fixture after writing a marker and then opens a real kernel in the same project. Normal boot clears its own new scratch directories and does not take ownership of the surviving directory belonging to the killed process. The blocked-I/O test separately checks deferred cleanup when that worker resumes. The kernel does not promise to sweep another process's scratch after forced termination.

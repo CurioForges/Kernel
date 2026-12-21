@@ -92,7 +92,7 @@ def coverage(out, evidence):
 def checks(lane, profile):
     return COMMON + (FULL + tuple(FAULTS) + (tuple(LINUX_FAULTS) if lane.startswith("linux-") else ())
                      + ("native-libraries",)
-                      + ("native-resource-permissions",)
+                      + ("native-resource-permissions", "native-cross-volume")
                      + (("runtime-bundle",) if lane in RELEASE_LANES else ())
                      if profile == "full" else ())
 
@@ -337,6 +337,8 @@ def run_lane(args):
         base = ["cargo", "test", "--locked"]
         step("kernel-suite", [*base, "--no-fail-fast", "--", "--test-threads=1"], 1500, 1, env)
         if args.profile == "full":
+            step("native-cross-volume", [sys.executable, ROOT / "ci/native_c4_cross_volume.py"],
+                 320, ("objects::native_cross_volume_put_refuses_without_publishing_or_replacing",), env)
             for name, (suite, test) in (FAULTS | (LINUX_FAULTS if args.lane.startswith("linux-") else {})).items():
                 step(name, [*base, "--test", suite, "--", "--exact", test, "--test-threads=1"], 180, 1, env)
             sdk_env = dict(env, CARGO_TARGET_DIR=str(ROOT / "sdk/rust/target"))

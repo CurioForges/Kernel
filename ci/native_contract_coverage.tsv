@@ -37,9 +37,9 @@ F04	Path length and reserved names	objects::logical_names_do_not_inherit_native_
 F05	Symlink/hard-link identity	regressions::database_symlink_uses_same_owner_and_log_spool_path,regressions::hard_linked_database_is_rejected_before_recovery_even_without_live_owner	-
 F06	Rename and overwrite	objects::overwrite_reuses_the_same_object_path,objects::overwriting_held_c4_object_matches_native_rename_and_consumes_stage	-
 F07	Delete open file	objects::native_filesystem_delete_open_file_matches_native_unlink	-
-F08	Cross-volume move		The SDK contract stages below the managed project root and commits by native rename. A fixture with staging and object directories on separate devices must distinguish displaced rename from success, check failed create and overwrite leave no partial object or changed index, then retry on one volume
+F08	Cross-volume move	native-cross-volume,objects::native_cross_volume_put_refuses_without_publishing_or_replacing	-
 F09	Filesystem permissions	native-resource-permissions	-
-F10	Temporary file cleanup	runtime-smoke,objects::overwriting_held_c4_object_matches_native_rename_and_consumes_stage	Clean E20 scratch removal; C4 adopts and consumes only after successful rename, preserving the stage on a retryable refusal. Forced-exit and blocked I/O scratch recovery pending
+F10	Temporary file cleanup	runtime-smoke,objects::overwriting_held_c4_object_matches_native_rename_and_consumes_stage,preflight::tests::timed_out_probe_is_unverified_and_can_finish_its_own_cleanup,preflight::tests::native_scratch_fault::scratch_survives_kill_without_being_adopted_on_next_boot	-
 D01	Database lock and exclusive owner	regressions::exclusive_database_owner_releases_after_exit_and_clears_old_terminal_rows	-
 D02	WAL	storage_indexes::kernel_storage_wal_checkpoint_preserves_a_pinned_reader_and_committed_rows,ledger::native_forced_exit_recovers_confirmed_durable_receipt_from_uncheckpointed_wal	-
 D03	Crash recovery	ledger::process_recovery_closes_every_old_nonterminal_and_clears_old_terminal_rows	-

@@ -94,6 +94,12 @@ class NativeGateTests(unittest.TestCase):
                 self.assertIn("native-resource-permissions", native.checks(lane, "full"))
                 self.assertNotIn("native-resource-permissions", native.checks(lane, "basic"))
 
+    def test_cross_volume_probe_is_mandatory_on_all_full_lanes(self):
+        for lane in native.LANES:
+            with self.subTest(lane=lane):
+                self.assertIn("native-cross-volume", native.checks(lane, "full"))
+                self.assertNotIn("native-cross-volume", native.checks(lane, "basic"))
+
     def test_loader_and_sqlite_probe_required_on_all_six_full_lanes(self):
         for lane in native.LANES:
             with self.subTest(lane=lane):

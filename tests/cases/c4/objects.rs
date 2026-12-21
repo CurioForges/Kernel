@@ -656,3 +656,71 @@ fn native_filesystem_staging_respects_native_component_limits() {
     assert!(!valid.exists());
     assert_eq!(get(&owner, logical, None).status, S::Completed);
 }
+
+#[cfg(any(unix, windows))]
+#[test]
+#[ignore = "requires two native volumes; run through ci/native_c4_cross_volume.py"]
+fn native_cross_volume_put_refuses_without_publishing_or_replacing() {
+    let secondary = PathBuf::from(std::env::var_os("ATELIER_C4_SECOND_VOLUME").unwrap());
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let foreign = tempfile::tempdir_in(secondary).unwrap();
+    let probe = foreign.path().join("native-probe");
+    fs::write(&probe, b"control").unwrap();
+    let err = fs::rename(&probe, root.join("native-probe")).expect_err("test needs two native volumes");
+    assert_eq!(err.kind(), std::io::ErrorKind::CrossesDevices, "{err}");
+    assert_eq!(fs::read(&probe).unwrap(), b"control");
+
+    let kernel = kernel_with_root(root);
+    let actor = kernel.attach_domain("producer");
+    let old = put(&actor, root, "producer", "old.bin", b"original");
+    let physical = PathBuf::from(old["physical_path"].as_str().unwrap());
+    let local = root.join(".staging/producer");
+    let parked = root.join(".staging/local-control");
+    fs::rename(&local, &parked).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(foreign.path(), &local).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(foreign.path(), &local).unwrap();
+    let db = rusqlite::Connection::open_with_flags(
+        root.join("kernel.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ).unwrap();
+    let rows = || -> Vec<(String, String, String, i64)> {
+        db.prepare("SELECT object_id, virtual_path, physical_path, size FROM objects ORDER BY object_id")
+            .unwrap().query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+            .unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+    };
+    let before = rows();
+    assert_eq!(before.len(), 1);
+    for logical in ["new.bin", "old.bin"] {
+        let staged = local.join(format!("{logical}.stage"));
+        let bytes = b"cross-volume data";
+        fs::write(&staged, bytes).unwrap();
+        actor.send(
+            vec!["kernel.storage".into()], MSG_STORAGE_OBJECT_PUT,
+            json!({"virtual_path": logical, "staging_path": staged.to_str().unwrap()}), json!({}),
+        );
+        let receipt = terminal(actor.drain_frames());
+        assert_eq!(receipt.status, S::ExecutionFailed);
+        let data = receipt.data.unwrap();
+        assert_eq!(data["error"], "object_put_failed");
+        assert!(data["reason"].as_str().unwrap().starts_with("object_rename_failed:"), "{data}");
+        assert_eq!(fs::read(&staged).unwrap(), bytes);
+        assert_eq!(fs::read(&physical).unwrap(), b"original");
+        assert_eq!(fs::read_dir(physical.parent().unwrap()).unwrap().count(), 1);
+        assert_eq!(rows(), before);
+        assert_eq!(get(&actor, "new.bin", None).data.unwrap()["error"], "object_not_found");
+    }
+    #[cfg(unix)]
+    fs::remove_file(&local).unwrap();
+    #[cfg(windows)]
+    fs::remove_dir(&local).unwrap();
+    fs::rename(&parked, &local).unwrap();
+    let retry = put(&actor, root, "producer", "old.bin", b"cross-volume data");
+    assert_eq!(retry["physical_path"], old["physical_path"]);
+    assert_eq!(rows()[0].0, before[0].0);
+    assert_eq!(fs::read(physical).unwrap(), b"cross-volume data");
+    let new = put(&actor, root, "producer", "new.bin", b"cross-volume data");
+    assert_eq!(fs::read(new["physical_path"].as_str().unwrap()).unwrap(), b"cross-volume data");
+    assert_eq!(rows().len(), 2);
+}
