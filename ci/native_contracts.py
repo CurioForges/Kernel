@@ -5,10 +5,12 @@ import json
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,7 +34,7 @@ LINUX_FAULTS = {
     "parent-death": ("lifecycle", "parent_death::sigkill_of_running_kernel_reclaims_its_domain_group_without_sdk"),
 }
 COMMON = ("kernel-suite", "release-build", "check-config", "runtime-smoke")
-FULL = ("rust-sdk-suite", "rust-sdk-fixture", "rust-sdk-interop", "sdk-contracts")
+FULL = ("rust-sdk-suite", "rust-sdk-fixture", "rust-sdk-interop", "sdk-contracts", "npm-package")
 SDK_INTEROP_CASES = ("rust_python_node_roundtrip", "rust_managed_ports_ready_and_failed_update")
 SDK_CONTRACT_CASES = tuple("strict_contracts::" + name for name in (
     "strict_contracts_across_three_sdk_processes", "sdk_handler_terminal_receipts",
@@ -171,6 +173,51 @@ def run_smoke(step, env, out, exe, evidence):
                 evidence["checks"]["runtime-smoke"].update(
                     status="failed", error="Child launch, UTF-8 boot config, or preflight cleanup oracle failed")
 
+def npm_package():
+    """Pack the checked-out SDK and import it from a fresh offline consumer."""
+    npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
+    if npm is None:
+        raise FileNotFoundError("npm entry point not found")
+    source = ROOT / "sdk/nodejs"
+    metadata = json.loads((source / "package.json").read_text(encoding="utf-8"))
+    with (ROOT / "Cargo.toml").open("rb") as manifest:
+        version = tomllib.load(manifest)["package"]["version"]
+    if (metadata["name"], metadata["version"]) != ("atelier-sdk", version):
+        raise ValueError("Node SDK identity differs from the kernel release version")
+    with tempfile.TemporaryDirectory(prefix="atelier-npm-") as directory:
+        root = Path(directory)
+        env = dict(os.environ)
+        env.pop("NODE_PATH", None)
+        user_config = root / "npmrc"
+        user_config.touch()
+        opts = ["--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--global=false",
+                "--cache", str(root / "cache"), "--userconfig", str(user_config)]
+        files = [source / name for name in metadata["files"]]
+        consumer = root / "consumer"
+        consumer.mkdir()
+        (consumer / "package.json").write_text('{"name":"kernel-ci-consumer","private":true}', encoding="utf-8")
+        subprocess.run([npm, "pack", *opts, "--pack-destination", str(root)],
+                       cwd=source, env=env, timeout=30, check=True)
+        archive = root / f"atelier-sdk-{version}.tgz"
+        with archive.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        subprocess.run([npm, "install", *opts, "--prefix", str(consumer), str(archive)],
+                       cwd=consumer, env=env, timeout=30, check=True)
+        installed = consumer / "node_modules/atelier-sdk"
+        for expected in files:
+            if expected.read_bytes() != (installed / expected.name).read_bytes():
+                raise ValueError(f"Installed Node SDK file differs: {expected.name}")
+        subprocess.run(["node", "-e", """
+const assert = require('node:assert/strict');
+const path = require('node:path');
+assert.equal(require.resolve('atelier-sdk'), path.resolve('node_modules', 'atelier-sdk', 'index.js'));
+assert.equal(require('atelier-sdk/package.json').version, process.argv[1]);
+assert.equal(typeof require('atelier-sdk').AtelierDomain, 'function');
+""", version], cwd=consumer, env=env, timeout=15, check=True)
+        print(json.dumps({"package": archive.name, "sha256": digest, "files_verified": len(files),
+                          "offline_install": True, "installed_import": True}))
+
+
 def run_lane(args):
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -253,6 +300,7 @@ def run_lane(args):
                 sdk_cases = [*base, "--test", "rust_sdk_e2e", "--", "--ignored", "--test-threads=1"]
                 step("rust-sdk-interop", [*sdk_cases, "--skip", "strict_contracts::"], 300, SDK_INTEROP_CASES, env)
                 step("sdk-contracts", [*sdk_cases, "strict_contracts::"], 300, SDK_CONTRACT_CASES, env)
+            step("npm-package", [sys.executable, __file__, "npm-package"], 100, env=env)
         if step("release-build", ["cargo", "build", "--release", "--locked"], 1200, env=env):
             exe = ROOT / "target/release" / ("atelier-kernel.exe" if os.name == "nt" else "atelier-kernel")
             with exe.open("rb") as stream:
@@ -313,6 +361,7 @@ def gate(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("npm-package")
     spec = sub.add_parser("plan")
     spec.add_argument("--platform", choices=["all", "base", *LANES], required=True)
     lane = sub.add_parser("run")
@@ -326,6 +375,9 @@ def main():
     for command in (lane, summary):
         command.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.command == "npm-package":
+        npm_package()
+        return 0
     return {"run": run_lane, "plan": plan, "gate": gate}[args.command](args)
 
 if __name__ == "__main__":

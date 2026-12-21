@@ -59,6 +59,12 @@ class NativeGateTests(unittest.TestCase):
         self.record["native"] = False
         self.assertEqual(self.gate(), 1)
 
+    def test_full_requires_real_npm_package_check_on_every_lane(self):
+        for lane in native.LANES:
+            with self.subTest(lane=lane):
+                self.assertIn("npm-package", native.checks(lane, "full"))
+                self.assertNotIn("npm-package", native.checks(lane, "basic"))
+
     def test_no_built_artifact_hash(self):
         del self.record["binary_sha256"]
         self.assertEqual(self.gate(), 1)

@@ -23,3 +23,5 @@ python -m unittest discover -s ci -p test_native_contracts.py
 ```
 
 Do not run 72-hour/30-day reliability tests here. This workflow checks bounded regression and fault recovery, not long-duration stability.
+
+The full profile also packs the checked-out Node SDK with npm and installs the resulting tarball into a fresh consumer in offline mode, with lifecycle scripts disabled. It checks the bundled files and resolves the SDK from that consumer, not from the checkout. This does not publish a package or qualify registry access. The focused local command is `python ci/native_contracts.py npm-package`.
