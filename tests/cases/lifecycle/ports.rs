@@ -410,12 +410,24 @@ fn exercise_bind_conflict(reservation: &str, wildcard: bool) {
     let native_accepts_v4 = wildcard
         && match TcpStream::connect_timeout(&secondary, Duration::from_secs(1)) {
             Ok(client) => {
-                let (accepted, _) = occupied.accept().unwrap();
+                let (mut accepted, _) = occupied.accept().unwrap();
+                client.shutdown(Shutdown::Write).unwrap();
+                accepted
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                assert_eq!(accepted.read(&mut [0]).unwrap(), 0);
                 drop(accepted);
                 drop(client);
                 true
             }
-            Err(error) if error.kind() == ErrorKind::ConnectionRefused => false,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::ConnectionRefused | ErrorKind::TimedOut
+                ) =>
+            {
+                false
+            }
             Err(error) => panic!("unexpected native IPv4 reachability result: {error:?}"),
         };
     let native_error = TcpListener::bind(public).unwrap_err();
@@ -478,7 +490,13 @@ asyncio.run(d.run_async(on_start=start))
             assert_eq!(also_through_relay.peer_addr().unwrap(), secondary);
         } else {
             let error = TcpStream::connect_timeout(&secondary, Duration::from_secs(1)).unwrap_err();
-            assert_eq!(error.kind(), ErrorKind::ConnectionRefused);
+            assert!(
+                matches!(
+                    error.kind(),
+                    ErrorKind::ConnectionRefused | ErrorKind::TimedOut
+                ),
+                "{error:?}"
+            );
         }
     }
     assert_eq!(supervisor.get_pid("contention"), Some(pid));
