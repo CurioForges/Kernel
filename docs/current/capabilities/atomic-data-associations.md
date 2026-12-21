@@ -39,7 +39,7 @@
 
 参数错误返回 `invalid_storage_association`。条件不匹配、越权、字段冲突、删除命中受保护记录及关联未激活，分别返回 `association_revision_conflict`、`association_not_authorized`、`association_conflict`、`association_bound_record` 和 `association_inactive`。组不存在时返回 `association_not_found`。单库最多 1,024 个组，每记录最多 32 个受保护路径，关联事务的副本读取与写入各有 32 MiB 展开预算。
 
-派生写入更新副本的 `data` 与 `updated_at`，保留其 `message_id` 及其他列。源写沿用 CRUD 元数据和回执。Completed 在存储提交后发出。收到不确定结果时，调用方可查询值和版本再判断是否重试。重新提交获得新的消息身份。
+派生写入更新副本的 `data` 与 `updated_at`，保留其 `message_id` 及其他列。源写沿用 CRUD 元数据和回执。`Completed` 在存储提交后发出，确认写入成功，无需额外读回。若本地等待结束仍未拿到终态，或终态明确报告执行结果未知，可按存储契约查询值和版本，再决定是否重试。重新提交获得新的消息身份。
 
 ## SDK
 

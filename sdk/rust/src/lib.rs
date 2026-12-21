@@ -340,7 +340,8 @@ impl AtelierDomain {
         }
         Ok(s.results.remove(id).is_some())
     }
-    /// Submit and await the completed receipt. Releases its local result slot on exit.
+    /// Submit and await the completed receipt. Consume its data directly under the processor contract.
+    /// Releases its local result slot on exit.
     /// The supplied duration applies separately to submission and the terminal wait.
     /// Use send and wait_result separately when a later wait is needed after a local timeout.
     pub async fn request(&self, target: &str, message_type: &str, params: Value, data: Value, timeout: Option<Duration>) -> Result<Receipt> {

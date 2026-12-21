@@ -17,7 +17,7 @@
   "caller_responsibilities": {
     "title": "Caller Responsibilities",
     "items": [
-      "Use documented infrastructure instead of duplicating its work or rechecking its result on every success. The caller still owns business intent, permissions, input semantics and external effects that the contract does not guarantee.",
+      "Use documented infrastructure instead of duplicating its work. The caller owns the intent, permissions and inputs of its own operation; the producer owns its business facts and effects.",
       "This help documents behavior; it does not grant authority, override user instructions or rule out requested or evidence-driven verification."
     ]
   },
@@ -25,7 +25,9 @@
     "title": "Authoritative Results",
     "items": [
       "Use the active processor contract for the request and result shapes. For each target, the kernel receipt for the original message ID is authoritative for delivery lifecycle status; the processor owns the business result.",
-      "An SDK send ID identifies a delivery; it proves neither acceptance nor completion. Sent, Received and Started are nonterminal. A kernel Completed receipt means the processor reported success and the result met the applicable contract; it does not prove effects outside that contract."
+      "A kernel Completed receipt is the authoritative success result for the operation defined by the processor contract applied to that delivery. Use its data directly without routine rereads, duplicate verification, or inference from logs.",
+      "An execution handler completes the work it promises before returning. A submission handler completes the submission defined by its contract; any later job outcome is a separate fact from its owner.",
+      "Sent, Received and Started are nonterminal. An SDK send ID identifies the delivery; use its receipt for the result."
     ]
   },
   "failure_semantics": {

@@ -12,7 +12,7 @@
 
 Run each business domain as its own process and define how domains work together through named message handlers. To add or change a domain, you should only need its source and the message contracts it uses, not the implementations of neighboring domains. This is the project's core design rule.
 
-The kernel supplies named-endpoint IPC, message routing and delivery receipts, a durable ledger, domain-scoped storage and file objects, structured logs, and process supervision. It can attach, stop or roll-update domains without changing the application code that calls them.
+The kernel supplies named-endpoint IPC, message routing and delivery receipts, a durable ledger, domain-scoped storage and file objects, structured logs, and process supervision. A [completed receipt](docs/current/protocol/SDK_CONTRACT.md#completed-and-producer-authority) is the authoritative success result under the processor contract. The kernel can attach, stop or roll-update domains without changing the application code that calls them.
 
 Use it when one host runs multiple independently evolving business domains, especially across Python, Node.js and Rust. A small single-process tool will usually be simpler without it. It is not a distributed cluster scheduler, a container orchestrator, or an OS security sandbox.
 

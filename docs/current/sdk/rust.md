@@ -53,12 +53,12 @@ let page = domain.storage_query(serde_json::json!({
 ~~~
 
 ## API
-run/run_with/shutdown/bindings；handler(name, contract, f)；send/send_many/request；wait_result/wait_results/forget_result/report_receipt；on_*；storage_*；query_*；supervisor_*；subscribe_*/unsubscribe_*；notify/log；stats。request 返回完整 Receipt；基础设施方法返回 data；Option<Duration> 的 None 不设置默认超时；DomainExecutionFailed(Value) 原样传递业务失败。
+run/run_with/shutdown/bindings；handler(name, contract, f)；send/send_many/request；wait_result/wait_results/forget_result/report_receipt；on_*；storage_*；query_*；supervisor_*；subscribe_*/unsubscribe_*；notify/log；stats。request 成功时返回完整 `completed` 回执，直接使用契约内权威结果 data；基础设施方法返回 data；Option<Duration> 的 None 不设置默认超时；DomainExecutionFailed(Value) 原样传递业务失败。
 
 在滚动更新或托管端口场景下，`run_with` 等待 `on_start` 完成再报告应用就绪。无需初始化时可用 `run`。详见 [启动握手](../protocol/SDK_CONTRACT.md#application-startup-handshake)。
 
 ## C4
-Rust 不拦截 std::fs/tokio::fs，Drop 不自动归档。持久业务文件通过 write_vfs 或 new_staging_file + put_object（先 flush、关闭句柄再等待归档回执）；open_vfs/get_object/list_objects/delete_object 使用同一内核索引。file_reference 构造 __atelier_file__ 标记，open_file_reference 显式解析为只读原生句柄。归档不确定时保留暂存路径并对账，禁止盲重试。Python/Node 行为不变。详见 [SDK README](../../../sdk/rust/README.md)。
+Rust 不拦截 std::fs/tokio::fs，Drop 不自动归档。持久业务文件通过 write_vfs 或 new_staging_file + put_object（先 flush、关闭句柄再等待归档回执）；open_vfs/get_object/list_objects/delete_object 使用同一内核索引。file_reference 构造 __atelier_file__ 标记，open_file_reference 显式解析为只读原生句柄。收到归档成功回执后直接使用结果；未收到终态或终态明确报告结果未知时，保留暂存路径并对账，不盲重试。Python/Node 行为不变。详见 [SDK README](../../../sdk/rust/README.md)。
 
 ## 静态检查
 `atelier-kernel --check <域目录>` 使用 syn 检查 Rust 域源码。Rust 原生文件 API 即使传入 `vfs://` 也不能自动归档。覆盖规则、合法原生资源声明及分析限制见[域源码静态检查](../operations/cli.md#域源码静态检查开发分支未随-v009-发布)。

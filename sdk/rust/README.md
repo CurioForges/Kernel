@@ -1,5 +1,7 @@
 # Atelier Rust SDK
 
+A successful `request` returns the full `completed` receipt. Use its `data` directly under the processor contract. An execution handler returns after completing its contracted work; a submission handler returns after completing its contracted submission.
+
 Runtime guarantees and responsibility boundaries for the installed kernel: `atelier-kernel handlers --runtime-trust` (append `--json` for structured help).
 
 Independent crate, no dependency on kernel internals. Single cloneable AtelierDomain, snake_case, Tokio async IPC on Unix domain sockets and Windows named pipes. No default timeout or business retry.
@@ -30,7 +32,7 @@ let reference = domain.file_reference("out/example.bin", None);
 let file = domain.open_file_reference(&reference).await?;
 ```
 
-For large streaming writes use new_staging_file(), write/flush and close the native handle, then put_object(virtual_path, &staging_path). Only a successful kernel receipt confirms adoption. A failed or interrupted put can leave staging or a committed object: preserve the staging path and reconcile with get_object/list_objects before retry; do not delete or retry blindly. write_vfs is the convenience method for in-memory bytes; for explicit recovery use the staged API. No raw writes into the indexed domain root. No automatic cleanup/overwrite retry.
+For large streaming writes use new_staging_file(), write/flush and close the native handle, then put_object(virtual_path, &staging_path). A completed kernel receipt confirms adoption; use the returned result directly. If the put ends without a terminal receipt or reports an unknown outcome, preserve the staging path and reconcile through get_object/list_objects before retrying; do not delete or retry blindly. write_vfs is the convenience method for in-memory bytes; for explicit recovery use the staged API. No raw writes into the indexed domain root. No automatic cleanup/overwrite retry.
 
 The wire marker is unchanged: {"__atelier_file__":{"owner":"domain","virtual_path":"out/example.bin"}}. JSON input/output remains serde_json::Value, not a file handle. Use open_file_reference on a marker (including a nested value selected by the domain). The native handle is read-only; put_object creates/overwrites via the kernel; cross-domain get/list/delete use the original owner rules. Python/Node retain existing automatic handle decoding on inbound messages. C4 does not introduce an OS sandbox; raw filesystem calls are not intercepted; the Rust checker covers recognised direct literal-path operations, not arbitrary dynamic calls. The language-specific exception does not permit direct SQLite access or bypassing the kernel object index.
 
