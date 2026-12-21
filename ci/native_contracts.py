@@ -35,7 +35,6 @@ FAULTS = {
 LINUX_FAULTS = {
     "parent-death": ("lifecycle", "parent_death::sigkill_of_running_kernel_reclaims_its_domain_group_without_sdk"),
 }
-UNIX_PERMISSION_LANES = frozenset(lane for lane, (os_name, *_) in LANES.items() if os_name != "Windows")
 COMMON = ("kernel-suite", "release-build", "check-config", "runtime-smoke", "python-path-launch")
 SDK_INSTALL_CASES = tuple(f"sdk-install-{language}" for language in ("python", "node", "rust"))
 FULL = ("rust-sdk-suite", "rust-sdk-fixture", "rust-sdk-interop", "sdk-contracts", "python-wheel", "npm-package",
@@ -93,7 +92,7 @@ def coverage(out, evidence):
 def checks(lane, profile):
     return COMMON + (FULL + tuple(FAULTS) + (tuple(LINUX_FAULTS) if lane.startswith("linux-") else ())
                      + ("native-libraries",)
-                      + (("c4-directory-permissions",) if lane in UNIX_PERMISSION_LANES else ())
+                      + ("native-resource-permissions",)
                      + (("runtime-bundle",) if lane in RELEASE_LANES else ())
                      if profile == "full" else ())
 
@@ -361,9 +360,9 @@ def run_lane(args):
             if args.profile == "full":
                 step("native-libraries", [sys.executable, ROOT / "ci/native_release_dependencies.py", exe],
                      45, env=env)
-            if args.profile == "full" and args.lane in UNIX_PERMISSION_LANES:
-                step("c4-directory-permissions", [sys.executable, ROOT / "ci/native_c4_permissions.py", exe],
-                     60, env=env)
+            if args.profile == "full":
+                step("native-resource-permissions", [sys.executable, ROOT / "ci/native_c4_permissions.py", exe],
+                     120, env=env)
             if args.profile == "full" and args.lane in RELEASE_LANES:
                 step("runtime-bundle", [sys.executable, ROOT / "ci/native_runtime_bundle.py", args.lane, exe],
                      480, env=env)
