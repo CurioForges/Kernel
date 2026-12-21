@@ -86,3 +86,15 @@ Live mappings: [native_contract_coverage.tsv](../../ci/native_contract_coverage.
 - **P05:** All lanes assert child exit code 0 and a nonzero exit code. Unix lanes also
   assert original SIGTERM and SIGKILL separately with no exit code. POSIX signal numbers
   do not apply to Windows; no Windows signal test is counted as passing.
+
+- **P04:** Explicit domain stop does not auto-restart. The real control host exits
+  cleanly, closes control sessions, and reaps the active domain and pending
+  candidate when requested via the Windows shutdown event or Unix SIGTERM/SIGINT.
+  The Windows normal config host also honors its stop event. On Unix, the normal
+  config host does not register an orderly stop signal; this assertion applies
+  only to the control host. The forced variants observe Windows Job host termination
+  and Unix child SIGKILL. Linux host death and macOS scope are recorded under P02.
+- **P07:** Census the process's native open resources during and after 32 split IPC
+  lifetimes and eight supervisor attach/detach cycles. Windows uses the handle count,
+  Linux uses procfs descriptors, and macOS uses PROC_PIDLISTFDS. Check that open
+  resources rise while live and return exactly to the isolated baseline after cleanup.

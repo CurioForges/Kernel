@@ -32,3 +32,6 @@ mod parent_death;
 
 #[path = "cases/lifecycle/preflight.rs"]
 mod preflight;
+
+#[path = "cases/native_resource_census.rs"]
+mod native_resource_census;

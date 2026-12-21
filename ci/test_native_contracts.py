@@ -287,6 +287,30 @@ class CoverageInventoryTests(unittest.TestCase):
                         self.assertEqual(rows["P02"]["status"], "observed")
                         self.assertEqual(outcomes(p02[:-1] + p05)["P02"]["status"], "not-run")
 
+    def test_shutdown_evidence_requires_both_normal_and_forced_cases_for_each_lane(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            log = out / "kernel-suite.log"
+            refs = next(refs for key, _, refs, _ in native.inventory() if key == "P04")
+            for lane in native.LANES:
+                with self.subTest(lane=lane):
+                    evidence = {"lane": lane, "checks": {
+                        "kernel-suite": {"status": "passed", "log": log.name}}}
+                    win = lane.startswith("windows-")
+                    expected = [ref for ref in refs if (
+                        not ref.startswith("shutdown::") and not ref.startswith("diagnostics::")
+                        and "sigint" not in ref
+                    ) or (ref.startswith("shutdown::") if win else
+                          ref.startswith("diagnostics::") or "sigint" in ref)]
+                    forced = ("shutdown::forced_host_exit_reclaims_windows_job_tree" if win else
+                              "diagnostics::killed_child_reports_sigkill_not_an_exit_code")
+                    for observed, result in [(expected, "observed"),
+                                             ([case for case in expected if case != forced], "not-run")]:
+                        log.write_text("\n".join(f"test {case} ... ok" for case in observed), encoding="utf-8")
+                        row = native.coverage(out, evidence)["P04"]
+                        self.assertEqual(row["status"], result)
+                        self.assertEqual(row["evidence"], observed)
+
     def test_shared_publish_needs_named_primitive_and_runtime_evidence(self):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)

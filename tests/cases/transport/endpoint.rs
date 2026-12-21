@@ -117,30 +117,10 @@ fn endpoint_distinguishes_peer_close_from_an_empty_live_connection() {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn native_open_resources() -> usize {
-    std::fs::read_dir("/proc/self/fd")
-        .unwrap()
-        .map(Result::unwrap)
-        .count()
-}
-
-#[cfg(windows)]
-fn native_open_resources() -> usize {
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
-    let mut count = 0;
-    assert_ne!(
-        unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut count) },
-        0,
-        "{}",
-        std::io::Error::last_os_error()
-    );
-    count as usize
-}
-
-#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn split_endpoint_releases_native_resources() {
+    use crate::native_resource_census::native_open_resources;
+
     const CHILD: &str = "ATELIER_TEST_ENDPOINT_RESOURCE_CHILD";
     let Some(witness) = std::env::var_os(CHILD) else {
         // Keep unrelated test and application threads out of the OS census.
@@ -182,7 +162,7 @@ fn split_endpoint_releases_native_resources() {
             .write(true)
             .open(&path)
             .unwrap();
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         let mut client = std::os::unix::net::UnixStream::connect(&path).unwrap();
 
         let (mut reader, mut writer) = listener.accept().unwrap().into_split();
@@ -206,7 +186,7 @@ fn split_endpoint_releases_native_resources() {
 
         drop(writer);
         drop(client);
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         assert!(
             !std::path::Path::new(&path).exists(),
             "socket pathname leaked"

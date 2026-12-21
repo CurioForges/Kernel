@@ -93,6 +93,17 @@ def coverage(out, evidence):
                 continue
             prefix = "parent_death::" if lane_os == "linux" else "shutdown::"
             applicable = [ref for ref in refs if ref.startswith(prefix)]
+        if key == "P04":
+            windows_only = {
+                "shutdown::headless_stop_signal_reclaims_domain_before_host_exits",
+                "shutdown::forced_host_exit_reclaims_windows_job_tree",
+            }
+            posix_only = {
+                "control_detach::control_host_sigint_closes_sessions_and_reaps_attached_domain",
+                "diagnostics::killed_child_reports_sigkill_not_an_exit_code",
+            }
+            excluded = posix_only if lane_os == "windows" else windows_only
+            applicable = [ref for ref in refs if ref not in excluded]
         if key == "P05" and lane_os == "windows":
             applicable = [ref for ref in refs if ref not in (
                 "diagnostics::natural_child_signal_is_observed_before_cleanup",
