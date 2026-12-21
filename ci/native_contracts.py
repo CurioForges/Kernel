@@ -399,7 +399,8 @@ def run_lane(args):
         if args.profile == "full":
             step("native-compiler-cfg", [sys.executable, ROOT / "ci/native_contracts.py",
                                          "compiler-cfg", "--lane", args.lane], 30, env=env)
-            native_cases = CFG_CASES[args.lane.split("-", 1)[0]]
+            native_cases = (*CFG_CASES[args.lane.split("-", 1)[0]],
+                            "transactions::tests::native_read_only_mapping_cannot_be_promoted_to_shared_write")
         step("kernel-suite", [*base, "--no-fail-fast", "--", "--test-threads=1"], 1500,
              native_cases, env)
         if args.profile == "full":

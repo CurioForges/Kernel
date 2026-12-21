@@ -454,6 +454,10 @@ fn fixture_process() {
         read_raw_v1_word(session, input);
         return;
     }
+    if mode == "reader-native-access-mode" {
+        assert_scoped_native_read_view(session);
+        return;
+    }
     let reader = Reader::open(session).unwrap();
     if mode == "reader-ordering" {
         let payload = Uuid::parse_str(&input.next().unwrap().unwrap()).unwrap();
@@ -697,4 +701,99 @@ fn abruptly_lost_reader_does_not_reset_the_committed_session() {
         reader.close_control();
         assert!(reader.wait().success());
     }
+}
+
+#[test]
+fn native_read_only_mapping_cannot_be_promoted_to_shared_write() {
+    let mut publisher = Publisher::new().unwrap();
+    let old = publisher.view().pin().unwrap();
+    let commit = publisher.execute::<&str>(old, &mut []).unwrap();
+    let mut child = Fixture::spawn("reader-native-access-mode", Some(publisher.session()));
+    assert_eq!(child.receive(), "read=2 write-on-read-handle=denied readwrite-control=2");
+    child.close_control();
+    assert!(child.wait().success());
+    assert_eq!(publisher.view().pin(), Some(commit.version));
+}
+
+#[cfg(unix)]
+fn assert_scoped_native_read_view(session: Uuid) {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let name = CString::new(format!("/atx1-{}", URL_SAFE_NO_PAD.encode(session.as_bytes()))).unwrap();
+    let open = |flags| {
+        let fd = unsafe { libc::shm_open(name.as_ptr(), flags, 0) };
+        assert!(fd >= 0, "{}", io::Error::last_os_error());
+        unsafe { OwnedFd::from_raw_fd(fd) }
+    };
+    let map = |fd: &OwnedFd, prot| unsafe {
+        libc::mmap(std::ptr::null_mut(), size_of::<AtomicU64>(), prot, libc::MAP_SHARED,
+                   fd.as_raw_fd(), 0)
+    };
+    let value = |address: *mut libc::c_void| {
+        assert_ne!(address, libc::MAP_FAILED, "{}", io::Error::last_os_error());
+        let epoch = unsafe { (*address.cast::<AtomicU64>()).load(Ordering::Acquire) };
+        assert_eq!(unsafe { libc::munmap(address, size_of::<AtomicU64>()) }, 0);
+        epoch
+    };
+    let ro = open(libc::O_RDONLY);
+    let read = value(map(&ro, libc::PROT_READ));
+    let denied = map(&ro, libc::PROT_READ | libc::PROT_WRITE);
+    let error = io::Error::last_os_error();
+    if denied != libc::MAP_FAILED {
+        unsafe { libc::munmap(denied, size_of::<AtomicU64>()) };
+        panic!("read-only descriptor unexpectedly granted MAP_SHARED write");
+    }
+    assert_eq!(error.raw_os_error(), Some(libc::EACCES), "{error}");
+    let rw = open(libc::O_RDWR);
+    let control = value(map(&rw, libc::PROT_READ | libc::PROT_WRITE));
+    announce(format_args!("read={read} write-on-read-handle=denied readwrite-control={control}"));
+}
+
+#[cfg(windows)]
+fn assert_scoped_native_read_view(session: Uuid) {
+    use std::ffi::c_void;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+
+    #[repr(C)]
+    struct ViewAddress { value: *mut c_void }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenFileMappingW(access: u32, inherit: i32, name: *const u16) -> *mut c_void;
+        fn MapViewOfFile(handle: *mut c_void, access: u32, high: u32, low: u32,
+                         bytes: usize) -> ViewAddress;
+        fn UnmapViewOfFile(address: ViewAddress) -> i32;
+    }
+
+    const READ: u32 = 4;
+    const WRITE: u32 = 2;
+    let name: Vec<u16> = format!("atelier-tx-v1-{}", session.simple())
+        .encode_utf16().chain(Some(0)).collect();
+    let open = |access| {
+        let handle = unsafe { OpenFileMappingW(access, 0, name.as_ptr()) };
+        assert!(!handle.is_null(), "{}", io::Error::last_os_error());
+        unsafe { OwnedHandle::from_raw_handle(handle) }
+    };
+    let map = |handle: &OwnedHandle, access| unsafe {
+        MapViewOfFile(handle.as_raw_handle(), access, 0, 0, size_of::<AtomicU64>())
+    };
+    let value = |address: ViewAddress| {
+        assert!(!address.value.is_null(), "{}", io::Error::last_os_error());
+        let epoch = unsafe { (*address.value.cast::<AtomicU64>()).load(Ordering::Acquire) };
+        assert_ne!(unsafe { UnmapViewOfFile(address) }, 0);
+        epoch
+    };
+    let ro = open(READ);
+    let read = value(map(&ro, READ));
+    let denied = map(&ro, READ | WRITE);
+    let error = io::Error::last_os_error();
+    if !denied.value.is_null() {
+        unsafe { UnmapViewOfFile(denied) };
+        panic!("read-only mapping handle unexpectedly granted shared write");
+    }
+    assert_eq!(error.raw_os_error(), Some(ERROR_ACCESS_DENIED as i32), "{error}");
+    let rw = open(READ | WRITE);
+    let control = value(map(&rw, READ | WRITE));
+    announce(format_args!("read={read} write-on-read-handle=denied readwrite-control={control}"));
 }

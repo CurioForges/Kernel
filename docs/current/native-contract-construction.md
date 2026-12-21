@@ -7,6 +7,16 @@ complete mappings, 44 partial, and 7 no mapping. These are construction statuses
 not six-platform qualification results. The 51 open IDs below stay fixed; record
 delivery against them in the live coverage table rather than deleting them here.
 
+### M02: native shared mapping access modes
+
+A separate child opens a read-only view of a live isolated publisher session
+and reads the committed epoch. The OS must deny a shared writable view from
+that same scoped descriptor/handle. A separately opened read/write control
+maps successfully and sees the same epoch; the test never writes the shared
+word or changes any system permission. This is native access-mode enforcement,
+not a claim that the product Reader (which uses the dependency's normal
+read/write mapping) or all user identities are subject to a new policy.
+
 ### B01: native conditional compilation
 
 The full profile records rustc's native OS, family, architecture and pointer
