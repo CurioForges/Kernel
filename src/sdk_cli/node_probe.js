@@ -14,13 +14,16 @@ if (fs.existsSync(manifest)) {
   if (metadata.name !== "atelier-sdk") throw new Error("Invalid Atelier SDK package name");
   result.version = metadata.version;
   result.location = real;
-  result.help_available = fs.existsSync(path.join(real, "describe.js"));
-  if (result.version === expected && mode === "help" && result.help_available) {
-    try {
-      result.description = require(real).describe(symbol || undefined);
-    } catch (err) {
-      if (!(err instanceof RangeError)) throw err;
-      result.unknown_symbol = true;
+  if (result.version === expected) {
+    const sdk = require(real);
+    result.help_available = typeof sdk.describe === "function";
+    if (mode === "help" && result.help_available) {
+      try {
+        result.description = sdk.describe(symbol || undefined);
+      } catch (err) {
+        if (!(err instanceof RangeError)) throw err;
+        result.unknown_symbol = true;
+      }
     }
   }
 }

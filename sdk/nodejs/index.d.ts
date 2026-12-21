@@ -189,16 +189,30 @@ export declare class AtelierDomain {
   handler(name: string, fn: Handler, contract: HandlerContract): this;
 
   // 3/4/5. messages
-  /** 字符串目标返回单个消息 ID，数组目标返回有序去重列表。timeout 单位为毫秒，默认持续等待初始回执。
+  /** 字符串目标返回单个消息 ID，数组目标返回有序去重列表。timeout 单位为秒，省略时等待初始回执且无本地截止时间。
    * @throws {DomainRequestError} Transport rejection or local timeout. A timeout after submission leaves delivery uncertain.
-   * @example const id = await domain.send("worker.ping", "ping", {}, {}, { timeout: 5000 });
+   * @example const id = await domain.send("worker.ping", "ping", {}, {}, { timeout: 5 });
    */
   send(target: string, messageType: string, params?: Json, data?: JsonValue, options?: { timeout?: number }): Promise<string>;
   send(targets: string[], messageType: string, params?: Json, data?: JsonValue, options?: { timeout?: number }): Promise<string[]>;
-  /** Submit and wait for the terminal receipt. Releases the local result slot when the request ends. */
+  /** Submit and wait for the terminal receipt. Timeout is in seconds and applies separately
+   * to the initial receipt and the terminal receipt. Omit it for no local deadline.
+   * Once the initial receipt supplies a message ID, the request releases its result slot
+   * on exit, including after a local timeout.
+   * @throws {DomainRequestError} A local timeout has status "timeout". It does not cancel
+   * the request or establish its remote outcome.
+   */
   request(target: string, messageType: string, params?: Json, data?: JsonValue, options?: { timeout?: number }): Promise<MessageReceipt>;
-  /** Wait for a local result. Rejects unknown IDs and unsuccessful terminal receipts with DomainRequestError. */
+  /** Wait for a local result. Timeout is in seconds. Omit it for no local deadline.
+   * @throws {DomainRequestError} An unknown ID or unsuccessful terminal receipt rejects the wait.
+   * A local timeout has status "timeout" and leaves the result available for a later wait.
+   */
   waitResult(messageId: string, options?: { timeout?: number }): Promise<MessageReceipt>;
+  /** Wait concurrently and return completed receipts in input order. Timeout is in seconds
+   * for each wait. Omit it for no local deadline.
+   * @throws {DomainRequestError} The aggregate rejects if any individual wait rejects.
+   * A local timeout does not cancel other waits or remove the timed-out result.
+   */
   waitResults(messageIds: string[], options?: { timeout?: number }): Promise<MessageReceipt[]>;
   forgetResult(messageId: string): boolean;
   /** 本地传输计数；不代表内核状态。 */
