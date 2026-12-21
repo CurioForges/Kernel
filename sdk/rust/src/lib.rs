@@ -182,6 +182,7 @@ async fn wait_value<T: Clone>(mut rx: watch::Receiver<Option<Result<T>>>, timeou
 }
 
 impl AtelierDomain {
+    /// Create a client for the given domain identity. The run methods connect its IPC transport.
     pub fn new(domain: impl Into<String>) -> Self {
         let (done, _) = watch::channel(false);
         Self(Arc::new(Inner {
@@ -192,7 +193,11 @@ impl AtelierDomain {
             done,
         }))
     }
+    /// Return the domain identity supplied at construction.
     pub fn domain(&self) -> &str { &self.0.id }
+    /// Store a handler callback and its contract for registration during startup.
+    /// The handler name is inserted into the contract when it is a JSON object.
+    /// HandlerResult supplies the completed data or an explicit execution failure.
     pub fn handler<F, Fut>(&self, name: &str, contract: Value, f: F)
     where F: Fn(Message) -> Fut + Send + Sync + 'static,
           Fut: Future<Output=HandlerResult> + Send + 'static {
@@ -208,10 +213,15 @@ impl AtelierDomain {
     fn on(&self, kind: &str, f: impl Fn(Value) + Send + Sync + 'static) {
         self.0.callbacks.lock().unwrap().entry(kind.into()).or_default().push(Arc::new(f));
     }
+    /// Append a local callback for incoming delivery receipts. Use wait_result for a specific outcome.
     pub fn on_receipt(&self, f: impl Fn(Value)+Send+Sync+'static) { self.on("receipt", f); }
+    /// Append a local callback for live log and progress payloads. Use subscribe_logs to start delivery.
     pub fn on_log(&self, f: impl Fn(Value)+Send+Sync+'static) { self.on("log", f); }
+    /// Append a local notification callback. Use subscribe_notify to start delivery.
     pub fn on_notify(&self, f: impl Fn(Value)+Send+Sync+'static) { self.on("notify", f); }
+    /// Append a local observation callback. Set it before subscribing to receive the initial domain-state snapshot.
     pub fn on_observation(&self, f: impl Fn(Value)+Send+Sync+'static) { self.on("observation", f); }
+    /// Append a local telemetry callback. Use subscribe_telemetry to start delivery.
     pub fn on_telemetry(&self, f: impl Fn(Value)+Send+Sync+'static) { self.on("telemetry", f); }
     fn emit(&self, kind: &str, value: Value) {
         let callbacks = self.0.callbacks.lock().unwrap().get(kind).cloned().unwrap_or_default();
@@ -219,6 +229,7 @@ impl AtelierDomain {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(value.clone())));
         }
     }
+    /// Snapshot local transport counters and the number of pending submissions, retained results and orphans.
     pub fn stats(&self) -> TransportStats {
         let s = self.0.state.lock().unwrap();
         let mut t = s.stats.clone();
@@ -266,6 +277,7 @@ impl AtelierDomain {
         Ok(self.send_many(&[target], message_type, params, data, timeout).await?.remove(0))
     }
     /// Return message IDs in deduplicated target order. An empty target list is invalid_request.
+    /// The timeout covers both enqueue and initial receipts. None sets no deadline.
     pub async fn send_many(&self, targets: &[&str], message_type: &str, params: Value, data: Value, timeout: Option<Duration>) -> Result<Vec<String>> {
         let mut names = Vec::new();
         for t in targets {
@@ -292,7 +304,7 @@ impl AtelierDomain {
         wait_value(rx, timeout.map(|t|t.saturating_sub(started.elapsed()))).await
     }
     /// Return the completed receipt or DomainRequestError for an unknown ID or failed terminal receipt.
-    /// A local timeout keeps the result available for a later wait.
+    /// None sets no deadline. A local timeout keeps the result available for a later wait.
     pub async fn wait_result(&self, id: &str, timeout: Option<Duration>) -> Result<Receipt> {
         let rx = {
             let mut s = self.0.state.lock().unwrap();
@@ -306,6 +318,7 @@ impl AtelierDomain {
         completed(r?)
     }
     /// Wait concurrently. Returns the receipt or error for each ID in input order.
+    /// Each wait uses the same timeout. None sets no deadline.
     pub async fn wait_results(&self, ids: &[String], timeout: Option<Duration>) -> Vec<Result<Receipt>> {
         // Each wait starts together; preserve order and individual failure.
         let mut jobs = tokio::task::JoinSet::new();
@@ -319,7 +332,7 @@ impl AtelierDomain {
         }
         out
     }
-    /// Release a tracked result. Returns result_in_use while another waiter holds it.
+    /// Release a tracked result. Returns false for an untracked ID and result_in_use while a waiter holds it.
     pub fn forget_result(&self, id: &str) -> Result<bool> {
         let mut s = self.0.state.lock().unwrap();
         if s.results.get(id).is_some_and(|e| e.waiters > 0) {
@@ -328,6 +341,7 @@ impl AtelierDomain {
         Ok(s.results.remove(id).is_some())
     }
     /// Submit and await the completed receipt. Releases its local result slot on exit.
+    /// The supplied duration applies separately to submission and the terminal wait.
     /// Use send and wait_result separately when a later wait is needed after a local timeout.
     pub async fn request(&self, target: &str, message_type: &str, params: Value, data: Value, timeout: Option<Duration>) -> Result<Receipt> {
         let id = self.send(target,message_type,params,data,timeout).await?;
@@ -343,6 +357,7 @@ impl AtelierDomain {
             e
         })
     }
+    /// Write a receipt frame and await transport write confirmation. Returns a transport error if the frame cannot be written.
     pub async fn report_receipt(&self, id: &str, target: &str, status: &str, data: Value) -> Result<()> {
         self.write_frame(json!({"frame_type":"receipt","message_id":id,"target":target,"status":status,"data":data})).await
     }
@@ -395,6 +410,7 @@ impl AtelierDomain {
         }
         self.0.done.send_replace(true);
     }
+    /// Close local transport, wake the run wait and fail outstanding submission and result waits.
     pub fn shutdown(&self) { self.close_transport("sdk closed", false); }
     fn handle_frame(&self, frame: Value) {
         if frame["frame_type"] == "receipt" {
@@ -510,16 +526,23 @@ impl AtelierDomain {
         });
         Ok(())
     }
+    /// Read managed backend addresses by binding name. Absent or invalid JSON defaults to an empty object.
     pub fn bindings(&self) -> Value {
         std::env::var("ATELIER_PORT_BINDINGS").ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(||json!({}))
     }
+    /// Connect IPC, register handlers and report readiness with no custom hooks.
+    /// Wait for shutdown or transport failure. Startup and transport failures return errors.
     pub async fn run(&self) -> Result<()> {
         self.run_with(||async { Ok(()) }, ||async { Ok(()) }).await
     }
+    /// Run with on_start after registration and before readiness. Await on_close
+    /// when the run wait ends. Hook errors are propagated to the caller.
     pub async fn run_with<S,SF,C,CF>(&self,on_start:S,on_close:C) -> Result<()>
     where S:FnOnce()->SF, SF:Future<Output=Result<()>>, C:FnOnce()->CF, CF:Future<Output=Result<()>> {
         self.run_startup(None, on_start, on_close).await
     }
+    /// Run with the same hooks as run_with and include the storage declarations
+    /// in the ready frame. The kernel evaluates the declarations at readiness.
     pub async fn run_with_associations<S, SF, C, CF>(
         &self, storage_associations: &[StorageAssociationDeclaration], on_start: S, on_close: C,
     ) -> Result<()>
