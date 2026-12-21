@@ -1,0 +1,73 @@
+id	contract	evidence	remaining
+P01	Process creation	control_detach::control_cli_translates_authenticated_domain_lifecycle	-
+P02	Unexpected parent death	parent_death::sigkill_of_running_kernel_reclaims_its_domain_group_without_sdk	Linux sample only; Windows/macOS unexpected-death evidence pending
+P03	Process-tree reclamation	process_tree::stopping_a_domain_takes_the_whole_tree_and_does_not_hang	-
+P04	Normal and forced exit	integration::test_explicit_stop_does_not_auto_restart,shutdown::headless_stop_signal_reclaims_domain_before_host_exits	Forced-exit assertion differs by platform; not all signals covered
+P05	Exit status and signal	diagnostics::natural_child_exit_has_original_code,diagnostics::natural_child_signal_is_observed_before_cleanup	Signals are Unix-specific
+P06	PID reuse		No deterministic OS identity reuse test
+P07	Handle release		No external handle-count or cleanup oracle
+P08	Retired rolling process cleanup	integration::test_kernel_runtime_observer_supervisor_smooth_update_and_rollback	-
+I01	Native IPC endpoint	endpoint::endpoint_round_trip	-
+I02	Endpoint address length		Need boundary values for native endpoint limit
+I03	Listener readiness	registration::smoke_only_invokes_the_explicit_probe_and_checks_its_receipts_and_log	Higher-level readiness sample only
+I04	Blocking reads/writes	outbox::unread_real_process_spools_durable_work_without_blocking_other_domains	-
+I05	Message framing	endpoint::endpoint_round_trip	Round trip; split/coalesced frame combinations pending
+I06	Large messages and broken pipe	large_response::large_checkpoint_query_returns_over_real_pipe_without_replacing_domain	Large response only; explicit peer-disconnect diagnostic pending
+I07	Concurrent connection bounds	control_detach::authorized_control_sessions_reuse_bounded_capacity_and_close	-
+I08	Endpoint cleanup	control_detach::control_host_stop_closes_sessions_and_reaps_attached_domain	Connection closure; path/handle reuse across hosts pending
+M01	Shared mapping create/open		Await #35 integration
+M02	Shared mapping permissions		Await #35 integration
+M03	Atomic layout and alignment		Await #35 integration
+M04	Cross-process memory ordering		Await #35 integration
+M05	Cross-process ABI		Await #35 integration
+M06	Atomic publish and version pinning		Await #35 integration
+M07	Participant or owner death		Await #35 integration
+M08	Restart, slot reuse and ABA		Await #35 integration
+T01	Managed TCP binding	ports::python_ports_survive_updates_and_failed_startup	-
+T02	IPv4/IPv6 dual stack		Need same public endpoint predicate on IPv4 and IPv6
+T03	Port reuse and allocation	ports::python_ports_survive_updates_and_failed_startup	Managed port reuse sample; external contention pending
+T04	TCP half close		Need peer write EOF with response still readable
+T05	Timeout wakes blocked connection		Need loopback deadline oracle
+T06	Relay recovery	ports::python_ports_survive_updates_and_failed_startup	Candidate start failure only; Kernel-Lab managed_port_relay_recovery fixture to adapt
+T07	Old connection drain	ports::python_ports_survive_updates_and_failed_startup	Kernel-Lab managed_port_drain_budget covers more timing variants
+F01	Logical and physical path separation	objects::logical_path_is_the_only_address_and_ids_stay_inside_the_kernel	-
+F02	Case sensitivity		Need contract around collisions on case-folding filesystems
+F03	Unicode and non-UTF-8 paths	runtime-smoke	Unicode plus spaces in sample path; OS byte-path variant pending
+F04	Path length and reserved names		Need contract-based lengths and names
+F05	Symlink/hard-link identity	regressions::database_symlink_uses_same_owner_and_log_spool_path	Unix symlink case only; Windows/later hard-link variants pending
+F06	Rename and overwrite	objects::overwrite_reuses_the_same_object_path	Logical overwrite; replacement while reader open pending
+F07	Delete open file		Need define product-level result across open-file unlink differences
+F08	Cross-volume move		Need second isolated volume and contract for fallback/errors
+F09	Filesystem permissions		Need unprivileged fixture for actual access denied
+F10	Temporary file cleanup		Need post-run filesystem oracle
+D01	Database lock and exclusive owner	regressions::exclusive_database_owner_releases_after_exit_and_clears_old_terminal_rows	-
+D02	WAL		Need transactional WAL checkpoint with pinned reader
+D03	Crash recovery	ledger::process_recovery_closes_every_old_nonterminal_and_clears_old_terminal_rows	-
+D04	Durability sync		Normal restart is not proof of sync across sudden power loss
+D05	Live database contention	preflight::live_sqlite_contention_reports_pending_initialization_and_recovers	-
+D06	Native dependency usable	release-build,runtime-smoke	Runtime launches and opens SQLite; packaging-library inspection separately pending
+C01	Thread resource limits		Need controlled and isolated limit, not exhaustion on shared runner
+C02	Lock contention	registration::runtime_queries_finish_while_handler_registration_writes_the_domain_table	-
+C03	Condition variable wait and wake		Need deterministic barriers at the relevant wait path
+C04	Blocked worker exit	control_detach::control_host_stop_closes_sessions_and_reaps_attached_domain	Control sessions only
+C05	Queue backpressure	outbox::unread_real_process_spools_durable_work_without_blocking_other_domains	-
+A01	Monotonic time		Need non-wall-clock test hook or isolated timing fixture
+A02	Wall clock changes		Do not alter shared runner clock
+A03	Suspend/resume		Requires dedicated host with trustworthy resume observation
+A04	Timer resolution		Need supported contractual granularity and native measurements
+S01	Interpreter discovery	runtime-smoke	Explicit executable verified; discovery fallback variants pending
+S02	Environment variables	environment::defaults_and_invalid_environment_are_checked_before_spawn	-
+S03	Command argument quoting		Need exact argv readback for spaces, quotes, and Unicode
+S04	Python venv	sdk_cli::sdk_help_never_uses_an_ancestor_venv	Selection boundary only; package provisioning not qualified by this case
+S05	Node/npm and Rust/cargo	rust-sdk-suite,rust-sdk-interop	Rust build and Node execution; package manager installation separately pending
+S06	Working directory	environment::boot_manual_restart_and_saved_spec_preserve_environment_without_parent_mutation	Need exact cwd readback for path variants
+R01	Normal vs elevated users		Native jobs do not establish both effective roles
+R02	Resource access permissions		Need genuine denial under controlled unprivileged identity
+R03	Handle inheritance		Need child using a controlled inherited/non-inherited descriptor oracle
+R04	Resource exhaustion diagnostic		Need bounded isolated fixture and recovery evidence
+B01	Conditional compilation	kernel-suite,release-build	Host target compilation; individual cfg path coverage separately tracked
+B02	Dynamic dependencies		Need package dependency enumeration and clean-host verification
+B03	Packaging and execute bit		Native release smoke uses built binary, not distribution archive
+B04	Native artifact launch	runtime-smoke	-
+L01	Platform failure diagnostic	diagnostics::natural_child_exit_has_original_code	-
+L02	Text encoding and line endings		Need UTF-8, invalid bytes and CRLF/LF fixtures with loss policy

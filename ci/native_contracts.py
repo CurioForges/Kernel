@@ -25,12 +25,34 @@ FAULTS = {
     "candidate-rejected": ("lifecycle", "environment::successful_update_and_failed_candidate_keep_correct_environment"),
     "ledger-recovery": ("reliability", "ledger::process_recovery_closes_every_old_nonterminal_and_clears_old_terminal_rows"),
     "database-owner-exit": ("reliability", "regressions::exclusive_database_owner_releases_after_exit_and_clears_old_terminal_rows"),
+    "sqlite-write-contention": ("lifecycle", "preflight::live_sqlite_contention_reports_pending_initialization_and_recovers"),
+    "tcp-candidate-failure": ("lifecycle", "ports::python_ports_survive_updates_and_failed_startup"),
 }
 LINUX_FAULTS = {
     "parent-death": ("lifecycle", "parent_death::sigkill_of_running_kernel_reclaims_its_domain_group_without_sdk"),
 }
 COMMON = ("kernel-suite", "release-build", "check-config", "runtime-smoke")
 FULL = ("rust-sdk-suite", "rust-sdk-fixture", "rust-sdk-interop", "sdk-contracts")
+
+def inventory():
+    rows = []
+    for line in (ROOT / "ci/native_contract_coverage.tsv").read_text(encoding="utf-8").splitlines()[1:]:
+        key, contract, refs, note = line.split("\t")
+        rows.append((key, contract, refs.split(",") if refs else [], "" if note == "-" else note))
+    return rows
+
+def coverage(out, evidence):
+    available = {name for name, row in evidence["checks"].items() if row["status"] == "passed"}
+    # Cargo's overall exit status is not proof a particular case ran.
+    for filename in ("kernel-suite.log", "rust-sdk-interop.log", "sdk-contracts.log"):
+        path = out / filename
+        if path.exists():
+            result = path.read_text(encoding="utf-8", errors="replace")
+            available.update(re.findall(r"^test (\S+) \.\.\. ok\s*$", result, re.MULTILINE))
+    return {key: {"contract": label, "status": ("partial" if note else "observed")
+                  if refs and all(ref in available for ref in refs) else ("not-run" if refs else "not-implemented"),
+                  "evidence": [ref for ref in refs if ref in available], "remaining": note}
+            for key, label, refs, note in inventory()}
 
 def checks(lane, profile):
     return COMMON + (FULL + tuple(FAULTS) + (tuple(LINUX_FAULTS) if lane.startswith("linux-") else ())
@@ -97,6 +119,7 @@ def run_lane(args):
                         node=read("node", "--version"), node_arch=read("node", "-p", "process.arch"),
                         rustc=rust, native=got_native(args.lane, rust))
         evidence["native"] = evidence["native"] and evidence["node_arch"] == LANES[args.lane][1]
+        save()
         if not evidence["native"] or revision != runner_revision or dirty_tracked:
             evidence["error"] = "Native OS/CPU, checkout SHA or tracked working copy does not match"
             return 1
@@ -121,7 +144,7 @@ def run_lane(args):
             with exe.open("rb") as stream:
                 evidence["binary_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
             with tempfile.TemporaryDirectory(prefix="atelier-native-") as directory:
-                sample = Path(directory) / "sample"
+                sample = Path(directory) / "sample 実例"
                 with (out / "init.log").open("wb") as log:
                     subprocess.run([exe, "--init", str(sample)], cwd=ROOT, check=True, timeout=60,
                                    stdout=log, stderr=subprocess.STDOUT)
@@ -138,6 +161,7 @@ def run_lane(args):
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         evidence["error"] = str(exc)
     finally:
+        evidence["coverage"] = coverage(out, evidence)
         save()
     return int("error" in evidence or any(row["status"] != "passed" for row in evidence["checks"].values()))
 

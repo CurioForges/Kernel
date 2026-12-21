@@ -62,3 +62,14 @@ class NativeGateTests(unittest.TestCase):
     def test_no_built_artifact_hash(self):
         del self.record["binary_sha256"]
         self.assertEqual(self.gate(), 1)
+
+class CoverageInventoryTests(unittest.TestCase):
+    def test_issue_inventory_is_complete_and_keeps_open_items_visible(self):
+        cases = native.inventory()
+        self.assertEqual(len(cases), 72)
+        self.assertEqual(len({item[0] for item in cases}), 72)
+        self.assertTrue(all(refs or note for _, _, refs, note in cases))
+        with tempfile.TemporaryDirectory() as directory:
+            coverage = native.coverage(Path(directory), {"checks": {}})
+        self.assertEqual(coverage["M01"]["status"], "not-implemented")
+        self.assertEqual(coverage["P03"]["status"], "not-run")
