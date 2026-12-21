@@ -94,6 +94,33 @@ def got_native(lane, rust):
     return (platform.system() == system and normalize.get(machine) == arch
             and normalize.get(hardware) == arch and f"host: {host}" in rust.splitlines())
 
+def preflight_cleanup(log, sample):
+    prefix = "[KernelPreflight] "
+    rows = []
+    for line in log.splitlines():
+        if not line.startswith(prefix):
+            continue
+        row = json.loads(line[len(prefix):])
+        path = Path(row.get("path") or "")
+        if row.get("check_id") != "E20" or not re.fullmatch(r"\.atelier-preflight-[0-9a-f]{32}", path.name):
+            continue
+        # Compare filesystem identities: Windows diagnostics may use an extended
+        # drive path while Python's fixture path was supplied through a sandbox alias.
+        parent = path.parent.resolve(strict=True)
+        boundary = next((p for p in (parent, *parent.parents) if p.samefile(sample)), None)
+        if boundary is None:
+            raise ValueError("Preflight reported a scratch path outside the fixture")
+        resolved = parent / path.name
+        try:
+            resolved.lstat()
+        except FileNotFoundError:
+            removed = True
+        else:
+            removed = False
+        rows.append({"path": resolved.relative_to(boundary).as_posix(),
+                     "phase": row.get("phase"), "status": row.get("status"), "removed": removed})
+    return rows
+
 def run_smoke(step, env, out, exe, evidence):
     with tempfile.TemporaryDirectory(prefix="atelier-native-") as directory:
         sample = Path(directory) / "sample 実例"
@@ -105,7 +132,8 @@ def run_smoke(step, env, out, exe, evidence):
         for domain in data["domains"]:
             if domain["command"] in ("python3", "python"):
                 domain["command"] = sys.executable
-        config.write_text(json.dumps(data), encoding="utf-8")
+        # Explicit LF for --check on all OSes; running the fixture below uses CRLF.
+        config.write_bytes((json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
         smoke_env = dict(env, PYTHONPATH=str(ROOT / "sdk/python"))
         step("check-config", [exe, "--config", config, "--check"], 60, env=smoke_env)
         # Public boot spec: verify what the child actually received, not
@@ -125,18 +153,23 @@ def run_smoke(step, env, out, exe, evidence):
         domain = data["domains"][0]
         domain["working_dir"] = str(child_cwd)
         domain["args"] = ["-u", str(tracer), str(sample / "domains/sample_domain.py"), *case_argv]
-        config.write_text(json.dumps(data), encoding="utf-8")
+        crlf = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").replace("\n", "\r\n").encode("utf-8")
+        config.write_bytes(crlf)
         if step("runtime-smoke", [exe, "--config", config, "--smoke-test",
                                   "--smoke-probe", "sample_py.ping", "ping", "Received ping"], 120, env=smoke_env):
             observed = json.loads((child_cwd / "launch.json").read_text(encoding="utf-8"))
             correct = observed["args"] == case_argv and Path(observed["cwd"]).samefile(child_cwd)
+            cleanup = preflight_cleanup((out / "runtime-smoke.log").read_text(encoding="utf-8"), sample)
+            cleanup_ok = bool(cleanup) and all(row["status"] == "passed" and row["removed"] for row in cleanup)
+            config_unchanged = config.read_bytes() == crlf
             (out / "launch-oracle.json").write_text(
-                json.dumps({"observed": observed, "expected_args": case_argv, "matches": correct}, indent=2),
+                json.dumps({"observed": observed, "expected_args": case_argv, "matches": correct,
+                            "config_crlf_unchanged": config_unchanged, "preflight_cleanup": cleanup}, indent=2),
                 encoding="utf-8",
             )
-            if not correct:
+            if not (correct and config_unchanged and cleanup_ok):
                 evidence["checks"]["runtime-smoke"].update(
-                    status="failed", error="Child working directory or argument vector changed")
+                    status="failed", error="Child launch, UTF-8 boot config, or preflight cleanup oracle failed")
 
 def run_lane(args):
     out = args.output.resolve()

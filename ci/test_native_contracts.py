@@ -64,6 +64,18 @@ class NativeGateTests(unittest.TestCase):
         self.assertEqual(self.gate(), 1)
 
 class CoverageInventoryTests(unittest.TestCase):
+    def test_preflight_oracle_observes_product_residue_before_harness_cleanup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scratch = root / (".atelier-preflight-" + "a" * 32)
+            scratch.mkdir()
+            record = {"check_id": "E20", "status": "passed", "phase": "services", "path": str(scratch)}
+            line = "[KernelPreflight] " + json.dumps(record)
+            self.assertFalse(native.preflight_cleanup(line, root)[0]["removed"])
+            scratch.rmdir()
+            self.assertTrue(native.preflight_cleanup(line, root)[0]["removed"])
+            self.assertEqual(native.preflight_cleanup("no scratch evidence", root), [])
+
     def test_sdk_evidence_requires_named_successes_not_just_successful_harness_exit(self):
         unrelated = "test unrelated ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored\n"
         self.assertTrue(set(native.SDK_CONTRACT_CASES).isdisjoint(native.cargo_passed(unrelated)))

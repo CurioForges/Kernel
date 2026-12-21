@@ -39,7 +39,7 @@ F06	Rename and overwrite	objects::overwrite_reuses_the_same_object_path	Logical 
 F07	Delete open file		Need define product-level result across open-file unlink differences
 F08	Cross-volume move		Need second isolated volume and contract for fallback/errors
 F09	Filesystem permissions		Need unprivileged fixture for actual access denied
-F10	Temporary file cleanup		Need post-run filesystem oracle
+F10	Temporary file cleanup	runtime-smoke	Real preflight E20 scratch directories absent after clean exit before harness cleanup; forced exit and blocked I/O not covered
 D01	Database lock and exclusive owner	regressions::exclusive_database_owner_releases_after_exit_and_clears_old_terminal_rows	-
 D02	WAL		Need transactional WAL checkpoint with pinned reader
 D03	Crash recovery	ledger::process_recovery_closes_every_old_nonterminal_and_clears_old_terminal_rows	-
@@ -70,4 +70,4 @@ B02	Dynamic dependencies		Need package dependency enumeration and clean-host ver
 B03	Packaging and execute bit		Native release smoke uses built binary, not distribution archive
 B04	Native artifact launch	runtime-smoke	-
 L01	Platform failure diagnostic	diagnostics::natural_child_exit_has_original_code	-
-L02	Text encoding and line endings		Need UTF-8, invalid bytes and CRLF/LF fixtures with loss policy
+L02	Text encoding and line endings	check-config,runtime-smoke	Valid UTF-8 LF config checks and UTF-8 CRLF config boots; malformed byte inputs and diagnostic stream behavior not covered
