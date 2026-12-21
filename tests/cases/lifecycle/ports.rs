@@ -2,7 +2,7 @@
 use atelier_kernel::{AtelierKernel, ContractStatus, DomainProcessSpec, KernelToDomainFrame};
 use serde_json::{Value, json};
 use std::{
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
     net::{Shutdown, TcpListener, TcpStream},
     path::PathBuf,
     sync::Mutex,
@@ -50,7 +50,7 @@ fn connect(address: &str, expected: &str) -> TcpStream {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
-fn exercise(node: bool) {
+fn exercise(node: bool, check_drain_deadline: bool) {
     let _port_test_guard = PORT_TEST_LOCK.lock().unwrap();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let (public, second) = free_ports();
@@ -136,6 +136,7 @@ d.run(on_start=start)
     let old_view = runtime();
     let old_bindings = addresses(&old_view);
     let _ = connect(&old_bindings[0], "old");
+    let update_started = Instant::now();
     std::thread::scope(|scope| {
         let spec = make("new", "0.5");
         let update = scope.spawn(|| {
@@ -150,6 +151,7 @@ d.run(on_start=start)
         let result = update.join().unwrap();
         assert_ne!(result.new_pid, old);
     });
+    let update_returned = Instant::now();
     let mut fresh = connect(&public, "new");
     let new_view = runtime();
     let new_bindings = addresses(&new_view);
@@ -162,6 +164,29 @@ d.run(on_start=start)
         "existing connection must remain on old generation"
     );
     let _ = connect(&second, "new");
+    if check_drain_deadline {
+        // Do not voluntarily close either side. Before the retirement deadline,
+        // the already-accepted connection still reaches the old process.
+        std::thread::sleep(
+            (update_started + Duration::from_secs(25)).saturating_duration_since(Instant::now()),
+        );
+        assert_eq!(line(&mut held), "old");
+        assert!(update_started.elapsed() < Duration::from_secs(30));
+        // Allow slack for the background reaper. A local socket timeout is NOT
+        // success: the remote connection must actually deliver EOF or reset.
+        let deadline = update_returned + Duration::from_secs(35);
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero());
+        held.set_read_timeout(Some(remaining)).unwrap();
+        match held.read(&mut [0]) {
+            Ok(0) => {}
+            Err(e) if matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted) => {}
+            other => panic!("old TCP connection must close by the rolling deadline: {other:?}"),
+        }
+        assert_eq!(line(&mut fresh), "new");
+        let _ = connect(&public, "new");
+        return;
+    }
     let current = k.supervisor().get_pid("service");
     let err = k.supervisor().update_process_domain(
         "service",
@@ -234,11 +259,15 @@ d.run(on_start=start)
 }
 #[test]
 fn python_ports_survive_updates_and_failed_startup() {
-    exercise(false)
+    exercise(false, false)
+}
+#[test]
+fn managed_tcp_closes_held_stream_at_rolling_drain_deadline() {
+    exercise(false, true)
 }
 #[test]
 fn node_ports_survive_updates_and_failed_startup() {
-    exercise(true)
+    exercise(true, false)
 }
 
 #[test]

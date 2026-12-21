@@ -27,9 +27,9 @@ T01	Managed TCP binding	ports::python_ports_survive_updates_and_failed_startup	-
 T02	IPv4/IPv6 dual stack	ports::managed_tcp_preserves_half_close_in_both_directions,ports::managed_tcp_ipv6_loopback_uses_the_same_stream_contract	Explicit IPv4 and IPv6 loopback listeners return the same bytes and EOF behavior; wildcard dual-stack binding is not claimed
 T03	Port reuse and allocation	ports::python_ports_survive_updates_and_failed_startup	Managed port reuse sample; external contention pending
 T04	TCP half close	ports::managed_tcp_preserves_half_close_in_both_directions	-
-T05	Timeout wakes blocked connection		Need loopback deadline oracle
+T05	Timeout wakes blocked connection	ports::managed_tcp_closes_held_stream_at_rolling_drain_deadline	Rolling retirement closes a held stream (actual EOF or reset, not local read timeout); unrelated timeout classes not covered
 T06	Relay recovery	ports::python_ports_survive_updates_and_failed_startup	Candidate start failure only; Kernel-Lab managed_port_relay_recovery fixture to adapt
-T07	Old connection drain	ports::python_ports_survive_updates_and_failed_startup	Kernel-Lab managed_port_drain_budget covers more timing variants
+T07	Old connection drain	ports::python_ports_survive_updates_and_failed_startup,ports::managed_tcp_closes_held_stream_at_rolling_drain_deadline	Holds one IPv4 connection on the old Python generation through the 25s checkpoint and observes close at the retirement deadline; other timing and platform variants need native evidence
 F01	Logical and physical path separation	objects::logical_path_is_the_only_address_and_ids_stay_inside_the_kernel	-
 F02	Case sensitivity	objects::case_distinct_logical_paths_keep_separate_objects_across_restart	C4 ASCII case variants remain distinct across reopen; does not cover Unicode folding or literal filesystem filename policies
 F03	Unicode and non-UTF-8 paths	runtime-smoke	Unicode plus spaces in sample path; OS byte-path variant pending
