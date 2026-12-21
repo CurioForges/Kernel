@@ -48,7 +48,7 @@ D05	Live database contention	preflight::live_sqlite_contention_reports_pending_i
 D06	Native dependency usable	release-build,runtime-smoke	Runtime launches and opens SQLite; packaging-library inspection separately pending
 C01	Thread resource limits		Need controlled and isolated limit, not exhaustion on shared runner
 C02	Lock contention	registration::runtime_queries_finish_while_handler_registration_writes_the_domain_table	-
-C03	Condition variable wait and wake		Need deterministic barriers at the relevant wait path
+C03	Condition variable wait and wake	services::outbox::tests::blocked_outbox_receiver_wakes_for_enqueue_and_close	Real empty outbox waiter wakes on enqueue and explicit close before the receive deadline; does not cover every wake site, spurious wakes, or last-sender drop
 C04	Blocked worker exit	control_detach::control_host_stop_closes_sessions_and_reaps_attached_domain	Control sessions only
 C05	Queue backpressure	outbox::unread_real_process_spools_durable_work_without_blocking_other_domains	-
 A01	Monotonic time		Need non-wall-clock test hook or isolated timing fixture

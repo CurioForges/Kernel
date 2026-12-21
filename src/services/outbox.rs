@@ -633,6 +633,67 @@ mod tests {
     use super::*;
     use crate::{AtelierKernel, ContractStatus, KernelMessage};
     use serde_json::json;
+
+    #[test]
+    fn blocked_outbox_receiver_wakes_for_enqueue_and_close() {
+        let kernel = AtelierKernel::new_in_memory().unwrap();
+        let db = kernel.ledger().db_conn.as_ref().unwrap().clone();
+        for close_only in [false, true] {
+            let (tx, rx) = channel(db.clone());
+            let db_guard = db.lock();
+            std::thread::scope(|scope| {
+                let (observed, result) = std::sync::mpsc::channel();
+                scope.spawn(move || {
+                    let received = rx.recv_timeout(Duration::from_secs(15));
+                    if received.is_ok() {
+                        rx.acknowledge().unwrap();
+                    }
+                    observed.send(received).unwrap();
+                });
+
+                // An empty receive holds state while inspecting the database.
+                // It cannot release state until the database is available and
+                // the condition-variable wait atomically unlocks that state.
+                let budget = Duration::from_secs(5);
+                let start = Instant::now();
+                while tx.0.state.try_lock().is_some() {
+                    assert!(
+                        start.elapsed() < budget,
+                        "receiver never entered its wait path"
+                    );
+                    std::thread::yield_now();
+                }
+                drop(db_guard);
+                {
+                    let state =
+                        tx.0.state
+                            .try_lock_for(budget)
+                            .expect("receiver did not park");
+                    assert_eq!(state.pending, 0);
+                    assert!(!state.closed);
+                    assert!(state.lease.is_none());
+                    assert!(matches!(result.try_recv(), Err(TryRecvError::Empty)));
+                }
+
+                if close_only {
+                    tx.close();
+                    assert!(matches!(
+                        result.recv_timeout(budget),
+                        Ok(Err(RecvTimeoutError::Disconnected))
+                    ));
+                } else {
+                    tx.send(frame("Volatile", 47)).unwrap();
+                    match result.recv_timeout(budget) {
+                        Ok(Ok(KernelToDomainFrame::Deliver(message))) => {
+                            assert_eq!(message.message_id, "m47")
+                        }
+                        other => panic!("expected the enqueued frame, got {other:?}"),
+                    }
+                }
+            });
+        }
+    }
+
     fn frame(kind: &str, i: usize) -> KernelToDomainFrame {
         KernelToDomainFrame::Deliver(KernelMessage {
             logical_id: format!("l{i}"),
