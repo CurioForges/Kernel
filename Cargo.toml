@@ -33,7 +33,6 @@ jsonschema = { version = "0.66.0", default-features = false }
 chrono = { version = "0.4.45", features = ["serde"] }
 thiserror = "2.0.21"
 parking_lot = "0.12.5"
-shared_memory = "0.12.4"
 uuid = { version = "1.27.0", features = ["v4", "serde"] }
 rusqlite = { version = "0.40.2", features = ["bundled", "functions"] }
 ruff_python_parser = "0.0.15"
@@ -52,6 +51,7 @@ percent-encoding = "2.3.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+shared_memory = "0.12.4"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Diagnostics_ToolHelp"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Memory"] }

@@ -28,7 +28,8 @@ where
 #[test]
 fn ordered_prepare_keeps_old_data_visible_until_one_publication() {
     let mut owner = Publisher::new().unwrap();
-    if cfg!(unix) {
+    #[cfg(unix)]
+    {
         let PublicationWord::Shared(reader) = &owner.word else {
             unreachable!()
         };
@@ -268,19 +269,50 @@ fn failed_participant_leaves_old_publication_and_replacement_can_join() {
 
 #[test]
 fn abrupt_owner_exit_requires_a_new_session_even_when_an_old_view_survives() {
-    assert_owner_exit("owner-preparing", 1);
-    assert_owner_exit("owner-committed", 2);
+    assert_owner_exit("owner-preparing", 1, true);
+    assert_owner_exit("owner-committed", 2, true);
 }
 
-fn assert_owner_exit(mode: &str, visible_epoch: u64) {
+#[test]
+fn normal_owner_exit_closes_the_session_for_new_and_existing_readers() {
+    assert_owner_exit("owner-committed", 2, false);
+}
+
+fn assert_owner_exit(mode: &str, visible_epoch: u64, abrupt: bool) {
+    let mut independent = Fixture::spawn("owner-committed", None);
+    let independent_session = Uuid::parse_str(&independent.receive()).unwrap();
+
     let mut child = Fixture::spawn(mode, None);
     let session = Uuid::parse_str(&child.receive()).unwrap();
+    assert_ne!(session, independent_session);
     let reader = Reader::open(session).unwrap();
     let old = reader.view().pin().unwrap();
     assert_eq!(old.epoch.get(), visible_epoch);
-    child.child.kill().unwrap();
-    assert!(!child.wait().success());
-    assert_eq!(reader.view().pin(), Some(old));
+    if abrupt {
+        child.child.kill().unwrap();
+    } else {
+        child.close_control();
+    }
+    assert_eq!(child.wait().success(), !abrupt);
+    let retained_epoch = abrupt.then_some(old);
+    assert_eq!(reader.view().pin(), retained_epoch);
+
+    #[cfg(windows)]
+    assert!(matches!(
+        Reader::open(session),
+        Err(MappingError::Io(error))
+            if error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND as i32)
+    ));
+    assert_eq!(
+        Reader::open(independent_session)
+            .unwrap()
+            .view()
+            .pin()
+            .unwrap()
+            .epoch
+            .get(),
+        2
+    );
 
     let mut fresh = Publisher::new().unwrap();
     let fresh_baseline = fresh.view().pin().unwrap();
@@ -292,14 +324,17 @@ fn assert_owner_exit(mode: &str, visible_epoch: u64) {
     );
     let new = fresh.execute::<&str>(fresh_baseline, &mut []).unwrap();
     assert_eq!(fresh.view().pin(), Some(new.version));
-    assert_eq!(reader.view().pin(), Some(old));
+    assert_eq!(reader.view().pin(), retained_epoch);
     drop(reader);
+    #[cfg(unix)]
     // Test fixture cleanup only: a force-exited owner can leave an ownerless
     // object. The isolated child's exit is confirmed and this is its exact ID.
     if let Ok(mut orphan) = Reader::open(session) {
         orphan.mapping.set_owner(true);
     }
     assert!(Reader::open(session).is_err());
+    independent.close_control();
+    assert!(independent.wait().success());
 }
 
 const FIXTURE_MODE: &str = "ATELIER_TEST_ATOMIC_TRANSACTION_FIXTURE";

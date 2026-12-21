@@ -5,10 +5,36 @@ use std::mem::size_of;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
-use shared_memory::{Shmem, ShmemConf, ShmemError};
 use uuid::Uuid;
+
+#[cfg(windows)]
+#[path = "transactions/windows_mapping.rs"]
+mod mapping;
+
+#[cfg(unix)]
+mod mapping {
+    use super::*;
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    pub(super) use shared_memory::Shmem as Mapping;
+    use shared_memory::ShmemConf;
+
+    // Keep the complete UUID within Darwin's 31-byte shm name limit.
+    fn config(session: Uuid) -> ShmemConf {
+        let name = format!("/atx1-{}", URL_SAFE_NO_PAD.encode(session.as_bytes()));
+        ShmemConf::new().os_id(name)
+    }
+
+    pub(super) fn open(session: Uuid) -> Result<Mapping, MappingError> {
+        Ok(config(session).open()?)
+    }
+
+    pub(super) fn create() -> Result<(Uuid, Mapping), MappingError> {
+        let session = Uuid::new_v4();
+        let mapping = config(session).size(size_of::<AtomicU64>()).create()?;
+        Ok((session, mapping))
+    }
+}
 
 /// Run ordered steps on an already-open local transaction, then call its own
 /// commit once. The resource owns rollback on drop, including partial preparation.
@@ -73,29 +99,19 @@ pub(crate) enum TransactionError<E> {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum MappingError {
+    #[cfg(unix)]
     #[error(transparent)]
-    SharedMemory(#[from] ShmemError),
+    SharedMemory(#[from] shared_memory::ShmemError),
+    #[cfg(windows)]
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
     #[error("invalid transaction word mapping layout")]
     InvalidLayout,
 }
 
-// The v1 layout is exactly one native AtomicU64 at offset zero. The UUID is
-// the session identity and is sent only after initialization, over a trusted
-// control channel. Future incompatible layouts use a different name prefix.
-fn mapping_config(session: Uuid) -> ShmemConf {
-    let name = if cfg!(unix) {
-        // Keep the complete UUID within Darwin's 31-byte shm name limit.
-        format!("/atx1-{}", URL_SAFE_NO_PAD.encode(session.as_bytes()))
-    } else {
-        // Windows uses a backing filename, which may be case insensitive.
-        format!("atelier-tx-v1-{}", session.simple())
-    };
-    ShmemConf::new().os_id(name)
-}
-
 pub(crate) struct Reader {
     session: Uuid,
-    mapping: Shmem,
+    mapping: mapping::Mapping,
 }
 
 // SAFETY: This wrapper has exclusive ownership of the mapping and exposes only
@@ -106,15 +122,18 @@ unsafe impl Send for Reader {}
 
 impl Reader {
     /// Open the initialized session identified by the publisher's control message.
-    /// Opening an object does not establish publisher liveness. In particular,
-    /// an abrupt exit may leave the backing object addressable by its old name.
+    /// The publisher's control connection determines session liveness.
     pub(crate) fn open(session: Uuid) -> Result<Self, MappingError> {
-        Self::from_mapping(session, mapping_config(session).open()?)
+        Self::from_mapping(session, mapping::open(session)?)
     }
 
-    fn from_mapping(session: Uuid, mapping: Shmem) -> Result<Self, MappingError> {
+    fn from_mapping(session: Uuid, mapping: mapping::Mapping) -> Result<Self, MappingError> {
+        #[cfg(unix)]
+        if mapping.len() < size_of::<AtomicU64>() {
+            return Err(MappingError::InvalidLayout);
+        }
         let word = mapping.as_ptr().cast::<AtomicU64>();
-        if mapping.len() < size_of::<AtomicU64>() || !word.is_aligned() {
+        if !word.is_aligned() {
             return Err(MappingError::InvalidLayout);
         }
         Ok(Self { session, mapping })
@@ -137,7 +156,7 @@ impl Reader {
 }
 
 /// A read-only atomic reference can be used by scoped reader threads without
-/// moving or sharing Shmem itself. Keep the returned version for the entire
+/// moving or sharing the mapping itself. Keep the returned version for the entire
 /// logical read, and pin the participant's data under its own lifetime rules.
 pub(crate) struct ReadView<'a> {
     session: Uuid,
@@ -156,8 +175,6 @@ impl ReadView<'_> {
 /// Single writer. A new session starts at baseline epoch 1. Zero means a
 /// normally closed session. A hard owner exit cannot store zero: surviving
 /// readers must discard that session on loss of the owner control connection.
-/// shared_memory can use file-backed mappings, but publication only accesses
-/// the mapped atomic. It does not flush or use a backing file for recovery.
 pub(crate) struct Publisher {
     session: Uuid,
     word: PublicationWord,
@@ -171,10 +188,7 @@ enum PublicationWord {
 
 impl Publisher {
     pub(crate) fn new() -> Result<Self, MappingError> {
-        let session = Uuid::new_v4();
-        let mapping = mapping_config(session)
-            .size(size_of::<AtomicU64>())
-            .create()?;
+        let (session, mapping) = mapping::create()?;
         let reader = Reader::from_mapping(session, mapping)?;
         // SAFETY: create is exclusive and the session ID has not been handed
         // to any reader. from_mapping checked the word's size and alignment.
