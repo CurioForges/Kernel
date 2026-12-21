@@ -24,7 +24,7 @@ M06	Atomic publish and version pinning		Await #35 integration
 M07	Participant or owner death		Await #35 integration
 M08	Restart, slot reuse and ABA		Await #35 integration
 T01	Managed TCP binding	ports::python_ports_survive_updates_and_failed_startup	-
-T02	IPv4/IPv6 dual stack		Need same public endpoint predicate on IPv4 and IPv6
+T02	IPv4/IPv6 dual stack	ports::managed_tcp_preserves_half_close_in_both_directions,ports::managed_tcp_ipv6_loopback_uses_the_same_stream_contract	Explicit IPv4 and IPv6 loopback listeners return the same bytes and EOF behavior; wildcard dual-stack binding is not claimed
 T03	Port reuse and allocation	ports::python_ports_survive_updates_and_failed_startup	Managed port reuse sample; external contention pending
 T04	TCP half close	ports::managed_tcp_preserves_half_close_in_both_directions	-
 T05	Timeout wakes blocked connection		Need loopback deadline oracle

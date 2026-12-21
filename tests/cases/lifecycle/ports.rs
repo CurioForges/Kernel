@@ -243,9 +243,20 @@ fn node_ports_survive_updates_and_failed_startup() {
 
 #[test]
 fn managed_tcp_preserves_half_close_in_both_directions() {
+    exercise_half_close("127.0.0.1:0");
+}
+
+#[test]
+fn managed_tcp_ipv6_loopback_uses_the_same_stream_contract() {
+    exercise_half_close("[::1]:0");
+}
+
+fn exercise_half_close(reservation_address: &str) {
     let _port_test_guard = PORT_TEST_LOCK.lock().unwrap();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let (public, _) = free_ports();
+    let reservation = TcpListener::bind(reservation_address).unwrap();
+    let public = reservation.local_addr().unwrap();
+    drop(reservation);
     let ledger = tempfile::tempdir().unwrap();
     let reply = ledger.path().join("upstream-received.bin");
     let script = r#"import asyncio, pathlib, socket, socketserver, sys, threading
@@ -286,14 +297,17 @@ asyncio.run(d.run_async(on_start=start))
         "args":["-c", script, reply.to_str().unwrap()],
         "env":{"PYTHONPATH":root.join("sdk/python").to_string_lossy()},
         "auto_restart":false,
-        "ports":[{"name":"stream","listen":public}]
+        "ports":[{"name":"stream","listen":public.to_string()}]
     }))
     .unwrap();
     let k = AtelierKernel::new_in_memory().unwrap();
     k.supervisor().spawn_process_domain(spec).unwrap();
-    drop(connect(&public, "ready"));
+    let ready = connect(&public.to_string(), "ready");
+    assert_eq!(ready.peer_addr().unwrap(), public);
+    drop(ready);
     let open = || {
-        let stream = TcpStream::connect(&public).unwrap();
+        let stream = TcpStream::connect(public).unwrap();
+        assert_eq!(stream.peer_addr().unwrap(), public);
         let timeout = Some(Duration::from_secs(5));
         stream.set_read_timeout(timeout).unwrap();
         stream.set_write_timeout(timeout).unwrap();
