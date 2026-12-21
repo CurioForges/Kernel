@@ -234,7 +234,7 @@ domain.logger.info(`库存 ${sku} 扣减完毕`, { phase: "finish" });
 
 # Async SDK contract
 
-公开方法和语言差异以 [三语言 API 对照](../protocol/SDK_CONTRACT.md#api-semantics-and-naming-python-nodejs-and-rust) 为准。`request` 等待一个目标的终态回执；受理或投递不等于业务完成。
+公开方法和语言差异以 [三语言 API 对照](../protocol/SDK_CONTRACT.md#api-semantics-and-naming-python-nodejs-and-rust) 为准。`request` 成功时返回一个目标的完整 `completed` 回执，直接使用其中的 `data`；受理、收到及开始执行均是非终态。
 
 `transport_closed` 只表示 SDK 观察到本地传输断开并结束等待。没有收到权威回执时，不能据此证明内核已记录终态，也不能证明远端未产生副作用。按 [本地等待与内核终态](../protocol/SDK_CONTRACT.md#local-transport-safeguards) 和 [消息身份与重启语义](../protocol/MESSAGE_IDENTITY.md) 判断，不盲目重发。
 
