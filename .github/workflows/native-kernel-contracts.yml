@@ -13,8 +13,6 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
-      lanes: ${{ steps.plan.outputs.lanes }}
-      profile: ${{ steps.plan.outputs.profile }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,7 +32,7 @@ jobs:
     timeout-minutes: 65
     env:
       NATIVE_LANE: ${{ matrix.lane }}
-      PROFILE: ${{ needs.plan.outputs.profile }}
+      PROFILE: full
       CARGO_TERM_COLOR: never
       RUSTUP_TOOLCHAIN: stable-${{ matrix.host }}
     steps:
@@ -83,7 +81,5 @@ jobs:
           path: incoming-evidence
       - name: Reject missing, incompatible or failed results
         env:
-          LANES: ${{ needs.plan.outputs.lanes || '[]' }}
-          PROFILE: ${{ needs.plan.outputs.profile || 'full' }}
           JOBS: ${{ needs.native.result }}
-        run: python ci/native_contracts.py gate --lanes "$LANES" --profile "$PROFILE" --revision "$GITHUB_SHA" --jobs "$JOBS" --output incoming-evidence
+        run: python ci/native_contracts.py gate --lanes all --profile full --revision "$GITHUB_SHA" --jobs "$JOBS" --output incoming-evidence

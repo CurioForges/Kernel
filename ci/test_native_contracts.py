@@ -1,6 +1,9 @@
 import contextlib
 import io
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -104,6 +107,72 @@ class NativeGateTests(unittest.TestCase):
     def test_no_built_artifact_hash(self):
         del self.record["binary_sha256"]
         self.assertEqual(self.gate(), 1)
+
+class ReleaseWorkflowTests(unittest.TestCase):
+    def test_release_plan_and_gate_require_six_full_results_from_one_revision(self):
+        expected = {
+            "linux-x64": ("ubuntu-24.04", "x86_64-unknown-linux-gnu"),
+            "linux-arm64": ("ubuntu-24.04-arm", "aarch64-unknown-linux-gnu"),
+            "windows-x64": ("windows-2025", "x86_64-pc-windows-msvc"),
+            "windows-arm64": ("windows-11-arm", "aarch64-pc-windows-msvc"),
+            "macos-x64": ("macos-15-intel", "x86_64-apple-darwin"),
+            "macos-arm64": ("macos-15", "aarch64-apple-darwin"),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = os.environ.copy()
+            env.pop("GITHUB_STEP_SUMMARY", None)
+            env["GITHUB_OUTPUT"] = str(root / "plan.outputs")
+            cli = [sys.executable, str(native.ROOT / "ci/native_contracts.py")]
+            plan = subprocess.run(
+                [*cli, "plan", "--platform", "all", "--profile", "full"],
+                cwd=native.ROOT, env=env, capture_output=True, text=True, check=True,
+            )
+            outputs = dict(line.split("=", 1) for line in
+                           (root / "plan.outputs").read_text(encoding="utf-8").splitlines())
+            lanes = json.loads(outputs["lanes"])
+            matrix = json.loads(outputs["matrix"])["include"]
+            self.assertEqual(len(lanes), 6)
+            self.assertEqual(set(lanes), set(expected))
+            self.assertEqual(len(matrix), 6)
+            self.assertEqual({r["lane"]: (r["runner"], r["host"]) for r in matrix}, expected)
+            self.assertEqual(outputs["profile"], "full")
+            self.assertEqual(json.loads(plan.stdout)["matrix"]["include"], matrix)
+
+            revision = "f" * 40
+            evidence = root / "download"
+            files = {}
+            full_checks = {}
+            for lane in lanes:
+                file = evidence / f"native-{lane}" / "result.json"
+                file.parent.mkdir(parents=True)
+                files[lane] = file
+                full_checks[lane] = {
+                    "schema": 1, "lane": lane, "profile": "full", "native": True,
+                    "revision": revision, "binary_sha256": "a" * 64,
+                    "checks": {key: {"status": "passed"} for key in native.checks(lane, "full")},
+                }
+                file.write_text(json.dumps(full_checks[lane]), encoding="utf-8")
+
+            def check_gate(jobs="success"):
+                return subprocess.run(
+                    [*cli, "gate", "--lanes", "all", "--profile", "full",
+                     "--revision", revision, "--jobs", jobs, "--output", str(evidence)],
+                    cwd=native.ROOT, env=env, capture_output=True, text=True,
+                )
+
+            self.assertEqual(check_gate().returncode, 0)
+            self.assertEqual(check_gate("cancelled").returncode, 1)
+            missing = files["windows-arm64"]
+            missing.unlink()
+            result = check_gate()
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("| windows-arm64 | missing / runner unavailable |", result.stdout)
+            for mismatch in ({"revision": "e" * 40}, {"profile": "basic"}):
+                missing.write_text(json.dumps(dict(full_checks["windows-arm64"], **mismatch)),
+                                   encoding="utf-8")
+                self.assertEqual(check_gate().returncode, 1)
+
 
 class CoverageInventoryTests(unittest.TestCase):
     def test_bare_python_path_witness_checks_identity_and_is_required_on_each_lane(self):

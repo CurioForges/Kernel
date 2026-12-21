@@ -377,7 +377,8 @@ def plan(args):
 
 def gate(args):
     rows = []
-    for lane in json.loads(args.lanes):
+    lanes = list(LANES) if args.lanes == "all" else json.loads(args.lanes)
+    for lane in lanes:
         path = args.output / f"native-{lane}" / "result.json"
         reason = "missing / runner unavailable"
         try:
@@ -419,7 +420,7 @@ def main():
     lane = sub.add_parser("run")
     lane.add_argument("--lane", choices=LANES, required=True)
     summary = sub.add_parser("gate")
-    summary.add_argument("--lanes", required=True)
+    summary.add_argument("--lanes", required=True, help="all native lanes or a JSON list for local checks")
     summary.add_argument("--revision", required=True)
     summary.add_argument("--jobs", default="success")
     for command in (spec, lane, summary):
