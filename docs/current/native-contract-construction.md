@@ -98,3 +98,16 @@ Live mappings: [native_contract_coverage.tsv](../../ci/native_contract_coverage.
   lifetimes and eight supervisor attach/detach cycles. Windows uses the handle count,
   Linux uses procfs descriptors, and macOS uses PROC_PIDLISTFDS. Check that open
   resources rise while live and return exactly to the isolated baseline after cleanup.
+
+### Native transaction mapping
+
+- **M01:** The native API refuses an unknown session and refuses a duplicate
+  create without changing the owner or either reader's pinned version. An
+  independent name still supports allocation. These cases complement the
+  existing cross-process open, replacement and orderly close tests.
+- **M03:** An actual seven-byte owner mapping fails the layout check before
+  reading any atomic word, followed by a valid aligned control. Unix also
+  rejects the undersized mapping via the real reopen path. The Windows
+  dependency reports page-rounded reopened view length; it does not expose
+  the original byte count for that case. The Windows test deliberately uses
+  the exact-length owner view and does not claim rejection on reopen.

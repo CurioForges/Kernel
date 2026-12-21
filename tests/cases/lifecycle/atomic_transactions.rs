@@ -467,3 +467,40 @@ fn fixture_process() {
         announce(format_args!("{pinned} {current}"));
     }
 }
+
+#[test]
+fn native_mapping_rejects_unknown_session_and_duplicate_create() {
+    let owner = Publisher::new().unwrap();
+    let unknown = Uuid::new_v4();
+    assert_ne!(unknown, owner.session());
+    assert!(matches!(Reader::open(unknown), Err(MappingError::SharedMemory(_))));
+
+    let observer = Reader::open(owner.session()).unwrap();
+    let before = observer.view().pin().unwrap();
+    let duplicate = mapping_config(owner.session()).size(size_of::<AtomicU64>()).create();
+    assert!(matches!(duplicate, Err(ShmemError::MappingIdExists)));
+    assert_eq!(observer.view().pin(), Some(before));
+    assert_eq!(Reader::open(owner.session()).unwrap().view().pin(), Some(before));
+
+    let independent = mapping_config(unknown).size(size_of::<AtomicU64>()).create().unwrap();
+    assert_eq!(independent.len(), size_of::<AtomicU64>());
+    assert_eq!(observer.view().pin(), Some(before));
+}
+
+#[test]
+fn native_atomic_word_rejects_an_undersized_mapping() {
+    let session = Uuid::new_v4();
+    // Use the real owner view: its length is the requested byte count on
+    // Windows as well as Unix. Windows re-open uses a page-rounded region
+    // length, so do not claim that a reopened view knows the file byte count.
+    let mapping = mapping_config(session).size(size_of::<AtomicU64>() - 1).create().unwrap();
+    assert_eq!(mapping.len(), size_of::<AtomicU64>() - 1);
+    #[cfg(unix)]
+    assert!(matches!(Reader::open(session), Err(MappingError::InvalidLayout)));
+    assert!(matches!(Reader::from_mapping(session, mapping), Err(MappingError::InvalidLayout)));
+
+    let valid = Publisher::new().unwrap();
+    let word = Reader::open(valid.session()).unwrap();
+    assert!(word.word_ptr().is_aligned());
+    assert_eq!(word.view().pin(), valid.view().pin());
+}
