@@ -153,6 +153,28 @@ fn epoch_exhaustion_does_not_wrap_or_run_prepare() {
 }
 
 #[test]
+fn native_atomic_word_is_aligned_in_publisher_and_child() {
+    let owner = Publisher::new().unwrap();
+    let PublicationWord::Shared(mapping) = &owner.word else {
+        panic!("native acceptance requires an actual shared mapping");
+    };
+    assert_native_atomic_word(mapping);
+
+    let mut child = Fixture::spawn("reader-layout", Some(owner.session()));
+    assert_eq!(child.receive(), "aligned-u64 epoch=1");
+    child.close_control();
+    assert!(child.wait().success());
+}
+
+fn assert_native_atomic_word(reader: &Reader) {
+    let ptr = reader.word_ptr();
+    assert_eq!(ptr.cast::<u8>(), reader.mapping.as_ptr());
+    assert!(ptr.is_aligned());
+    assert_eq!(size_of::<AtomicU64>(), 8);
+    assert!(reader.mapping.len() >= size_of::<AtomicU64>());
+}
+
+#[test]
 fn concurrent_readers_and_child_pin_across_commit() {
     let mut owner = Publisher::new().unwrap();
     let reader = Reader::open(owner.session()).unwrap();
@@ -427,9 +449,16 @@ fn fixture_process() {
         return;
     }
 
-    assert_eq!(mode, "reader");
     let session = Uuid::parse_str(&std::env::var(FIXTURE_SESSION).unwrap()).unwrap();
     let reader = Reader::open(session).unwrap();
+    if mode == "reader-layout" {
+        assert_native_atomic_word(&reader);
+        assert_eq!(reader.view().pin().unwrap().epoch.get(), 1);
+        announce("aligned-u64 epoch=1");
+        assert!(input.next().is_none());
+        return;
+    }
+    assert_eq!(mode, "reader");
     let pinned = reader.view().pin().unwrap().epoch.get();
     announce(format_args!("{pinned} {pinned}"));
     for command in input {
