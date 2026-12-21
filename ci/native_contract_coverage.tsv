@@ -9,7 +9,7 @@ P07	Handle release	endpoint::split_endpoint_releases_native_resources	32 isolate
 P08	Retired rolling process cleanup	integration::test_kernel_runtime_observer_supervisor_smooth_update_and_rollback	-
 I01	Native IPC endpoint	endpoint::endpoint_round_trip	-
 I02	Endpoint address length	endpoint::endpoint_address_length_matches_native_bind	ASCII lengths around the native pathname or documented pipe boundary: Debian accepts 106/107 and rejects 108, Windows accepts 255/256/257 like direct CreateNamedPipeW. Not a universal Windows ceiling or Unicode test
-I03	Listener readiness	registration::smoke_only_invokes_the_explicit_probe_and_checks_its_receipts_and_log	Higher-level readiness sample only
+I03	Listener readiness	endpoint::endpoint_is_connectable_after_bind_before_accept	-
 I04	Blocking reads/writes	outbox::unread_real_process_spools_durable_work_without_blocking_other_domains	-
 I05	Message framing	endpoint::endpoint_round_trip	Round trip; split/coalesced frame combinations pending
 I06	Large messages and broken pipe	large_response::large_checkpoint_query_returns_over_real_pipe_without_replacing_domain,endpoint::endpoint_distinguishes_peer_close_from_an_empty_live_connection	Real transport-level EOF and native write error after orderly peer close, with an idle live control and same-address reconnect; higher-level domain receipt diagnostics not covered

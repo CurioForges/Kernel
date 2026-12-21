@@ -434,3 +434,35 @@ fn endpoint_address_length_matches_native_bind() {
         assert_eq!(native_error.is_none(), len <= limit);
     }
 }
+
+#[test]
+fn endpoint_is_connectable_after_bind_before_accept() {
+    #[cfg(unix)]
+    fn open(path: &str) -> std::io::Result<impl Read + Write> {
+        let socket = std::os::unix::net::UnixStream::connect(path)?;
+        socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+        Ok(socket)
+    }
+    #[cfg(windows)]
+    fn open(path: &str) -> std::io::Result<impl Read + Write> {
+        std::fs::OpenOptions::new().read(true).write(true).open(path)
+    }
+
+    let path = endpoint::endpoint_path("ready", &uuid::Uuid::new_v4().simple().to_string());
+    // Two lifetimes at the same address also verify readiness when rebinding.
+    for marker in [b'A', b'B'] {
+        assert!(open(&path).is_err(), "connected before a listener existed");
+        let mut listener = endpoint::bind(&path).expect("bind native listener");
+        // No accept thread exists yet; success is evidence of listening, not a retry.
+        let mut client = open(&path).expect("bind must publish a connectable listener");
+        client.write_all(&[marker]).unwrap();
+        let (mut reader, mut writer) = listener.accept().unwrap().into_split();
+        #[cfg(unix)]
+        reader.set_nonblocking(true).unwrap();
+        assert_eq!(read_exact_polling(&mut reader, 1), [marker]);
+        writer.write_all(&[marker + 1]).unwrap();
+        let mut reply = [0];
+        client.read_exact(&mut reply).unwrap();
+        assert_eq!(reply, [marker + 1]);
+    }
+}
