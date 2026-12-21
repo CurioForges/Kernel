@@ -63,7 +63,7 @@ S05	Node/npm and Rust/cargo	rust-sdk-suite,rust-sdk-interop,npm-package,sdk-inst
 S06	Working directory	runtime-smoke	-
 R01	Normal vs elevated users		Native jobs do not establish both effective roles
 R02	Resource access permissions	native-resource-permissions	-
-R03	Handle inheritance	regressions::database_owner_reopens_while_forked_child_holds_inherited_descriptor	Linux pre-exec fork child demonstrably retains the database owner descriptor after parent drop while a new owner can open; post-exec inheritance and other platforms not covered
+R03	Handle inheritance	services::ledger::tests::native_inheritance::database_owner_is_not_inherited_across_native_spawn,regressions::database_owner_reopens_while_forked_child_holds_inherited_descriptor	-
 R04	Resource exhaustion diagnostic	endpoint::endpoint_bind_reports_descriptor_exhaustion_and_recovers	Linux transport bind reports native EMFILE under an isolated process descriptor budget, then same-path exchange and cleanup recover; not full-runtime diagnostics, other resources, or other platforms
 B01	Conditional compilation	native-compiler-cfg,kernel-suite,release-build,parent_death::sigkill_of_running_kernel_reclaims_its_domain_group_without_sdk,control_detach::control_host_sigint_closes_sessions_and_reaps_attached_domain,shutdown::forced_host_exit_reclaims_windows_job_tree,control_detach::control_host_stop_closes_sessions_and_reaps_attached_domain,process_tree::stopping_a_domain_takes_the_whole_tree_and_does_not_hang	-
 B02	Dynamic dependencies	native-libraries	-

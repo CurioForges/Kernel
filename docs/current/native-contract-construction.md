@@ -7,6 +7,17 @@ complete mappings, 44 partial, and 7 no mapping. These are construction statuses
 not six-platform qualification results. The 51 open IDs below stay fixed; record
 delivery against them in the live coverage table rather than deleting them here.
 
+### R03: native handle inheritance
+
+The test uses the actual ledger database owner file with a native process
+spawn. It checks close-on-exec on Unix or the non-inheritable flag on Windows,
+then the child checks native file identity at the original descriptor or
+handle value. A reused number is not evidence of inheritance. The child
+positively identifies the file from its path and reads deliberately passed
+standard input. Linux also keeps the separate pre-exec fork check: the child
+can hold the old descriptor while an explicit parent unlock permits a
+new owner. Windows has no fork-before-exec phase.
+
 ### M02: native shared mapping access modes
 
 A separate child opens a read-only view of a live isolated publisher session

@@ -84,6 +84,8 @@ def coverage(out, evidence):
     rows = {}
     for key, label, refs, note in inventory():
         applicable = refs
+        if key == "R03" and lane_os != "linux":
+            applicable = [ref for ref in refs if not ref.startswith("regressions::")]
         if key == "B01":
             applicable = [ref for ref in refs if "::" not in ref or ref in CFG_CASES[lane_os]]
         if key == "P02":
@@ -400,7 +402,10 @@ def run_lane(args):
             step("native-compiler-cfg", [sys.executable, ROOT / "ci/native_contracts.py",
                                          "compiler-cfg", "--lane", args.lane], 30, env=env)
             native_cases = (*CFG_CASES[args.lane.split("-", 1)[0]],
-                            "transactions::tests::native_read_only_mapping_cannot_be_promoted_to_shared_write")
+                            "transactions::tests::native_read_only_mapping_cannot_be_promoted_to_shared_write",
+                            "services::ledger::tests::native_inheritance::database_owner_is_not_inherited_across_native_spawn")
+            if args.lane.startswith("linux-"):
+                native_cases += ("regressions::database_owner_reopens_while_forked_child_holds_inherited_descriptor",)
         step("kernel-suite", [*base, "--no-fail-fast", "--", "--test-threads=1"], 1500,
              native_cases, env)
         if args.profile == "full":

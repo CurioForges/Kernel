@@ -1267,6 +1267,11 @@ fn insert_audit_tx(db: &Connection, r: &DeliveryRecord) -> Result<(), StorageErr
 mod tests {
     use super::*;
 
+    #[cfg(any(unix, windows))]
+    mod native_inheritance {
+        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/cases/reliability/native_owner_inheritance.rs"));
+    }
+
     #[test]
     fn persistent_ledger_writer_uses_wal_full_sync() {
         let fixture = tempfile::tempdir().unwrap();
