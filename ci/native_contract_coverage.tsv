@@ -25,7 +25,7 @@ M07	Participant or owner death		Await #35 integration
 M08	Restart, slot reuse and ABA		Await #35 integration
 T01	Managed TCP binding	ports::python_ports_survive_updates_and_failed_startup	-
 T02	IPv4/IPv6 dual stack	ports::managed_tcp_preserves_half_close_in_both_directions,ports::managed_tcp_ipv6_loopback_uses_the_same_stream_contract	Explicit IPv4 and IPv6 loopback listeners return the same bytes and EOF behavior; wildcard dual-stack binding is not claimed
-T03	Port reuse and allocation	ports::python_ports_survive_updates_and_failed_startup	Managed port reuse sample; external contention pending
+T03	Port reuse and allocation	ports::python_ports_survive_updates_and_failed_startup,ports::managed_tcp_retries_after_external_bind_owner_releases_port	IPv4 loopback external bind refusal before domain spawn, then same-port takeover and forwarding after release; wildcard/IPv6 contention not covered
 T04	TCP half close	ports::managed_tcp_preserves_half_close_in_both_directions	-
 T05	Timeout wakes blocked connection	ports::managed_tcp_closes_held_stream_at_rolling_drain_deadline	Rolling retirement closes a held stream (actual EOF or reset, not local read timeout); unrelated timeout classes not covered
 T06	Relay recovery	ports::python_ports_survive_updates_and_failed_startup	Candidate start failure only; Kernel-Lab managed_port_relay_recovery fixture to adapt

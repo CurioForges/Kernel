@@ -372,3 +372,68 @@ asyncio.run(d.run_async(on_start=start))
         }
     }
 }
+
+#[test]
+fn managed_tcp_retries_after_external_bind_owner_releases_port() {
+    let _guard = PORT_TEST_LOCK.lock().unwrap();
+    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+    let public = occupied.local_addr().unwrap();
+    let native_error = TcpListener::bind(public).unwrap_err();
+    assert_eq!(native_error.kind(), ErrorKind::AddrInUse);
+    let scratch = tempfile::tempdir().unwrap();
+    let marker = scratch.path().join("domain-started");
+    let script = r#"import asyncio, pathlib, socketserver, sys, threading
+from atelier_sdk import AtelierDomain
+pathlib.Path(sys.argv[1]).write_text('started', encoding='ascii')
+d=AtelierDomain('contention')
+@d.handler('ping', dict(purpose="Read fixture health", version=1, messages=[dict(message_type="Ping", params_schema=dict(const=dict()), data_schema=dict(const=dict()), result_schema=dict(type="object"), example=dict(params=dict(), data=dict(), result=dict()))]))
+def ping(m): return {'ok': True}
+class H(socketserver.StreamRequestHandler):
+ def handle(self):
+  if self.rfile.readline() == b'ping\n':
+   self.wfile.write(b'after-release\n')
+servers=[]
+async def start():
+ ep=d.bindings['stream']
+ srv=socketserver.ThreadingTCPServer((ep['host'],ep['port']), H)
+ srv.daemon_threads=True
+ servers.append(srv)
+ threading.Thread(target=srv.serve_forever, daemon=True).start()
+asyncio.run(d.run_async(on_start=start))
+"#;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let spec: DomainProcessSpec = serde_json::from_value(json!({
+        "domain_id":"contention",
+        "command":if cfg!(windows){"python"}else{"python3"},
+        "args":["-c",script,marker.to_str().unwrap()],
+        "env":{"PYTHONPATH":root.join("sdk/python").to_string_lossy()},
+        "auto_restart":false,
+        "ports":[{"name":"stream","listen":public.to_string()}],
+    }))
+    .unwrap();
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let supervisor = kernel.supervisor();
+    let err = supervisor.spawn_process_domain(spec.clone()).unwrap_err();
+    assert!(
+        matches!(err, atelier_kernel::supervisor::SupervisorError::SpawnFailed { ref domain, .. } if domain == "contention"),
+        "{err:?}"
+    );
+    assert!(supervisor.get_pid("contention").is_none());
+    assert!(
+        !marker.exists(),
+        "the domain must not run before public bind"
+    );
+    assert_eq!(
+        TcpListener::bind(public).unwrap_err().kind(),
+        ErrorKind::AddrInUse
+    );
+    drop(occupied);
+
+    let pid = supervisor.spawn_process_domain(spec).unwrap();
+    let through_relay = connect(&public.to_string(), "after-release");
+    assert_eq!(through_relay.peer_addr().unwrap(), public);
+    assert_eq!(supervisor.get_pid("contention"), Some(pid));
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "started");
+    drop(through_relay);
+    assert!(supervisor.detach_process_domain("contention"));
+}
