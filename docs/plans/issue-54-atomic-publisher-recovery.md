@@ -10,6 +10,8 @@
 
 ## Debian
 
-在原生 Debian 12 x64（Linux 6.1.0-28，Rust 1.97.1）运行基线隔离夹具。准备中和提交后分别发送 `SIGKILL`，基线 POSIX 名称仍可打开，分别读到 epoch 1 和 2。夹具按精确名称移除了它自己创建的对象。现有私有消息只传会话 UUID，POSIX 命名共享内存不会随发布者死亡而移除名称。Linux 替代机制的访问条件待决定。
+在原生 Debian 12 x64（Linux 6.1.0-28，Rust 1.97.1）运行基线隔离夹具。准备中和提交后分别发送 `SIGKILL`，基线 POSIX 名称仍可打开，分别读到 epoch 1 和 2。夹具按精确名称移除了它自己创建的对象。现有私有消息只传会话 UUID，POSIX 命名共享内存不会随发布者死亡而移除名称。[Debian 共享内存名称生命周期](https://manpages.debian.org/unstable/manpages-dev/shm_open.3.en.html)
+
+独立 OS 探针确认，无特权子进程可以通过 procfs 打开同用户父进程的 `memfd`。另一探针在发布者被强杀后仍可读取先前取得的视图，随后通过发布者描述符打开则失败。Linux 产品实现仍待确认是否接受 relay 对发布者 procfs 描述符的访问条件。
 
 macOS 尚未实测。

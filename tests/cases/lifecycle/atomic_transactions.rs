@@ -298,11 +298,11 @@ fn assert_owner_exit(mode: &str, visible_epoch: u64, abrupt: bool) {
     assert_eq!(reader.view().pin(), retained_epoch);
 
     #[cfg(windows)]
-    assert!(matches!(
-        Reader::open(session),
-        Err(MappingError::Io(error))
-            if error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND as i32)
-    ));
+    {
+        let mut late = Fixture::spawn("reader-missing", Some(session));
+        assert_eq!(late.receive(), "missing");
+        assert!(late.wait().success());
+    }
     assert_eq!(
         Reader::open(independent_session)
             .unwrap()
@@ -462,8 +462,19 @@ fn fixture_process() {
         return;
     }
 
-    assert_eq!(mode, "reader");
     let session = Uuid::parse_str(&std::env::var(FIXTURE_SESSION).unwrap()).unwrap();
+    #[cfg(windows)]
+    if mode == "reader-missing" {
+        assert!(matches!(
+            Reader::open(session),
+            Err(MappingError::Io(error))
+                if error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND as i32)
+        ));
+        announce("missing");
+        return;
+    }
+
+    assert_eq!(mode, "reader");
     let reader = Reader::open(session).unwrap();
     let pinned = reader.view().pin().unwrap().epoch.get();
     announce(format_args!("{pinned} {pinned}"));
