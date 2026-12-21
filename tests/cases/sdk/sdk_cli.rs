@@ -99,7 +99,12 @@ fn node_help_explains_storage_overloads_and_supervisor_updates() {
         &["node", "--help", "AtelierDomain.supervisorUpdate"],
     );
     assert!(status.success(), "{body}");
-    let update = body["entries"][0]["documentation"].as_str().unwrap();
+    let update = body["entries"][0]["documentation"]
+        .as_str()
+        .unwrap()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     for fact in [
         "supplied spec",
         "domain_id and command",
