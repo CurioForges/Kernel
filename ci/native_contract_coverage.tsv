@@ -38,7 +38,7 @@ F05	Symlink/hard-link identity	regressions::database_symlink_uses_same_owner_and
 F06	Rename and overwrite	objects::overwrite_reuses_the_same_object_path	Logical overwrite; replacement while reader open pending
 F07	Delete open file		Need define product-level result across open-file unlink differences
 F08	Cross-volume move		Need second isolated volume and contract for fallback/errors
-F09	Filesystem permissions		Need unprivileged fixture for actual access denied
+F09	Filesystem permissions	c4-directory-permissions	Unix owner write denial on the C4 root with unchanged contents and successful retry; Windows ACLs and other paths not covered
 F10	Temporary file cleanup	runtime-smoke	Real preflight E20 scratch directories absent after clean exit before harness cleanup; forced exit and blocked I/O not covered
 D01	Database lock and exclusive owner	regressions::exclusive_database_owner_releases_after_exit_and_clears_old_terminal_rows	-
 D02	WAL	storage_indexes::kernel_storage_wal_checkpoint_preserves_a_pinned_reader_and_committed_rows	Live kernel storage writes and pinned read snapshot across blocked and recovered TRUNCATE checkpoint; not crash or power-loss durability
@@ -62,7 +62,7 @@ S04	Python venv	sdk_cli::sdk_help_never_uses_an_ancestor_venv	Selection boundary
 S05	Node/npm and Rust/cargo	rust-sdk-suite,rust-sdk-interop,npm-package	Real npm pack and offline install into a clean consumer; registry transport and independent Cargo package installation remain untested
 S06	Working directory	runtime-smoke	-
 R01	Normal vs elevated users		Native jobs do not establish both effective roles
-R02	Resource access permissions		Need genuine denial under controlled unprivileged identity
+R02	Resource access permissions	c4-directory-permissions	Unix release binary refuses boot before ledger initialization with an E02 denial and recovers after restoring access; other resources not covered
 R03	Handle inheritance	regressions::database_owner_reopens_while_forked_child_holds_inherited_descriptor	Linux pre-exec fork child demonstrably retains the database owner descriptor after parent drop while a new owner can open; post-exec inheritance and other platforms not covered
 R04	Resource exhaustion diagnostic		Need bounded isolated fixture and recovery evidence
 B01	Conditional compilation	kernel-suite,release-build	Host target compilation; individual cfg path coverage separately tracked

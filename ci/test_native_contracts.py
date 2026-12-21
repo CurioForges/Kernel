@@ -70,6 +70,13 @@ class NativeGateTests(unittest.TestCase):
         self.assertEqual({lane for lane in native.LANES if "runtime-bundle" in native.checks(lane, "full")}, expected)
         self.assertTrue(all("runtime-bundle" not in native.checks(lane, "basic") for lane in native.LANES))
 
+    def test_c4_permission_probe_is_mandatory_on_unix_full_lanes_only(self):
+        expected = {"linux-x64", "linux-arm64", "macos-x64", "macos-arm64"}
+        self.assertEqual({lane for lane in native.LANES if "c4-directory-permissions" in native.checks(lane, "full")},
+                         expected)
+        self.assertTrue(all("c4-directory-permissions" not in native.checks(lane, "basic")
+                            for lane in native.LANES))
+
     def test_no_built_artifact_hash(self):
         del self.record["binary_sha256"]
         self.assertEqual(self.gate(), 1)
