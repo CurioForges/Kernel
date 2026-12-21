@@ -1,5 +1,5 @@
 //! Kernel-owned byte forwarding. Public listeners outlive domain generations.
-use crate::transactions::{Prepare, Reader, Transaction, Version};
+use crate::transactions::{Prepare, Publisher, Reader, Transaction, Version};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -7,11 +7,21 @@ use std::{
     io::{self, BufRead, Write},
     net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
 };
+
+#[cfg(target_os = "linux")]
+#[path = "ports/relay_control.rs"]
+pub(crate) mod relay_control;
+
+#[cfg(target_os = "linux")]
+type ControlInput = std::os::fd::OwnedFd;
+#[cfg(not(target_os = "linux"))]
+type ControlInput = std::process::ChildStdin;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PortBinding {
@@ -19,7 +29,7 @@ pub struct PortBinding {
     pub listen: SocketAddr,
 }
 struct Control {
-    input: ChildStdin,
+    input: ControlInput,
     replies: mpsc::Receiver<serde_json::Value>,
     request_id: u64,
 }
@@ -83,12 +93,23 @@ fn relay_executable(current: &Path) -> io::Result<PathBuf> {
 impl Forwarder {
     pub fn spawn(listen: SocketAddr) -> io::Result<Arc<Self>> {
         let exe = relay_executable(&std::env::current_exe()?)?;
-        let mut child = Command::new(exe)
+        let mut command = Command::new(exe);
+        command
             .args(["--port-relay", &listen.to_string()])
-            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()?;
+            .stderr(Stdio::inherit());
+        #[cfg(target_os = "linux")]
+        let input = {
+            let (parent, child) = relay_control::pair()?;
+            command.stdin(Stdio::from(child));
+            parent
+        };
+        #[cfg(not(target_os = "linux"))]
+        command.stdin(Stdio::piped());
+        let mut child = command.spawn()?;
+        // Command owns a copy of the child's endpoint until it is dropped.
+        drop(command);
+        #[cfg(not(target_os = "linux"))]
         let input = child.stdin.take().unwrap();
         let output = child.stdout.take().unwrap();
         let (tx, replies) = mpsc::channel();
@@ -127,15 +148,34 @@ impl Forwarder {
         Ok(relay)
     }
     fn request(&self, command: RelayCommand) -> io::Result<serde_json::Value> {
+        self.request_with_publication(command, None)
+    }
+
+    fn request_with_publication(
+        &self,
+        command: RelayCommand,
+        publication: Option<&Publisher>,
+    ) -> io::Result<serde_json::Value> {
         let mut c = self.control.lock();
         c.request_id = c
             .request_id
             .checked_add(1)
             .ok_or_else(|| io::Error::other("relay request IDs exhausted"))?;
         let id = c.request_id;
-        serde_json::to_writer(&mut c.input, &Request { id, command })?;
-        writeln!(c.input)?;
-        c.input.flush()?;
+        let request = Request { id, command };
+        #[cfg(target_os = "linux")]
+        relay_control::send(
+            &c.input,
+            &serde_json::to_vec(&request)?,
+            publication.and_then(Publisher::descriptor),
+        )?;
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = publication;
+            serde_json::to_writer(&mut c.input, &request)?;
+            writeln!(c.input)?;
+            c.input.flush()?;
+        }
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             let reply = c
@@ -157,7 +197,7 @@ impl Forwarder {
     }
     pub fn ensure_alive(
         &self,
-        publication: Option<Version>,
+        publication: Option<(Version, &Publisher)>,
         backend: Option<SocketAddr>,
     ) -> io::Result<()> {
         let _guard = self.recovery.lock();
@@ -166,8 +206,11 @@ impl Forwarder {
         }
         let replacement = Self::spawn(self.listen)?;
         match publication {
-            Some(current) => {
-                replacement.request(RelayCommand::Join { current, backend })?;
+            Some((current, owner)) => {
+                replacement.request_with_publication(
+                    RelayCommand::Join { current, backend },
+                    Some(owner),
+                )?;
             }
             None => replacement.switch(backend)?,
         }
@@ -214,16 +257,19 @@ pub(crate) struct PrepareRelay<'a> {
 impl Prepare for PrepareRelay<'_> {
     type Error = io::Error;
 
-    fn prepare(&mut self, tx: Transaction) -> io::Result<()> {
+    fn prepare(&mut self, tx: Transaction, publisher: &Publisher) -> io::Result<()> {
         #[cfg(test)]
         if self.terminate_before_prepare {
             self.relay.terminate_for_test();
         }
-        self.relay.request(RelayCommand::Prepare {
-            current: self.current,
-            candidate: tx.version,
-            backend: self.backend,
-        })?;
+        self.relay.request_with_publication(
+            RelayCommand::Prepare {
+                current: self.current,
+                candidate: tx.version,
+                backend: self.backend,
+            },
+            Some(publisher),
+        )?;
         Ok(())
     }
 
@@ -349,8 +395,26 @@ pub fn run(listen: SocketAddr) -> io::Result<()> {
     });
     println!("{{\"ready\":true}}");
     io::stdout().flush()?;
-    for line in io::stdin().lock().lines() {
-        let Request { id, command } = serde_json::from_str(&line?).map_err(io::Error::other)?;
+    #[cfg(target_os = "linux")]
+    let requests = {
+        let input = io::stdin();
+        let mut packet = [0; relay_control::REQUEST_CAPACITY];
+        std::iter::from_fn(move || {
+            relay_control::receive(&input, &mut packet)
+                .transpose()
+                .map(|packet| {
+                    let (bytes, fd) = packet?;
+                    Ok::<_, io::Error>((serde_json::from_slice::<Request>(bytes)?, fd))
+                })
+        })
+    };
+    #[cfg(not(target_os = "linux"))]
+    let requests = io::stdin()
+        .lock()
+        .lines()
+        .map(|line| Ok::<_, io::Error>((serde_json::from_str::<Request>(&line?)?, ())));
+    for request in requests {
+        let (Request { id, command }, descriptor) = request?;
         let mut response = serde_json::json!({"id": id});
         let open = match &command {
             RelayCommand::Join { current, .. } => Some(*current),
@@ -364,7 +428,20 @@ pub fn run(listen: SocketAddr) -> io::Result<()> {
         // Only the control loop changes the selection representation. Opening
         // the mapping can therefore happen before taking the accept/count lock.
         let result = open
-            .map(|version| Reader::open(version.session()))
+            .map(|version| {
+                #[cfg(target_os = "linux")]
+                {
+                    let fd = descriptor.ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "missing relay descriptor")
+                    })?;
+                    Reader::from_descriptor(version.session(), fd)
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let () = descriptor;
+                    Reader::open(version.session())
+                }
+            })
             .transpose()
             .map(|reader| {
                 let mut s = routes.lock();
