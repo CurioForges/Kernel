@@ -193,7 +193,7 @@ pub fn run(args: &[String]) -> i32 {
         Action::Status => {
             let mut statuses = Vec::new();
             for lang in languages {
-                let status = project::inspect(&opts, lang, None, false);
+                let status = project::inspect(&opts, lang, None, Action::Status);
                 statuses.push(match status {
                     Ok(status) => status,
                     Err(err) => json!({"language": lang.name(), "state": "error",
@@ -202,7 +202,7 @@ pub fn run(args: &[String]) -> i32 {
             }
             Ok(json!({"project": opts.project, "kernel_version": VERSION, "sdks": statuses}))
         }
-        Action::Help => project::inspect(&opts, languages[0], symbol.as_deref(), true),
+        Action::Help => project::inspect(&opts, languages[0], symbol.as_deref(), Action::Help),
     });
     match result {
         Ok(body) => {

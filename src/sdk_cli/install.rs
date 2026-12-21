@@ -1,5 +1,6 @@
 use super::{
-    Language, Options, Result, VERSION, distribution as dist, fail, process, project, toolchain,
+    Action, Language, Options, Result, VERSION, distribution as dist, fail, process, project,
+    toolchain,
 };
 use serde_json::Value;
 use std::{
@@ -143,14 +144,6 @@ fn python(opts: &Options, wheel: &Path, cache: &Path) -> Result<()> {
     } else {
         toolchain::python_interpreter(opts, &uv, &requirement)?
     };
-    if !existing {
-        let mut cmd = toolchain::uv_command(&uv, opts)?;
-        cmd.args(["venv", "--no-project", "--python"])
-            .arg(&interpreter)
-            .arg(&env);
-        eprintln!("Creating project Python environment at {}", env.display());
-        process::run(&mut cmd)?;
-    }
     if uv_project && !config.is_file() {
         process::run(
             toolchain::uv_command(&uv, opts)?
@@ -159,11 +152,21 @@ fn python(opts: &Options, wheel: &Path, cache: &Path) -> Result<()> {
                     "--bare",
                     "--no-workspace",
                     "--no-pin-python",
+                    "--name",
+                    "atelier-domain",
                     "--python",
                 ])
-                .arg(&exe)
+                .arg(&interpreter)
                 .arg(&opts.project),
         )?;
+    }
+    if !existing {
+        let mut cmd = toolchain::uv_command(&uv, opts)?;
+        cmd.args(["venv", "--no-project", "--python"])
+            .arg(&interpreter)
+            .arg(&env);
+        eprintln!("Creating project Python environment at {}", env.display());
+        process::run(&mut cmd)?;
     }
     let retained = project::retain_package(wheel, cache)?;
     if uv_project {
@@ -356,7 +359,7 @@ fn rust(opts: &Options, archive: &Path, cache: &Path, stage: &Path) -> Result<Pa
 }
 
 pub fn install(opts: &Options, lang: Language) -> Result<Value> {
-    let current = project::inspect(opts, lang, None, false)?;
+    let current = project::inspect(opts, lang, None, Action::Install)?;
     project::check_version(&current["version"], lang)?;
     if lang == Language::Node && current["state"] == "tool_missing" {
         let manifest = opts.project.join("node_modules/atelier-sdk/package.json");
@@ -416,7 +419,7 @@ pub fn install(opts: &Options, lang: Language) -> Result<Value> {
         env: selected.or_else(|| opts.env.clone()),
         ..opts.clone()
     };
-    let status = project::inspect(&installed, lang, None, false)?;
+    let status = project::inspect(&installed, lang, None, Action::Install)?;
     if status["state"] != "ready" {
         return Err(fail(
             "install_incomplete",

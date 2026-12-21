@@ -1,4 +1,4 @@
-use super::{Language, Options, Result, VERSION, fail, process, toolchain};
+use super::{Action, Language, Options, Result, VERSION, fail, process, toolchain};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -30,7 +30,7 @@ pub fn cargo_command(executable: &Path, opts: &Options) -> Command {
     cmd
 }
 
-fn rust_probe(opts: &Options, cargo: &Path) -> Result<Value> {
+fn rust_probe(opts: &Options, cargo: &Path, action: Action) -> Result<Value> {
     let mut result = json!({"runtime_version": toolchain::cargo_version(opts, cargo)?});
     let manifest = opts.project.join("Cargo.toml");
     if !manifest.is_file() {
@@ -73,9 +73,12 @@ fn rust_probe(opts: &Options, cargo: &Path) -> Result<Value> {
         return Ok(result);
     }
     let mut cmd = cargo_command(cargo, opts);
-    cmd.args(["metadata", "--format-version", "1", "--offline", "--locked"])
+    cmd.args(["metadata", "--format-version", "1", "--locked"])
         .arg("--manifest-path")
         .arg(&manifest);
+    if action != Action::Install || opts.offline {
+        cmd.arg("--offline");
+    }
     let metadata: Value = serde_json::from_str(&process::run(&mut cmd)?)?;
     let graph = &metadata["resolve"]["nodes"];
     let node = graph
@@ -137,7 +140,13 @@ pub fn check_version(version: &Value, language: Language) -> Result<()> {
     Ok(())
 }
 
-pub fn inspect(opts: &Options, lang: Language, symbol: Option<&str>, help: bool) -> Result<Value> {
+pub fn inspect(
+    opts: &Options,
+    lang: Language,
+    symbol: Option<&str>,
+    action: Action,
+) -> Result<Value> {
+    let help = action == Action::Help;
     let tool = match lang {
         Language::Python => python(opts).is_file().then(|| python(opts)),
         _ => toolchain::lookup(opts, lang)?,
@@ -166,7 +175,7 @@ pub fn inspect(opts: &Options, lang: Language, symbol: Option<&str>, help: bool)
                     .args([VERSION, mode, symbol.unwrap_or_default()]);
                 serde_json::from_str(&process::run(&mut cmd)?)?
             }
-            Language::Rust => rust_probe(opts, exe)?,
+            Language::Rust => rust_probe(opts, exe, action)?,
         }
     } else {
         json!({})
