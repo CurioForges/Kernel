@@ -63,3 +63,107 @@ fn endpoint_round_trip() {
     assert_eq!(&request, b"hello\n");
     assert_eq!(&reply, b"world\n");
 }
+
+#[cfg(target_os = "linux")]
+fn native_open_resources() -> usize {
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .map(Result::unwrap)
+        .count()
+}
+
+#[cfg(windows)]
+fn native_open_resources() -> usize {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+    let mut count = 0;
+    assert_ne!(
+        unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut count) },
+        0,
+        "{}",
+        std::io::Error::last_os_error()
+    );
+    count as usize
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn split_endpoint_releases_native_resources() {
+    const CHILD: &str = "ATELIER_TEST_ENDPOINT_RESOURCE_CHILD";
+    let Some(witness) = std::env::var_os(CHILD) else {
+        // Keep unrelated test and application threads out of the OS census.
+        let scratch = tempfile::tempdir().unwrap();
+        let witness = scratch.path().join("census-complete");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "endpoint::split_endpoint_releases_native_resources",
+                "--nocapture",
+            ])
+            .env(CHILD, &witness)
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("native endpoint resource census timed out");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(status.success(), "resource census subprocess: {status}");
+        assert_eq!(std::fs::read_to_string(witness).unwrap(), "32");
+        return;
+    };
+
+    let baseline = native_open_resources();
+    for lane in 0..32u8 {
+        let path = endpoint::endpoint_path("resource", &uuid::Uuid::new_v4().simple().to_string());
+        let mut listener = endpoint::bind(&path).unwrap();
+        #[cfg(windows)]
+        let mut client = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        #[cfg(target_os = "linux")]
+        let mut client = std::os::unix::net::UnixStream::connect(&path).unwrap();
+
+        let (mut reader, mut writer) = listener.accept().unwrap().into_split();
+        assert!(
+            native_open_resources() > baseline,
+            "active endpoints invisible to census"
+        );
+        client.write_all(&[lane]).unwrap();
+        assert_eq!(read_exact_polling(&mut reader, 1), [lane]);
+
+        drop(listener);
+        drop(reader);
+        writer.write_all(&[!lane]).unwrap();
+        let mut response = [0];
+        client.read_exact(&mut response).unwrap();
+        assert_eq!(
+            response,
+            [!lane],
+            "dropping the reader closed the remaining writer"
+        );
+
+        drop(writer);
+        drop(client);
+        #[cfg(target_os = "linux")]
+        assert!(
+            !std::path::Path::new(&path).exists(),
+            "socket pathname leaked"
+        );
+        assert_eq!(
+            native_open_resources(),
+            baseline,
+            "resources leaked in round {lane}"
+        );
+    }
+    std::fs::write(witness, "32").unwrap();
+    println!("32 endpoint lifetimes returned to native baseline {baseline}");
+}

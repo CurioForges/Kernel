@@ -5,7 +5,7 @@ P03	Process-tree reclamation	process_tree::stopping_a_domain_takes_the_whole_tre
 P04	Normal and forced exit	integration::test_explicit_stop_does_not_auto_restart,shutdown::headless_stop_signal_reclaims_domain_before_host_exits	Forced-exit assertion differs by platform; not all signals covered
 P05	Exit status and signal	diagnostics::natural_child_exit_has_original_code,diagnostics::natural_child_signal_is_observed_before_cleanup	Signals are Unix-specific
 P06	PID reuse		No deterministic OS identity reuse test
-P07	Handle release		No external handle-count or cleanup oracle
+P07	Handle release	endpoint::split_endpoint_releases_native_resources	32 isolated transport lifetimes return to the native Windows handle or Linux descriptor baseline; not the full supervisor or macOS
 P08	Retired rolling process cleanup	integration::test_kernel_runtime_observer_supervisor_smooth_update_and_rollback	-
 I01	Native IPC endpoint	endpoint::endpoint_round_trip	-
 I02	Endpoint address length		Need boundary values for native endpoint limit
