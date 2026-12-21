@@ -29,15 +29,16 @@ been run on macOS during construction.
 ### A02/A03: isolated system time changes and suspend/resume
 
 Both Linux release lanes test one-hour process-local realtime jumps in both
-directions against an unchanged control. Linux x64 additionally boots a
-diskless QEMU guest with no network or shared filesystem. In the guest, A02
+directions against an unchanged control and boot a diskless native-architecture
+QEMU guest with no network or shared filesystem. In both guests, A02
 changes the actual OS wall clock with a parked outbox deadline and checks
 both its elapsed timeout and timestamps delivered by the real observer.
-A03 enters ACPI S3, requires QEMU suspend and wake events and a
+On Linux x64, A03 enters ACPI S3, requires QEMU suspend and wake events and a
 boottime-minus-monotonic gap, and checks that the outbox is still waiting
 after resume and times out within its original monotonic budget.
-The host clock and power state are never changed. Other native lanes and
-additional timer consumers remain open.
+The host clock and power state are never changed. Linux ARM64 now has a
+wall-clock guest entry; it does not assert ACPI S3 suspend. Windows, macOS and
+other applicable resume and timer cases remain open.
 
 Run just the guest check with python3 ci/native_time_guest.py --kernel
 /path/to/compatible-linux-x64-kernel on a Linux x64 machine with QEMU,

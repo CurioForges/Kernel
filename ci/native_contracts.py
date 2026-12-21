@@ -88,8 +88,6 @@ def coverage(out, evidence):
         if key == "A03" and evidence["lane"] != "linux-x64":
             rows[key] = {"contract": label, "status": "not-implemented", "evidence": [], "remaining": note}
             continue
-        if key == "A02" and evidence["lane"] == "linux-arm64":
-            applicable = [ref for ref in refs if ref != "native-time-guest"]
         if key == "P06":
             selectors = {"linux": "native-pid-reuse", "macos": "native-macos-pid-reuse",
                          "windows": "supervisor::job::imp::native_pid_reuse::stale_windows_job_cannot_signal_a_reused_pid"}
@@ -150,7 +148,7 @@ def checks(lane, profile):
     return COMMON + (FULL + tuple(FAULTS) + (tuple(LINUX_FAULTS) if lane.startswith("linux-") else ())
                      + (("native-pid-reuse",) if lane.startswith("linux-") else ())
                      + (("native-macos-pid-reuse",) if lane.startswith("macos-") else ())
-                     + (("native-time-guest",) if lane == "linux-x64" else ())
+                     + (("native-time-guest",) if lane.startswith("linux-") else ())
                      + ("native-libraries",)
                       + ("native-resource-permissions", "native-cross-volume")
                      + (("native-windows-roles",) if lane.startswith("windows-") else ("native-unix-roles",))
@@ -460,10 +458,10 @@ def run_lane(args):
                 step("native-macos-pid-reuse",
                      [*base, "--lib", "--", "--ignored", "--exact", case, "--nocapture"],
                      420, (case,), env)
-            if args.lane == "linux-x64":
+            if args.lane.startswith("linux-"):
                 guest_kernel = env.get("ATELIER_NATIVE_TIME_GUEST_KERNEL", "")
                 step("native-time-guest", [sys.executable, ROOT / "ci/native_time_guest.py",
-                                           "--kernel", guest_kernel], 280, env=env)
+                                           "--kernel", guest_kernel], 340, env=env)
             sdk_env = dict(env, CARGO_TARGET_DIR=str(ROOT / "sdk/rust/target"))
             sdk = ["--manifest-path", "sdk/rust/Cargo.toml"]
             step("rust-sdk-suite", ["cargo", "test", *sdk, "--all-targets"], 600, 1, sdk_env)

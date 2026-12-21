@@ -329,10 +329,10 @@ class CoverageInventoryTests(unittest.TestCase):
                         "status": "passed", "log": log.name}}}
                     rows = native.coverage(root, evidence)
                     self.assertEqual("native-time-guest" in native.checks(lane, "full"),
-                                     lane == "linux-x64")
+                                     lane.startswith("linux-"))
                     self.assertNotIn("native-time-guest", native.checks(lane, "basic"))
                     self.assertEqual(rows["A02"]["status"],
-                                     {"linux-x64": "not-run", "linux-arm64": "partial"}.get(lane, "not-implemented"))
+                                     "not-run" if lane.startswith("linux-") else "not-implemented")
                     self.assertEqual(rows["A03"]["status"],
                                      "not-run" if lane == "linux-x64" else "not-implemented")
                     evidence["checks"]["native-time-guest"] = {"status": "passed"}
@@ -340,9 +340,22 @@ class CoverageInventoryTests(unittest.TestCase):
                     if lane == "linux-x64":
                         self.assertEqual(guest["A02"]["status"], "partial")
                         self.assertEqual(guest["A03"]["status"], "partial")
+                    elif lane == "linux-arm64":
+                        self.assertEqual(guest["A02"]["status"], "partial")
+                        self.assertIn("native-time-guest", guest["A02"]["evidence"])
+                        self.assertNotIn("native-time-guest", guest["A03"]["evidence"])
                     else:
                         self.assertNotIn("native-time-guest", guest["A02"]["evidence"])
                         self.assertNotIn("native-time-guest", guest["A03"]["evidence"])
+
+    def test_time_guest_profiles_match_the_native_arch_and_power_fixture(self):
+        import native_time_guest
+        self.assertEqual(native_time_guest.guest_profile("x86_64", "tcg"),
+                         ("qemu-system-x86_64", "q35,accel=tcg", "ttyS0", [], True))
+        self.assertEqual(native_time_guest.guest_profile("aarch64", "tcg"),
+                         ("qemu-system-aarch64", "virt,accel=tcg", "ttyAMA0", ["-cpu", "cortex-a57"], False))
+        with self.assertRaises(ValueError):
+            native_time_guest.guest_profile("i686", "tcg")
 
     def test_identity_evidence_requires_a_real_lane_specific_role_step(self):
         with tempfile.TemporaryDirectory() as directory:

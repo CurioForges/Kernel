@@ -1,4 +1,4 @@
-"""Build and boot the diskless Linux x64 time-contract fixture (no host clock or suspend)."""
+"""Build and boot the diskless native-architecture Linux time-contract fixture (no host clock or suspend)."""
 import argparse
 import json
 import os
@@ -62,13 +62,28 @@ def wake_guest(path, events):
         events.append(f"QMP error: {exc}")
 
 
+def guest_profile(machine, accel):
+    if machine == "x86_64":
+        return ("qemu-system-x86_64", f"q35,accel={accel}", "ttyS0", [], True)
+    if machine == "aarch64":
+        cpu = "host" if accel == "kvm" else "cortex-a57"
+        return ("qemu-system-aarch64", f"virt,accel={accel}", "ttyAMA0", ["-cpu", cpu], False)
+    raise ValueError(f"unsupported Linux time guest architecture: {machine}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--kernel", required=True, type=Path, help="x86_64 Linux guest kernel with ACPI, S3 and serial console built in")
+    parser.add_argument("--kernel", required=True, type=Path, help="native-architecture Linux guest kernel with serial console and devtmpfs")
     parser.add_argument("--accel", choices=["tcg", "kvm"], default="tcg")
     args = parser.parse_args()
-    if not args.kernel.is_file() or os.uname().machine != "x86_64":
-        parser.error("requires a readable x86_64 Linux kernel and Linux x86_64 build host")
+    if not args.kernel.is_file() or os.uname().sysname != "Linux":
+        parser.error("requires a readable native guest kernel and Linux build host")
+    try:
+        emulator, machine, console, extra_cpu, suspend = guest_profile(os.uname().machine, args.accel)
+    except ValueError as error:
+        parser.error(str(error))
+    test_filter = "disposable_guest_" if suspend else "disposable_guest_wall_clock_"
+    expected_count = 2 if suspend else 1
     build = subprocess.run(["cargo", "test", "--locked", "--lib", "--no-run", "--message-format=json"],
                            stdout=subprocess.PIPE, text=True, check=True, timeout=180)
     binaries = [row["executable"] for line in build.stdout.splitlines()
@@ -93,11 +108,11 @@ def main():
 /bin/busybox mount -t sysfs sysfs /sys || exit 1
 /bin/busybox mount -t devtmpfs devtmpfs /dev || exit 1
 export PATH=/bin
-/kernel-tests --ignored --test-threads=1 --nocapture disposable_guest_
+/kernel-tests --ignored --test-threads=1 --nocapture ATELIER_TEST_FILTER
 result=$?
 echo "ATELIER_GUEST_TEST_EXIT=$result"
 /bin/busybox poweroff -f
-""", encoding="ascii")
+""".replace("ATELIER_TEST_FILTER", test_filter), encoding="ascii")
         (root / "init").chmod(0o755)
         archive = Path(temporary) / "initramfs.cpio"
         names = b"\0".join(os.fsencode(path.relative_to(root)) for path in sorted(root.rglob("*"))) + b"\0"
@@ -107,17 +122,20 @@ echo "ATELIER_GUEST_TEST_EXIT=$result"
         # No disk, network, shared filesystems, monitor, or host device passthrough.
         qmp = Path(temporary) / "vm.qmp"
         events = []
-        witness = threading.Thread(target=wake_guest, args=(qmp, events), daemon=True)
-        witness.start()
+        witness = None
+        qmp_args = []
+        if suspend:
+            qmp_args = ["-qmp", f"unix:{qmp},server=on,wait=off"]
+            witness = threading.Thread(target=wake_guest, args=(qmp, events), daemon=True)
+            witness.start()
         serial = Path(temporary) / "guest-serial.log"
         with serial.open("wb") as stream, subprocess.Popen(
-            ["qemu-system-x86_64", "-machine", f"q35,accel={args.accel}", "-m", "384", "-smp", "2",
+            [emulator, "-machine", machine, *extra_cpu, "-m", "512", "-smp", "2",
              "-display", "none", "-serial", "stdio", "-monitor", "none", "-nic", "none",
-             "-qmp", f"unix:{qmp},server=on,wait=off",
-             "-no-reboot", "-kernel", str(args.kernel.resolve()), "-initrd", str(archive),
-             "-append", "console=ttyS0 rdinit=/init quiet panic=-1 atelier_ci52_time_guest=1"],
+             *qmp_args, "-no-reboot", "-kernel", str(args.kernel.resolve()), "-initrd", str(archive),
+             "-append", f"console={console} rdinit=/init quiet panic=-1 atelier_ci52_time_guest=1"],
             stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT) as proc:
-            deadline = time.monotonic() + 80
+            deadline = time.monotonic() + (80 if suspend else 120)
             output = ""
             terminal = False
             try:
@@ -138,13 +156,14 @@ echo "ATELIER_GUEST_TEST_EXIT=$result"
                         proc.kill()
                         proc.wait(timeout=5)
         print(output, end="")
-        witness.join(timeout=2)
-        print("QEMU power events:", events)
-        return int(not terminal or events != ["SUSPEND", "WAKEUP"] or not re.search(r"^ATELIER_GUEST_TEST_EXIT=0$", output, re.MULTILINE)
+        if witness:
+            witness.join(timeout=2)
+            print("QEMU power events:", events)
+        return int(not terminal or not re.search(r"^ATELIER_GUEST_TEST_EXIT=0$", output, re.MULTILINE)
                    or "A02 guest shift_s=-3600 " not in output
                    or "A02 guest shift_s=3600 " not in output
-                   or "A03 guest suspend_ms=" not in output
-                   or "2 passed; 0 failed" not in output)
+                   or (suspend and (events != ["SUSPEND", "WAKEUP"] or "A03 guest suspend_ms=" not in output))
+                   or f"{expected_count} passed; 0 failed" not in output)
 
 
 if __name__ == "__main__":

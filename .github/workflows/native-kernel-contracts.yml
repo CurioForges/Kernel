@@ -54,11 +54,16 @@ jobs:
         shell: bash
         run: python -m pip install --only-binary=:all: uv==0.11.19
       - name: Prepare diskless time-test guest
-        if: ${{ matrix.lane == 'linux-x64' }}
+        if: ${{ startsWith(matrix.lane, 'linux-') }}
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y qemu-system-x86 cpio busybox
+          case "$NATIVE_LANE" in
+            linux-x64) emulator=qemu-system-x86 ;;
+            linux-arm64) emulator=qemu-system-arm ;;
+            *) exit 1 ;;
+          esac
+          sudo apt-get install --no-install-recommends -y "$emulator" cpio busybox
           fixture=$(mktemp -d "$RUNNER_TEMP/atelier-time.XXXXXX")
           cd "$fixture"
           package=$(apt-cache depends linux-image-generic | awk '/Depends: linux-image-[0-9]/ && !selected {print $2; selected=1}')

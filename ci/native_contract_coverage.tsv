@@ -52,7 +52,7 @@ C03	Condition variable wait and wake	services::outbox::tests::blocked_outbox_rec
 C04	Blocked worker exit	control_detach::control_host_stop_closes_sessions_and_reaps_attached_domain,services::outbox::tests::blocked_outbox_receiver_wakes_for_enqueue_and_close,supervisor::native_contract_io_tests::idle_native_reader_exits_on_stop_and_on_orderly_peer_close	-
 C05	Queue backpressure	outbox::unread_real_process_spools_durable_work_without_blocking_other_domains	-
 A01	Monotonic time	services::outbox::tests::empty_outbox_uses_elapsed_deadlines_and_recovers_after_timeout,services::outbox::native_outbox_wait_tests::false_wakes_neither_return_early_nor_restart_the_elapsed_deadline	-
-A02	Wall clock changes	services::outbox::native_outbox_wait_tests::elapsed_outbox_deadline_survives_process_realtime_jumps,native-time-guest	Linux x64 guest checks real wall-clock changes, observation timestamps and elapsed outbox deadline; Linux ARM64 has process-local injection only; Windows and macOS remain open
+A02	Wall clock changes	services::outbox::native_outbox_wait_tests::elapsed_outbox_deadline_survives_process_realtime_jumps,native-time-guest	Linux x64 and ARM64 guests check real wall-clock changes, observation timestamps and elapsed outbox deadline; Windows and macOS remain open
 A03	Suspend/resume	native-time-guest	Linux x64 diskless VM checks actual ACPI S3 suspend/resume and the outbox monotonic deadline; other OS/architectures and timer policies remain open
 A04	Timer resolution	services::outbox::tests::empty_outbox_uses_elapsed_deadlines_and_recovers_after_timeout,services::outbox::native_outbox_wait_tests::false_wakes_neither_return_early_nor_restart_the_elapsed_deadline	-
 S01	Interpreter discovery	runtime-smoke,python-path-launch,sdk-install-python	-
