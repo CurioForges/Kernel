@@ -50,7 +50,14 @@ fn connect(address: &str, expected: &str) -> TcpStream {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
-fn exercise(node: bool, check_drain_deadline: bool) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterCutover {
+    StartupFailure,
+    NaturalDrain,
+    DrainDeadline,
+}
+
+fn exercise(node: bool, after_cutover: AfterCutover) {
     let _port_test_guard = PORT_TEST_LOCK.lock().unwrap();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let (public, second) = free_ports();
@@ -132,7 +139,8 @@ d.run(on_start=start)
     let old = k.supervisor().get_pid("service").unwrap();
     assert_eq!(runtime()["process"]["active_managed_ports"], json!([]));
     let mut held = connect(&public, "old");
-    let _ = connect(&second, "old");
+    let held_other =
+        (after_cutover != AfterCutover::StartupFailure).then(|| connect(&second, "old"));
     let old_view = runtime();
     let old_bindings = addresses(&old_view);
     let _ = connect(&old_bindings[0], "old");
@@ -164,29 +172,87 @@ d.run(on_start=start)
         "existing connection must remain on old generation"
     );
     let _ = connect(&second, "new");
-    if check_drain_deadline {
-        // Do not voluntarily close either side. Before the retirement deadline,
-        // the already-accepted connection still reaches the old process.
+    let old_instance = old_view["instance_id"].as_u64().unwrap();
+    if after_cutover == AfterCutover::NaturalDrain {
+        let mut held_other = held_other.unwrap();
+        // End one old connection but leave a real stream on the other public
+        // listener. Both ports must contribute to old generation retirement.
+        held.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(held.read(&mut [0]).unwrap(), 0);
+        drop(held);
+        assert_eq!(line(&mut held_other), "old");
+        assert!(
+            k.router()
+                .is_valid_instance_for_domain("service", old_instance)
+        );
+        assert_eq!(line(&mut fresh), "new");
+        held_other.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(held_other.read(&mut [0]).unwrap(), 0);
+        drop(held_other);
+
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while k
+            .router()
+            .is_valid_instance_for_domain("service", old_instance)
+        {
+            assert!(
+                Instant::now() < deadline,
+                "old route did not retire after both clients closed"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(update_started.elapsed() < Duration::from_secs(30));
+        assert_eq!(line(&mut fresh), "new");
+        let _ = connect(&second, "new");
+        return;
+    }
+    if after_cutover == AfterCutover::DrainDeadline {
+        let mut held_other = held_other.unwrap();
+        // Both accepted streams still speak to the old generation shortly
+        // before the 30-second deadline. No client voluntarily closes afterward.
         std::thread::sleep(
             (update_started + Duration::from_secs(25)).saturating_duration_since(Instant::now()),
         );
         assert_eq!(line(&mut held), "old");
-        assert!(update_started.elapsed() < Duration::from_secs(30));
-        // Allow slack for the background reaper. A local socket timeout is NOT
-        // success: the remote connection must actually deliver EOF or reset.
-        let deadline = update_returned + Duration::from_secs(35);
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        assert!(!remaining.is_zero());
-        held.set_read_timeout(Some(remaining)).unwrap();
-        match held.read(&mut [0]) {
-            Ok(0) => {}
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
-                ) => {}
-            other => panic!("old TCP connection must close by the rolling deadline: {other:?}"),
-        }
+        assert_eq!(line(&mut held_other), "old");
+        let local_deadline = update_returned + Duration::from_secs(40);
+        std::thread::scope(|scope| {
+            let wait = |mut stream: TcpStream| {
+                let remaining = local_deadline.saturating_duration_since(Instant::now());
+                assert!(!remaining.is_zero());
+                stream.set_read_timeout(Some(remaining)).unwrap();
+                let terminal = stream.read(&mut [0]);
+                (Instant::now(), terminal)
+            };
+            let first = scope.spawn(|| wait(held));
+            let second = scope.spawn(|| wait(held_other));
+            assert_eq!(line(&mut fresh), "new");
+            for (observed_at, read) in [first.join().unwrap(), second.join().unwrap()] {
+                assert!(
+                    observed_at >= update_started + Duration::from_secs(28),
+                    "old stream closed before the retirement timeout"
+                );
+                assert!(
+                    observed_at <= update_returned + Duration::from_secs(35),
+                    "retirement missed its deadline"
+                );
+                // Read timeout is only a harness watchdog. The server must
+                // wake both actual blocked reads with EOF or reset.
+                match read {
+                    Ok(0) => {}
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+                        ) => {}
+                    other => panic!("old TCP connection did not close on retirement: {other:?}"),
+                }
+            }
+        });
+        assert!(
+            !k.router()
+                .is_valid_instance_for_domain("service", old_instance)
+        );
         assert_eq!(line(&mut fresh), "new");
         let _ = connect(&public, "new");
         return;
@@ -263,15 +329,19 @@ d.run(on_start=start)
 }
 #[test]
 fn python_ports_survive_updates_and_failed_startup() {
-    exercise(false, false)
+    exercise(false, AfterCutover::StartupFailure)
 }
 #[test]
 fn managed_tcp_closes_held_stream_at_rolling_drain_deadline() {
-    exercise(false, true)
+    exercise(false, AfterCutover::DrainDeadline)
+}
+#[test]
+fn managed_tcp_retires_after_both_old_clients_drain_before_deadline() {
+    exercise(false, AfterCutover::NaturalDrain)
 }
 #[test]
 fn node_ports_survive_updates_and_failed_startup() {
-    exercise(true, false)
+    exercise(true, AfterCutover::StartupFailure)
 }
 
 #[test]
