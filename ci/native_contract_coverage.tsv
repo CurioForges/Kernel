@@ -57,10 +57,10 @@ A03	Suspend/resume		Requires dedicated host with trustworthy resume observation
 A04	Timer resolution		Need supported contractual granularity and native measurements
 S01	Interpreter discovery	runtime-smoke	Explicit executable verified; discovery fallback variants pending
 S02	Environment variables	environment::defaults_and_invalid_environment_are_checked_before_spawn	-
-S03	Command argument quoting		Need exact argv readback for spaces, quotes, and Unicode
+S03	Command argument quoting	runtime-smoke	-
 S04	Python venv	sdk_cli::sdk_help_never_uses_an_ancestor_venv	Selection boundary only; package provisioning not qualified by this case
 S05	Node/npm and Rust/cargo	rust-sdk-suite,rust-sdk-interop	Rust build and Node execution; package manager installation separately pending
-S06	Working directory	environment::boot_manual_restart_and_saved_spec_preserve_environment_without_parent_mutation	Need exact cwd readback for path variants
+S06	Working directory	runtime-smoke	-
 R01	Normal vs elevated users		Native jobs do not establish both effective roles
 R02	Resource access permissions		Need genuine denial under controlled unprivileged identity
 R03	Handle inheritance		Need child using a controlled inherited/non-inherited descriptor oracle

@@ -46,7 +46,8 @@ def coverage(out, evidence):
     # Cargo's overall exit status is not proof a particular case ran.
     for filename in ("kernel-suite.log", "rust-sdk-interop.log", "sdk-contracts.log"):
         path = out / filename
-        if path.exists():
+        row = evidence["checks"].get(path.stem, {})
+        if row.get("log") == filename and row.get("status") in {"passed", "failed", "timeout"} and path.exists():
             result = path.read_text(encoding="utf-8", errors="replace")
             available.update(re.findall(r"^test (\S+) \.\.\. ok\s*$", result, re.MULTILINE))
     return {key: {"contract": label, "status": ("partial" if note else "observed")
@@ -68,6 +69,50 @@ def got_native(lane, rust):
     normalize = {"amd64": "x64", "x86_64": "x64", "arm64": "arm64", "aarch64": "arm64"}
     return (platform.system() == system and normalize.get(machine) == arch
             and normalize.get(hardware) == arch and f"host: {host}" in rust.splitlines())
+
+def run_smoke(step, env, out, exe, evidence):
+    with tempfile.TemporaryDirectory(prefix="atelier-native-") as directory:
+        sample = Path(directory) / "sample 実例"
+        with (out / "init.log").open("wb") as log:
+            subprocess.run([exe, "--init", str(sample)], cwd=ROOT, check=True, timeout=60,
+                           stdout=log, stderr=subprocess.STDOUT)
+        config = sample / "kernel_boot.json"
+        data = json.loads(config.read_text(encoding="utf-8"))
+        for domain in data["domains"]:
+            if domain["command"] in ("python3", "python"):
+                domain["command"] = sys.executable
+        config.write_text(json.dumps(data), encoding="utf-8")
+        smoke_env = dict(env, PYTHONPATH=str(ROOT / "sdk/python"))
+        step("check-config", [exe, "--config", config, "--check"], 60, env=smoke_env)
+        # Public boot spec: verify what the child actually received, not
+        # what a fixture infers from the spec. The real generated SDK
+        # handler still runs and must return the expected terminal result.
+        case_argv = ["", "two words", 'say "hello"', "反斜線\\", "$literal & value"]
+        child_cwd = sample / "child work 実例"
+        child_cwd.mkdir()
+        tracer = sample / "argv_oracle.py"
+        tracer.write_text(
+            "import json, os, runpy, sys\n"
+            "from pathlib import Path\n"
+            "Path('launch.json').write_text(json.dumps(dict(cwd=os.getcwd(), args=sys.argv[2:])), encoding='utf-8')\n"
+            "runpy.run_path(sys.argv[1], run_name='__main__')\n",
+            encoding="utf-8",
+        )
+        domain = data["domains"][0]
+        domain["working_dir"] = str(child_cwd)
+        domain["args"] = ["-u", str(tracer), str(sample / "domains/sample_domain.py"), *case_argv]
+        config.write_text(json.dumps(data), encoding="utf-8")
+        if step("runtime-smoke", [exe, "--config", config, "--smoke-test",
+                                  "--smoke-probe", "sample_py.ping", "ping", "Received ping"], 120, env=smoke_env):
+            observed = json.loads((child_cwd / "launch.json").read_text(encoding="utf-8"))
+            correct = observed["args"] == case_argv and Path(observed["cwd"]).samefile(child_cwd)
+            (out / "launch-oracle.json").write_text(
+                json.dumps({"observed": observed, "expected_args": case_argv, "matches": correct}, indent=2),
+                encoding="utf-8",
+            )
+            if not correct:
+                evidence["checks"]["runtime-smoke"].update(
+                    status="failed", error="Child working directory or argument vector changed")
 
 def run_lane(args):
     out = args.output.resolve()
@@ -129,7 +174,7 @@ def run_lane(args):
         env["CARGO_TARGET_DIR"] = str((ROOT / "target").resolve())
         # The SDK integration fixtures look for the SDK example in sdk/rust/target.
         base = ["cargo", "test", "--locked"]
-        step("kernel-suite", [*base, "--", "--test-threads=1"], 1500, 1, env)
+        step("kernel-suite", [*base, "--no-fail-fast", "--", "--test-threads=1"], 1500, 1, env)
         if args.profile == "full":
             for name, (suite, test) in (FAULTS | (LINUX_FAULTS if args.lane.startswith("linux-") else {})).items():
                 step(name, [*base, "--test", suite, "--", "--exact", test, "--test-threads=1"], 180, 1, env)
@@ -143,21 +188,7 @@ def run_lane(args):
             exe = ROOT / "target/release" / ("atelier-kernel.exe" if os.name == "nt" else "atelier-kernel")
             with exe.open("rb") as stream:
                 evidence["binary_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
-            with tempfile.TemporaryDirectory(prefix="atelier-native-") as directory:
-                sample = Path(directory) / "sample 実例"
-                with (out / "init.log").open("wb") as log:
-                    subprocess.run([exe, "--init", str(sample)], cwd=ROOT, check=True, timeout=60,
-                                   stdout=log, stderr=subprocess.STDOUT)
-                config = sample / "kernel_boot.json"
-                data = json.loads(config.read_text(encoding="utf-8"))
-                for domain in data["domains"]:
-                    if domain["command"] in ("python3", "python"):
-                        domain["command"] = sys.executable
-                config.write_text(json.dumps(data), encoding="utf-8")
-                smoke_env = dict(env, PYTHONPATH=str(ROOT / "sdk/python"))
-                step("check-config", [exe, "--config", config, "--check"], 60, env=smoke_env)
-                step("runtime-smoke", [exe, "--config", config, "--smoke-test",
-                                      "--smoke-probe", "sample_py.ping", "ping", "Received ping"], 120, env=smoke_env)
+            run_smoke(step, env, out, exe, evidence)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         evidence["error"] = str(exc)
     finally:
