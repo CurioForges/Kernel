@@ -2087,3 +2087,6 @@ time.sleep(30)
         check_cleanup("automatic");
     }
 }
+
+#[cfg(test)]
+mod native_contract_io_tests;

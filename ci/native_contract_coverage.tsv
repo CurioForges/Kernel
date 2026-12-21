@@ -11,7 +11,7 @@ I01	Native IPC endpoint	endpoint::endpoint_round_trip	-
 I02	Endpoint address length	endpoint::endpoint_address_length_matches_native_bind	ASCII lengths around the native pathname or documented pipe boundary: Debian accepts 106/107 and rejects 108, Windows accepts 255/256/257 like direct CreateNamedPipeW. Not a universal Windows ceiling or Unicode test
 I03	Listener readiness	endpoint::endpoint_is_connectable_after_bind_before_accept	-
 I04	Blocking reads/writes	outbox::unread_real_process_spools_durable_work_without_blocking_other_domains	-
-I05	Message framing	endpoint::endpoint_round_trip	Round trip; split/coalesced frame combinations pending
+I05	Message framing	endpoint::endpoint_round_trip,supervisor::native_contract_io_tests::supervisor_frames_preserve_boundaries_across_native_stream_chunk_shapes	-
 I06	Large messages and broken pipe	large_response::large_checkpoint_query_returns_over_real_pipe_without_replacing_domain,endpoint::endpoint_distinguishes_peer_close_from_an_empty_live_connection	Real transport-level EOF and native write error after orderly peer close, with an idle live control and same-address reconnect; higher-level domain receipt diagnostics not covered
 I07	Concurrent connection bounds	control_detach::authorized_control_sessions_reuse_bounded_capacity_and_close	-
 I08	Endpoint cleanup	control_detach::control_host_stop_closes_sessions_and_reaps_attached_domain,control_detach::control_endpoint_can_be_rebound_after_orderly_close	-
@@ -49,7 +49,7 @@ D06	Native dependency usable	release-build,runtime-smoke	Runtime launches and op
 C01	Thread resource limits		Need controlled and isolated limit, not exhaustion on shared runner
 C02	Lock contention	registration::runtime_queries_finish_while_handler_registration_writes_the_domain_table	-
 C03	Condition variable wait and wake	services::outbox::tests::blocked_outbox_receiver_wakes_for_enqueue_and_close	Real empty outbox waiter wakes on enqueue and explicit close before the receive deadline; does not cover every wake site, spurious wakes, or last-sender drop
-C04	Blocked worker exit	control_detach::control_host_stop_closes_sessions_and_reaps_attached_domain	Control sessions only
+C04	Blocked worker exit	control_detach::control_host_stop_closes_sessions_and_reaps_attached_domain,services::outbox::tests::blocked_outbox_receiver_wakes_for_enqueue_and_close,supervisor::native_contract_io_tests::idle_native_reader_exits_on_stop_and_on_orderly_peer_close	-
 C05	Queue backpressure	outbox::unread_real_process_spools_durable_work_without_blocking_other_domains	-
 A01	Monotonic time	services::outbox::tests::empty_outbox_uses_elapsed_deadlines_and_recovers_after_timeout	Actual outbox elapsed deadlines (0/1/10/40 ms) never return early and expiry leaves the channel usable; no external clock perturbation or other wait sites
 A02	Wall clock changes		On a disposable native VM, change the wall clock in both directions during an active deadline; compare elapsed expiry and wall-clock records against an unchanged control. Do not change shared hosts
@@ -70,4 +70,4 @@ B02	Dynamic dependencies	linux-native-libraries	Linux release ELF interpreter an
 B03	Packaging and execute bit	runtime-bundle	Runs extracted runtime and compares SDK/template bytes on the four published artifact lanes; Windows Arm and macOS Intel have no release archive
 B04	Native artifact launch	runtime-smoke	-
 L01	Platform failure diagnostic	diagnostics::natural_child_exit_has_original_code	-
-L02	Text encoding and line endings	check-config,runtime-smoke	Valid UTF-8 LF config checks and UTF-8 CRLF config boots; malformed byte inputs and diagnostic stream behavior not covered
+L02	Text encoding and line endings	supervisor::native_contract_io_tests::diagnostic_reader_preserves_mixed_line_endings_and_unicode,supervisor::log_decode_tests::log_pump_keeps_lines_with_invalid_utf8_but_ipc_pump_rejects_them	-
