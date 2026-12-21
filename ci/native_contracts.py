@@ -1,0 +1,208 @@
+"""Native kernel contract check, runnable in CI or on a developer machine."""
+import argparse
+import hashlib
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+LANES = {
+    "linux-x64": ("Linux", "x64", "x86_64-unknown-linux-gnu", "ubuntu-24.04"),
+    "linux-arm64": ("Linux", "arm64", "aarch64-unknown-linux-gnu", "ubuntu-24.04-arm"),
+    "windows-x64": ("Windows", "x64", "x86_64-pc-windows-msvc", "windows-2025"),
+    "windows-arm64": ("Windows", "arm64", "aarch64-pc-windows-msvc", "windows-11-arm"),
+    "macos-x64": ("Darwin", "x64", "x86_64-apple-darwin", "macos-15-intel"),
+    "macos-arm64": ("Darwin", "arm64", "aarch64-apple-darwin", "macos-15"),
+}
+BASE = ("linux-x64", "windows-x64")
+FAULTS = {
+    "candidate-rejected": ("lifecycle", "environment::successful_update_and_failed_candidate_keep_correct_environment"),
+    "ledger-recovery": ("reliability", "ledger::process_recovery_closes_every_old_nonterminal_and_clears_old_terminal_rows"),
+    "database-owner-exit": ("reliability", "regressions::exclusive_database_owner_releases_after_exit_and_clears_old_terminal_rows"),
+}
+LINUX_FAULTS = {
+    "parent-death": ("lifecycle", "parent_death::sigkill_of_running_kernel_reclaims_its_domain_group_without_sdk"),
+}
+COMMON = ("kernel-suite", "release-build", "check-config", "runtime-smoke")
+FULL = ("rust-sdk-suite", "rust-sdk-fixture", "rust-sdk-interop", "sdk-contracts")
+
+def checks(lane, profile):
+    return COMMON + (FULL + tuple(FAULTS) + (tuple(LINUX_FAULTS) if lane.startswith("linux-") else ())
+                     if profile == "full" else ())
+
+def read(*args):
+    return subprocess.check_output(args, cwd=ROOT, text=True).strip()
+
+def got_native(lane, rust):
+    system, arch, host, _ = LANES[lane]
+    machine = platform.machine().lower()
+    hardware = os.environ.get("PROCESSOR_ARCHITEW6432", machine).lower()
+    normalize = {"amd64": "x64", "x86_64": "x64", "arm64": "arm64", "aarch64": "arm64"}
+    return (platform.system() == system and normalize.get(machine) == arch
+            and normalize.get(hardware) == arch and f"host: {host}" in rust.splitlines())
+
+def run_lane(args):
+    out = args.output.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    names = checks(args.lane, args.profile)
+    evidence = {"schema": 1, "lane": args.lane, "profile": args.profile,
+                "checks": {name: {"status": "not-run"} for name in names}}
+    result = out / "result.json"
+
+    def save():
+        result.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+
+    def step(name, command, limit, expected=None, env=None):
+        log = out / (name + ".log")
+        row = {"status": "failed", "command": list(map(str, command)), "log": log.name}
+        start = time.monotonic()
+        try:
+            with log.open("wb") as stream:
+                process = subprocess.run(command, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT,
+                                         timeout=limit, env=env)
+            row["exit_code"] = process.returncode
+            if not process.returncode:
+                row["status"] = "passed"
+                if expected is not None:
+                    counts = re.findall(r"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored",
+                                        log.read_text(encoding="utf-8", errors="replace"))
+                    row["passed_tests"] = sum(int(passed) for passed, _, _ in counts)
+                    row["ignored_tests"] = sum(int(skipped) for _, _, skipped in counts)
+                    if row["passed_tests"] < expected:
+                        row["status"] = "not-run"
+        except subprocess.TimeoutExpired:
+            row["status"] = "timeout"
+        except OSError as exc:
+            row["status"], row["error"] = "unavailable", str(exc)
+        row["seconds"] = round(time.monotonic() - start, 3)
+        evidence["checks"][name] = row
+        print(f"{name}: {row['status']}", flush=True)
+        save()
+        return row["status"] == "passed"
+
+    save()
+    try:
+        rust = read("rustc", "-vV")
+        revision = read("git", "rev-parse", "HEAD")
+        runner_revision = os.environ.get("GITHUB_SHA", revision)
+        dirty_tracked = read("git", "status", "--porcelain", "--untracked-files=no")
+        evidence.update(revision=revision, expected_revision=runner_revision,
+                        os=platform.platform(), cpu=platform.machine(), python=sys.version,
+                        node=read("node", "--version"), node_arch=read("node", "-p", "process.arch"),
+                        rustc=rust, native=got_native(args.lane, rust))
+        evidence["native"] = evidence["native"] and evidence["node_arch"] == LANES[args.lane][1]
+        if not evidence["native"] or revision != runner_revision or dirty_tracked:
+            evidence["error"] = "Native OS/CPU, checkout SHA or tracked working copy does not match"
+            return 1
+        env = dict(os.environ)
+        for name in ("CARGO_BUILD_TARGET", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"):
+            env.pop(name, None)
+        env["CARGO_TARGET_DIR"] = str((ROOT / "target").resolve())
+        # The SDK integration fixtures look for the SDK example in sdk/rust/target.
+        base = ["cargo", "test", "--locked"]
+        step("kernel-suite", [*base, "--", "--test-threads=1"], 1500, 1, env)
+        if args.profile == "full":
+            for name, (suite, test) in (FAULTS | (LINUX_FAULTS if args.lane.startswith("linux-") else {})).items():
+                step(name, [*base, "--test", suite, "--", "--exact", test, "--test-threads=1"], 180, 1, env)
+            sdk_env = dict(env, CARGO_TARGET_DIR=str(ROOT / "sdk/rust/target"))
+            sdk = ["--manifest-path", "sdk/rust/Cargo.toml"]
+            step("rust-sdk-suite", ["cargo", "test", *sdk, "--all-targets"], 600, 1, sdk_env)
+            if step("rust-sdk-fixture", ["cargo", "build", *sdk, "--example", "domain"], 600, env=sdk_env):
+                step("rust-sdk-interop", [*base, "--test", "rust_sdk_e2e", "--", "--ignored", "--test-threads=1"], 300, 2, env)
+                step("sdk-contracts", [*base, "--test", "sdk_e2e", "--", "--ignored", "--test-threads=1"], 300, 3, env)
+        if step("release-build", ["cargo", "build", "--release", "--locked"], 1200, env=env):
+            exe = ROOT / "target/release" / ("atelier-kernel.exe" if os.name == "nt" else "atelier-kernel")
+            with exe.open("rb") as stream:
+                evidence["binary_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+            with tempfile.TemporaryDirectory(prefix="atelier-native-") as directory:
+                sample = Path(directory) / "sample"
+                with (out / "init.log").open("wb") as log:
+                    subprocess.run([exe, "--init", str(sample)], cwd=ROOT, check=True, timeout=60,
+                                   stdout=log, stderr=subprocess.STDOUT)
+                config = sample / "kernel_boot.json"
+                data = json.loads(config.read_text(encoding="utf-8"))
+                for domain in data["domains"]:
+                    if domain["command"] in ("python3", "python"):
+                        domain["command"] = sys.executable
+                config.write_text(json.dumps(data), encoding="utf-8")
+                smoke_env = dict(env, PYTHONPATH=str(ROOT / "sdk/python"))
+                step("check-config", [exe, "--config", config, "--check"], 60, env=smoke_env)
+                step("runtime-smoke", [exe, "--config", config, "--smoke-test",
+                                      "--smoke-probe", "sample_py.ping", "ping", "Received ping"], 120, env=smoke_env)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        evidence["error"] = str(exc)
+    finally:
+        save()
+    return int("error" in evidence or any(row["status"] != "passed" for row in evidence["checks"].values()))
+
+def plan(args):
+    lanes = list(LANES) if args.platform == "all" else list(BASE) if args.platform == "base" else [args.platform]
+    matrix = {"include": [{"lane": lane, "runner": LANES[lane][3], "host": LANES[lane][2]} for lane in lanes]}
+    value = {"lanes": lanes, "profile": args.profile, "matrix": matrix}
+    print(json.dumps(value))
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            for key, data in value.items():
+                print(f"{key}={data if key == 'profile' else json.dumps(data, separators=(',', ':'))}", file=output)
+
+def gate(args):
+    rows = []
+    for lane in json.loads(args.lanes):
+        path = args.output / f"native-{lane}" / "result.json"
+        reason = "missing / runner unavailable"
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            detail = record["checks"]
+            if (record["schema"], record["lane"], record["profile"], record["revision"], record["native"]) != (
+                    1, lane, args.profile, args.revision, True):
+                reason = "evidence metadata mismatch"
+            elif record.get("error"):
+                reason = "runner or fixture error"
+            elif set(detail) != set(checks(lane, args.profile)):
+                reason = "check set mismatch"
+            elif failures := [f"{name}: {detail[name]['status']}" for name in checks(lane, args.profile)
+                              if detail[name]["status"] != "passed"]:
+                reason = ", ".join(failures)
+            elif not re.fullmatch("[0-9a-f]{64}", record.get("binary_sha256", "")):
+                reason = "missing runtime SHA-256"
+            else:
+                reason = "passed"
+        except FileNotFoundError:
+            pass
+        except (KeyError, TypeError, ValueError):
+            reason = "invalid result"
+        rows.append((lane, reason))
+    table = "## Native kernel contracts\n\n| Lane | Result |\n|---|---|\n" + "".join(
+        f"| {lane} | {reason} |\n" for lane, reason in rows)
+    print(table, end="")
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as output:
+            output.write(table)
+    return int(not rows or args.jobs != "success" or any(reason != "passed" for _, reason in rows))
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    spec = sub.add_parser("plan")
+    spec.add_argument("--platform", choices=["all", "base", *LANES], required=True)
+    lane = sub.add_parser("run")
+    lane.add_argument("--lane", choices=LANES, required=True)
+    summary = sub.add_parser("gate")
+    summary.add_argument("--lanes", required=True)
+    summary.add_argument("--revision", required=True)
+    summary.add_argument("--jobs", default="success")
+    for command in (spec, lane, summary):
+        command.add_argument("--profile", choices=["basic", "full"], required=True)
+    for command in (lane, summary):
+        command.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    return {"run": run_lane, "plan": plan, "gate": gate}[args.command](args)
+
+if __name__ == "__main__":
+    sys.exit(main())

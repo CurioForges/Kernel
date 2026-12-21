@@ -1,0 +1,110 @@
+name: Native kernel contracts
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    tags: ['v*']
+  schedule:
+    - cron: '23 1 * * 1'
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Native platform to run
+        type: choice
+        default: all
+        options: [all, base, linux-x64, linux-arm64, windows-x64, windows-arm64, macos-x64, macos-arm64]
+      profile:
+        description: Evidence profile
+        type: choice
+        default: full
+        options: [basic, full]
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      lanes: ${{ steps.plan.outputs.lanes }}
+      profile: ${{ steps.plan.outputs.profile }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - id: plan
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          PLATFORM: ${{ inputs.platform }}
+          PROFILE: ${{ inputs.profile }}
+          EXTENDED_PR: ${{ contains(github.event.pull_request.labels.*.name, 'native-matrix') || startsWith(github.event.pull_request.head.ref, 'ci/issue-52-native-contracts') }}
+        run: |
+          if [[ "$EVENT" == pull_request && "$EXTENDED_PR" != true ]]; then PLATFORM=base; PROFILE=basic; fi
+          python ci/native_contracts.py plan --platform "${PLATFORM:-all}" --profile "${PROFILE:-full}"
+  native:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 65
+    env:
+      NATIVE_LANE: ${{ matrix.lane }}
+      PROFILE: ${{ needs.plan.outputs.profile }}
+      CARGO_TERM_COLOR: never
+      RUSTUP_TOOLCHAIN: stable-${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+      - name: Rust stable
+        shell: bash
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Run release binary and native contracts
+        shell: bash
+        run: python ci/native_contracts.py run --lane "$NATIVE_LANE" --profile "$PROFILE" --output native-evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-${{ matrix.lane }}
+          path: native-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+  gate:
+    name: Native kernel contract gate
+    if: always()
+    needs: [plan, native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m unittest discover -s ci -p test_native_contracts.py
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: native-*
+          path: incoming-evidence
+      - name: Reject missing, incompatible or failed results
+        env:
+          LANES: ${{ needs.plan.outputs.lanes || '[]' }}
+          PROFILE: ${{ needs.plan.outputs.profile || 'full' }}
+          JOBS: ${{ needs.native.result }}
+        run: python ci/native_contracts.py gate --lanes "$LANES" --profile "$PROFILE" --revision "$GITHUB_SHA" --jobs "$JOBS" --output incoming-evidence

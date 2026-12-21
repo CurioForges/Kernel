@@ -1,0 +1,64 @@
+import contextlib
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+import native_contracts as native
+
+
+class NativeGateTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.output = Path(directory.name)
+        self.lane = "linux-x64"
+        self.revision = "f" * 40
+        self.record = {
+            "schema": 1, "lane": self.lane, "profile": "basic", "native": True,
+            "revision": self.revision, "binary_sha256": "a" * 64,
+            "checks": {name: {"status": "passed"} for name in native.checks(self.lane, "basic")},
+        }
+        self.file = self.output / "native-linux-x64" / "result.json"
+        self.file.parent.mkdir()
+
+    def gate(self, *, write=True, jobs="success", lanes=None):
+        if write:
+            self.file.write_text(json.dumps(self.record), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            return native.gate(SimpleNamespace(
+                lanes=json.dumps(lanes if lanes is not None else [self.lane]),
+                revision=self.revision, profile="basic", output=self.output, jobs=jobs))
+
+    def test_same_revision_and_every_check_passed(self):
+        self.assertEqual(self.gate(), 0)
+
+    def test_missing_or_cancelled_runner(self):
+        self.assertEqual(self.gate(write=False), 1)
+        self.assertEqual(self.gate(jobs="cancelled"), 1)
+        self.assertEqual(self.gate(lanes=[self.lane, "macos-arm64"]), 1)
+        self.assertEqual(self.gate(lanes=[]), 1)
+
+    def test_timeout_failure_skip_and_not_run(self):
+        for status in ("failed", "timeout", "skipped", "not-run", "unavailable"):
+            with self.subTest(status=status):
+                self.record["checks"]["runtime-smoke"]["status"] = status
+                self.assertEqual(self.gate(), 1)
+
+    def test_incomplete_evidence(self):
+        del self.record["checks"]["check-config"]
+        self.assertEqual(self.gate(), 1)
+
+    def test_revision_mismatch(self):
+        self.record["revision"] = "bad"
+        self.assertEqual(self.gate(), 1)
+
+    def test_wrong_architecture(self):
+        self.record["native"] = False
+        self.assertEqual(self.gate(), 1)
+
+    def test_no_built_artifact_hash(self):
+        del self.record["binary_sha256"]
+        self.assertEqual(self.gate(), 1)
