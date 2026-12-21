@@ -65,6 +65,11 @@ class NativeGateTests(unittest.TestCase):
                 self.assertIn("npm-package", native.checks(lane, "full"))
                 self.assertNotIn("npm-package", native.checks(lane, "basic"))
 
+    def test_distribution_bundle_runs_only_where_a_release_archive_exists(self):
+        expected = {"linux-x64", "linux-arm64", "windows-x64", "macos-arm64"}
+        self.assertEqual({lane for lane in native.LANES if "runtime-bundle" in native.checks(lane, "full")}, expected)
+        self.assertTrue(all("runtime-bundle" not in native.checks(lane, "basic") for lane in native.LANES))
+
     def test_no_built_artifact_hash(self):
         del self.record["binary_sha256"]
         self.assertEqual(self.gate(), 1)

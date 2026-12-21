@@ -67,7 +67,7 @@ R03	Handle inheritance		Need child using a controlled inherited/non-inherited de
 R04	Resource exhaustion diagnostic		Need bounded isolated fixture and recovery evidence
 B01	Conditional compilation	kernel-suite,release-build	Host target compilation; individual cfg path coverage separately tracked
 B02	Dynamic dependencies		Need package dependency enumeration and clean-host verification
-B03	Packaging and execute bit		Native release smoke uses built binary, not distribution archive
+B03	Packaging and execute bit	runtime-bundle	Runs extracted runtime and compares SDK/template bytes on the four published artifact lanes; Windows Arm and macOS Intel have no release archive
 B04	Native artifact launch	runtime-smoke	-
 L01	Platform failure diagnostic	diagnostics::natural_child_exit_has_original_code	-
 L02	Text encoding and line endings	check-config,runtime-smoke	Valid UTF-8 LF config checks and UTF-8 CRLF config boots; malformed byte inputs and diagnostic stream behavior not covered

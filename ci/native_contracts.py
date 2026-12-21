@@ -13,6 +13,8 @@ import time
 import tomllib
 from pathlib import Path
 
+from native_runtime_bundle import RELEASE_LANES
+
 ROOT = Path(__file__).resolve().parents[1]
 LANES = {
     "linux-x64": ("Linux", "x64", "x86_64-unknown-linux-gnu", "ubuntu-24.04"),
@@ -83,6 +85,7 @@ def coverage(out, evidence):
 
 def checks(lane, profile):
     return COMMON + (FULL + tuple(FAULTS) + (tuple(LINUX_FAULTS) if lane.startswith("linux-") else ())
+                     + (("runtime-bundle",) if lane in RELEASE_LANES else ())
                      if profile == "full" else ())
 
 def read(*args):
@@ -306,6 +309,9 @@ def run_lane(args):
             with exe.open("rb") as stream:
                 evidence["binary_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
             run_smoke(step, env, out, exe, evidence)
+            if args.profile == "full" and args.lane in RELEASE_LANES:
+                step("runtime-bundle", [sys.executable, ROOT / "ci/native_runtime_bundle.py", args.lane, exe],
+                     480, env=env)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         evidence["error"] = str(exc)
     finally:
