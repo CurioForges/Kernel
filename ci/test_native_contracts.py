@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import native_contracts as native
+import native_linux_libraries as loader
 
 
 class NativeGateTests(unittest.TestCase):
@@ -76,6 +77,23 @@ class NativeGateTests(unittest.TestCase):
                          expected)
         self.assertTrue(all("c4-directory-permissions" not in native.checks(lane, "basic")
                             for lane in native.LANES))
+
+    def test_linux_loader_observation_is_required_only_on_linux_full_lanes(self):
+        seen = {lane for lane in native.LANES if "linux-native-libraries" in native.checks(lane, "full")}
+        self.assertEqual(seen, {"linux-x64", "linux-arm64"})
+        self.assertTrue(all("linux-native-libraries" not in native.checks(lane, "basic")
+                            for lane in native.LANES))
+
+    def test_linux_loader_observation_requires_real_resolution(self):
+        with self.assertRaisesRegex(ValueError, "did not resolve"):
+            loader.loaded_paths("libexample.so => not found", lambda path: True)
+        with self.assertRaisesRegex(ValueError, "did not resolve"):
+            loader.loaded_paths("libexample.so => /tmp/absent.so (0x123)", lambda path: False)
+        self.assertEqual(loader.loaded_paths(
+            "linux-vdso.so.1 (0x123)\nlibexample.so => /lib/libexample.so (0x456)\n"
+            "/lib/ld-linux.so (0x789)",
+            lambda path: path in {"/lib/libexample.so", "/lib/ld-linux.so"}),
+            {"libexample.so": "/lib/libexample.so", "ld-linux.so": "/lib/ld-linux.so"})
 
     def test_no_built_artifact_hash(self):
         del self.record["binary_sha256"]

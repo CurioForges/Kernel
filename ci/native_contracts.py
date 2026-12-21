@@ -35,6 +35,7 @@ FAULTS = {
 LINUX_FAULTS = {
     "parent-death": ("lifecycle", "parent_death::sigkill_of_running_kernel_reclaims_its_domain_group_without_sdk"),
 }
+LINUX_LOADER_LANES = frozenset(lane for lane in LANES if lane.startswith("linux-"))
 UNIX_PERMISSION_LANES = frozenset(lane for lane, (os_name, *_) in LANES.items() if os_name != "Windows")
 COMMON = ("kernel-suite", "release-build", "check-config", "runtime-smoke", "python-path-launch")
 FULL = ("rust-sdk-suite", "rust-sdk-fixture", "rust-sdk-interop", "sdk-contracts", "npm-package")
@@ -86,7 +87,8 @@ def coverage(out, evidence):
 
 def checks(lane, profile):
     return COMMON + (FULL + tuple(FAULTS) + (tuple(LINUX_FAULTS) if lane.startswith("linux-") else ())
-                     + (("c4-directory-permissions",) if lane in UNIX_PERMISSION_LANES else ())
+                     + (("linux-native-libraries",) if lane in LINUX_LOADER_LANES else ())
+                      + (("c4-directory-permissions",) if lane in UNIX_PERMISSION_LANES else ())
                      + (("runtime-bundle",) if lane in RELEASE_LANES else ())
                      if profile == "full" else ())
 
@@ -346,6 +348,9 @@ def run_lane(args):
             with exe.open("rb") as stream:
                 evidence["binary_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
             run_smoke(step, env, out, exe, evidence)
+            if args.profile == "full" and args.lane in LINUX_LOADER_LANES:
+                step("linux-native-libraries", [sys.executable, ROOT / "ci/native_linux_libraries.py", exe],
+                     35, env=env)
             if args.profile == "full" and args.lane in UNIX_PERMISSION_LANES:
                 step("c4-directory-permissions", [sys.executable, ROOT / "ci/native_c4_permissions.py", exe],
                      60, env=env)

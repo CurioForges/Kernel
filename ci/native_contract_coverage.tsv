@@ -66,7 +66,7 @@ R02	Resource access permissions	c4-directory-permissions	Unix release binary ref
 R03	Handle inheritance	regressions::database_owner_reopens_while_forked_child_holds_inherited_descriptor	Linux pre-exec fork child demonstrably retains the database owner descriptor after parent drop while a new owner can open; post-exec inheritance and other platforms not covered
 R04	Resource exhaustion diagnostic	endpoint::endpoint_bind_reports_descriptor_exhaustion_and_recovers	Linux transport bind reports native EMFILE under an isolated process descriptor budget, then same-path exchange and cleanup recover; not full-runtime diagnostics, other resources, or other platforms
 B01	Conditional compilation	kernel-suite,release-build	Host target compilation; individual cfg path coverage separately tracked
-B02	Dynamic dependencies		Need package dependency enumeration and clean-host verification
+B02	Dynamic dependencies	linux-native-libraries	Linux release ELF interpreter and DT_NEEDED names resolve to files on the native test host without LD overrides; not clean-host installation, minimum OS, plugin loading, or Windows/macOS
 B03	Packaging and execute bit	runtime-bundle	Runs extracted runtime and compares SDK/template bytes on the four published artifact lanes; Windows Arm and macOS Intel have no release archive
 B04	Native artifact launch	runtime-smoke	-
 L01	Platform failure diagnostic	diagnostics::natural_child_exit_has_original_code	-
