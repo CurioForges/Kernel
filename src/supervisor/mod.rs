@@ -1055,7 +1055,7 @@ impl DomainSupervisorInner {
                 continue;
             }
             let publication = operation.as_ref().filter(|owner| owner.is_shared())
-                .and_then(|owner| owner.view().pin());
+                .and_then(|owner| owner.view().pin().map(|version| (version, owner)));
             let forwarders: Vec<_> = {
                 let state = control.state.lock();
                 state.forwarders.values().map(|(_, relay)| {
