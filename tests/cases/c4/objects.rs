@@ -253,12 +253,20 @@ fn overwriting_held_c4_object_matches_native_rename_and_consumes_stage() {
             let db = rusqlite::Connection::open_with_flags(
                 root.join("kernel.db"),
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            ).unwrap();
+            )
+            .unwrap();
             db.query_row(
                 "SELECT object_id, physical_path, size FROM objects WHERE owner=?1 AND virtual_path=?2",
                 ["producer", &logical],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, u64>(2)?)),
-            ).unwrap()
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .unwrap()
         };
         let initial = read_index();
         let received = submit();
@@ -283,7 +291,7 @@ fn overwriting_held_c4_object_matches_native_rename_and_consumes_stage() {
         assert_eq!(committed.data.unwrap()["physical_path"], first["physical_path"]);
         assert!(!Path::new(&stage_path).exists(), "rename must consume the staged file");
         assert_eq!(fs::read(&physical).unwrap(), replacement);
-        assert_eq!(read_index(), (initial.0, initial.1, replacement.len() as u64));
+        assert_eq!(read_index(), (initial.0, initial.1, replacement.len() as i64));
         assert_eq!(get(&owner, &logical, None).data.unwrap()["size"], replacement.len());
     }
 }
