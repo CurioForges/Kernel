@@ -106,6 +106,46 @@ class NativeGateTests(unittest.TestCase):
                 self.assertIn("native-libraries", native.checks(lane, "full"))
                 self.assertNotIn("native-libraries", native.checks(lane, "basic"))
 
+    def test_native_cfg_rejects_wrong_os_family_arch_width_and_missing_keys(self):
+        samples = (("linux", "linux", "unix"), ("windows", "windows", "windows"),
+                   ("macos", "macos", "unix"))
+        for prefix, system, family in samples:
+            for suffix, arch in (("x64", "x86_64"), ("arm64", "aarch64")):
+                lane = f"{prefix}-{suffix}"
+                lines = [family, f'target_os="{system}"', f'target_family="{family}"',
+                         f'target_arch="{arch}"', 'target_pointer_width="64"']
+                with self.subTest(lane=lane):
+                    self.assertIn("native-compiler-cfg", native.checks(lane, "full"))
+                    self.assertTrue(native.compiler_cfg_matches(lane, "\n".join(lines)))
+                    for i in range(len(lines)):
+                        self.assertFalse(native.compiler_cfg_matches(lane, "\n".join(
+                            lines[:i] + lines[i + 1:])))
+                    self.assertFalse(native.compiler_cfg_matches(
+                        lane, "\n".join([*lines, 'target_pointer_width="32"'])))
+                    self.assertFalse(native.compiler_cfg_matches(
+                        lane, "\n".join(lines).replace(arch, "wasm32")))
+
+    def test_b01_needs_the_correct_platform_tests_and_profile_checks(self):
+        for lane in native.LANES:
+            cases = native.CFG_CASES[lane.split("-", 1)[0]]
+            self.assertEqual(len(cases), 2)
+            checks = {name: {"status": "passed"} for name in (
+                "native-compiler-cfg", "release-build", "kernel-suite")}
+            checks["kernel-suite"]["log"] = "kernel-suite.log"
+            log = self.output / "kernel-suite.log"
+            other = set(sum(native.CFG_CASES.values(), ())) - set(cases)
+            def record(found):
+                log.write_text("".join(f"test {name} ... {outcome}\n" for name, outcome in found),
+                               encoding="utf-8")
+                return native.coverage(self.output, {"lane": lane, "checks": checks})["B01"]
+            with self.subTest(lane=lane):
+                self.assertEqual(record([(c, "ok") for c in other])["status"], "not-run")
+                self.assertEqual(record([(cases[0], "ok"), (cases[1], "ignored")])["status"],
+                                 "not-run")
+                self.assertEqual(record([(c, "ok") for c in cases])["status"], "observed")
+                checks["native-compiler-cfg"]["status"] = "failed"
+                self.assertEqual(record([(c, "ok") for c in cases])["status"], "not-run")
+
     def test_system_install_name_extraction_and_separate_sqlite_rejection(self):
         names = native_loader.macho_install_names(
             "atelier-kernel:\n"

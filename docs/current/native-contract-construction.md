@@ -7,6 +7,17 @@ complete mappings, 44 partial, and 7 no mapping. These are construction statuses
 not six-platform qualification results. The 51 open IDs below stay fixed; record
 delivery against them in the live coverage table rather than deleting them here.
 
+### B01: native conditional compilation
+
+The full profile records rustc's native OS, family, architecture and pointer
+width, builds the release executable, and requires named outcomes from the
+existing native suite: Linux guard and POSIX control shutdown, Windows Job
+and shutdown event, or macOS process-group cleanup and POSIX control
+shutdown. Required cases are checked inside the existing run, not rerun.
+A test from another OS or a filtered/ignored outcome cannot substitute.
+This is a witness for these supported target paths, not enumeration of
+all feature combinations.
+
 ### I02/I06: native IPC boundary and large-message recovery
 
 The native endpoint suite compares ASCII and multibyte addresses near the

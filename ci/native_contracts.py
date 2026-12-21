@@ -37,7 +37,7 @@ LINUX_FAULTS = {
 }
 COMMON = ("kernel-suite", "release-build", "check-config", "runtime-smoke", "python-path-launch")
 SDK_INSTALL_CASES = tuple(f"sdk-install-{language}" for language in ("python", "node", "rust"))
-FULL = ("rust-sdk-suite", "rust-sdk-fixture", "rust-sdk-interop", "sdk-contracts", "python-wheel", "npm-package",
+FULL = ("native-compiler-cfg", "rust-sdk-suite", "rust-sdk-fixture", "rust-sdk-interop", "sdk-contracts", "python-wheel", "npm-package",
         *SDK_INSTALL_CASES)
 SDK_INTEROP_CASES = ("rust_python_node_roundtrip", "rust_managed_ports_ready_and_failed_update")
 SDK_CONTRACT_CASES = tuple("strict_contracts::" + name for name in (
@@ -84,6 +84,8 @@ def coverage(out, evidence):
     rows = {}
     for key, label, refs, note in inventory():
         applicable = refs
+        if key == "B01":
+            applicable = [ref for ref in refs if "::" not in ref or ref in CFG_CASES[lane_os]]
         if key == "P02":
             if lane_os == "macos":
                 rows[key] = {"contract": label, "status": "not-applicable", "evidence": [],
@@ -135,6 +137,35 @@ def got_native(lane, rust):
     normalize = {"amd64": "x64", "x86_64": "x64", "arm64": "arm64", "aarch64": "arm64"}
     return (platform.system() == system and normalize.get(machine) == arch
             and normalize.get(hardware) == arch and f"host: {host}" in rust.splitlines())
+
+def compiler_cfg_matches(lane, output):
+    system, arch, _, _ = LANES[lane]
+    target_os = {"Linux": "linux", "Windows": "windows", "Darwin": "macos"}[system]
+    target_family = "windows" if system == "Windows" else "unix"
+    target_arch = "aarch64" if arch == "arm64" else "x86_64"
+    values = {}
+    flags = set()
+    for line in output.splitlines():
+        if match := re.fullmatch(r'(target_[a-z_]+)="([^"]+)"', line):
+            key, value = match.groups()
+            values.setdefault(key, set()).add(value)
+        elif line in {"unix", "windows"}:
+            flags.add(line)
+    expected = {"target_os": target_os, "target_family": target_family,
+                "target_arch": target_arch, "target_pointer_width": "64"}
+    return flags == {target_family} and all(values.get(key) == {value}
+                                            for key, value in expected.items())
+
+
+CFG_CASES = {
+    "linux": ("parent_death::sigkill_of_running_kernel_reclaims_its_domain_group_without_sdk",
+              "control_detach::control_host_sigint_closes_sessions_and_reaps_attached_domain"),
+    "windows": ("shutdown::forced_host_exit_reclaims_windows_job_tree",
+                "control_detach::control_host_stop_closes_sessions_and_reaps_attached_domain"),
+    "macos": ("process_tree::stopping_a_domain_takes_the_whole_tree_and_does_not_hang",
+              "control_detach::control_host_sigint_closes_sessions_and_reaps_attached_domain"),
+}
+
 
 def preflight_cleanup(log, sample):
     prefix = "[KernelPreflight] "
@@ -364,7 +395,13 @@ def run_lane(args):
         env["CARGO_TARGET_DIR"] = str((ROOT / "target").resolve())
         # The SDK integration fixtures look for the SDK example in sdk/rust/target.
         base = ["cargo", "test", "--locked"]
-        step("kernel-suite", [*base, "--no-fail-fast", "--", "--test-threads=1"], 1500, 1, env)
+        native_cases = 1
+        if args.profile == "full":
+            step("native-compiler-cfg", [sys.executable, ROOT / "ci/native_contracts.py",
+                                         "compiler-cfg", "--lane", args.lane], 30, env=env)
+            native_cases = CFG_CASES[args.lane.split("-", 1)[0]]
+        step("kernel-suite", [*base, "--no-fail-fast", "--", "--test-threads=1"], 1500,
+             native_cases, env)
         if args.profile == "full":
             step("native-cross-volume", [sys.executable, ROOT / "ci/native_c4_cross_volume.py"],
                  320, ("objects::native_cross_volume_put_refuses_without_publishing_or_replacing",), env)
@@ -454,6 +491,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("npm-package")
+    cfg = sub.add_parser("compiler-cfg")
+    cfg.add_argument("--lane", choices=LANES, required=True)
     spec = sub.add_parser("plan")
     spec.add_argument("--platform", choices=["all", "base", *LANES], required=True)
     lane = sub.add_parser("run")
@@ -469,6 +508,12 @@ def main():
     args = parser.parse_args()
     if args.command == "npm-package":
         npm_package()
+        return 0
+    if args.command == "compiler-cfg":
+        output = read("rustc", "--print", "cfg")
+        print(output)
+        if not compiler_cfg_matches(args.lane, output):
+            sys.exit(f"Unexpected native Rust cfg for {args.lane}")
         return 0
     return {"run": run_lane, "plan": plan, "gate": gate}[args.command](args)
 
