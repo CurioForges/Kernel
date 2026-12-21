@@ -23,14 +23,17 @@ for dist in importlib.metadata.distributions(path=[str(site_dir)]):
     package = (site_dir / "atelier_sdk").resolve()
     if site_dir != package.parent:
         raise SystemExit("Atelier SDK resolves outside Python site-packages")
-    result.update(version=dist.version, location=str(package),
-                  help_available=(package / "_describe.py").is_file())
-    if dist.version == expected and mode == "help" and result["help_available"]:
+    result.update(version=dist.version, location=str(package))
+    if dist.version == expected:
         sys.path.insert(0, str(site_dir))
         import atelier_sdk
-        try:
-            result["description"] = atelier_sdk.describe(symbol or None)
-        except KeyError:
-            result["unknown_symbol"] = True
+
+        describe = getattr(atelier_sdk, "describe", None)
+        result["help_available"] = callable(describe)
+        if mode == "help" and result["help_available"]:
+            try:
+                result["description"] = describe(symbol or None)
+            except KeyError:
+                result["unknown_symbol"] = True
     break
 print(json.dumps(result))
