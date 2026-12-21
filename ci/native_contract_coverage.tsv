@@ -35,11 +35,11 @@ F02	Case sensitivity	objects::case_distinct_logical_paths_keep_separate_objects_
 F03	Unicode and non-UTF-8 paths	runtime-smoke	Unicode plus spaces in sample path; OS byte-path variant pending
 F04	Path length and reserved names	objects::logical_names_do_not_inherit_native_filename_limits	C4 logical CON/NUL.txt and a 304-byte component retain their exact names while actual files use flat generated IDs; not physical OS path limits
 F05	Symlink/hard-link identity	regressions::database_symlink_uses_same_owner_and_log_spool_path,regressions::hard_linked_database_is_rejected_before_recovery_even_without_live_owner	Windows/Unix hard-link diagnostic, unchanged closed database and no sidecars; open recovers after removing alias. Symlink shared ownership covered on Unix only
-F06	Rename and overwrite	objects::overwrite_reuses_the_same_object_path	Logical overwrite; replacement while reader open pending
+F06	Rename and overwrite	objects::overwrite_reuses_the_same_object_path,objects::overwriting_held_c4_object_matches_native_rename_and_consumes_stage	-
 F07	Delete open file	objects::deleting_an_open_object_preserves_index_on_native_unlink_failure	Same-volume native control: Unix unlink with open reader; Windows non-delete-sharing reader rejects unlink and preserves index until close and retry. No claim about other sharing modes or filesystems
-F08	Cross-volume move		Need second isolated volume and contract for fallback/errors
+F08	Cross-volume move		The SDK contract stages below the managed project root and commits by native rename. A fixture with staging and object directories on separate devices must distinguish displaced rename from success, check failed create and overwrite leave no partial object or changed index, then retry on one volume
 F09	Filesystem permissions	c4-directory-permissions	Unix owner write denial on the C4 root with unchanged contents and successful retry; Windows ACLs and other paths not covered
-F10	Temporary file cleanup	runtime-smoke	Real preflight E20 scratch directories absent after clean exit before harness cleanup; forced exit and blocked I/O not covered
+F10	Temporary file cleanup	runtime-smoke,objects::overwriting_held_c4_object_matches_native_rename_and_consumes_stage	Clean E20 scratch removal; C4 adopts and consumes only after successful rename, preserving the stage on a retryable refusal. Forced-exit and blocked I/O scratch recovery pending
 D01	Database lock and exclusive owner	regressions::exclusive_database_owner_releases_after_exit_and_clears_old_terminal_rows	-
 D02	WAL	storage_indexes::kernel_storage_wal_checkpoint_preserves_a_pinned_reader_and_committed_rows	Live kernel storage writes and pinned read snapshot across blocked and recovered TRUNCATE checkpoint; not crash or power-loss durability
 D03	Crash recovery	ledger::process_recovery_closes_every_old_nonterminal_and_clears_old_terminal_rows	-

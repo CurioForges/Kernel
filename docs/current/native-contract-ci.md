@@ -14,6 +14,8 @@ This workflow tests the Kernel checkout; it neither publishes artifacts to a reg
 - Native elapsed-time checks exercise real outbox deadlines (0/1/10/40 ms), reject early expiry, and check that the same channel remains usable. Recorded duration is a sample, not a timing SLA. Wall-clock changes and suspend/resume require separate isolated native environments; this workflow does not perform them.
 - The ledger and log spool tests inspect journal and synchronization settings on the actual disk-backed SQLite writer connections: WAL and FULL. This records the requested SQLite durability policy, not physical flush completion or power-loss survival.
 
+The fixed 51 open construction IDs and the completion rule are tracked in [the Issue #52 backlog](native-contract-construction.md). This is separate from matrix execution on the release PR.
+
 ## Release handoff: test the exact tree selected by Gitea
 
 - The release PR head must not contain a [GitHub Actions skip directive](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/skip-workflow-runs). In particular, do not open or update it with `release: v<version> [skip ci]` as its head: GitHub skips the `pull_request` workflow in that case.

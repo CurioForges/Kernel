@@ -195,6 +195,100 @@ fn overwrite_reuses_the_same_object_path() {
 }
 
 #[test]
+#[cfg(any(unix, windows))]
+fn overwriting_held_c4_object_matches_native_rename_and_consumes_stage() {
+    use std::io::Read;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let kernel = kernel_with_root(root);
+    let owner = kernel.attach_domain("producer");
+
+    let mut share_delete_options = vec![true];
+    if cfg!(windows) {
+        share_delete_options.push(false);
+    }
+    for share_delete in share_delete_options {
+        let open_reader = |path: &Path| {
+            let mut opts = fs::OpenOptions::new();
+            opts.read(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                opts.share_mode(if share_delete { 7 } else { 3 });
+            }
+            opts.open(path).unwrap()
+        };
+        let logical = format!("out/held-{share_delete}.bin");
+        let original = b"original bytes";
+        let replacement = b"replacement bytes with a different length";
+        let first = put(&owner, root, "producer", &logical, original);
+        let physical = PathBuf::from(first["physical_path"].as_str().unwrap());
+        let mut held = open_reader(&physical);
+
+        let native_target = fixture.path().join(format!("native-target-{share_delete}"));
+        let native_source = fixture.path().join(format!("native-source-{share_delete}"));
+        fs::write(&native_target, original).unwrap();
+        fs::write(&native_source, replacement).unwrap();
+        let native_handle = open_reader(&native_target);
+        let control = fs::rename(&native_source, &native_target);
+        #[cfg(unix)]
+        assert!(control.is_ok(), "{control:?}");
+        #[cfg(windows)]
+        if !share_delete {
+            assert!(control.is_err(), "non-delete-sharing handle must block replacement");
+        }
+
+        let stage_path = stage(root, "producer", &format!("held-{share_delete}.stage"), replacement);
+        let submit = || {
+            owner.send(
+                vec!["kernel.storage".into()],
+                MSG_STORAGE_OBJECT_PUT,
+                json!({"virtual_path": logical, "staging_path": stage_path}),
+                json!({}),
+            );
+            terminal(owner.drain_frames())
+        };
+        let read_index = || {
+            let db = rusqlite::Connection::open_with_flags(
+                root.join("kernel.db"),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            ).unwrap();
+            db.query_row(
+                "SELECT object_id, physical_path, size FROM objects WHERE owner=?1 AND virtual_path=?2",
+                ["producer", &logical],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, u64>(2)?)),
+            ).unwrap()
+        };
+        let initial = read_index();
+        let received = submit();
+        let mut bytes = Vec::new();
+        held.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, original);
+        drop(held);
+        drop(native_handle);
+        let committed = if control.is_err() {
+            assert_eq!(received.status, S::ExecutionFailed, "{:?}", received.data);
+            let error = received.data.unwrap();
+            assert_eq!(error["error"], "object_put_failed");
+            assert!(error["reason"].as_str().unwrap().starts_with("object_rename_failed:"));
+            assert_eq!(fs::read(&physical).unwrap(), original);
+            assert_eq!(fs::read(&stage_path).unwrap(), replacement);
+            assert_eq!(read_index(), initial);
+            submit()
+        } else {
+            received
+        };
+        assert_eq!(committed.status, S::Completed, "{:?}", committed.data);
+        assert_eq!(committed.data.unwrap()["physical_path"], first["physical_path"]);
+        assert!(!Path::new(&stage_path).exists(), "rename must consume the staged file");
+        assert_eq!(fs::read(&physical).unwrap(), replacement);
+        assert_eq!(read_index(), (initial.0, initial.1, replacement.len() as u64));
+        assert_eq!(get(&owner, &logical, None).data.unwrap()["size"], replacement.len());
+    }
+}
+
+#[test]
 fn index_survives_restart() {
     let root = temp_root("restart");
     let db = root.join("kernel.db");

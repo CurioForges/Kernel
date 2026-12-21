@@ -1,0 +1,75 @@
+# Issue #52: fixed construction backlog
+
+Scope: the [72 original coverage points](https://github.com/CurioForges/Kernel/issues/52).
+Snapshot: PR #53 at fb3b692e211870d8034a1c0a9d3f405045840a8f; the GitHub and Gitea mainline
+was e2bda3a9dafb2582c47fb9a466600a0bad5bed17. At this snapshot, 21 points had
+complete mappings, 44 partial, and 7 no mapping. These are construction statuses,
+not six-platform qualification results. The 51 open IDs below stay fixed; record
+delivery against them in the live coverage table rather than deleting them here.
+
+## Completion rule
+
+- To close a point for construction, supply executable cases through the release profile
+  for every applicable contract variant, or cite a supported-platform/contract reason
+  for a variant not applying. An unavailable fixture, missing runner, or unrun test
+  is not a non-applicability reason. Existing tests count only for what they actually assert.
+- Reuse evidence and run only necessary fixture/build checks during construction. Keep
+  the current release-only trigger; run the real six-platform matrix on the release PR.
+- If a test exposes a product defect, retain the predicate and record the defect separately;
+  do not change product behavior here or write a false passing predicate.
+
+Live mappings: [native_contract_coverage.tsv](../../ci/native_contract_coverage.tsv).
+
+| ID | Group | Contract | Starting state | Open boundary at the snapshot |
+|---|---|---|---|---|
+| P02 | Process lifecycle | Unexpected parent death | Partial | Linux sample only; Windows/macOS unexpected-death evidence pending |
+| P04 | Process lifecycle | Normal and forced exit | Partial | Forced-exit assertion differs by platform; not all signals covered |
+| P05 | Process lifecycle | Exit status and signal | Partial | Signals are Unix-specific |
+| P06 | Process lifecycle | PID reuse | Unmapped | No deterministic OS identity reuse test |
+| P07 | Process lifecycle | Handle release | Partial | 32 isolated transport lifetimes return to the native Windows handle or Linux descriptor baseline; not the full supervisor or macOS |
+| I02 | IPC | Endpoint address length | Partial | ASCII lengths around the native pathname or documented pipe boundary: Debian accepts 106/107 and rejects 108, Windows accepts 255/256/257 like direct CreateNamedPipeW. Not a universal Windows ceiling or Unicode test |
+| I03 | IPC | Listener readiness | Partial | Higher-level readiness sample only |
+| I05 | IPC | Message framing | Partial | Round trip; split/coalesced frame combinations pending |
+| I06 | IPC | Large messages and broken pipe | Partial | Real transport-level EOF and native write error after orderly peer close, with an idle live control and same-address reconnect; higher-level domain receipt diagnostics not covered |
+| M01 | Shared memory | Shared mapping create/open | Partial | Native publisher creates a session; same-process and child readers open it, replacement can rejoin, and orderly owner close removes it after readers leave; create/open resource failures not exercised |
+| M02 | Shared memory | Shared mapping permissions | Unmapped | No scoped native access-mode evidence yet; successful opens by the owner identity do not verify permissions |
+| M03 | Shared memory | Atomic layout and alignment | Partial | Actual owner and child validate the aligned 8-byte atomic word at offset zero and baseline epoch; invalid layout rejection not exercised |
+| M04 | Shared memory | Cross-process memory ordering | Partial | Concurrent readers and a native child observe old then committed epochs across explicit synchronization; no architecture-wide memory-ordering stress evidence |
+| M05 | Shared memory | Cross-process ABI | Partial | Same build on each native lane opens the versioned mapping and reads the same baseline and epoch; no mixed-version or mixed-architecture interoperability claim |
+| M07 | Shared memory | Participant or owner death | Partial | Participant failure preserves old publication; forced owner exit before and after commit isolates a new session. Isolated fixture cleanup does not qualify production orphan reclamation (#54) |
+| M08 | Shared memory | Restart, slot reuse and ABA | Partial | Epoch does not wrap; prior-session version is rejected even when an old reader survives. Repeated runtime slot reuse after independent rolling generations still needs evidence |
+| T02 | TCP | IPv4/IPv6 dual stack | Partial | Explicit IPv4 and IPv6 loopback listeners return the same bytes and EOF behavior; wildcard dual-stack binding is not claimed |
+| T03 | TCP | Port reuse and allocation | Partial | IPv4 loopback external bind refusal before domain spawn, then same-port takeover and forwarding after release; wildcard/IPv6 contention not covered |
+| T05 | TCP | Timeout wakes blocked connection | Partial | Rolling retirement closes a held stream (actual EOF or reset, not local read timeout); unrelated timeout classes not covered |
+| T06 | TCP | Relay recovery | Partial | Candidate start failure only; Kernel-Lab managed_port_relay_recovery fixture to adapt |
+| T07 | TCP | Old connection drain | Partial | Holds one IPv4 connection on the old Python generation through the 25s checkpoint and observes close at the retirement deadline; other timing and platform variants need native evidence |
+| F02 | Filesystem | Case sensitivity | Partial | C4 ASCII case variants remain distinct across reopen; does not cover Unicode folding or literal filesystem filename policies |
+| F03 | Filesystem | Unicode and non-UTF-8 paths | Partial | Unicode plus spaces in sample path; OS byte-path variant pending |
+| F04 | Filesystem | Path length and reserved names | Partial | C4 logical CON/NUL.txt and a 304-byte component retain their exact names while actual files use flat generated IDs; not physical OS path limits |
+| F05 | Filesystem | Symlink/hard-link identity | Partial | Windows/Unix hard-link diagnostic, unchanged closed database and no sidecars; open recovers after removing alias. Symlink shared ownership covered on Unix only |
+| F06 | Filesystem | Rename and overwrite | Partial | Logical overwrite; replacement while reader open pending |
+| F07 | Filesystem | Delete open file | Partial | Same-volume native control: Unix unlink with open reader; Windows non-delete-sharing reader rejects unlink and preserves index until close and retry. No claim about other sharing modes or filesystems |
+| F08 | Filesystem | Cross-volume move | Unmapped | Need second isolated volume and contract for fallback/errors |
+| F09 | Filesystem | Filesystem permissions | Partial | Unix owner write denial on the C4 root with unchanged contents and successful retry; Windows ACLs and other paths not covered |
+| F10 | Filesystem | Temporary file cleanup | Partial | Real preflight E20 scratch directories absent after clean exit before harness cleanup; forced exit and blocked I/O not covered |
+| D02 | SQLite | WAL | Partial | Live kernel storage writes and pinned read snapshot across blocked and recovered TRUNCATE checkpoint; not crash or power-loss durability |
+| D04 | SQLite | Durability sync | Partial | Reads WAL and FULL from the two live SQLite writers, not a second connection. VFS/device flush behavior and acknowledged commits after abrupt power loss require separate isolated storage evidence |
+| D06 | SQLite | Native dependency usable | Partial | Runtime launches and opens SQLite; packaging-library inspection separately pending |
+| C01 | Concurrency | Thread resource limits | Unmapped | Need controlled and isolated limit, not exhaustion on shared runner |
+| C03 | Concurrency | Condition variable wait and wake | Partial | Real empty outbox waiter wakes on enqueue and explicit close before the receive deadline; does not cover every wake site, spurious wakes, or last-sender drop |
+| C04 | Concurrency | Blocked worker exit | Partial | Control sessions only |
+| A01 | Time | Monotonic time | Partial | Actual outbox elapsed deadlines (0/1/10/40 ms) never return early and expiry leaves the channel usable; no external clock perturbation or other wait sites |
+| A02 | Time | Wall clock changes | Unmapped | On a disposable native VM, change the wall clock in both directions during an active deadline; compare elapsed expiry and wall-clock records against an unchanged control. Do not change shared hosts |
+| A03 | Time | Suspend/resume | Unmapped | Requires a dedicated native machine or VM with a real suspend/resume witness; record each supported timer policy before and after resume, not a sleep substitute |
+| A04 | Time | Timer resolution | Partial | Measures 0/1/10/40 ms waits through the native outbox; no precision SLA, platform minimum, or latency percentile is asserted |
+| S01 | SDK and environment | Interpreter discovery | Partial | Explicit executable and actual PATH lookup for bare python3 (Windows maps it to python); SDK installer discovery and fallback order are not covered |
+| S04 | SDK and environment | Python venv | Partial | Selection boundary and actual offline pip installation of the production wheel into a clean native venv; Kernel SDK installer provisioning and registry access untested |
+| S05 | SDK and environment | Node/npm and Rust/cargo | Partial | Real npm pack and offline install into a clean consumer; registry transport and independent Cargo package installation remain untested |
+| R01 | Permissions and isolation | Normal vs elevated users | Unmapped | Native jobs do not establish both effective roles |
+| R02 | Permissions and isolation | Resource access permissions | Partial | Unix release binary refuses boot before ledger initialization with an E02 denial and recovers after restoring access; other resources not covered |
+| R03 | Permissions and isolation | Handle inheritance | Partial | Linux pre-exec fork child demonstrably retains the database owner descriptor after parent drop while a new owner can open; post-exec inheritance and other platforms not covered |
+| R04 | Permissions and isolation | Resource exhaustion diagnostic | Partial | Linux transport bind reports native EMFILE under an isolated process descriptor budget, then same-path exchange and cleanup recover; not full-runtime diagnostics, other resources, or other platforms |
+| B01 | Build and distribution | Conditional compilation | Partial | Host target compilation; individual cfg path coverage separately tracked |
+| B02 | Build and distribution | Dynamic dependencies | Partial | Linux release ELF interpreter and DT_NEEDED names resolve to files on the native test host without LD overrides; not clean-host installation, minimum OS, plugin loading, or Windows/macOS |
+| B03 | Build and distribution | Packaging and execute bit | Partial | Runs extracted runtime and compares SDK/template bytes on the four published artifact lanes; Windows Arm and macOS Intel have no release archive |
+| L02 | Diagnostics | Text encoding and line endings | Partial | Valid UTF-8 LF config checks and UTF-8 CRLF config boots; malformed byte inputs and diagnostic stream behavior not covered |
