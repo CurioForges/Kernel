@@ -392,7 +392,7 @@ pub fn node(opts: &Options, sdk_engine: &str, project_engine: &str) -> Result<Pa
     Ok(node)
 }
 
-fn cargo_version(opts: &Options, cargo: &Path) -> Result<String> {
+pub fn cargo_version(opts: &Options, cargo: &Path) -> Result<String> {
     let stdout = process::run(project::cargo_command(cargo, opts).arg("--version"))?;
     stdout
         .split_whitespace()
@@ -429,7 +429,7 @@ pub fn rust(opts: &Options, minimum: &str) -> Result<PathBuf> {
     let (platform, _, _) = dist::platform()?;
     let dir = home()?.join("rust");
     fs::create_dir_all(&dir)?;
-    let channel: toml::Value = dist::get(&dir, config("rust_channel"))?.parse()?;
+    let channel: toml::Value = toml::from_str(&dist::get(&dir, config("rust_channel"))?)?;
     let stable = channel["pkg"]["rust"]["version"]
         .as_str()
         .and_then(|s| s.split_whitespace().next())
@@ -449,7 +449,7 @@ pub fn rust(opts: &Options, minimum: &str) -> Result<PathBuf> {
     let target = dir.join(version);
     let cargo = rust_path(&target);
     if !cargo.is_file() {
-        let release: toml::Value = dist::get(&dir, config("rustup_release"))?.parse()?;
+        let release: toml::Value = toml::from_str(&dist::get(&dir, config("rustup_release"))?)?;
         let rustup = release["version"]
             .as_str()
             .ok_or_else(|| fail("download", "Missing stable rustup version"))?;
