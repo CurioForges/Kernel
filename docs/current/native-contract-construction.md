@@ -7,6 +7,22 @@ complete mappings, 44 partial, and 7 no mapping. These are construction statuses
 not six-platform qualification results. The 51 open IDs below stay fixed; record
 delivery against them in the live coverage table rather than deleting them here.
 
+### I02/I06: native IPC boundary and large-message recovery
+
+The native endpoint suite compares ASCII and multibyte addresses near the
+OS boundary with the direct native bind and exchanges bytes on accepted
+names. Unix pathname limits use UTF-8 bytes; Windows measures UTF-16 code
+units around the documented limit and checks native parity rather than a
+universal hard ceiling. Accepted and refused cases follow the same OS and
+address, not a synthetic length check.
+
+The public Python SDK echoes a payload over 2 MiB through real domain IPC
+in both directions; the correlated receipt must return the complete data,
+then a small follow-up must complete on the same generation. Broken-pipe
+coverage combines actual native endpoint EOF and write failure with the
+existing supervisor writer test that preserves the OS error in diagnostics.
+This does not assert that every disconnection creates a business receipt.
+
 ### M04/M05: native ordering and v1 layout
 
 The release profile checks 128 consecutive publications in a native child.

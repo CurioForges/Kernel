@@ -8,11 +8,11 @@ P06	PID reuse		No deterministic OS identity reuse test
 P07	Handle release	endpoint::split_endpoint_releases_native_resources,process_tree::supervisor_detach_releases_native_process_resources	-
 P08	Retired rolling process cleanup	integration::test_kernel_runtime_observer_supervisor_smooth_update_and_rollback	-
 I01	Native IPC endpoint	endpoint::endpoint_round_trip	-
-I02	Endpoint address length	endpoint::endpoint_address_length_matches_native_bind	ASCII lengths around the native pathname or documented pipe boundary: Debian accepts 106/107 and rejects 108, Windows accepts 255/256/257 like direct CreateNamedPipeW. Not a universal Windows ceiling or Unicode test
+I02	Endpoint address length	endpoint::endpoint_address_length_matches_native_bind,endpoint::multibyte_endpoint_length_matches_native_bind	-
 I03	Listener readiness	endpoint::endpoint_is_connectable_after_bind_before_accept	-
 I04	Blocking reads/writes	outbox::unread_real_process_spools_durable_work_without_blocking_other_domains	-
 I05	Message framing	endpoint::endpoint_round_trip,supervisor::native_contract_io_tests::supervisor_frames_preserve_boundaries_across_native_stream_chunk_shapes	-
-I06	Large messages and broken pipe	large_response::large_checkpoint_query_returns_over_real_pipe_without_replacing_domain,endpoint::endpoint_distinguishes_peer_close_from_an_empty_live_connection	Real transport-level EOF and native write error after orderly peer close, with an idle live control and same-address reconnect; higher-level domain receipt diagnostics not covered
+I06	Large messages and broken pipe	large_response::large_checkpoint_query_returns_over_real_pipe_without_replacing_domain,endpoint::endpoint_distinguishes_peer_close_from_an_empty_live_connection,large_response::python_sdk_keeps_large_payload_and_followup_on_same_domain_transport,supervisor::diagnostic_pipe_tests::broken_pipe_preserves_operating_system_error	-
 I07	Concurrent connection bounds	control_detach::authorized_control_sessions_reuse_bounded_capacity_and_close	-
 I08	Endpoint cleanup	control_detach::control_host_stop_closes_sessions_and_reaps_attached_domain,control_detach::control_endpoint_can_be_rebound_after_orderly_close	-
 M01	Shared mapping create/open	transactions::tests::concurrent_readers_and_child_pin_across_commit,transactions::tests::failed_participant_leaves_old_publication_and_replacement_can_join,transactions::tests::native_mapping_rejects_unknown_session_and_duplicate_create	-

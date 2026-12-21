@@ -7,6 +7,7 @@
 //! 客户端打开方式按平台分流：Windows 命名管道支持文件 API；Unix domain socket
 //! 是套接字文件，必须 `connect()`。
 
+use crate::native_resource_census::native_open_resources;
 use atelier_kernel::edge::endpoint;
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
@@ -119,8 +120,6 @@ fn endpoint_distinguishes_peer_close_from_an_empty_live_connection() {
 
 #[test]
 fn split_endpoint_releases_native_resources() {
-    use crate::native_resource_census::native_open_resources;
-
     const CHILD: &str = "ATELIER_TEST_ENDPOINT_RESOURCE_CHILD";
     let Some(witness) = std::env::var_os(CHILD) else {
         // Keep unrelated test and application threads out of the OS census.
@@ -296,8 +295,7 @@ fn native_endpoint_limit() -> usize {
 
 #[cfg(windows)]
 fn native_endpoint_limit() -> usize {
-    // CreateNamedPipeW's documented full name length. Use ASCII so UTF-16
-    // units and character count agree.
+    // CreateNamedPipeW's documented full name length, in UTF-16 code units.
     256
 }
 
@@ -357,6 +355,17 @@ fn native_bind_error(path: &str) -> Option<(std::io::ErrorKind, Option<i32>)> {
 
 #[test]
 fn endpoint_address_length_matches_native_bind() {
+    check_native_address_lengths("");
+}
+
+#[test]
+fn multibyte_endpoint_length_matches_native_bind() {
+    // Three UTF-8 bytes versus one UTF-16 unit, then a supplementary
+    // scalar (four UTF-8 bytes / two UTF-16 units).
+    check_native_address_lengths("\u{754c}\u{1f680}");
+}
+
+fn check_native_address_lengths(label: &str) {
     #[cfg(unix)]
     let scratch = tempfile::Builder::new()
         .prefix("atl-addr-")
@@ -367,15 +376,23 @@ fn endpoint_address_length_matches_native_bind() {
     #[cfg(windows)]
     let base = format!(r"\\.\pipe\atl-addr-{}-", uuid::Uuid::new_v4().simple());
 
+    let units = |name: &str| {
+        if cfg!(windows) {
+            name.encode_utf16().count()
+        } else {
+            name.len()
+        }
+    };
+    let base = format!("{base}{label}");
     let limit = native_endpoint_limit();
     for len in [limit - 1, limit, limit + 1] {
-        let path = format!("{base}{}", "a".repeat(len - base.len()));
-        assert_eq!(path.len(), len);
+        let path = format!("{base}{}", "a".repeat(len - units(&base)));
+        assert_eq!(units(&path), len);
         // The direct native listener is closed before the application listener
         // binds the identical address, so an allocator collision cannot pass.
         let native_error = native_bind_error(&path);
         let bound = endpoint::bind(&path);
-        println!("address length {len}: direct native bind {native_error:?}");
+        println!("address length {len} OS units: direct native bind {native_error:?}");
         match (native_error, bound) {
             (Some(expected), Err(error)) => {
                 assert_eq!((error.kind(), error.raw_os_error()), expected)
