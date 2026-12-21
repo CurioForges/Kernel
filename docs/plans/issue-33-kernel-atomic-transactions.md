@@ -93,7 +93,8 @@ Supervisor 使用既有每域 operation 锁持有发布者。实际 relay 首次
 | 隔离验证 | 判据与观察 |
 | --- | --- |
 | 最后 Prepare → 帧门 | 夹具在全部 relay ACK 后、最终帧门及 state 锁内暂停，两个端口仍读旧。此处终止候选时，最终存活检查拒绝发布，旧 TCP、IPC、装配保持不变。会话准备拒绝由夹具触发，OS 创建映射失败沿现有错误返回，未注入 OS 映射调用故障。 |
-| relay 控制不可用 | 各 relay 在 ACK 前退出时 Prepare 失败并按旧代恢复。全部 ACK 后，夹具在同一最终帧门终止一个 relay，存活端口接任，替代 relay 加入已提交新代。成功返回后再退出一次 relay，接替仍读新代。另一端口上的旧连接和已启动 IPC 继续归旧代并正常排空。 |
+| relay 控制不可用 | 各 relay 在 ACK 前退出时 Prepare 失败并按旧代恢复。全部 ACK 后、CAS 前，夹具在最终帧门终止一个 relay；其余条件满足，事务仍成功发布，替代 relay 才按已提交版本进入新代。成功返回后再退出一次 relay，接替仍读新代。另一端口上的旧连接和已启动 IPC 继续归旧代并正常排空。 |
+| 同时更新两个域 | 有端口的域在 Prepare 完成后暂停，TCP、SDK 装配与控制查询仍见旧代；同一内核另一个零端口域完成更新且处理器已可调用。放行后首域切换，原 TCP 连接仍走旧代。未覆盖两个带端口域同时切换。 |
 | SQLite 持写锁、History 延迟 | 候选已准备后，用独立 SQLite 连接持有 `BEGIN IMMEDIATE`，同时锁住真正的 Observer History。两个 TCP 端口和真实控制快照已读到新代 PID/路由。在 SQLite 确认报出既有警告后，旧持久保护仍在；解锁再正常接任，声明确认解除旧保护。 |
 | 延迟观察与候选退出 | 用一次性屏障延迟接任通知，TCP、真实 SDK IPC 与 QueryDomainAssembly 已返回新代。在屏障内终止已接任进程，从原生 IPC EOF 观察到该代 `Faulted`；放行迟到的 `Active` 后，镜像及修订仍为 `Faulted`。 |
 
