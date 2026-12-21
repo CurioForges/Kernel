@@ -295,20 +295,23 @@ class CoverageInventoryTests(unittest.TestCase):
         self.assertEqual(coverage["M01"]["status"], "not-run")
         self.assertEqual(coverage["P03"]["status"], "not-run")
 
-    def test_pid_reuse_release_check_is_linux_only(self):
+    def test_pid_reuse_requires_the_actual_platform_witness(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            log = root / "kernel-suite.log"
+            win = "supervisor::job::imp::native_pid_reuse::stale_windows_job_cannot_signal_a_reused_pid"
             for lane in native.LANES:
                 with self.subTest(lane=lane):
-                    linux = lane.startswith("linux-")
+                    linux, windows = lane.startswith("linux-"), lane.startswith("windows-")
                     self.assertEqual("native-pid-reuse" in native.checks(lane, "full"), linux)
                     self.assertNotIn("native-pid-reuse", native.checks(lane, "basic"))
                     evidence = {"lane": lane, "checks": {"native-pid-reuse": {"status": "passed"}}}
                     self.assertEqual(native.coverage(root, evidence)["P06"]["status"],
-                                     "partial" if linux else "not-implemented")
-                    evidence["checks"]["native-pid-reuse"]["status"] = "not-run"
-                    self.assertEqual(native.coverage(root, evidence)["P06"]["status"],
-                                     "not-run" if linux else "not-implemented")
+                                     "partial" if linux else "not-run" if windows else "not-implemented")
+                    evidence["checks"]["kernel-suite"] = {"status": "passed", "log": log.name}
+                    log.write_text(f"test {win} ... ok\n", encoding="utf-8")
+                    row = native.coverage(root, evidence)["P06"]
+                    self.assertEqual(row["evidence"], ["native-pid-reuse"] if linux else [win] if windows else [])
 
     def test_realtime_jump_evidence_does_not_substitute_for_suspend_resume(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -337,43 +340,45 @@ class CoverageInventoryTests(unittest.TestCase):
                         self.assertNotIn("native-time-guest", guest["A02"]["evidence"])
                         self.assertNotIn("native-time-guest", guest["A03"]["evidence"])
 
-    def test_identity_evidence_requires_real_role_step_on_unix_full_only(self):
+    def test_identity_evidence_requires_a_real_lane_specific_role_step(self):
         with tempfile.TemporaryDirectory() as directory:
             for lane in native.LANES:
                 with self.subTest(lane=lane):
-                    unix = not lane.startswith("windows-")
-                    self.assertEqual("native-unix-roles" in native.checks(lane, "full"), unix)
-                    self.assertNotIn("native-unix-roles", native.checks(lane, "basic"))
+                    roles = "native-windows-roles" if lane.startswith("windows-") else "native-unix-roles"
+                    self.assertIn(roles, native.checks(lane, "full"))
+                    self.assertNotIn(roles, native.checks(lane, "basic"))
                     evidence = {"lane": lane, "checks": {
                         "native-resource-permissions": {"status": "passed"}}}
-                    self.assertEqual(native.coverage(Path(directory), evidence)["R01"]["status"],
-                                     "not-run" if unix else "not-implemented")
-                    evidence["checks"]["native-unix-roles"] = {"status": "passed"}
-                    self.assertEqual(native.coverage(Path(directory), evidence)["R01"]["status"],
-                                     "partial" if unix else "not-implemented")
+                    self.assertEqual(native.coverage(Path(directory), evidence)["R01"]["status"], "not-run")
+                    evidence["checks"][roles] = {"status": "passed"}
+                    self.assertEqual(native.coverage(Path(directory), evidence)["R01"]["status"], "observed")
 
-    def test_thread_resources_require_capacity_and_linux_native_refusal(self):
+    def test_thread_and_process_limits_use_lane_specific_cases(self):
         with tempfile.TemporaryDirectory() as directory:
-            out = Path(directory)
-            log = out / "kernel-suite.log"
-            cap = "control_detach::authorized_control_sessions_reuse_bounded_capacity_and_close"
-            refusal = "native_thread_limit::control_listener_reports_native_thread_limit_and_recovers"
+            root = Path(directory)
+            log = root / "kernel-suite.log"
+            refs = {key: cases for key, _, cases, _ in native.inventory()}
             for lane in native.LANES:
                 with self.subTest(lane=lane):
-                    evidence = {"lane": lane, "checks": {
-                        "kernel-suite": {"status": "passed", "log": log.name}}}
-
-                    def observe(*cases):
-                        log.write_text("".join(f"test {case} ... ok\n" for case in cases), encoding="utf-8")
-                        return native.coverage(out, evidence)["C01"]
-
-                    linux = lane.startswith("linux-")
-                    self.assertEqual(observe()["status"], "not-run")
-                    self.assertEqual(observe(refusal)["status"], "not-run")
-                    self.assertEqual(observe(cap)["status"], "not-run" if linux else "partial")
-                    result = observe(cap, refusal)
-                    self.assertEqual(result["status"], "partial")
-                    self.assertEqual(result["evidence"], [cap, refusal] if linux else [cap])
+                    evidence = {"lane": lane, "checks": {"kernel-suite": {
+                        "status": "passed", "log": log.name}}}
+                    powers = {"linux": ("native_thread_limit::", ("endpoint::", "native_resource_limit::")),
+                              "windows": ("native_windows_limits::", ("native_windows_limits::",)),
+                              "macos": (None, ("native_resource_limit::",))}
+                    thread_prefix, process_prefixes = powers[lane.split("-", 1)[0]]
+                    cap = refs["C01"][0]
+                    log.write_text(f"test {cap} ... ok\n", encoding="utf-8")
+                    rows = native.coverage(root, evidence)
+                    self.assertEqual(rows["C01"]["status"], "not-run" if thread_prefix else "partial")
+                    self.assertEqual(rows["R04"]["status"], "not-run")
+                    names = refs["C01"] + refs["R04"]
+                    log.write_text("".join(f"test {case} ... ok\n" for case in names), encoding="utf-8")
+                    rows = native.coverage(root, evidence)
+                    threads = [name for name in refs["C01"][1:] if thread_prefix and name.startswith(thread_prefix)]
+                    self.assertEqual(rows["C01"]["evidence"], [cap, *threads])
+                    self.assertEqual(rows["C01"]["status"], "partial")
+                    self.assertEqual(rows["R04"]["evidence"], [name for name in refs["R04"] if name.startswith(process_prefixes)])
+                    self.assertEqual(rows["R04"]["status"], "observed")
 
     def test_process_evidence_uses_only_applicable_platform_cases(self):
         with tempfile.TemporaryDirectory() as directory:

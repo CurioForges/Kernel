@@ -4,7 +4,7 @@ P02	Unexpected parent death	parent_death::sigkill_of_running_kernel_reclaims_its
 P03	Process-tree reclamation	process_tree::stopping_a_domain_takes_the_whole_tree_and_does_not_hang	-
 P04	Normal and forced exit	integration::test_explicit_stop_does_not_auto_restart,control_detach::control_host_stop_closes_sessions_and_reaps_attached_domain,control_detach::control_host_sigint_closes_sessions_and_reaps_attached_domain,shutdown::headless_stop_signal_reclaims_domain_before_host_exits,shutdown::forced_host_exit_reclaims_windows_job_tree,diagnostics::killed_child_reports_sigkill_not_an_exit_code	-
 P05	Exit status and signal	diagnostics::natural_child_exit_has_original_code,diagnostics::successful_child_exit_has_zero_code_without_signal,diagnostics::natural_child_signal_is_observed_before_cleanup,diagnostics::killed_child_reports_sigkill_not_an_exit_code	-
-P06	PID reuse	native-pid-reuse	Real PID/PGID reuse and stale cleanup are covered for the Linux process guard; deterministic Windows and macOS identity reuse remains open
+P06	PID reuse	native-pid-reuse,supervisor::job::imp::native_pid_reuse::stale_windows_job_cannot_signal_a_reused_pid	Real numeric PID reuse is required for Linux guard and Windows Job; deterministic macOS reuse remains open
 P07	Handle release	endpoint::split_endpoint_releases_native_resources,process_tree::supervisor_detach_releases_native_process_resources	-
 P08	Retired rolling process cleanup	integration::test_kernel_runtime_observer_supervisor_smooth_update_and_rollback	-
 I01	Native IPC endpoint	endpoint::endpoint_round_trip	-
@@ -46,7 +46,7 @@ D03	Crash recovery	ledger::process_recovery_closes_every_old_nonterminal_and_cle
 D04	Durability sync	services::ledger::tests::persistent_ledger_writer_uses_wal_full_sync,services::logs::log_spool::tests::persistent_log_spool_writer_uses_wal_full_sync,ledger::native_forced_exit_recovers_confirmed_durable_receipt_from_uncheckpointed_wal	-
 D05	Live database contention	preflight::live_sqlite_contention_reports_pending_initialization_and_recovers	-
 D06	Native dependency usable	native-libraries	-
-C01	Thread resource limits	control_detach::authorized_control_sessions_reuse_bounded_capacity_and_close,native_thread_limit::control_listener_reports_native_thread_limit_and_recovers	Kernel session worker cap is tested on every lane; native OS thread refusal and retry are tested on Linux only
+C01	Thread resource limits	control_detach::authorized_control_sessions_reuse_bounded_capacity_and_close,native_thread_limit::control_listener_reports_native_thread_limit_and_recovers,native_windows_limits::reserved_address_space_refuses_a_control_listener_thread_then_recovers	Linux and Windows test actual OS thread refusal plus recovery at the same endpoint; macOS still only checks the kernel session cap
 C02	Lock contention	registration::runtime_queries_finish_while_handler_registration_writes_the_domain_table	-
 C03	Condition variable wait and wake	services::outbox::tests::blocked_outbox_receiver_wakes_for_enqueue_and_close,services::outbox::native_outbox_wait_tests::false_wakes_neither_return_early_nor_restart_the_elapsed_deadline,services::outbox::native_outbox_wait_tests::dropping_last_sender_wakes_receiver_without_waiting_for_timeout	-
 C04	Blocked worker exit	control_detach::control_host_stop_closes_sessions_and_reaps_attached_domain,services::outbox::tests::blocked_outbox_receiver_wakes_for_enqueue_and_close,supervisor::native_contract_io_tests::idle_native_reader_exits_on_stop_and_on_orderly_peer_close	-
@@ -61,10 +61,10 @@ S03	Command argument quoting	runtime-smoke	-
 S04	Python venv	sdk_cli::sdk_help_never_uses_an_ancestor_venv,python-wheel,sdk-install-python	-
 S05	Node/npm and Rust/cargo	rust-sdk-suite,rust-sdk-interop,npm-package,sdk-install-node,sdk-install-rust	-
 S06	Working directory	runtime-smoke	-
-R01	Normal vs elevated users	native-unix-roles	Linux and macOS run the equivalent fixture as ordinary uid and root; Windows requires a separate real ordinary and administrator token case
+R01	Normal vs elevated users	native-unix-roles,native-windows-roles	-
 R02	Resource access permissions	native-resource-permissions	-
 R03	Handle inheritance	services::ledger::tests::native_inheritance::database_owner_is_not_inherited_across_native_spawn,regressions::database_owner_reopens_while_forked_child_holds_inherited_descriptor	-
-R04	Resource exhaustion diagnostic	endpoint::endpoint_bind_reports_descriptor_exhaustion_and_recovers,native_resource_limit::descriptor_limit_preserves_spawn_fault_and_allows_retry	Unix supervisor denies a partially prepared domain with native EMFILE, fault status, no PID or leaked endpoint, then successfully retries; no Windows native limit case
+R04	Resource exhaustion diagnostic	endpoint::endpoint_bind_reports_descriptor_exhaustion_and_recovers,native_resource_limit::descriptor_limit_preserves_spawn_fault_and_allows_retry,native_windows_limits::job_process_limit_preserves_domain_fault_and_allows_retry	-
 B01	Conditional compilation	native-compiler-cfg,kernel-suite,release-build,parent_death::sigkill_of_running_kernel_reclaims_its_domain_group_without_sdk,control_detach::control_host_sigint_closes_sessions_and_reaps_attached_domain,shutdown::forced_host_exit_reclaims_windows_job_tree,control_detach::control_host_stop_closes_sessions_and_reaps_attached_domain,process_tree::stopping_a_domain_takes_the_whole_tree_and_does_not_hang	-
 B02	Dynamic dependencies	native-libraries	-
 B03	Packaging and execute bit	runtime-bundle	-

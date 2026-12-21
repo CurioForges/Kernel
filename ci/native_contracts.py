@@ -90,16 +90,24 @@ def coverage(out, evidence):
             continue
         if key == "A02" and evidence["lane"] == "linux-arm64":
             applicable = [ref for ref in refs if ref != "native-time-guest"]
-        if key in {"A02", "P06"} and lane_os != "linux":
+        if key == "P06":
+            if lane_os == "macos":
+                rows[key] = {"contract": label, "status": "not-implemented", "evidence": [], "remaining": note}
+                continue
+            applicable = [ref for ref in refs if ("::" in ref) == (lane_os == "windows")]
+        if key == "A02" and lane_os != "linux":
             rows[key] = {"contract": label, "status": "not-implemented", "evidence": [], "remaining": note}
             continue
-        if key == "R01" and lane_os == "windows":
-            rows[key] = {"contract": label, "status": "not-implemented", "evidence": [], "remaining": note}
-            continue
-        if key == "C01" and lane_os != "linux":
-            applicable = [ref for ref in refs if not ref.startswith("native_thread_limit::")]
-        if key == "R04" and lane_os == "macos":
-            applicable = [ref for ref in refs if not ref.startswith("endpoint::")]
+        if key == "R01":
+            applicable = ["native-windows-roles" if lane_os == "windows" else "native-unix-roles"]
+        if key == "C01":
+            prefixes = {"linux": "native_thread_limit::", "windows": "native_windows_limits::"}
+            applicable = [ref for ref in refs if ref.startswith("control_detach::") or
+                          (lane_os in prefixes and ref.startswith(prefixes[lane_os]))]
+        if key == "R04":
+            prefix = {"linux": ("endpoint::", "native_resource_limit::"),
+                      "macos": ("native_resource_limit::",), "windows": ("native_windows_limits::",)}
+            applicable = [ref for ref in refs if ref.startswith(prefix[lane_os])]
         if key == "R03" and lane_os != "linux":
             applicable = [ref for ref in refs if not ref.startswith("regressions::")]
         if key == "B01":
@@ -144,7 +152,7 @@ def checks(lane, profile):
                      + (("native-time-guest",) if lane == "linux-x64" else ())
                      + ("native-libraries",)
                       + ("native-resource-permissions", "native-cross-volume")
-                     + (("native-unix-roles",) if not lane.startswith("windows-") else ())
+                     + (("native-windows-roles",) if lane.startswith("windows-") else ("native-unix-roles",))
                      + (("runtime-bundle",) if lane in RELEASE_LANES else ())
                      if profile == "full" else ())
 
@@ -423,7 +431,11 @@ def run_lane(args):
             native_cases = (*CFG_CASES[args.lane.split("-", 1)[0]],
                             "transactions::tests::native_read_only_mapping_cannot_be_promoted_to_shared_write",
                             "services::ledger::tests::native_inheritance::database_owner_is_not_inherited_across_native_spawn")
-            if not args.lane.startswith("windows-"):
+            if args.lane.startswith("windows-"):
+                native_cases += ("supervisor::job::imp::native_pid_reuse::stale_windows_job_cannot_signal_a_reused_pid",
+                                 "native_windows_limits::job_process_limit_preserves_domain_fault_and_allows_retry",
+                                 "native_windows_limits::reserved_address_space_refuses_a_control_listener_thread_then_recovers")
+            else:
                 native_cases += ("native_resource_limit::descriptor_limit_preserves_spawn_fault_and_allows_retry",)
             native_cases += ("control_detach::authorized_control_sessions_reuse_bounded_capacity_and_close",)
             if args.lane.startswith("linux-"):
@@ -468,7 +480,12 @@ def run_lane(args):
             if args.profile == "full":
                 step("native-resource-permissions", [sys.executable, ROOT / "ci/native_c4_permissions.py", exe],
                      120, env=env)
-                if not args.lane.startswith("windows-"):
+                if args.lane.startswith("windows-"):
+                    step("native-windows-roles", ["powershell.exe", "-NoProfile", "-NonInteractive",
+                                                  "-ExecutionPolicy", "Bypass", "-File",
+                                                  ROOT / "ci/native_windows_roles.ps1", "-Executable", exe],
+                         120, env=env)
+                else:
                     step("native-unix-roles", ["sudo", "-n", sys.executable,
                                                ROOT / "ci/native_unix_roles.py", exe],
                          120, env=env)

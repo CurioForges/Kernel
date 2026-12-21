@@ -7,7 +7,7 @@ complete mappings, 44 partial, and 7 no mapping. These are construction statuses
 not six-platform qualification results. The 51 open IDs below stay fixed; record
 delivery against them in the live coverage table rather than deleting them here.
 
-### P06: real Linux PID reuse
+### P06: real Linux and Windows PID reuse
 
 A separate Linux release check runs the actual guard in a private PID namespace
 and mounts a procfs for that namespace only. It observes that the leader's
@@ -15,7 +15,10 @@ numeric PID cannot be recycled while the guard holds the session, and is
 recycled into a new process group after releasing and reaping the guard.
 Repeated cleanup on the old handles must leave the replacement group able to
 reply over its own pipe. The test never changes the host PID allocator.
-Windows and macOS reuse are not covered by this fixture.
+Windows uses a bounded churn fixture with one live child, retaining retired
+Job handles but closing exited process handles. It requires actual numeric PID
+reuse and verifies that terminating and closing the old Job cannot affect the
+replacement. This passed on native Windows x64. macOS reuse remains open.
 
 ### A02/A03: isolated system time changes and suspend/resume
 
@@ -36,7 +39,7 @@ cpio and BusyBox. Use a guest kernel with ACPI S3, devtmpfs and the serial
 console built in. Default TCG needs no nested virtualization. The full
 Linux x64 lane reads ATELIER_NATIVE_TIME_GUEST_KERNEL and retains its trace.
 
-### R01: real Unix identity comparison
+### R01: native ordinary and elevated identities
 
 Linux and macOS full lanes launch the same release executable under a real
 ordinary uid and effective uid 0. Ordinary startup must work with its own
@@ -45,8 +48,12 @@ directories are private to root. The same privileged-only fixture must then
 reach readiness under root. The fixture checks the live process identity and
 ledger owner for both successful boots. It uses disposable hosted machines
 with the existing noninteractive sudo capability; no users or policy are
-changed. Windows remains open: an administrator runner alone is not evidence
-of ordinary-user behavior.
+changed. Windows uses an elevated disposable runner and the built-in
+LocalService token for the ordinary and denied cases. The same executable
+must reach readiness under ordinary access, reject the protected database
+with the matching E02 diagnostic as LocalService, and start under the
+elevated token. The Windows fixture is wired but has not run under an
+elevated runner during construction.
 
 ### C01: control listener thread resources
 
@@ -55,18 +62,23 @@ session workers, the next request held pending, and service resuming when a
 worker slot is freed. On Linux an additional disposable process limits only
 its own virtual address space, so a new listener thread cannot reserve its
 stack. The test checks the native OS error, cleanup of the listener endpoint,
-and a successful control ping after restoring the limit. Windows and macOS
-native thread-start refusal are not demonstrated by the session-cap test.
+and a successful control ping after restoring the limit. Windows reserves
+address space without committing memory inside an isolated test process and
+checks native thread-start refusal and recovery on the same pipe. This passed
+on Windows x64. macOS still only has the session-cap case.
 
-### R04: Unix domain startup resource diagnostics
+### R04: native domain startup resource diagnostics
 
 Only a disposable test subprocess lowers its own soft descriptor limit,
 reserves at most 48 descriptors, and exposes just one slot for the two
 managed-domain endpoints. The real supervisor reports the domain and EMFILE,
 marks it Faulted, and leaves no PID, fixture side effect or socket path.
 After restoring the process budget, the same domain starts and detaches.
-The Unix case supplements the Linux transport-level test. It is not Windows
-handle exhaustion, a host limit change or a thread-resource test.
+The Unix case supplements the Linux transport-level test. On Windows, a
+disposable Job sets an active-process quota, checks the real native quota
+error and Faulted state with no domain PID or side effect, restores the
+quota, then starts and detaches the same domain. This passed on Windows x64.
+Neither fixture modifies host-wide limits.
 
 ### R03: native handle inheritance
 
