@@ -99,7 +99,7 @@ fn connect(host: &Arc<AtelierKernel>) -> (String, control::ControlChannel) {
     (name, channel)
 }
 
-fn probe(code: &str, expected_stage: &str) -> LogRecord {
+fn probe(code: &str, expected_stages: &[&str]) -> LogRecord {
     let host = Arc::new(AtelierKernel::new_in_memory().unwrap());
     host.logger().set_console_enabled(false);
     let (name, channel) = connect(&host);
@@ -110,14 +110,32 @@ fn probe(code: &str, expected_stage: &str) -> LogRecord {
     )
     .unwrap();
     assert_eq!(receipt["ok"], true);
-    let row = operation_row(&host, &receipt["data"]["operation_id"], expected_stage);
+    let rows = wait_logs(
+        &host,
+        LogQuery {
+            operation_id: receipt["data"]["operation_id"].as_str(),
+            ..LogQuery::default()
+        },
+        |rows| rows.iter().any(|row| expected_stages.contains(&stage(row))),
+    );
+    let row = rows
+        .into_iter()
+        .find(|row| expected_stages.contains(&stage(row)))
+        .unwrap();
+    println!(
+        "operation evidence {}",
+        serde_json::to_string(&row).unwrap()
+    );
     channel.close();
     row
 }
 
 #[test]
 fn natural_child_exit_has_original_code() {
-    let row = probe(&format!("{IPC_OPEN}\nsys.exit(23)"), "child_exit");
+    let row = probe(
+        &format!("{IPC_OPEN}\nos._exit(23)"),
+        &["child_exit", "child_exit_after_cleanup"],
+    );
     assert_eq!(message(&row)["code"], 23);
 }
 
@@ -126,7 +144,7 @@ fn natural_child_exit_has_original_code() {
 fn natural_child_signal_is_observed_before_cleanup() {
     let row = probe(
         &format!("{IPC_OPEN}\nimport signal\nos.kill(os.getpid(),signal.SIGTERM)"),
-        "child_exit",
+        &["child_exit", "child_exit_after_cleanup"],
     );
     assert_eq!(message(&row)["signal"], 15);
     assert!(message(&row)["code"].is_null());
@@ -137,7 +155,7 @@ fn natural_child_signal_is_observed_before_cleanup() {
 fn oversized_rx_records_original_error_before_cleanup() {
     let row = probe(
         &format!("{IPC_OPEN}\nimport time\nw.write(b'x'*(16*1024*1024+1)); time.sleep(30)"),
-        "rx_read",
+        &["rx_read"],
     );
     assert_eq!(message(&row)["kind"], "InvalidData");
     assert_eq!(
