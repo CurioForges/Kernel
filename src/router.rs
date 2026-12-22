@@ -1083,6 +1083,7 @@ impl KernelRouter {
             }
             DomainToKernelFrame::Log(payload) => {
                 let mut record = payload.into_record();
+                record.lifecycle = None;
                 record.source_domain = Some(authenticated_domain.to_string());
                 if record.component.is_empty() {
                     record.component = authenticated_domain.to_string();
@@ -2294,12 +2295,12 @@ impl KernelRouter {
             MSG_RESTART_DOMAIN => "restart",
             _ => "update",
         };
-        let diagnostics = ProcessDiagnostics::operation(operation, target_domain);
+        let diagnostics = ProcessDiagnostics::operation(self.logger(), operation, target_domain);
         let failure = |stage, error: &crate::supervisor::SupervisorError| {
             if !diagnostics.has_fault() {
                 diagnostics.record_error(stage, error, true);
             }
-            diagnostics.snapshot(false)
+            diagnostics.receipt(false)
         };
 
         match msg.message_type.as_str() {
@@ -2311,7 +2312,10 @@ impl KernelRouter {
                             source_domain,
                             msg,
                             ContractStatus::ExecutionFailed,
-                            Some(json!({ "error": "missing_domain", "reason": "domain parameter required" })),
+                            Some({
+                                diagnostics.record("validation", json!({"message":"domain parameter required"}), true);
+                                json!({"error":"missing_domain","reason":"domain parameter required","diagnostics":diagnostics.receipt(false)})
+                            }),
                         );
                         return;
                     }
@@ -2331,8 +2335,8 @@ impl KernelRouter {
                                 msg,
                                 ContractStatus::ExecutionFailed,
                                 Some({
-                                    diagnostics.record("validation", json!({}), true);
-                                    json!({"error":"invalid_spec","reason":e.to_string(),"diagnostics":diagnostics.snapshot(false)})
+                                    diagnostics.record_error("validation", &e, true);
+                                    json!({"error":"invalid_spec","reason":e.to_string(),"diagnostics":diagnostics.receipt(false)})
                                 }),
                             );
                             return;
@@ -2371,16 +2375,19 @@ impl KernelRouter {
                             source_domain,
                             msg,
                             ContractStatus::ExecutionFailed,
-                            Some(json!({ "error": "missing_domain", "reason": "domain parameter required" })),
+                            Some({
+                                diagnostics.record("validation", json!({"message":"domain parameter required"}), true);
+                                json!({"error":"missing_domain","reason":"domain parameter required","diagnostics":diagnostics.receipt(false)})
+                            }),
                         );
                         return;
                     }
                 };
                 let stopped = sup.stop_operation(domain_id, &diagnostics);
                 let mut data =
-                    json!({"domain_id":domain_id,"status":"stopped","was_running":stopped});
+                    json!({"domain_id":domain_id,"status":"stopped","was_running":stopped,"operation_id":diagnostics.id});
                 if diagnostics.has_fault() {
-                    data["diagnostics"] = diagnostics.snapshot(false);
+                    data["diagnostics"] = diagnostics.receipt(false);
                 }
                 self.complete_kernel_internal_target(
                     source_domain,
@@ -2397,7 +2404,10 @@ impl KernelRouter {
                             source_domain,
                             msg,
                             ContractStatus::ExecutionFailed,
-                            Some(json!({ "error": "missing_domain", "reason": "domain parameter required" })),
+                            Some({
+                                diagnostics.record("validation", json!({"message":"domain parameter required"}), true);
+                                json!({"error":"missing_domain","reason":"domain parameter required","diagnostics":diagnostics.receipt(false)})
+                            }),
                         );
                         return;
                     }
@@ -2429,7 +2439,10 @@ impl KernelRouter {
                             source_domain,
                             msg,
                             ContractStatus::ExecutionFailed,
-                            Some(json!({ "error": "missing_domain", "reason": "domain parameter required" })),
+                            Some({
+                                diagnostics.record("validation", json!({"message":"domain parameter required"}), true);
+                                json!({"error":"missing_domain","reason":"domain parameter required","diagnostics":diagnostics.receipt(false)})
+                            }),
                         );
                         return;
                     }
@@ -2449,8 +2462,8 @@ impl KernelRouter {
                                 msg,
                                 ContractStatus::ExecutionFailed,
                                 Some({
-                                    diagnostics.record("validation", json!({}), true);
-                                    json!({"error":"invalid_spec","reason":e.to_string(),"diagnostics":diagnostics.snapshot(false)})
+                                    diagnostics.record_error("validation", &e, true);
+                                    json!({"error":"invalid_spec","reason":e.to_string(),"diagnostics":diagnostics.receipt(false)})
                                 }),
                             );
                             return;

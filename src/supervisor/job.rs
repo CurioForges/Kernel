@@ -58,6 +58,11 @@ mod imp {
             Self { pid, job }
         }
 
+        // Closing the job after the leader exits releases any inherited output handles.
+        pub(crate) fn release(&mut self) {
+            self.job.take();
+        }
+
         pub(crate) fn has_job(&self) -> bool {
             self.job.is_some()
         }

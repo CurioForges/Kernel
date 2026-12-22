@@ -120,7 +120,7 @@ For CLI usage and JSON migration see [Control Pipe handler discovery](../operati
 
 ### Lifecycle operation diagnostics
 
-`kernel.supervisor` StartDomain, RestartDomain, and UpdateDomain may return an `operation_id` in successful receipt data. A failed call can carry `data.diagnostics` alongside its existing error and reason. Python, Node.js, and Rust expose that payload as `DomainRequestError.data`. StopDomain retains its existing `completed` envelope and can include diagnostics when process cleanup remains incomplete. Use authenticated host control to query asynchronous failures and subprocess output. See [process diagnostics](../capabilities/process-diagnostics.md).
+`kernel.supervisor` StartDomain, RestartDomain, and UpdateDomain may return an `operation_id` in successful receipt data. A failed call can carry `data.diagnostics` alongside its existing error and reason. Python, Node.js, and Rust expose that payload as `DomainRequestError.data`. StopDomain retains its existing `completed` envelope and can include diagnostics when process cleanup remains incomplete. Use `kernel.logger.QueryLogs` with `operation_id` to retrieve associated lifecycle records and subprocess output through existing Logger access. See [process diagnostics](../capabilities/process-diagnostics.md).
 
 ## Event Stream Delivery Contract
 

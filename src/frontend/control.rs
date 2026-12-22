@@ -376,16 +376,14 @@ fn dispatch(host: &ControlHost, session: &mut Session, request: &Value) -> (Valu
                 "detach" => ("detach", request["domain"].as_str()),
                 _ => ("update", request["domain"].as_str()),
             };
-            let diagnostics = ProcessDiagnostics::operation(operation, domain);
+            let diagnostics = ProcessDiagnostics::operation(host.supervisor.router().logger(), operation, domain);
             let (mut response, next) = match operation {
                 "attach" => attach(&host.supervisor, id, request, &diagnostics),
                 "detach" => detach(&host.supervisor, id, request, &diagnostics),
                 _ => update(&host.supervisor, id, request, &diagnostics),
             };
             if response["ok"] == true {
-                if operation != "detach" {
-                    response["data"]["operation_id"] = json!(diagnostics.id);
-                }
+                response["data"]["operation_id"] = json!(diagnostics.id);
             } else {
                 if !diagnostics.has_fault() {
                     let stage = match response["error"].as_str() {
@@ -394,9 +392,9 @@ fn dispatch(host: &ControlHost, session: &mut Session, request: &Value) -> (Valu
                         Some("shutting_down") => "shutdown",
                         _ => "lifecycle_operation",
                     };
-                    diagnostics.record(stage, json!({}), true);
+                    diagnostics.record(stage, json!({"message":response["message"]}), true);
                 }
-                response["diagnostics"] = diagnostics.snapshot(true);
+                response["diagnostics"] = diagnostics.receipt(true);
             }
             (response, next)
         }
@@ -413,7 +411,7 @@ fn dispatch(host: &ControlHost, session: &mut Session, request: &Value) -> (Valu
                         "domain_id":domain, "pid":state.pid(),
                         "status":status_value(host.supervisor.router().domain_status(domain)),
                         "restarts":state.restart_count(),
-                        "diagnostics":state.diagnostics(),
+                        "operation_id":state.operation_id(),
                     }))
                     });
                 let response = match data {

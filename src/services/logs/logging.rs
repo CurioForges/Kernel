@@ -30,6 +30,7 @@ pub struct LogQuery<'a> {
     pub phase: Option<&'a str>,
     pub since_ts: Option<f64>,
     pub source_domain: Option<&'a str>,
+    pub operation_id: Option<&'a str>,
     /// 关键词：对 message 做大小写无关的包含匹配（%/_/\\ 自动转义）。
     pub keyword: Option<&'a str>,
 }
@@ -44,6 +45,7 @@ impl Default for LogQuery<'_> {
             phase: None,
             since_ts: None,
             source_domain: None,
+            operation_id: None,
             keyword: None,
         }
     }
@@ -88,6 +90,12 @@ impl<'a> LogQuery<'a> {
                 .or_else(|| params.get("domain"))
                 .or_else(|| params.get("source_domain"))
                 .and_then(serde_json::Value::as_str),
+            operation_id: match params.get("operation_id") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(value) => Some(value.as_str().filter(|id| !id.is_empty()).ok_or_else(|| {
+                    StorageError::InvalidLogQuery("operation_id must be a nonempty string".into())
+                })?),
+            },
             keyword: params
                 .get("keyword")
                 .or_else(|| params.get("query"))
@@ -155,7 +163,8 @@ impl LogStore {
                 component TEXT DEFAULT '',
                 message TEXT NOT NULL,
                 phase TEXT DEFAULT '',
-                source_domain TEXT
+                source_domain TEXT,
+                lifecycle TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_{LOGS_TABLE}_ts ON {LOGS_TABLE}(ts);
             CREATE INDEX IF NOT EXISTS idx_{LOGS_TABLE}_level ON {LOGS_TABLE}(level);
@@ -168,14 +177,18 @@ impl LogStore {
         let present = {
             let mut stmt = conn_writer.prepare("PRAGMA table_info(hub_logs)")?;
             let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
-            names
-                .collect::<Result<Vec<_>, _>>()?
-                .iter()
-                .any(|n| n == "source_domain")
+            names.collect::<Result<Vec<_>, _>>()?
         };
-        if !present {
+        if !present.iter().any(|name| name == "source_domain") {
             conn_writer.execute_batch("ALTER TABLE hub_logs ADD COLUMN source_domain TEXT;")?;
         }
+        if !present.iter().any(|name| name == "lifecycle") {
+            conn_writer.execute_batch("ALTER TABLE hub_logs ADD COLUMN lifecycle TEXT;")?;
+        }
+        conn_writer.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_hub_logs_operation
+             ON hub_logs(json_extract(lifecycle,'$.operation_id')) WHERE lifecycle IS NOT NULL;",
+        )?;
 
         // 历史数据规范化：level 统一为大写。早期业务域日志按 SDK 原样写入小写（info/warn/error），
         // 而查询与内核自身日志都以大写为规范形式；不统一会导致按级别筛选漏掉全部域日志。
@@ -320,6 +333,7 @@ impl LogStore {
             phase,
             since_ts,
             source_domain,
+            operation_id,
             keyword,
         } = *query;
         if limit == 0
@@ -334,7 +348,7 @@ impl LogStore {
         let _guard = self.query_gate.as_ref().map(|g| g.lock());
         let conn = self.query_conn.lock();
         let mut sql = format!(
-            "SELECT id, ts, level, layer, component, message, phase, source_domain FROM {LOGS_TABLE} WHERE 1=1"
+            "SELECT id, ts, level, layer, component, message, phase, source_domain, lifecycle FROM {LOGS_TABLE} WHERE 1=1"
         );
         let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
 
@@ -400,6 +414,10 @@ impl LogStore {
             }
         }
 
+        if let Some(operation_id) = operation_id {
+            sql.push_str(" AND lifecycle IS NOT NULL AND json_extract(lifecycle,'$.operation_id') = ?");
+            params_vec.push(Box::new(operation_id.to_string()));
+        }
         if let Some(id) = before_id {
             sql.push_str(" AND id < ?");
             params_vec.push(Box::new(id));
@@ -411,7 +429,13 @@ impl LogStore {
         let param_refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
 
         let rows = stmt.query_map(param_refs.as_slice(), |row| {
+            let lifecycle = row.get::<_, Option<String>>(8)?.map(|text| {
+                serde_json::from_str(&text).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(8, rusqlite::types::Type::Text, Box::new(error))
+                })
+            }).transpose()?;
             Ok(LogRecord {
+                lifecycle,
                 source_domain: row.get(7)?,
                 id: Some(row.get(0)?),
                 ts: row.get(1)?,
@@ -758,6 +782,7 @@ impl KernelLogHub {
             done,
             state: None,
             source_instance: None,
+            lifecycle: None,
         });
     }
 
@@ -779,6 +804,7 @@ impl KernelLogHub {
             done: false,
             state: None,
             source_instance: None,
+            lifecycle: None,
         });
     }
 

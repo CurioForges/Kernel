@@ -33,6 +33,9 @@ pub enum ProgressState {
 /// 3. **Console Only**: `console_only=true` (high-frequency heartbeats). Printed only to terminal, excluded from both `hub_logs` and SSE fanout.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LogRecord {
+    /// Kernel-assigned correlation for supervised process output and lifecycle events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<LifecycleLog>,
     /// Kernel-bound origin; None for historical records predating this field.
     #[serde(default)]
     pub source_domain: Option<String>,
@@ -76,9 +79,19 @@ pub struct LogRecord {
     pub source_instance: Option<u64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LifecycleLog {
+    pub operation_id: uuid::Uuid,
+    pub operation: String,
+    pub generation: Option<u64>,
+    pub pid: Option<u32>,
+    pub stage: String,
+}
+
 impl Default for LogRecord {
     fn default() -> Self {
         Self {
+            lifecycle: None,
             source_domain: None,
             id: None,
             ts: now_secs_f64(),

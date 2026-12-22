@@ -64,10 +64,10 @@ UTF-8、一行一个 JSON、`\n` 分隔（`\r\n` 也接受）。
 | :--- | :--- | :--- | :--- |
 | `hello` | `token?` | `{protocol, kernel_version, pid, started_at, uptime_ms}` | 握手（配了令牌时的唯一一次校验点） |
 | `attach` | `spec` | `{domain, pid, operation_id}` | `supervisor.spawn_process_domain` |
-| `detach` | `domain` | `{domain, was_running}` | `supervisor.detach_process_domain`（停进程树、释放端口转发器并从运行态/观察快照中彻底卸载） |
+| `detach` | `domain` | `{domain, was_running, operation_id}` | `supervisor.detach_process_domain`（停进程树、释放端口转发器并从运行态/观察快照中彻底卸载） |
 | `update` | `domain`, `spec?`, `probe_handler?`, `timeout_ms?` | `{domain, status, new_pid, old_pid, instance_id, operation_id, association_warnings?}` | `supervisor.update_process_domain` |
 | `list` | — | `{domains:[{domain_id, pid, status, restarts}]}` | `list_specs` + router 状态 |
-| `snapshot` | `domain?` | 省略域时为 `{domains, routes, messages, uptime_ms}`。指定域时为 `{domain_id, pid, status, restarts, diagnostics}` | Supervisor、router 与 observer |
+| `snapshot` | `domain?` | 省略域时为 `{domains, routes, messages, uptime_ms}`。指定域时为 `{domain_id, pid, status, restarts, operation_id}` | Supervisor、router 与 observer |
 | `handlers` | [发现参数](../protocol/SDK_CONTRACT.md#handler-discovery) | `{count, routes, handlers, description}` | registry 的共享描述和投影 |
 | `ping` | — | `{pong, uptime_ms}` | 存活探测 |
 
@@ -101,7 +101,7 @@ Windows 默认尝试把域及其后代纳入独立 Job Object。需要退出该�
 
 `snapshot` 以 supervisor 的**已知域**为基准，刚 attach、还没 `register_handlers` 的域也在列表里（`status` 为 `spawning`）；`routes` 来自 router，所以未注册的域是空数组。`messages` 是观察流的事件计数（`emitted` / `dropped`），**不是**业务消息数——观察流有界且允许丢弃，所以两个数一起给。
 
-`attach` 在进程挂接后返回。调用方可记下 `data.operation_id`，用 `snapshot` 的 `domain` 参数查询该域的启动、退出或自动重启证据。已经返回的回执保持原样。同步失败可在原回执的 `diagnostics` 中读取。字段、输出范围及保留期限见[进程诊断](../capabilities/process-diagnostics.md)。
+`attach` 在进程挂接后返回。异步故障使用回执的 `data.operation_id` 经 `kernel.logger.QueryLogs` 查询。同步失败在原回执的 `diagnostics` 提供阶段与操作 ID。定向 `snapshot` 返回当前挂接进程的操作 ID。字段和查询方法见[进程诊断](../capabilities/process-diagnostics.md)。
 
 ---
 

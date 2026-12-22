@@ -1,7 +1,7 @@
 use crate::services::outbox;
 use crate::services::ports::{Forwarder, PortBinding, PrepareRelay};
 use crate::transactions::{Prepare, Publisher, TransactionError};
-use crate::diag::process_diagnostics::{ProcessDiagnostics, bounded, io_error};
+use crate::diag::process_diagnostics::{ProcessDiagnostics, io_error};
 use job::DomainTree;
 use std::collections::HashMap;
 use std::net::{SocketAddr, TcpListener};
@@ -91,6 +91,10 @@ fn cancel_worker(handle: &thread::JoinHandle<()>) {
         CancelSynchronousIo(handle.as_raw_handle());
     }
 }
+fn bind_process_endpoint(path: &str, diagnostics: &ProcessDiagnostics) -> std::io::Result<crate::edge::endpoint::EndpointListener> {
+    crate::edge::endpoint::bind(path).inspect_err(|error| diagnostics.record_error("ipc_bind", error, true))
+}
+
 /// 在工作线程里接受端点并取出内核侧的一半（`in` 取写端、`out` 取读端）。
 /// accept 放在这里而不是 spawn 路径，避免「域没连上」阻塞 supervisor。
 ///
@@ -285,11 +289,13 @@ struct ManagedProcess {
     #[cfg(test)]
     wait_failure: Option<std::io::Error>,
     exit_status: Option<std::process::ExitStatus>,
-    cleanup_requested: bool,
+    cleanup_requested: Option<Arc<ProcessDiagnostics>>,
     stop: Arc<AtomicBool>,
     drain: Arc<AtomicBool>,
     output: crate::services::outbox::PipeSender,
     workers: Vec<thread::JoinHandle<()>>,
+    output_workers: Vec<thread::JoinHandle<()>>,
+    output_stop: Arc<AtomicBool>,
     app_ready: Arc<AtomicBool>,
     bindings: Vec<(Arc<Forwarder>, SocketAddr)>,
     ingress_active: bool,
@@ -302,7 +308,7 @@ impl ManagedProcess {
         let output_failure = self.output.failure();
         if let Some(reason) = &output_failure {
             self.diagnostics
-                .record_logged("outbox", json!({"message":bounded(reason)}), true);
+                .record_once("outbox", json!({"message":reason}), true);
         }
         if self.workers.first().is_some_and(|w| w.is_finished())
             || output_failure.is_some()
@@ -319,14 +325,18 @@ impl ManagedProcess {
         }
         #[cfg(target_os = "linux")]
         if let Some(failure) = self.tree.guard_failure() {
-            self.diagnostics.record_logged("process_group_guard", failure, true);
+            self.diagnostics.record("process_group_guard", failure, true);
         }
         match self.child.as_mut().map(|c| c.try_wait()) {
             Some(Ok(Some(status))) => {
                 #[cfg(target_os = "linux")]
                 self.tree.release();
                 self.exit_status = Some(status);
-                self.diagnostics.exit(status, self.cleanup_requested);
+                if let Some(cleanup) = &self.cleanup_requested {
+                    cleanup.exit(status, true);
+                } else {
+                    self.diagnostics.exit(status, false);
+                }
                 true
             }
             Some(Ok(None)) => false,
@@ -334,7 +344,7 @@ impl ManagedProcess {
                 #[cfg(target_os = "linux")]
                 self.tree.release();
                 self.diagnostics
-                    .record_logged("child_poll", io_error(&error), true);
+                    .record_once("child_poll", io_error(&error), true);
                 true
             }
             None => true,
@@ -342,6 +352,10 @@ impl ManagedProcess {
     }
 
     fn terminate(&mut self) -> Option<std::io::Error> {
+        self.terminate_for(None)
+    }
+
+    fn terminate_for(&mut self, attempt: Option<&Arc<ProcessDiagnostics>>) -> Option<std::io::Error> {
         let mut wait_error = None;
         // Observe natural exit before any administrative kill; cleanup is not the cause.
         self.observe_exit();
@@ -361,21 +375,22 @@ impl ManagedProcess {
         for worker in &self.workers {
             cancel_worker(worker);
         }
+        let diagnostics = attempt.unwrap_or(&self.diagnostics);
         if let Some(child) = self.child.as_mut() {
             let cleanup = self.exit_status.is_none();
             if cleanup {
-                self.cleanup_requested = true;
-                self.diagnostics
-                    .record_logged("cleanup_requested", json!({"action":"terminate_tree"}), false);
+                self.cleanup_requested.get_or_insert_with(|| diagnostics.clone());
+                diagnostics
+                    .record("cleanup_requested", json!({"action":"terminate_tree"}), false);
                 // 先拆整棵树：孙进程继承着 stdout/stderr 写端，只杀直系子进程的话
                 // 下面的 worker.join() 会永远等不到 EOF，停了域却停不下来。
                 if let Err(error) = self.tree.terminate() {
-                    self.diagnostics.record_error("tree_terminate", &error, false);
+                    diagnostics.record_error("tree_terminate", &error, false);
                 }
                 #[cfg(not(target_os = "linux"))]
                 if let Err(error) = child.kill() {
-                    self.diagnostics
-                        .record_logged("child_kill", io_error(&error), false);
+                    diagnostics
+                        .record("child_kill", io_error(&error), false);
                 }
             }
             loop {
@@ -386,14 +401,18 @@ impl ManagedProcess {
                 match result {
                     Ok(status) => {
                         self.exit_status = Some(status);
-                        self.diagnostics.exit(status, self.cleanup_requested);
+                        if cleanup && let Some(owner) = &self.cleanup_requested {
+                            owner.exit(status, true);
+                        }
                         self.child = None;
+                        #[cfg(windows)]
+                        self.tree.release();
                         break;
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(error) => {
-                        self.diagnostics
-                            .record_logged("child_wait", io_error(&error), false);
+                        diagnostics
+                            .record_error("child_wait", &error, attempt.is_some());
                         wait_error = Some(error);
                         break; // Preserve ownership for the supervisor's next cleanup attempt.
                     }
@@ -402,8 +421,16 @@ impl ManagedProcess {
         }
         for worker in self.workers.drain(..) {
             if let Some(message) = join_worker_bounded(worker, self.pid) {
-                self.diagnostics
-                    .record_logged("worker_join", json!({"message": message}), false);
+                diagnostics
+                    .record("worker_join", json!({"message": message}), false);
+            }
+        }
+        // Log readers reach EOF after the child/tree exits. They do not share the
+        // transport stop signal, which would discard output already in their pipes.
+        for worker in self.output_workers.drain(..) {
+            if let Some(message) = join_worker_bounded(worker, self.pid) {
+                self.output_stop.store(true, Ordering::Release);
+                diagnostics.record("worker_join", json!({"message": message}), false);
             }
         }
         wait_error
@@ -442,46 +469,12 @@ pub(crate) struct DomainState {
     restart_count: u32,
     last_spawn: Option<Instant>,
     restart_at: Option<Instant>,
-    failures: std::collections::VecDeque<Arc<ProcessDiagnostics>>,
 }
 impl DomainState {
-    fn retain_failure(&mut self, diagnostics: &Arc<ProcessDiagnostics>) {
-        if self.failures.iter().any(|entry| {
-            entry.id == diagnostics.id && entry.generation() == diagnostics.generation()
-        }) {
-            return;
-        }
-        if self.failures.len() == 8 {
-            self.failures.pop_front();
-        }
-        self.failures.push_back(diagnostics.clone());
+    pub(crate) fn operation_id(&self) -> Option<uuid::Uuid> {
+        self.process.as_ref().map(|process| process.diagnostics.id)
     }
 
-    pub(crate) fn diagnostics(&self) -> Value {
-        let mut failures: Vec<_> = self
-            .failures
-            .iter()
-            .rev()
-            .map(|entry| entry.snapshot(true))
-            .collect();
-        if let Some(process) = &self.process {
-            if process.diagnostics.has_evidence()
-                && !self
-                    .failures
-                    .iter()
-                    .any(|entry| {
-                        entry.id == process.diagnostics.id
-                            && entry.generation() == Some(process.instance_id)
-                    })
-            {
-                failures.insert(0, process.diagnostics.snapshot(true));
-            }
-        }
-        json!({
-            "operation_id": self.process.as_ref().map(|process| process.diagnostics.id),
-            "failures": failures,
-        })
-    }
     fn take_for_cleanup(&mut self) -> Option<ManagedProcess> {
         let process = self.process.take()?;
         self.cleanup_pid = Some(process.pid);
@@ -605,7 +598,6 @@ impl DomainSupervisorInner {
                         restart_count: 0,
                         last_spawn: None,
                         restart_at: None,
-                        failures: Default::default(),
                     }),
                 })
             })
@@ -631,20 +623,11 @@ impl DomainSupervisorInner {
         let nonce = &nonce[..8];
         let in_path = crate::edge::endpoint::endpoint_path(domain_id, &format!("{nonce}-in"));
         let out_path = crate::edge::endpoint::endpoint_path(domain_id, &format!("{nonce}-out"));
-        let in_listener = crate::edge::endpoint::bind(&in_path).map_err(|source| {
-            diagnostics.record_error("ipc_bind", &source, true);
-            SupervisorError::SpawnFailed {
-                domain: domain_id.to_string(),
-                source,
-            }
-        })?;
-        let out_listener = crate::edge::endpoint::bind(&out_path).map_err(|source| {
-            diagnostics.record_error("ipc_bind", &source, true);
-            SupervisorError::SpawnFailed {
-                domain: domain_id.to_string(),
-                source,
-            }
-        })?;
+        let bind = |path| bind_process_endpoint(path, diagnostics).map_err(|source| {
+            SupervisorError::SpawnFailed { domain: domain_id.to_string(), source }
+        });
+        let in_listener = bind(&in_path)?;
+        let out_listener = bind(&out_path)?;
 
         let configure_cmd = |cmd: &mut Command| {
             cmd.args(&spec.args)
@@ -711,7 +694,7 @@ impl DomainSupervisorInner {
         diagnostics: &Arc<ProcessDiagnostics>,
     ) -> Result<ManagedProcess, SupervisorError> {
         let id = &spec.domain_id;
-        diagnostics.set_secrets(spec);
+
         let mut child_spec = spec.clone();
         child_spec.env.remove("ATELIER_PORT_BINDINGS");
         child_spec.env.remove("ATELIER_MANAGED_READY");
@@ -791,11 +774,13 @@ impl DomainSupervisorInner {
             #[cfg(test)]
             wait_failure: None,
             exit_status: None,
-            cleanup_requested: false,
+            cleanup_requested: None,
             stop: Arc::new(AtomicBool::new(false)),
             drain: Arc::new(AtomicBool::new(false)),
             output: sender,
             workers: Vec::new(),
+            output_workers: Vec::new(),
+            output_stop: Arc::new(AtomicBool::new(false)),
             app_ready: Arc::new(AtomicBool::new(false)),
             bindings,
             ingress_active: false,
@@ -823,7 +808,7 @@ impl DomainSupervisorInner {
                             Ok(None) => return,
                             Err(error) => {
                                 if !stop.load(Ordering::Acquire) {
-                                    diagnostics.record_logged("tx_accept", io_error(&error), true);
+                                    diagnostics.record("tx_accept", io_error(&error), true);
                                 }
                                 drain.store(true, Ordering::Release);
                                 return;
@@ -835,19 +820,19 @@ impl DomainSupervisorInner {
                                 Ok(frame) => {
                                     if let Err(error) = write_frame(&mut tx, &frame, &stop) {
                                         if !stop.load(Ordering::Acquire) {
-                                            diagnostics.record_logged("tx_write", io_error(&error), true);
+                                            diagnostics.record("tx_write", io_error(&error), true);
                                         }
                                         break;
                                     }
                                     if let Err(error) = inbox.acknowledge() {
-                                        diagnostics.record_logged("tx_acknowledge", json!({"message":bounded(error.0)}), true);
+                                        diagnostics.record("tx_acknowledge", json!({"message":error.0}), true);
                                         break;
                                     }
                                 }
                                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                                 Err(_) => {
                                     if !stop.load(Ordering::Acquire) {
-                                        diagnostics.record_logged("outbox", json!({"message":bounded(output.failure().unwrap_or_else(|| "output queue disconnected".into()))}), true);
+                                        diagnostics.record_once("outbox", json!({"message":output.failure().unwrap_or_else(|| "output queue disconnected".into())}), true);
                                     }
                                     break;
                                 }
@@ -873,7 +858,7 @@ impl DomainSupervisorInner {
                             Ok(None) => return,
                             Err(error) => {
                                 if !stop.load(Ordering::Acquire) {
-                                    diagnostics.record_logged("rx_accept", io_error(&error), true);
+                                    diagnostics.record("rx_accept", io_error(&error), true);
                                 }
                                 drain.store(true, Ordering::Release);
                                 return;
@@ -888,7 +873,7 @@ impl DomainSupervisorInner {
                                         && (line.len() < 8192 || (value.get("storage_associations").is_some()
                                             && value.get("error").and_then(Value::as_str).is_none())) {
                                         if let Some(error)=value.get("error").and_then(Value::as_str) {
-                                            diagnostics.record_logged("application_startup",json!({"message":error}),true);
+                                            diagnostics.record("application_startup",json!({"message":error}),true);
                                             drain.store(true,Ordering::Release);
                                         } else if !app_ready.load(Ordering::Acquire) {
                                             let declaration = if line.len() <= 256 * 1024 {
@@ -942,7 +927,7 @@ impl DomainSupervisorInner {
                                 Ok(()) => json!({"eof":true,"draining":draining}),
                                 Err(error) => io_error(error),
                             };
-                            diagnostics.record_logged(
+                            diagnostics.record(
                                 if draining { "rx_drain" } else { "rx_read" },
                                 details,
                                 !draining,
@@ -969,16 +954,16 @@ impl DomainSupervisorInner {
             ] {
                 if let Some(input) = input {
                     let weak = Arc::downgrade(&self.router);
-                    let stop = process.stop.clone();
+                    let stop = process.output_stop.clone();
                     let domain = id.clone();
                     let diagnostics = process.diagnostics.clone();
-                    process.workers.push(
+                    process.output_workers.push(
                         thread::Builder::new()
                             .name(format!("kernel-{label}-{id}-{generation}"))
                             .spawn(move || {
                                 let result = pump_lines_lossy(input, &stop, None, |text| {
                                     let text = text.trim_end();
-                                    diagnostics.capture_output(label, text);
+
                                     if let Some(router) = weak.upgrade() {
                                         router.logger().reinject_from(
                                             LogRecord {
@@ -992,6 +977,7 @@ impl DomainSupervisorInner {
                                                 }
                                                 .into(),
                                                 message: text.into(),
+                                                lifecycle: Some(diagnostics.lifecycle(label)),
                                                 ..LogRecord::default()
                                             },
                                             Some(generation),
@@ -1000,7 +986,7 @@ impl DomainSupervisorInner {
                                 });
                                 if let Err(error) = result {
                                     if !stop.load(Ordering::Acquire) {
-                                        diagnostics.record_logged(
+                                        diagnostics.record(
                                             if label == "stderr" {
                                                 "stderr_read"
                                             } else {
@@ -1033,6 +1019,7 @@ impl DomainSupervisorInner {
                 source,
             });
         }
+        diagnostics.record("process_spawned", json!({}), false);
         Ok(process)
     }
     fn stop_owned(
@@ -1043,10 +1030,10 @@ impl DomainSupervisorInner {
         reason: &str,
         operation: Option<&ProcessDiagnostics>,
     ) -> bool {
+        let attempt = operation.map(|op| op.for_process(process.pid, process.instance_id));
         for (relay, _) in &process.bindings {
             if let Err(error) = relay.switch(None) {
-                process
-                    .diagnostics
+                attempt.as_ref().unwrap_or(&process.diagnostics)
                     .record_error("ingress_cleanup", &error, false);
             }
         }
@@ -1057,17 +1044,14 @@ impl DomainSupervisorInner {
             self.router
                 .mark_domain_faulted_for_instance(id, Some(process.instance_id), reason);
         }
-        let cleanup_error = process.terminate();
-        if process.diagnostics.has_evidence() {
-            control.state.lock().retain_failure(&process.diagnostics);
-        }
+        process.terminate_for(attempt.as_ref());
         self.router
             .logger()
             .clear_instance_progress(id, process.instance_id);
         // No state/router locks are held while killing, waiting, or joining workers.
         if process.child.is_some() {
-            if let Some(operation) = operation {
-                operation.cleanup_failed(process.pid, process.instance_id, cleanup_error.as_ref());
+            if let (Some(operation), Some(attempt)) = (operation, attempt.as_ref()) {
+                operation.adopt_cleanup_failure(attempt);
             }
             control.state.lock().process = Some(process);
             false
@@ -1100,24 +1084,12 @@ impl DomainSupervisorInner {
             }
             let instance = old.process.instance_id;
             self.router.cleanup_draining_instance(id, instance);
-            let cleanup_error = old.process.terminate();
-            if old.process.child.is_some() {
-                if let Some(operation) = operation {
-                    operation.cleanup_failed(old.process.pid, instance, cleanup_error.as_ref());
-                } else {
-                    old.diagnostics.cleanup_failed(
-                        old.process.pid,
-                        instance,
-                        cleanup_error.as_ref(),
-                    );
-                    control.state.lock().retain_failure(&old.diagnostics);
-                }
-            }
-            if old.process.diagnostics.has_evidence() {
-                control
-                    .state
-                    .lock()
-                    .retain_failure(&old.process.diagnostics);
+            let attempt = operation.map(|op| op.for_process(old.process.pid, instance));
+            old.process.terminate_for(Some(attempt.as_ref().unwrap_or(&old.diagnostics)));
+            if old.process.child.is_some()
+                && let (Some(operation), Some(attempt)) = (operation, attempt.as_ref())
+            {
+                operation.adopt_cleanup_failure(attempt);
             }
             self.router.logger().clear_instance_progress(id, instance);
             old.process.child.is_some()
@@ -1199,7 +1171,9 @@ impl DomainSupervisorInner {
             };
             for (relay, backend) in forwarders {
                 if let Err(error) = relay.ensure_alive(publication, backend) {
-                    eprintln!("kernel port forwarder recovery failed: {error}");
+                    let diagnostics = control.state.lock().process.as_ref().map(|p| p.diagnostics.clone())
+                        .unwrap_or_else(|| ProcessDiagnostics::operation(self.router.logger(), "port_recovery", Some(&id)));
+                    diagnostics.record_error("port_recovery", &error, false);
                 }
             }
             self.reap_retiring(&id, &control, false, None);
@@ -1258,21 +1232,20 @@ impl DomainSupervisorInner {
                 }
             };
             if let Some(spec) = restart {
-                let diagnostics = ProcessDiagnostics::operation("auto_restart", Some(&id));
+                let diagnostics = ProcessDiagnostics::operation(self.router.logger(), "auto_restart", Some(&id));
                 match self.launch(&control, &spec, false, &diagnostics) {
-                    Ok(process) => {
+
+        Ok(process) => {
                         let mut s = control.state.lock();
                         s.process = Some(process);
                         s.last_spawn = Some(Instant::now());
                     }
                     Err(error) => {
-                        eprintln!("kernel auto-restart {id} failed: {error}");
                         self.router.record_spawn_failure(&id, &error.to_string());
                         if !diagnostics.has_fault() {
                             diagnostics.record_error("launch", &error, true);
                         }
                         let mut s = control.state.lock();
-                        s.retain_failure(&diagnostics);
                         s.restart_count = s.restart_count.saturating_add(1);
                         if s.spec.max_restarts.is_none_or(|max| s.restart_count <= max) {
                             s.restart_at = Some(
@@ -1343,8 +1316,9 @@ impl DomainSupervisor {
             let Some(_operation) = self.inner.lock_operation(&id, &control) else {
                 continue;
             };
-            self.stop_locked(&id, &control, "domain stopped by kernel supervisor", None);
-            self.inner.reap_retiring(&id, &control, true, None);
+            let diagnostics = ProcessDiagnostics::operation(self.router().logger(), "shutdown", Some(&id));
+            self.stop_locked(&id, &control, "domain stopped by kernel supervisor", Some(&diagnostics));
+            self.inner.reap_retiring(&id, &control, true, Some(&diagnostics));
             let forwarders = std::mem::take(&mut control.state.lock().forwarders);
             drop(forwarders);
         }
@@ -1389,7 +1363,12 @@ impl DomainSupervisor {
             .collect()
     }
     pub fn respawn_domain(&self, id: &str) -> Result<u32, SupervisorError> {
-        self.respawn_operation(id, &ProcessDiagnostics::operation("restart", Some(id)))
+        let diagnostics = ProcessDiagnostics::operation(self.router().logger(), "restart", Some(id));
+        self.respawn_operation(id, &diagnostics).inspect_err(|error| {
+            if !diagnostics.has_fault() {
+                diagnostics.record_error("restart", error, true);
+            }
+        })
     }
 
     pub(crate) fn respawn_operation(
@@ -1440,8 +1419,12 @@ impl DomainSupervisor {
         specs
     }
     pub fn spawn_process_domain(&self, spec: DomainProcessSpec) -> Result<u32, SupervisorError> {
-        let diagnostics = ProcessDiagnostics::operation("start", Some(&spec.domain_id));
-        self.start_operation(spec, &diagnostics)
+        let diagnostics = ProcessDiagnostics::operation(self.router().logger(), "start", Some(&spec.domain_id));
+        self.start_operation(spec, &diagnostics).inspect_err(|error| {
+            if !diagnostics.has_fault() {
+                diagnostics.record_error("start", error, true);
+            }
+        })
     }
 
     pub(crate) fn start_operation(
@@ -1510,12 +1493,12 @@ impl DomainSupervisor {
             }
         }
         let process = match self.inner.launch(control, &spec, false, diagnostics) {
-            Ok(process) => process,
+
+        Ok(process) => process,
             Err(error) => {
                 if !diagnostics.has_fault() {
                     diagnostics.record_error("launch", &error, true);
                 }
-                control.state.lock().retain_failure(diagnostics);
                 self.inner
                     .router
                     .record_spawn_failure(id, &error.to_string());
@@ -1530,7 +1513,7 @@ impl DomainSupervisor {
         Ok(pid)
     }
     pub fn stop_process_domain(&self, id: &str) -> bool {
-        self.stop_operation(id, &ProcessDiagnostics::operation("stop", Some(id)))
+        self.stop_operation(id, &ProcessDiagnostics::operation(self.router().logger(), "stop", Some(id)))
     }
 
     pub(crate) fn stop_operation(&self, id: &str, diagnostics: &Arc<ProcessDiagnostics>) -> bool {
@@ -1540,16 +1523,12 @@ impl DomainSupervisor {
         let Some(_operation) = self.inner.lock_operation(id, &control) else {
             return false;
         };
-        let stopped = self.stop_locked(
+        self.stop_locked(
             id,
             &control,
             "domain stopped by kernel supervisor",
             Some(diagnostics),
-        );
-        if diagnostics.has_fault() {
-            control.state.lock().retain_failure(diagnostics);
-        }
-        stopped
+        )
     }
     fn stop_locked(
         &self,
@@ -1580,11 +1559,9 @@ impl DomainSupervisor {
     /// from both supervisor and router/observer. Returns true when a running process
     /// was stopped and the domain was unloaded.
     pub fn detach_process_domain(&self, id: &str) -> bool {
+        let diagnostics = ProcessDiagnostics::operation(self.router().logger(), "detach", Some(id));
         matches!(
-            self.detach_process_domain_result(
-                id,
-                &ProcessDiagnostics::operation("detach", Some(id))
-            ),
+            self.detach_process_domain_result(id, &diagnostics),
             DetachOutcome::Detached { was_running: true }
         )
     }
@@ -1611,7 +1588,6 @@ impl DomainSupervisor {
         let forwarders = {
             let mut state = control.state.lock();
             if state.process.is_some() || !state.retiring.is_empty() {
-                state.retain_failure(diagnostics);
                 return DetachOutcome::CleanupIncomplete;
             }
             std::mem::take(&mut state.forwarders)
@@ -1621,6 +1597,7 @@ impl DomainSupervisor {
         self.inner.router.remove_domain(id);
         // Publish absence only after all name-based cleanup has completed.
         self.inner.domains.write().remove(id);
+        diagnostics.record("detached", json!({"was_running":was_running}), false);
         DetachOutcome::Detached { was_running }
     }
     pub fn attach_in_process_domain(&self, id: &str) -> DomainPipeClient {
@@ -1663,12 +1640,12 @@ impl DomainSupervisor {
         _probe_handler: Option<&str>,
         timeout: Duration,
     ) -> Result<DomainUpdateResult, SupervisorError> {
-        self.update_operation(
-            id,
-            new_spec,
-            timeout,
-            &ProcessDiagnostics::operation("update", Some(id)),
-        )
+        let diagnostics = ProcessDiagnostics::operation(self.router().logger(), "update", Some(id));
+        self.update_operation(id, new_spec, timeout, &diagnostics).inspect_err(|error| {
+            if !diagnostics.has_fault() {
+                diagnostics.record_error("update_validation", error, true);
+            }
+        })
     }
 
     pub(crate) fn update_operation(
@@ -1881,14 +1858,8 @@ impl DomainSupervisor {
                 self.inner
                     .router
                     .cleanup_draining_instance(id, old.instance_id);
-                if let Some(error) = old.terminate() {
-                    let retirement = diagnostics.retirement();
-                    retirement.cleanup_failed(old.pid, old_instance, Some(&error));
-                    control.state.lock().retain_failure(&retirement);
-                }
-                if old.diagnostics.has_evidence() {
-                    control.state.lock().retain_failure(&old.diagnostics);
-                }
+                let retirement = diagnostics.retirement(old.pid, old_instance);
+                old.terminate_for(Some(&retirement));
                 self.inner
                     .router
                     .logger()
@@ -1899,8 +1870,8 @@ impl DomainSupervisor {
                     .logger()
                     .clear_instance_progress(id, old_instance);
                 control.state.lock().retiring.push(RetiringProcess {
+                    diagnostics: diagnostics.retirement(old.pid, old_instance),
                     process: old,
-                    diagnostics: diagnostics.retirement(),
                     deadline: Instant::now() + Duration::from_secs(30),
                 });
             }
@@ -2011,11 +1982,13 @@ mod exit_drain_regression {
             diagnostics: Arc::new(ProcessDiagnostics::new("probe", pid, 1)),
             wait_failure: None,
             exit_status: None,
-            cleanup_requested: false,
+            cleanup_requested: None,
             stop,
             drain: Arc::new(AtomicBool::new(false)),
             output,
             workers: vec![thread::spawn(|| {}), rx],
+            output_workers: Vec::new(),
+            output_stop: Arc::new(AtomicBool::new(false)),
             app_ready: Arc::new(AtomicBool::new(false)),
             bindings: Vec::new(),
             ingress_active: false,
@@ -2171,14 +2144,14 @@ mod process_reaping_tests {
         assert_eq!(
             supervisor.detach_process_domain_result(
                 "fixture",
-                &ProcessDiagnostics::operation("detach", Some("fixture"))
+                &ProcessDiagnostics::operation(supervisor.router().logger(), "detach", Some("fixture"))
             ),
             DetachOutcome::Detached { was_running: false }
         );
         assert_eq!(
             supervisor.detach_process_domain_result(
                 "fixture",
-                &ProcessDiagnostics::operation("detach", Some("fixture"))
+                &ProcessDiagnostics::operation(supervisor.router().logger(), "detach", Some("fixture"))
             ),
             DetachOutcome::UnknownDomain
         );
@@ -2323,6 +2296,28 @@ time.sleep(30)
         assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
     }
     #[test]
+    fn endpoint_bind_failure_is_queryable_before_process_creation() {
+        let kernel = crate::AtelierKernel::new_in_memory().unwrap();
+        kernel.logger().set_console_enabled(false);
+        let diagnostics = ProcessDiagnostics::operation(kernel.logger(), "attach", Some("fixture"));
+        // Both OS adapters reject this address without allocating a process.
+        let error = bind_process_endpoint("", &diagnostics).err().expect("invalid endpoint");
+        kernel.logger().flush(Duration::from_secs(5)).unwrap();
+        let id = diagnostics.id.to_string();
+        let page = kernel.logger().query_logs_page(&crate::services::logs::logging::LogQuery {
+            operation_id: Some(&id),
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(page.total, 1);
+        let row = &page.logs[0];
+        let identity = row.lifecycle.as_ref().unwrap();
+        assert_eq!(identity.stage, "ipc_bind");
+        assert_eq!((identity.pid, identity.generation), (None, None));
+        assert_eq!(serde_json::from_str::<Value>(&row.message).unwrap()["error_chain"][0]["message"], error.to_string());
+        println!("endpoint binding failure {}", serde_json::to_string(row).unwrap());
+    }
+
+    #[test]
     fn cleanup_wait_failure_returns_correlated_detach_receipt() {
         let kernel = Arc::new(crate::AtelierKernel::new_in_memory().unwrap());
         let supervisor = kernel.supervisor();
@@ -2353,11 +2348,12 @@ time.sleep(30)
             diagnostics["first_fault"]["details"]["error_chain"][0]["kind"],
             "PermissionDenied"
         );
-        let snapshot = request(json!({"op":"snapshot","domain":"cleanup_probe"}));
-        assert_eq!(
-            snapshot["data"]["diagnostics"]["failures"][0]["operation_id"],
-            diagnostics["operation_id"]
-        );
+        kernel.logger().flush(Duration::from_secs(5)).unwrap();
+        let logs = kernel.logger().query_logs_page(&crate::services::logs::logging::LogQuery {
+            operation_id: diagnostics["operation_id"].as_str(),
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(logs.logs.iter().filter(|row| row.lifecycle.as_ref().unwrap().stage == "child_wait").count(), 1);
         assert_eq!(
             request(json!({"op":"detach","domain":"cleanup_probe"}))["ok"],
             true

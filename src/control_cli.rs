@@ -35,13 +35,13 @@ const COMMANDS: &[Command] = &[
         op: "attach",
         operands: " --spec <FILE>",
         summary: "Start a domain from a JSON process spec.",
-        detail: "--spec <FILE> is one domain object (domain_id, command, optional args, env,\nworking_dir, ports and restart policy), not an entire boot configuration.\nUse absolute paths for working_dir and file arguments in the spec. Returns\ndomain, pid and operation_id after process attachment. Readiness follows\nasynchronously. Use update to replace a running domain. Failures can include\ndiagnostics. Use operation_id to find evidence in control snapshot <DOMAIN>.",
+        detail: "--spec <FILE> is one domain object (domain_id, command, optional args, env,\nworking_dir, ports and restart policy), not an entire boot configuration.\nUse absolute paths for working_dir and file arguments in the spec. Returns\ndomain, pid and operation_id after process attachment. Readiness follows\nasynchronously. Use update to replace a running domain. Failures can include\ndiagnostics. Use operation_id with kernel.logger QueryLogs.",
     },
     Command {
         op: "detach",
         operands: " <DOMAIN>",
         summary: "Stop and unload a managed domain.",
-        detail: "Removes the runtime spec and routes and releases managed ports. Does not\ndelete business data. Returns domain and was_running; failures can include diagnostics.",
+        detail: "Removes the runtime spec and routes and releases managed ports. Does not\ndelete business data. Returns domain, was_running and operation_id. Failures can include diagnostics.",
     },
     Command {
         op: "update",
@@ -59,7 +59,7 @@ const COMMANDS: &[Command] = &[
         op: "snapshot",
         operands: " [DOMAIN]",
         summary: "Read the runtime snapshot.",
-        detail: "Returns managed domains and their routes, active routes, uptime_ms and\nobserver emitted/dropped counts (not business task counts).\nSupply DOMAIN to read that domain and its recent lifecycle diagnostics.",
+        detail: "Returns managed domains and their routes, active routes, uptime_ms and\nobserver emitted/dropped counts (not business task counts).\nSupply DOMAIN to read that domain and its current process operation_id.",
     },
     Command {
         op: "handlers",
