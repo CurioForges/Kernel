@@ -79,10 +79,10 @@ jobs:
           tag = os.environ.get("RELEASE_TAG", "").strip()
           if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
               raise SystemExit("Specify release_tag (vMAJOR.MINOR.PATCH) for an already merged version")
-          subject = f"release: {tag} [skip ci]"
+          subject = f"release: {tag}"
           candidates = git("log", "--first-parent", "--format=%H", "--fixed-strings", f"--grep={subject}")
           commit = next(
-              (sha for sha in candidates.splitlines() if git("show", "-s", "--format=%s", sha) == subject),
+              (sha for sha in candidates.splitlines() if git("show", "-s", "--format=%s", sha) in (subject, f"{subject} [skip ci]")),
               "",
           )
           if not commit:
