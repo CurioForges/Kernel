@@ -43,6 +43,9 @@ pub async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 match name.as_str() {
                     "stream_values" => {
                         stream_step.store(0, Ordering::Relaxed);
+                        if msg.data == "oversize" {
+                            domain.emit_stream(&msg.message_id, json!("x".repeat(16 * 1024 * 1024))).await?;
+                        }
                         if msg.data != "empty" {
                             for value in [7, 9] {
                                 stream_step.fetch_add(1, Ordering::Relaxed);

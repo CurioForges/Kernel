@@ -448,26 +448,6 @@ impl KernelToDomainFrame {
             Self::Deliver(message)
         }
     }
-
-    /// Count the actual wire envelope, including the newline, without buffering a copy.
-    fn ipc_bytes(&self) -> usize {
-        struct ByteCount(usize);
-
-        impl std::io::Write for ByteCount {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0 += bytes.len();
-                Ok(bytes.len())
-            }
-
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        let mut bytes = ByteCount(1);
-        serde_json::to_writer(&mut bytes, self).expect("serialize IPC frame");
-        bytes.0
-    }
 }
 
 /// Outbound message submitted by a Domain (no `message_id` or `source_domain` needed).
@@ -559,16 +539,31 @@ pub struct MessageReceipt {
 
 impl MessageReceipt {
     pub(crate) fn fit_ipc_frame(self) -> Self {
+        struct ByteCount(usize);
+        impl std::io::Write for ByteCount {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0 += bytes.len();
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        // Count the actual kernel envelope, including the newline, without buffering a second copy.
         let frame = KernelToDomainFrame::Receipt(self);
-        let bytes = frame.ipc_bytes();
+        let mut bytes = ByteCount(1);
+        let oversized =
+            serde_json::to_writer(&mut bytes, &frame).is_ok() && bytes.0 > MAX_IPC_FRAME;
         let KernelToDomainFrame::Receipt(mut receipt) = frame else {
             unreachable!();
         };
-        if bytes > MAX_IPC_FRAME {
+        if oversized {
             receipt.status = ContractStatus::ExecutionFailed;
             receipt.data = Some(serde_json::json!({
                 "error": "response_too_large",
-                "actual_bytes": bytes,
+                "actual_bytes": bytes.0,
                 "limit_bytes": MAX_IPC_FRAME,
             }));
         }

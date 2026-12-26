@@ -109,6 +109,8 @@ async def bridge(msg):
 async def stream_values(msg):
     global stream_step
     stream_step = 0
+    if msg.data == "oversize":
+        await domain.emit_stream(msg.message_id, "x" * (16 * 1024 * 1024))
     if msg.data != "empty":
         for value in (7, 9):
             stream_step += 1
@@ -260,6 +262,9 @@ async function bridge(msg) {
 }
 async function streamValues(msg) {
     streamStep = 0;
+    if (msg.data === "oversize") {
+        await domain.emitStream(msg.message_id, "x".repeat(16 * 1024 * 1024));
+    }
     if (msg.data !== "empty") {
         for (const value of [7, 9]) {
             streamStep++;
@@ -561,6 +566,10 @@ fn stream_increments_are_consumed_before_the_durable_terminal_receipt() {
     let failure = kernel.ledger().get_persisted_record(&interrupted).unwrap();
     assert_eq!(failure.status, Status::ExecutionFailed);
     assert_eq!(failure.data.unwrap()["error"], "stream_source_disconnected");
+    producer.report_receipt(&interrupted, "producer.values", Status::Completed, Some(json!(1)));
+    let after_late_result = kernel.ledger().get_persisted_record(&interrupted).unwrap();
+    assert_eq!(after_late_result.status, Status::ExecutionFailed);
+    assert_eq!(after_late_result.data.unwrap()["error"], "stream_source_disconnected");
     assert!(producer.drain_frames().is_empty());
 }
 
@@ -1042,8 +1051,8 @@ fn sdk_stream_consumption_and_terminal_results() {
     let handlers = json!([
         {"name": "stream_values", "purpose": "Stream fixture values", "version": 1, "messages": [{
             "message_type": "Values", "params_schema": {"const": {}},
-            "data_schema": {"enum": ["pair", "empty", "fail"]},
-            "result_mode": "stream", "chunk_schema": {"type": "integer"},
+            "data_schema": {"enum": ["pair", "empty", "fail", "oversize"]},
+            "result_mode": "stream", "chunk_schema": {"type": ["integer", "string"]},
             "result_schema": {"type": "integer"},
             "example": {"params": {}, "data": "pair", "chunk": 7, "result": 2}
         }]},
@@ -1054,7 +1063,7 @@ fn sdk_stream_consumption_and_terminal_results() {
         }]},
         {"name": "stream_bridge", "purpose": "Consume a fixture stream", "version": 1, "messages": [{
             "message_type": "Consume", "params_schema": {"const": {}},
-            "data_schema": {"enum": ["pair", "empty", "fail"]}, "result_schema": {"type": "object"},
+            "data_schema": {"enum": ["pair", "empty", "fail", "oversize"]}, "result_schema": {"type": "object"},
             "example": {"params": {}, "data": "pair", "result": {"status": "completed"}}
         }]}
     ]);
@@ -1074,12 +1083,25 @@ fn sdk_stream_consumption_and_terminal_results() {
             ("empty", json!({"values": [], "status": "completed", "terminal": 0})),
             ("fail", json!({"values": [[7, 1]], "status": "execution_failed",
                 "terminal": {"error": "fixture_interrupted"}})),
-            ("pair", json!({"values": [[7, 1], [9, 2]], "status": "completed", "terminal": 2})),
         ] {
             let result = call(&client, target, "Consume", json!(input));
             assert_eq!(result.status, Status::Completed, "{sdk:?} {input}: {result:?}");
             assert_eq!(result.data, Some(expected), "{sdk:?} {input}");
         }
+        let oversized = call(&client, target, "Consume", json!("oversize"));
+        assert_eq!(oversized.status, Status::Completed, "{sdk:?} {oversized:?}");
+        let outcome = oversized.data.unwrap();
+        assert_eq!(outcome["status"], "execution_failed", "{sdk:?}: {outcome}");
+        assert_eq!(outcome["values"], json!([]), "{sdk:?}: {outcome}");
+        assert_eq!(outcome["terminal"]["error"], "response_too_large", "{sdk:?}: {outcome}");
+        let bytes = outcome["terminal"]["actual_bytes"].as_u64().unwrap();
+        assert!(bytes > 16 * 1024 * 1024, "{sdk:?}: {outcome}");
+
+        let next = call(&client, target, "Consume", json!("pair"));
+        assert_eq!(next.status, Status::Completed, "{sdk:?}: {next:?}");
+        assert_eq!(next.data, Some(json!({
+            "values": [[7, 1], [9, 2]], "status": "completed", "terminal": 2,
+        })), "{sdk:?}");
     }
 }
 
