@@ -58,6 +58,7 @@ def _open_endpoint(path, mode):
     return sock.makefile("wb" if "w" in mode else "rb", buffering=0)
 
 TERMINAL = {"completed", "execution_failed", "target_invalid", "contract_invalid", "response_contract_invalid"}
+_MAX_IPC_FRAME = 16 * 1024 * 1024
 # 已停止等待、但帧已写入内核的提交，其回执归属最多保留这么多条；超出按先进先出丢弃并计数。
 _ORPHAN_LIMIT = 4096
 _UNSET: Any = object()
@@ -898,6 +899,18 @@ class AtelierDomain:
             if not handler_result:
                 raise
             failure = {**frame, "status": "execution_failed", "data": _handler_exception(error)}
+            line = (json.dumps(failure, ensure_ascii=False) + "\n").encode("utf-8")
+        if (len(line) > _MAX_IPC_FRAME and frame["frame_type"] == "receipt"
+                and frame["status"] in ("completed", "execution_failed")):
+            failure = {
+                **frame,
+                "status": "execution_failed",
+                "data": {
+                    "error": "response_too_large",
+                    "actual_bytes": len(line),
+                    "limit_bytes": _MAX_IPC_FRAME,
+                },
+            }
             line = (json.dumps(failure, ensure_ascii=False) + "\n").encode("utf-8")
         with self._lock:
             self._write_pipe.write(line)

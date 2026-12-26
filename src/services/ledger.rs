@@ -773,7 +773,7 @@ impl KernelLedger {
     ) -> ReceiptTransition {
         let gate = self.message_gate(id);
         let _mutation = gate.lock();
-        self.advance_status_locked(domain, id, target, status, data)
+        self.advance_status_locked(domain, id, target, status, data, |_| false)
     }
 
     pub(crate) fn advance_status_locked(
@@ -783,6 +783,7 @@ impl KernelLedger {
         target: &str,
         status: ContractStatus,
         data: Option<Value>,
+        response_uses_ipc: impl FnOnce(&str) -> bool,
     ) -> ReceiptTransition {
         let kernel_alias =
             domain == "kernel" && (target == "web_ui" || target.starts_with("web_ui."));
@@ -822,7 +823,11 @@ impl KernelLedger {
         } else {
             (status, data)
         };
-        let r = self.commit_advance(id, &old, status, data);
+        let check_ipc_frame = matches!(
+            status,
+            ContractStatus::Completed | ContractStatus::ExecutionFailed
+        ) && response_uses_ipc(&old.source_domain);
+        let r = self.commit_advance(id, &old, status, data, check_ipc_frame);
         ReceiptTransition::Advanced {
             source_domain: r.source_domain.clone(),
             receipt: r.to_receipt(),
@@ -836,6 +841,7 @@ impl KernelLedger {
         old: &DeliveryRecord,
         status: ContractStatus,
         data: Option<Value>,
+        check_ipc_frame: bool,
     ) -> DeliveryRecord {
         let mut r = old.clone();
         r.status = status;
@@ -843,15 +849,21 @@ impl KernelLedger {
         if data.is_some() {
             r.data = data;
         }
+        if check_ipc_frame {
+            let data = r.data.take();
+            let mut receipt = r.to_receipt();
+            receipt.data = data;
+            let receipt = receipt.fit_ipc_frame();
+            r.status = receipt.status;
+            r.data = receipt.data;
+        }
         if old.policy == DeliveryPolicy::Durable {
             if let Err(e) = self.persist_advance(&r) {
                 return self.mark_unpersisted_failure(&r, e);
             }
         }
-        self.nucleus
-            .lock()
-            .advance(id, status, r.data.clone());
-        if status.is_terminal() {
+        self.nucleus.lock().advance(id, r.status, r.data.clone());
+        if r.status.is_terminal() {
             // 终态已提交：写入时就地打标记，代际退役时零回查（历史在盘上，不该为清理去翻它）。
             self.terminal_total.fetch_add(1, Ordering::Relaxed);
             self.mark_binding_terminal(id);
@@ -991,7 +1003,7 @@ impl KernelLedger {
                 "reason": reason,
                 "execution_outcome": "unknown"
             }));
-            let r = self.commit_advance(&id, &old, ContractStatus::ExecutionFailed, data);
+            let r = self.commit_advance(&id, &old, ContractStatus::ExecutionFailed, data, false);
             notifications.push((r.source_domain.clone(), r.to_receipt()));
         }
         notifications

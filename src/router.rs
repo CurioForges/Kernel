@@ -2583,6 +2583,7 @@ impl KernelRouter {
                 &msg.target,
                 stage,
                 None,
+                |_| false,
             ) {
                 self.observer.emit(
                     source_domain,
@@ -2619,6 +2620,7 @@ impl KernelRouter {
             &msg.target,
             final_status,
             data.clone(),
+            |_| false,
         ) {
             // Query payloads belong to the requester, not a second full result cache.
             let observed_data = if crate::core::protocol::DeliveryPolicy::is_infrastructure_query(
@@ -2742,6 +2744,7 @@ impl KernelRouter {
                                 &target,
                                 ContractStatus::ExecutionFailed,
                                 Some(json!({"error":"target_output_unavailable","reason":error.0})),
+                                |_| false,
                             )
                         {
                             failed.status = receipt.status;
@@ -2837,7 +2840,13 @@ impl KernelRouter {
             &inbound.message_id,
             &inbound.target,
             inbound.status,
-            inbound.data.clone(),
+            inbound.data,
+            |source| {
+                self.ledger
+                    .source_instance(&inbound.message_id)
+                    .and_then(|instance| self.pipe_for_instance(source, instance))
+                    .is_some_and(|pipe| pipe.uses_ipc())
+            },
         ) {
             ReceiptTransition::Advanced {
                 source_domain,
