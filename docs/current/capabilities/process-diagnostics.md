@@ -1,43 +1,20 @@
-# 进程诊断事件
+# 域生命周期诊断
 
-内核把每个域代际的进程与传输故障，以 **JSON-Lines 写到自己的 stderr**。这是尽力而为的诊断输出，不是持久消息，**没有 SQLite 诊断表、没有订阅 API**。
+控制面的成功回执包含 `data.operation_id`，失败回执保留 `id`、`ok`、`error`、`message` 并附 `diagnostics.operation_id` 和已观察到的故障事实。进程创建前失败时 PID 和代际为空。`attach` 在进程挂接后返回，应用就绪依赖既有启动流程。候选更新失败时旧代际继续服务。已返回的回执保持原样。
 
-```json
-{"diagnostic": {"stage": "rx_read", "domain_id": "worker", "pid": 5237, "generation": 4, "ts": 1793963240.387, "details": {"kind": "InvalidData", "message": "IPC/diagnostic frame exceeds limit"}}, "first_observed_fault": {"stage": "tx_write", "details": {"message": "domain output disconnected"}}}
+用既有 `kernel.logger.QueryLogs` 按 `operation_id` 查询同步与异步证据。例如，通过本机调用端点查询：
+
+```sh
+atelier-kernel call kernel.logger '{"message_type":"QueryLogs","params":{"operation_id":"OPERATION_UUID"}}' --envelope --db ./data/atelier_kernel.db
 ```
 
-## 字段
+按域查找后台操作可使用 `source_domain`，并从结果的 `lifecycle.operation_id` 取操作 ID。定向 `control snapshot DOMAIN` 提供当前挂接进程的 `data.operation_id`。Logger 沿用原有权限、持久化与游标分页。域卸载后，已导入的日志仍可查询。详见 [QueryLogs](log-query-pagination.md)。
 
-| 字段 | 说明 |
-| :--- | :--- |
-| `domain_id` / `pid` / `generation` | 该代际的身份；同一 `domain_id` 的不同 `generation` 是不同进程 |
-| `ts` | Unix 秒（浮点） |
-| `stage` | 见下表 |
-| `details` | I/O 错误保留 `kind`（`io::ErrorKind`）、原始 OS 错误码，以及**最多 1024 字符**的 `message`；超限出站帧另带序列化字节数（含换行）与 IPC 上限 |
-| `first_observed_fault` | 该代际最先捕获的进程或传输故障，之后的事件都带着它；无故障时为 `null` |
+每条关联日志带 `lifecycle`，其中有 `operation_id`、`operation`、`pid`、`generation` 和 `stage`。同一次更新的候选与旧代际回收共享操作 ID，旧代际条目标记为 `update_retirement` 并携带旧代际。自动重启使用新操作 ID。
 
-## stage 取值
+- `SUBPROCESS` 的 `stdout` / `stderr` 条目沿用 Logger 的原有文本采集，保留有损 UTF-8 解码和行尾空白处理。日志读取器在回收时继续读取，复用既有有界线程回收。子进程管道仍有 16 MiB 行读取上限。
+- `SUPERVISOR` 条目的 `message` 为错误或状态细节的 JSON 文本，可含原始错误链、OS 错误码、退出码或 Unix 信号。应用启动错误仍使用现有 IPC 就绪帧上限，带错误的 `ready` 帧须短于 8192 字节。
+- `first_fault` 表示该操作及代际最先观察到的故障。结合阶段、自然退出 `child_exit` 和清理退出 `child_exit_after_cleanup` 判断原因。候选在回滚前区分 `registration_timeout` 和 `application_readiness_timeout`。
+- Logger 的历史页仍受 2 MiB 响应预算约束，实时推送仍受 65536 字节单条预算约束。日志写入失败由 Logger 的持久化健康状态和宿主告警报告，生命周期处理继续使用原有结果。
 
-`tx_write`、`tx_acknowledge`、`outbox`、`rx_read`、`rx_drain`、`child_poll`、`child_exit`、`cleanup_requested`、`child_kill`、`child_wait`、`child_exit_after_cleanup`、`process_group_guard`（Linux）。
-
-- 每个 stage **每代际只记一次**；记录随代际回收，不留无界内存历史。
-- `process_group_guard` 记录运行中代际的守护进程故障。`details.operation` 指明失败操作，有系统错误时 `details.error.raw_os_error` 保留原始错误码。
-- `rx_drain` 只表示"缓冲帧排空后合成的 EOF"，**永不替代主故障**；真实读错误仍然是 `rx_read`，即使排空已并发开始。
-- `child_exit` 是**清理请求之前**观测到的退出；`code` 与 Unix `signal` 分开记录（Windows 上 `signal` 为 `null`）。若清理前没拿到状态，则记 `cleanup_requested` 与随后的 `child_exit_after_cleanup`（`after_cleanup_request=true`）。
-
-## 怎么读（重要）
-
-**"first observed" 只表示该代际互斥锁下最先被捕获，不证明物理因果。** 线程调度与 OS 轮询会改变观测顺序：`BrokenPipe` 可能是子进程退出的后果，`outbox` 错误可能早于也可能晚于其它传输错误，自然退出也可能与 kill 请求竞争。
-
-判断根因必须把 child exit 与传输证据合起来看，**不要只凭那条通用的 `domain disconnected` 行下结论**。
-
-## 边界
-
-- 尽力而为的 stderr 输出：报告不了内核自身被 SIGKILL / OOM，或 WSL 关机。
-- 不改变 SDK 行为、不重排回执、不改变"先排空缓冲帧再判故障"的策略。
-- 域自身的 `stdout` / `stderr` 与协议端点物理隔离采集，不混进这些诊断事件。
-- 采集方需要长期保留 stderr 到已知文件；诊断不落库，丢了就没有。
-
-## 对应测试
-
-`tests/cases/lifecycle/diagnostics.rs`：首次错误保留、同代际去重、真实 BrokenPipe、退出码与信号元数据、清理失败时保留原始 outbox 失败，以及超限入站帧（`rx_read` + `InvalidData`）。
+`kernel.supervisor` 域回执也提供操作身份和必要故障元数据。业务结果仍由目标处理器回执给出。参见 [Runtime Trust Contract](../operations/cli.md#runtime-trust-contract)。

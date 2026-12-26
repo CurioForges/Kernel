@@ -81,6 +81,7 @@ struct State {
 }
 struct Inner {
     channel: String,
+    uses_ipc: bool,
     db: Arc<Mutex<Connection>>,
     state: Mutex<State>,
     wake: Condvar,
@@ -103,8 +104,17 @@ impl Drop for PipeSender {
 }
 
 pub fn channel(db: Arc<Mutex<Connection>>) -> (PipeSender, PipeReceiver) {
+    make_channel(db, false)
+}
+
+pub(crate) fn ipc_channel(db: Arc<Mutex<Connection>>) -> (PipeSender, PipeReceiver) {
+    make_channel(db, true)
+}
+
+fn make_channel(db: Arc<Mutex<Connection>>, uses_ipc: bool) -> (PipeSender, PipeReceiver) {
     let inner = Arc::new(Inner {
         channel: uuid::Uuid::new_v4().to_string(),
+        uses_ipc,
         db,
         state: Mutex::new(State {
             memory: std::array::from_fn(|_| VecDeque::new()),
@@ -364,6 +374,9 @@ impl PipeSender {
     }
     pub(crate) fn channel_id(&self) -> &str {
         &self.0.channel
+    }
+    pub(crate) fn uses_ipc(&self) -> bool {
+        self.0.uses_ipc
     }
     pub fn failure(&self) -> Option<String> {
         let s = self.0.state.lock();

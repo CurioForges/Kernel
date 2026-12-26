@@ -21,6 +21,15 @@ atelier-kernel handlers --builtin --target kernel.storage
 
 With no target, the CLI prints a directory. With a target, it prints schemas and examples. Scripts that parsed the former JSON default can append `--view full --json --scope business`. The offline catalog works without a kernel or token. Online queries use the existing control handshake. Help displays examples without running them. Run the installed binary's handler help for its supported filters and output options.
 
+### Lifecycle diagnostics
+
+```text
+atelier-kernel control snapshot DOMAIN --pipe NAME
+atelier-kernel call kernel.logger '{"message_type":"QueryLogs","params":{"operation_id":"OPERATION_UUID"}}' --envelope --db ./data/atelier_kernel.db
+```
+
+A domain snapshot includes the current process operation ID. Use the operation ID from control receipts or a snapshot with the existing Logger query. Synchronous lifecycle failures can include `diagnostics` with the existing error fields. CLI failures before sending a request have no Kernel receipt. See [process diagnostics](../capabilities/process-diagnostics.md).
+
 ### Runtime Trust Contract
 
 ```text

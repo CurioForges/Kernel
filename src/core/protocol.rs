@@ -3,6 +3,8 @@ use serde_json::Value;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub(crate) const MAX_IPC_FRAME: usize = 16 * 1024 * 1024;
+
 /// Standard Unix timestamp in seconds with fractional precision (matches Python `time.time()`).
 pub fn now_secs_f64() -> f64 {
     SystemTime::now()
@@ -33,6 +35,9 @@ pub enum ProgressState {
 /// 3. **Console Only**: `console_only=true` (high-frequency heartbeats). Printed only to terminal, excluded from both `hub_logs` and SSE fanout.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LogRecord {
+    /// Kernel-assigned correlation for supervised process output and lifecycle events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<LifecycleLog>,
     /// Kernel-bound origin; None for historical records predating this field.
     #[serde(default)]
     pub source_domain: Option<String>,
@@ -76,9 +81,19 @@ pub struct LogRecord {
     pub source_instance: Option<u64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LifecycleLog {
+    pub operation_id: uuid::Uuid,
+    pub operation: String,
+    pub generation: Option<u64>,
+    pub pid: Option<u32>,
+    pub stage: String,
+}
+
 impl Default for LogRecord {
     fn default() -> Self {
         Self {
+            lifecycle: None,
             source_domain: None,
             id: None,
             ts: now_secs_f64(),
@@ -477,6 +492,40 @@ pub struct MessageReceipt {
     pub data: Option<Value>,
     /// Kernel timestamp when this receipt was recorded (Unix milliseconds).
     pub timestamp: i64,
+}
+
+impl MessageReceipt {
+    pub(crate) fn fit_ipc_frame(self) -> Self {
+        struct ByteCount(usize);
+        impl std::io::Write for ByteCount {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0 += bytes.len();
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        // Count the actual kernel envelope, including the newline, without buffering a second copy.
+        let frame = KernelToDomainFrame::Receipt(self);
+        let mut bytes = ByteCount(1);
+        let oversized =
+            serde_json::to_writer(&mut bytes, &frame).is_ok() && bytes.0 > MAX_IPC_FRAME;
+        let KernelToDomainFrame::Receipt(mut receipt) = frame else {
+            unreachable!();
+        };
+        if oversized {
+            receipt.status = ContractStatus::ExecutionFailed;
+            receipt.data = Some(serde_json::json!({
+                "error": "response_too_large",
+                "actual_bytes": bytes.0,
+                "limit_bytes": MAX_IPC_FRAME,
+            }));
+        }
+        receipt
+    }
 }
 
 /// Real-time event emitted by the dedicated `KernelObserver` component.

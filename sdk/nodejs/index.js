@@ -8,6 +8,7 @@ const os = require("os");
 const path = require("path");
 
 const TERMINAL = new Set(["completed", "execution_failed", "target_invalid", "contract_invalid", "response_contract_invalid"]);
+const MAX_IPC_FRAME = 16 * 1024 * 1024;
 // 已停止等待、但帧已写入内核的提交，其回执归属最多保留这么多条；超出按先进先出丢弃并计数。
 const ORPHAN_LIMIT = 4096;
 const SYSTEM_EVENTS = new Map([
@@ -716,6 +717,16 @@ class AtelierDomain {
     } catch (error) {
       if (!handlerResult) throw error;
       line = JSON.stringify({ ...frame, status: "execution_failed", data: handlerException(error) });
+    }
+    if (frame.frame_type === "receipt" && (frame.status === "completed" || frame.status === "execution_failed")) {
+      const actualBytes = Buffer.byteLength(line, "utf8") + 1;
+      if (actualBytes > MAX_IPC_FRAME) {
+        line = JSON.stringify({
+          ...frame,
+          status: "execution_failed",
+          data: { error: "response_too_large", actual_bytes: actualBytes, limit_bytes: MAX_IPC_FRAME },
+        });
+      }
     }
     this._output.write(line + "\n");
   }

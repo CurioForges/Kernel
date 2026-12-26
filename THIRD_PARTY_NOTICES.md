@@ -101,7 +101,7 @@ each crate's notices and separately bundled native code before the next release.
 | jsonschema-regex | 0.66.0 | MIT | 19c8b10a10ca |
 | jsonschema-value | 0.66.0 | MIT | 19c8b10a10ca |
 | libc | 0.2.190 | MIT OR Apache-2.0 | 85ad950cce87, c96302294382 |
-| libsqlite3-sys | 0.38.2 | MIT | 6061b8ea5b16 |
+| libsqlite3-sys | 0.39.1 | MIT | 6061b8ea5b16 |
 | litemap | 0.8.3 | Unicode-3.0 | cde87abe221f |
 | lock_api | 0.4.14 | MIT OR Apache-2.0 | 954f335b8baf, 8d1f81ea4e87 |
 | log | 0.4.34 | MIT OR Apache-2.0 | 954f335b8baf, 14435fbcd271 |
@@ -167,7 +167,7 @@ each crate's notices and separately bundled native code before the next release.
 | ruff_python_trivia | 0.0.15 | MIT | aaa18222a108 |
 | ruff_source_file | 0.0.15 | MIT | aaa18222a108 |
 | ruff_text_size | 0.0.15 | MIT | aaa18222a108 |
-| rusqlite | 0.40.2 | MIT | 6061b8ea5b16 |
+| rusqlite | 0.41.1 | MIT | 6061b8ea5b16 |
 | rustc-hash | 2.1.3 | Apache-2.0 OR MIT | 85ad950cce87, 30fefc3a7d6a |
 | rustversion | 1.0.23 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a |
 | ryu | 1.0.23 | Apache-2.0 OR BSL-1.0 | 85ad950cce87, 8d8291caf1ce |

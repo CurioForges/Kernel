@@ -35,19 +35,19 @@ const COMMANDS: &[Command] = &[
         op: "attach",
         operands: " --spec <FILE>",
         summary: "Start a domain from a JSON process spec.",
-        detail: "--spec <FILE> is one domain object (domain_id, command, optional args, env,\nworking_dir, ports and restart policy), not an entire boot configuration.\nUse absolute paths for working_dir and file arguments in the spec. Returns\ndomain and pid, not application readiness. A running domain is not replaced\n(already_attached); use update instead. Bad specs or failed launches are errors.",
+        detail: "--spec <FILE> is one domain object (domain_id, command, optional args, env,\nworking_dir, ports and restart policy), not an entire boot configuration.\nUse absolute paths for working_dir and file arguments in the spec. Returns\ndomain, pid and operation_id after process attachment. Readiness follows\nasynchronously. Use update to replace a running domain. Failures can include\ndiagnostics. Use operation_id with kernel.logger QueryLogs.",
     },
     Command {
         op: "detach",
         operands: " <DOMAIN>",
         summary: "Stop and unload a managed domain.",
-        detail: "Removes the runtime spec and routes and releases managed ports. Does not\ndelete business data. Returns domain and was_running; an unknown domain fails.",
+        detail: "Removes the runtime spec and routes and releases managed ports. Does not\ndelete business data. Returns domain, was_running and operation_id. Failures can include diagnostics.",
     },
     Command {
         op: "update",
         operands: " <DOMAIN> [--spec <FILE>] [--timeout-ms <MS>]",
         summary: "Roll a managed domain to a new process generation.",
-        detail: "--spec <FILE> replaces the saved process spec; omit it to reuse the current\nspec for a dynamically attached domain. Use absolute paths in the spec.\n--timeout-ms <MS> sets the candidate readiness deadline (default: 5000).\nThe old generation serves until the candidate registers and reports startup\ncomplete. Startup error, exit or timeout retains the old generation. Public\nport bindings cannot change. Returns domain, status, new_pid, old_pid and\ninstance_id, or an error such as update_failed.",
+        detail: "--spec <FILE> replaces the saved process spec; omit it to reuse the current\nspec for a dynamically attached domain. Use absolute paths in the spec.\n--timeout-ms <MS> sets the candidate readiness deadline (default: 5000).\nThe old generation serves until the candidate registers and reports startup\ncomplete. Startup error, exit or timeout retains the old generation. Public\nport bindings cannot change. With no managed process, update attaches a process\nand returns status started. Success includes domain, status, new_pid, old_pid,\ninstance_id and operation_id. Failures can include diagnostics.",
     },
     Command {
         op: "list",
@@ -57,9 +57,9 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         op: "snapshot",
-        operands: "",
+        operands: " [DOMAIN]",
         summary: "Read the runtime snapshot.",
-        detail: "Returns managed domains and their routes, active routes, uptime_ms and\nobserver emitted/dropped counts (not business task counts).",
+        detail: "Returns managed domains and their routes, active routes, uptime_ms and\nobserver emitted/dropped counts (not business task counts).\nSupply DOMAIN to read that domain and its current process operation_id.",
     },
     Command {
         op: "handlers",
@@ -101,8 +101,9 @@ pub fn run(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
             "--timeout-ms" if cmd.op == "update" && timeout.is_none() => {
                 timeout = Some(value(&mut args, arg)?);
             }
-            _ if cmd.op == "handlers" && discovery.option(arg, &mut args, &mut request, false)? => {}
-            _ if matches!(cmd.op, "detach" | "update")
+            _ if cmd.op == "handlers"
+                && discovery.option(arg, &mut args, &mut request, false)? => {}
+            _ if matches!(cmd.op, "detach" | "update" | "snapshot")
                 && domain.is_none()
                 && !arg.starts_with('-') =>
             {
@@ -120,6 +121,11 @@ pub fn run(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
     let pipe = pipe.ok_or_else(|| invalid("--pipe <NAME> is required"))?;
     if matches!(cmd.op, "detach" | "update") {
         request["domain"] = json!(domain.ok_or_else(|| invalid("<DOMAIN> is required"))?);
+    }
+    if cmd.op == "snapshot" {
+        if let Some(domain) = domain {
+            request["domain"] = json!(domain);
+        }
     }
     if cmd.op == "attach" && spec.is_none() {
         return Err(invalid("attach requires --spec <FILE>").into());

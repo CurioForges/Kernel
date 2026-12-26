@@ -16,8 +16,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tiny_http::{Header, Method, Request, Response, Server};
 
+use crate::core::protocol::MAX_IPC_FRAME;
 use crate::edge::endpoint::{self, EndpointStream};
-use crate::supervisor::MAX_IPC_FRAME;
 use crate::{
     AtelierKernel, DomainPipeClient, DomainToKernelFrame, KernelToDomainFrame, MessageReceipt,
     OutboundMessage,

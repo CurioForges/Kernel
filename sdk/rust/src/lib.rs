@@ -15,9 +15,35 @@ use tokio::{
 };
 
 const ORPHAN_LIMIT: usize = 4096;
+const MAX_IPC_FRAME: usize = 16 * 1024 * 1024;
 // One serialized transport buffer; no business admission quota or drop-on-full policy.
 const WRITE_BUFFER: usize = 1;
 struct Outbound { frame: Value, written: Option<oneshot::Sender<()>> }
+
+impl Outbound {
+    fn encode(&mut self) -> serde_json::Result<Vec<u8>> {
+        let mut bytes = serde_json::to_vec(&self.frame)?;
+        let actual_bytes = bytes.len() + 1;
+        if actual_bytes > MAX_IPC_FRAME
+            && self.frame["frame_type"] == "receipt"
+            && matches!(
+                self.frame["status"].as_str(),
+                Some("completed" | "execution_failed")
+            )
+        {
+            self.frame["status"] = json!("execution_failed");
+            self.frame["data"] = json!({
+                "error": "response_too_large",
+                "actual_bytes": actual_bytes,
+                "limit_bytes": MAX_IPC_FRAME,
+            });
+            bytes.clear();
+            serde_json::to_writer(&mut bytes, &self.frame)?;
+        }
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+}
 type Result<T> = std::result::Result<T, DomainRequestError>;
 type FutureResult = Pin<Box<dyn Future<Output = HandlerResult> + Send>>;
 type Handler = Arc<dyn Fn(Message) -> FutureResult + Send + Sync>;
@@ -471,11 +497,10 @@ impl AtelierDomain {
                 tokio::select! {
                     _ = stop.changed() => break,
                     value = rx.recv() => {
-                        let Some(outbound) = value else { break; };
-                        let mut bytes = match serde_json::to_vec(&outbound.frame) {
+                        let Some(mut outbound) = value else { break; };
+                        let bytes = match outbound.encode() {
                             Ok(v) => v, Err(e) => { d.0.state.lock().unwrap().stats.dropped_frames+=1; d.close_transport(&e.to_string(),true); break; }
                         };
-                        bytes.push(b'\n');
                         let write = async { writer.write_all(&bytes).await?; writer.flush().await };
                         let result=tokio::select! {
                             biased;

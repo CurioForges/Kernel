@@ -437,7 +437,11 @@ fn logger() -> Vec<Value> {
         "message":string(),"phase":string(),"console_only":boolean(),"ephemeral":boolean(),
         "key":{"type":["string","null"]},"frac":{"type":["number","null"]},
         "waiting":boolean(),"done":boolean(),
-        "state":{"enum":["running","completed","failed","cancelled",null]},
+                "state":{"enum":["running","completed","failed","cancelled",null]},
+        "lifecycle":object(&["operation_id","operation","generation","pid","stage"],json!({
+            "operation_id":string(),"operation":string(),"generation":{"type":["integer","null"]},
+            "pid":{"type":["integer","null"]},"stage":string()
+        })),
     });
     let record = object(
         &[
@@ -471,7 +475,7 @@ fn logger() -> Vec<Value> {
                 "description":format!("Clamped to {LOG_PAGE_MAX_ROWS}")},
                 "before_id":{"type":["integer","null"],"minimum":1},"layer":string(),"level":string(),
                 "component":string(),"phase":string(),"since_ts":{"type":["number","null"]},
-                "domain_id":string(),"domain":string(),"source_domain":string(),"keyword":string(),"query":string()}),
+                "domain_id":string(),"domain":string(),"source_domain":string(),"keyword":string(),"query":string(),"operation_id":{"type":["string","null"],"minLength":1}}),
             ),
             object(
                 &["logs", "total", "has_more", "next_before_id"],
@@ -769,15 +773,15 @@ fn supervisor() -> Vec<Value> {
         }
         let (result, output) = match name {
             MSG_STOP_DOMAIN => (
-                object(&["domain_id","status","was_running"],json!({"domain_id":string(),"status":{"const":status},"was_running":boolean()})),
+                object(&["domain_id","status","was_running"],json!({"domain_id":string(),"status":{"const":status},"was_running":boolean(),"operation_id":string(),"diagnostics":{"type":"object"}})),
                 json!({"domain_id":"worker","status":status,"was_running":true})),
             MSG_UPDATE_DOMAIN => (
                 object(&["domain_id","status","new_pid","old_pid","instance_id"],json!({"domain_id":string(),
-                    "status":{"const":status},"new_pid":count(),"old_pid":{"type":["integer","null"]},"instance_id":count(),
+                    "status":{"enum":["started","updated"]},"operation_id":string(),"new_pid":count(),"old_pid":{"type":["integer","null"]},"instance_id":count(),
                     "association_warnings":array(object(&["domain","reason","state"],
                         json!({"domain":string(),"group_id":string(),"reason":string(),"state":string()})))})),
                 json!({"domain_id":"worker","status":status,"new_pid":7001,"old_pid":7000,"instance_id":2})),
-            _ => (object(&["domain_id","status","pid"],json!({"domain_id":string(),"status":{"const":status},"pid":count()})),
+            _ => (object(&["domain_id","status","pid"],json!({"domain_id":string(),"status":{"const":status},"pid":count(),"operation_id":string()})),
                 json!({"domain_id":"worker","status":status,"pid":7000})),
         };
         let mut description = message(name,purpose,object(&[],fields.clone()),object(&[],fields),result,
