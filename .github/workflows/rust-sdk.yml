@@ -1,20 +1,6 @@
 name: Rust SDK
 on:
-  pull_request:
-    paths:
-      - 'sdk/rust/**'
-      - '.github/workflows/rust-sdk.yml'
-      - 'tests/rust_sdk_e2e.rs'
-      - 'tests/sdk_e2e.rs'
-      - 'docs/current/protocol/SDK_CONTRACT.md'
-      - 'docs/current/capabilities/port-bindings.md'
-  push:
-    branches: [feat/rust-sdk]
-    paths:
-      - 'sdk/rust/**'
-      - '.github/workflows/rust-sdk.yml'
-      - 'tests/rust_sdk_e2e.rs'
-      - 'tests/sdk_e2e.rs'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

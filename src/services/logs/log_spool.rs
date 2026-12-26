@@ -143,7 +143,7 @@ impl LogSpool {
             .optional()?
             .unwrap_or(0);
         {
-            let mut insert=tx.prepare_cached("INSERT INTO hub_logs(ts,level,layer,component,message,phase,source_domain) VALUES(?1,?2,?3,?4,?5,?6,?7)")?;
+            let mut insert=tx.prepare_cached("INSERT INTO hub_logs(ts,level,layer,component,message,phase,source_domain,lifecycle) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)")?;
             for (seq, r) in &batch {
                 if *seq > cursor {
                     insert.execute(params![
@@ -153,7 +153,8 @@ impl LogSpool {
                         r.component,
                         r.message,
                         r.phase,
-                        r.source_domain
+                        r.source_domain,
+                        r.lifecycle.as_ref().map(serde_json::to_string).transpose()?
                     ])?;
                 }
             }
@@ -193,7 +194,7 @@ mod tests {
     use super::*;
     fn target() -> Connection {
         let c = Connection::open_in_memory().unwrap();
-        c.execute_batch("CREATE TABLE hub_logs(ts REAL,level TEXT,layer TEXT,component TEXT,message TEXT,phase TEXT,source_domain TEXT);").unwrap();
+        c.execute_batch("CREATE TABLE hub_logs(ts REAL,level TEXT,layer TEXT,component TEXT,message TEXT,phase TEXT,source_domain TEXT,lifecycle TEXT);").unwrap();
         c
     }
     fn record(text: &str) -> LogRecord {

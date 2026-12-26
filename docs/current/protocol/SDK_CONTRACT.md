@@ -12,7 +12,8 @@ stops local waiting; it does not undo remote work. No automatic business retry.
 
 Business semantics, authorization, error payload shape, concurrency, task queues, and dependency
 orchestration belong to domains or product assembly. The kernel checks the declared JSON structure at
-the message boundary. `DomainExecutionFailed` passes the domain's own error payload through.
+the message boundary. `DomainExecutionFailed` passes the domain's error payload through
+when the encoded response fits the [domain IPC frame limit](../capabilities/transport.md#响应帧大小).
 
 For business facts, use the Constitution’s [producer authority rule](../architecture/CONSTITUTION.md#producer-authority).
 
@@ -118,6 +119,10 @@ For CLI usage and JSON migration see [Control Pipe handler discovery](../operati
 
 按 [能力索引](../capabilities/INDEX.md#八大内置设施) 找到八个内置目标和协议说明，再查 [三语言 API 对照](#api-semantics-and-naming-python-nodejs-and-rust)。这些能力由单层 `AtelierDomain` 与各语言 SDK 的对应方法提供，不需要另设门面对象或自行拼接 IPC 帧。
 
+### Lifecycle operation diagnostics
+
+`kernel.supervisor` StartDomain, RestartDomain, and UpdateDomain may return an `operation_id` in successful receipt data. A failed call can carry `data.diagnostics` alongside its existing error and reason. Python, Node.js, and Rust expose that payload as `DomainRequestError.data`. StopDomain retains its existing `completed` envelope and can include diagnostics when process cleanup remains incomplete. Use `kernel.logger.QueryLogs` with `operation_id` to retrieve associated lifecycle records and subprocess output through existing Logger access. See [process diagnostics](../capabilities/process-diagnostics.md).
+
 ## Event Stream Delivery Contract
 
 The SDK identifies each system push by the delivery frame's `target` and `message_type` together. Business handlers may declare these same message types and receive them through the normal four-stage lifecycle.
@@ -139,7 +144,7 @@ System pushes use `DeliveryPolicy::Ephemeral`.
 
 SDK 负责命名端点传输、JSON-Lines 编解码、handler 分发、回执上报与关联。SDK 的本地状态不是内核的准入或执行判决。
 
-调用方法见 [三语言 API 对照](#api-semantics-and-naming-python-nodejs-and-rust)。默认时限、初始回执的有界关联与已知 ID 的结果槽分别见[等待与结果所有权](#result-ownership)。
+调用方法见 [三语言 API 对照](#api-semantics-and-naming-python-nodejs-and-rust)。本地时限、初始回执关联和已知 ID 的结果槽见[等待与结果所有权](#result-ownership)。
 
 ### 本地限制与内核终态的边界（硬约束）
 
@@ -154,6 +159,7 @@ SDK 负责命名端点传输、JSON-Lines 编解码、handler 分发、回执上
 - `_dispatch` 在域内**没有该 handler** 时回 `target_invalid`：路由仍在，是**本域自己**对无法处理的消息给出的回执，不是内核的准入裁决。
 - handler 抛出的非 `DomainExecutionFailed` 异常由 SDK 兜底上报 `execution_failed`，载荷固定为 `{error:"handler_exception", reason}`。这是 SDK 定义的兜底 schema；业务需要自己的错误结构时应显式抛 `DomainExecutionFailed`。
 - Python / Node.js SDK 对 handler 的返回值和 `DomainExecutionFailed` 载荷执行终态回执编码。编码失败时，SDK 用原 `message_id` 和 `target` 上报 `execution_failed`，沿用 `{error:"handler_exception", reason}`，其中 `reason` 描述编码错误。合法业务错误按既有 JSON 语义传递。Python 的终态回执拒绝 `NaN` 和正负无穷。Node.js 继续使用 `JSON.stringify` 的值转换规则，例如对象属性中的 `undefined` 被省略，非有限数编码为 `null`。Rust 的 handler 返回值和错误载荷均为 `serde_json::Value`，应用对象到 `Value` 的转换由 handler 处理。
+- 业务响应的 `completed` 或 `execution_failed` 帧超过 16 MiB 时，SDK 用原 `message_id` 和 `target` 上报 `execution_failed`。如果 SDK 发出的响应在上限内，而内核发往调用域的封装超限，内核在提交终态前应用同一失败语义。回执的 `data` 为 `{error:"response_too_large", actual_bytes, limit_bytes}`，字节数包含触发拒绝的那一侧的完整 JSON 信封和末尾换行。调用方按既有 SDK 错误 API 取得回执身份和错误数据。域保持在线，其他调用继续处理。处理器可能已经执行业务操作，超限仅描述响应的交付结果。参见[命名端点传输](../capabilities/transport.md#响应帧大小)。
 - 内核接受并持久化 Durable 消息的终态，再向调用方发布。SDK 的编码兜底发生在写入 IPC 之前。IPC 写入失败沿用传输故障路径，未完成消息由内核按 [C3 故障收敛规则](../architecture/CONSTITUTION.md#c3--四阶段回执与零盲发契约)处理。
 - 回执状态若既不在四阶段（`sent`/`received`/`started`）也不在终态集合内，计入 `stats().unknown_statuses` 并丢弃，绝不静默当作"非终态"永久等待；找不到归属的回执计入 `unmatched_receipts`，无法解析的帧计入 `malformed_frames`。
 
@@ -191,7 +197,7 @@ and connection cleanup. Runtime integration is tested with the installed package
 
 Python/Node 的现有调用保持不变。SDK **没有独立的入站并发配额**，也不会因为本地容量拒绝内核投递；在途工作量由业务域自己控制。按 B6 避免阻塞 SDK 的传输与分发；执行型处理器异步等待契约承诺的工作完成后返回，提交型处理器在完成契约定义的提交后返回。同步阻塞或不响应取消的业务代码由进程停止隔离，SDK 不承诺能强制终止语言运行时中的任意函数。
 
-观察与实时日志订阅仍为尽力副本，内核历史、每个订阅和进程出口均有内部资源上限。慢订阅、超大事件、订阅资源不足或断开可能产生缺口；不提供持久重放保证，不新增队列/背压/重连参数。普通日志的持久接收独立于这些副本，主库写入落后可由独立 WAL 缓冲及游标恢复。
+观察与实时日志经异步分发进入订阅代际的公共出口。超过内存窗口的普通观察事件进入临时 SQLite，域状态快照保留合并语义。传输关闭会释放代际积压，历史查询仅覆盖既有保留窗口。普通日志的持久接收独立于实时副本，主库写入落后可由独立 WAL 缓冲及游标恢复。详见[出口积压](../capabilities/outbox-overflow.md)。
 
 ## Port bindings and domain state
 
@@ -259,7 +265,7 @@ Naming rules:
 ### Result ownership
 
 - **本地时限**：不传超时不会设置 SDK 默认时限（Python `timeout=None`、Node.js 不传 `options.timeout`、Rust `Option<Duration>::None`）。显式超时或语言支持的本地取消只停止等待；不取消已经投递的业务，也不授权重发。
-- **尚未取得 ID**：停止等待初始回执后，SDK 可以有界保留提交与迟到回执的关联。孤儿提交保留上限为 4096，超限可淘汰；相关计数只描述本地状态。这个关联只用于本地处理迟到回执，不会把 ID 补交给已经返回的调用。
+- **尚未取得 ID**：已提交的调用停止等待后，SDK 按连接、序号和预期目标保留关联，直到所有目标都取得各自的首个权威回执，或连接关闭。迟到的在途结果可由已知该 ID 的等待者接收。终态到达后释放无等待者的孤立结果槽。已结束的原调用不会收到补交 ID。`dropped_orphan_receipts` 保留用于统计兼容，本实现不按数量淘汰关联。
 - **`request` 已取得 ID**：`request` 自己拥有结果槽，调用结束时负责释放，包括超时及支持的本地取消。错误即使带 ID，也不保证该 ID 还能再等。
 - **调用方持有 ID**：需要等待迟到结果时，用 `send`（Rust 多目标用 `send_many`）取得 ID，再用独立的 `wait_result`／`waitResult`。仅本地超时不会释放该已知 ID 的未消费结果。观察到终态（含失败）后，待现有等待者退出即消费结果；也可在无等待者时显式 `forget_result`／`forgetResult`。这不提供跨连接或跨代际保留；连接失效参见[本地传输边界](#local-transport-safeguards)。
 

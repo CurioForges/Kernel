@@ -1,3 +1,4 @@
+use crate::diag::process_diagnostics::ProcessDiagnostics;
 use crate::services::outbox::PipeSender;
 use crate::handler_contracts::{self, Handlers};
 use crate::handler_discovery;
@@ -206,6 +207,7 @@ pub struct KernelRouter {
     notify_subscribers: Arc<RwLock<HashSet<String>>>,
     /// Active domain subscriptions for kernel observation events.
     observer_subscribers: Arc<RwLock<HashSet<String>>>,
+    system_events: std::sync::mpsc::Sender<(PipeSender, KernelToDomainFrame)>,
     /// Shutdown signal for the background log fanout thread.
     stop_log_pump: Arc<AtomicBool>,
     /// Handle to the background log fanout worker thread.
@@ -289,6 +291,7 @@ impl KernelRouter {
             .expect("cannot start kernel stream fanout");
 
         let obs_rx = observer.subscribe();
+        let (system_events, system_rx) = std::sync::mpsc::channel::<(PipeSender, KernelToDomainFrame)>();
         let state_rx = observer.subscribe_domain_states();
         let state_observer = observer.clone();
         let counters_worker = Arc::clone(&ledger);
@@ -321,7 +324,15 @@ impl KernelRouter {
                             }
                         }
                     }
-                    match obs_rx.recv_timeout(Duration::from_millis(50)) {
+                    // Telemetry and notify select the destination generation at publication,
+                    // then release the producer to continue without doing overflow I/O.
+                    let wait = if let Ok((tx, frame)) = system_rx.try_recv() {
+                        let _ = tx.send(frame);
+                        Duration::ZERO
+                    } else {
+                        Duration::from_millis(50)
+                    };
+                    match obs_rx.recv_timeout(wait) {
                         Ok(event) => {
                             let subs = obs_subs_worker.read().clone();
                             if subs.is_empty() {
@@ -364,7 +375,9 @@ impl KernelRouter {
                                     // Enqueue failures close this generation's outbox and retain its failure reason.
                                     // The supervisor converges it outside publication/domain locks; do not fault
                                     // synchronously here (that would recursively publish under the same locks).
-                                    let _ = tx.send(frame);
+                                    if tx.send(frame).is_err() {
+                                        state_observer.record_dropped_delivery();
+                                    }
                                 }
                             }
                         }
@@ -389,6 +402,7 @@ impl KernelRouter {
             telemetry_subscribers,
             notify_subscribers,
             observer_subscribers,
+            system_events,
             stop_log_pump,
             log_pump_handle: Mutex::new(Some(pump_handle)),
             observer_pump_handle: Mutex::new(Some(observer_pump_handle)),
@@ -400,7 +414,7 @@ impl KernelRouter {
 
     pub(crate) fn finish_shutdown(&self) {
         // The supervisor's closing flag rejects new input. Wait out frames that entered
-        // before it was set, then their bounded lifecycle workers. No lock is held while waiting.
+        // before it was set, then their lifecycle workers. No lock is held while waiting.
         let gates: Vec<_> = self.domain_gates.read().values().cloned().collect();
         for gate in gates {
             drop(gate.lock());
@@ -932,6 +946,16 @@ impl KernelRouter {
             .map(|contract| handler_discovery::purpose(&contract.definition).to_owned())
     }
 
+    pub(crate) fn handle_managed_pipe_line(
+        &self,
+        domain: &str,
+        generation: u64,
+        line: &str,
+        diagnostics: &ProcessDiagnostics,
+    ) {
+        self.handle_pipe_line(domain, generation, line, Some(diagnostics));
+    }
+
     /// Processes a raw JSON line from a specific process generation `instance_id` of `authenticated_domain`.
     /// Holds the per-domain serialization gate across both the `instance_id` check and frame execution,
     /// completely eliminating any TOCTOU window against `attach_domain_pipe`.
@@ -941,12 +965,21 @@ impl KernelRouter {
         instance_id: u64,
         raw_line: &str,
     ) {
-        let gate = self.domain_gate(authenticated_domain);
+        self.handle_pipe_line(authenticated_domain, instance_id, raw_line, None);
+    }
+
+    fn handle_pipe_line(
+        &self,
+        domain: &str,
+        generation: u64,
+        line: &str,
+        diagnostics: Option<&ProcessDiagnostics>,
+    ) {
+        let gate = self.domain_gate(domain);
         let _domain_guard = gate.lock();
-        if !self.is_valid_instance_for_domain(authenticated_domain, instance_id) {
-            return;
+        if self.is_valid_instance_for_domain(domain, generation) {
+            self.handle_raw_pipe_line_inner(domain, generation, line, diagnostics);
         }
-        self.handle_raw_pipe_line_inner(authenticated_domain, instance_id, raw_line);
     }
 
     /// Processes a raw JSON line coming from the physical stdout pipe of `authenticated_domain`.
@@ -955,7 +988,7 @@ impl KernelRouter {
         let _domain_guard = gate.lock();
         let instance = self.domain_instance_id(authenticated_domain).unwrap_or(0);
         if self.is_valid_instance_for_domain(authenticated_domain, instance) {
-            self.handle_raw_pipe_line_inner(authenticated_domain, instance, raw_line);
+            self.handle_raw_pipe_line_inner(authenticated_domain, instance, raw_line, None);
         }
     }
 
@@ -964,6 +997,7 @@ impl KernelRouter {
         authenticated_domain: &str,
         instance_id: u64,
         raw_line: &str,
+        diagnostics: Option<&ProcessDiagnostics>,
     ) {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
@@ -971,7 +1005,7 @@ impl KernelRouter {
         }
         match serde_json::from_str::<DomainToKernelFrame>(trimmed) {
             Ok(frame) => {
-                self.handle_frame_inner(authenticated_domain, instance_id, frame);
+                self.handle_frame_inner(authenticated_domain, instance_id, frame, diagnostics);
             }
             Err(err) => {
                 let msg_id = self.ledger.generate_message_id();
@@ -1022,7 +1056,7 @@ impl KernelRouter {
         if !self.is_valid_instance_for_domain(authenticated_domain, instance_id) {
             return None;
         }
-        self.handle_frame_inner(authenticated_domain, instance_id, frame)
+        self.handle_frame_inner(authenticated_domain, instance_id, frame, None)
     }
 
     /// Processes a structured `DomainToKernelFrame` from `authenticated_domain`.
@@ -1038,7 +1072,7 @@ impl KernelRouter {
         if !self.is_valid_instance_for_domain(authenticated_domain, instance) {
             return None;
         }
-        self.handle_frame_inner(authenticated_domain, instance, frame)
+        self.handle_frame_inner(authenticated_domain, instance, frame, None)
     }
 
     fn handle_frame_inner(
@@ -1046,6 +1080,7 @@ impl KernelRouter {
         authenticated_domain: &str,
         instance_id: u64,
         frame: DomainToKernelFrame,
+        diagnostics: Option<&ProcessDiagnostics>,
     ) -> Option<Vec<String>> {
         match frame {
             DomainToKernelFrame::Ready { .. } => None,
@@ -1053,6 +1088,7 @@ impl KernelRouter {
                 authenticated_domain,
                 instance_id,
                 outbound,
+                diagnostics,
             )),
             DomainToKernelFrame::Receipt(inbound) => {
                 self.handle_inbound_receipt_inner(authenticated_domain, Some(instance_id), inbound);
@@ -1060,6 +1096,7 @@ impl KernelRouter {
             }
             DomainToKernelFrame::Log(payload) => {
                 let mut record = payload.into_record();
+                record.lifecycle = None;
                 record.source_domain = Some(authenticated_domain.to_string());
                 if record.component.is_empty() {
                     record.component = authenticated_domain.to_string();
@@ -1088,8 +1125,9 @@ impl KernelRouter {
         authenticated_domain: &str,
         instance_id: u64,
         outbound: OutboundMessage,
+        diagnostics: Option<&ProcessDiagnostics>,
     ) -> Vec<String> {
-        let invalid_targets = outbound.targets.is_empty() || outbound.targets.len() > 1024;
+        let invalid_targets = outbound.targets.is_empty();
         let invalid_field = if invalid_targets {
             Some("targets")
         } else if outbound.message_type.trim().is_empty() {
@@ -1106,7 +1144,7 @@ impl KernelRouter {
             outbound
                 .targets
                 .iter()
-                .filter(|t| seen.insert((*t).clone()))
+                .filter(|t| seen.insert(t.as_str()))
                 .cloned()
                 .collect()
         };
@@ -1127,17 +1165,7 @@ impl KernelRouter {
         ) {
             Ok(value) => value,
             Err(error) => {
-                // 过期重放是来源域违反了提交契约（seq 已滑出去重窗口），不是基础设施失败。
-                let stale = matches!(
-                    &error,
-                    crate::services::storage::StorageError::StaleSubmission { .. }
-                );
-                let status = if stale {
-                    ContractStatus::ContractInvalid
-                } else {
-                    ContractStatus::ExecutionFailed
-                };
-                let code = if stale { "stale_submission" } else { "kernel_admission_failed" };
+                // The sequence has passed out of the replay window.
                 let logical = self.ledger.generate_message_id();
                 let ids: Vec<_> = targets
                     .iter()
@@ -1148,7 +1176,7 @@ impl KernelRouter {
                     self.send_to_instance_inner(authenticated_domain,Some(instance_id),KernelToDomainFrame::Receipt(MessageReceipt {
                         logical_id:logical.clone(),message_id:id.clone(),seq:outbound.seq,target:target.clone(),message_type:outbound.message_type.clone(),
                         policy: delivery,
-                        status,data:Some(json!({"error":code,"reason":error.to_string(),"persisted":false})),timestamp:now_millis(),
+                        status:ContractStatus::ContractInvalid,data:Some(json!({"error":"stale_submission","reason":error.to_string(),"persisted":false})),timestamp:now_millis(),
                     }), true);
                 }
                 return ids;
@@ -1257,7 +1285,12 @@ impl KernelRouter {
                     KernelToDomainFrame::Receipt(record.to_receipt()),
                 );
             } else if target == KERNEL_REGISTRY_TARGET {
-                self.dispatch_kernel_registry(authenticated_domain, outbound.seq, &kernel_msg);
+                self.dispatch_kernel_registry(
+                    authenticated_domain,
+                    outbound.seq,
+                    &kernel_msg,
+                    diagnostics,
+                );
             } else if target == KERNEL_STORAGE_TARGET {
                 self.dispatch_kernel_storage(authenticated_domain, instance_id, outbound.seq, &kernel_msg);
             } else if target == KERNEL_LOGGER_TARGET {
@@ -1271,23 +1304,7 @@ impl KernelRouter {
                 // the source gate. Lifecycle work may replace that very source domain;
                 // execute it outside the gate, without weakening pipe identity checks.
                 if let Some(supervisor) = self.supervisor() {
-                    if self
-                        .control_inflight
-                        .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                            (count < 32).then_some(count + 1)
-                        })
-                        .is_err()
-                    {
-                        if self.emit_kernel_internal_stages(
-                            authenticated_domain,
-                            outbound.seq,
-                            &kernel_msg,
-                        ) {
-                            self.complete_kernel_internal_target(authenticated_domain, &kernel_msg, ContractStatus::ExecutionFailed,
-                                Some(json!({"error":"supervisor_busy","reason":"Lifecycle control capacity reached"})));
-                        }
-                        continue;
-                    }
+                    self.control_inflight.fetch_add(1, Ordering::AcqRel);
                     let permit = ControlPermit {
                         count: Arc::clone(&self.control_inflight),
                     };
@@ -1337,7 +1354,13 @@ impl KernelRouter {
     }
 
     /// Dispatches a message targeting `kernel.registry` (`RegisterHandlers` / `UnregisterHandlers` / `QueryHandlers`).
-    fn dispatch_kernel_registry(&self, source_domain: &str, seq: u64, msg: &KernelMessage) {
+    fn dispatch_kernel_registry(
+        &self,
+        source_domain: &str,
+        seq: u64,
+        msg: &KernelMessage,
+        diagnostics: Option<&ProcessDiagnostics>,
+    ) {
         // Emit Stage 1 (Sent), Stage 2 (Received), Stage 3 (Started)
         if !self.emit_kernel_internal_stages(source_domain, seq, msg) {
             return;
@@ -1355,6 +1378,9 @@ impl KernelRouter {
                         {
                             candidate.ready = false;
                         }
+                        if let Some(diagnostics) = diagnostics {
+                            diagnostics.record("registration", json!({"code":error["error"]}), true);
+                        }
                         self.complete_kernel_internal_target(
                             source_domain, msg, ContractStatus::ContractInvalid, Some(error),
                         );
@@ -1362,6 +1388,9 @@ impl KernelRouter {
                     }
                 };
                 if let Err(error) = self.storage.ensure_domain_table(source_domain) {
+                    if let Some(diagnostics) = diagnostics {
+                        diagnostics.record_error("registration", &error, true);
+                    }
                     self.complete_kernel_internal_target(source_domain,msg,ContractStatus::ExecutionFailed,Some(json!({"error":"domain_storage_unavailable","reason":error.to_string()})));
                     return;
                 }
@@ -1421,12 +1450,22 @@ impl KernelRouter {
                     }
                 };
                 let (status, data) = match registration {
-                    Ok(status) => (ContractStatus::Completed, json!({
-                        "domain": source_domain, "status": status, "registered_routes": registered_routes,
-                        "handlers": registered_handlers,
-                    })),
-                    Err(code) => (ContractStatus::ContractInvalid,
-                        handler_contracts::error(code, source_domain, None, "handlers", "")),
+                    Ok(status) => (
+                        ContractStatus::Completed,
+                        json!({
+                            "domain": source_domain, "status": status, "registered_routes": registered_routes,
+                            "handlers": registered_handlers,
+                        }),
+                    ),
+                    Err(code) => {
+                        if let Some(diagnostics) = diagnostics {
+                            diagnostics.record("registration", json!({"code":code}), true);
+                        }
+                        (
+                            ContractStatus::ContractInvalid,
+                            handler_contracts::error(code, source_domain, None, "handlers", ""),
+                        )
+                    }
                 };
                 self.complete_kernel_internal_target(source_domain, msg, status, Some(data));
             }
@@ -1861,7 +1900,7 @@ impl KernelRouter {
                             data: telem_data.clone(),
                         };
                         if let Some(tx) = generation_pipe(&self.domains, &sub_domain) {
-                            let _ = tx.send(KernelToDomainFrame::Deliver(event_msg));
+                            let _ = self.system_events.send((tx, KernelToDomainFrame::Deliver(event_msg)));
                         }
                     }
                 }
@@ -1966,7 +2005,7 @@ impl KernelRouter {
                             data: alert_data.clone(),
                         };
                         if let Some(tx) = generation_pipe(&self.domains, &sub_domain) {
-                            let _ = tx.send(KernelToDomainFrame::Deliver(event_msg));
+                            let _ = self.system_events.send((tx, KernelToDomainFrame::Deliver(event_msg)));
                         }
                     }
                 }
@@ -2237,6 +2276,20 @@ impl KernelRouter {
             .or_else(|| msg.data.get("domain_id"))
             .and_then(Value::as_str);
 
+        let operation = match msg.message_type.as_str() {
+            MSG_START_DOMAIN => "start",
+            MSG_STOP_DOMAIN => "stop",
+            MSG_RESTART_DOMAIN => "restart",
+            _ => "update",
+        };
+        let diagnostics = ProcessDiagnostics::operation(self.logger(), operation, target_domain);
+        let failure = |stage, error: &crate::supervisor::SupervisorError| {
+            if !diagnostics.has_fault() {
+                diagnostics.record_error(stage, error, true);
+            }
+            diagnostics.receipt(false)
+        };
+
         match msg.message_type.as_str() {
             MSG_START_DOMAIN => {
                 let domain_id = match target_domain {
@@ -2246,7 +2299,10 @@ impl KernelRouter {
                             source_domain,
                             msg,
                             ContractStatus::ExecutionFailed,
-                            Some(json!({ "error": "missing_domain", "reason": "domain parameter required" })),
+                            Some({
+                                diagnostics.record("validation", json!({"message":"domain parameter required"}), true);
+                                json!({"error":"missing_domain","reason":"domain parameter required","diagnostics":diagnostics.receipt(false)})
+                            }),
                         );
                         return;
                     }
@@ -2258,20 +2314,23 @@ impl KernelRouter {
                     {
                         Ok(mut spec) => {
                             spec.domain_id = domain_id.to_string();
-                            sup.spawn_process_domain(spec)
+                            sup.start_operation(spec, &diagnostics)
                         }
                         Err(e) => {
                             self.complete_kernel_internal_target(
                                 source_domain,
                                 msg,
                                 ContractStatus::ExecutionFailed,
-                                Some(json!({ "error": "invalid_spec", "reason": e.to_string() })),
+                                Some({
+                                    diagnostics.record_error("validation", &e, true);
+                                    json!({"error":"invalid_spec","reason":e.to_string(),"diagnostics":diagnostics.receipt(false)})
+                                }),
                             );
                             return;
                         }
                     }
                 } else {
-                    sup.respawn_domain(domain_id)
+                    sup.respawn_operation(domain_id, &diagnostics)
                 };
 
                 match res {
@@ -2281,7 +2340,7 @@ impl KernelRouter {
                             msg,
                             ContractStatus::Completed,
                             Some(
-                                json!({ "domain_id": domain_id, "pid": pid, "status": "started" }),
+                                json!({ "domain_id": domain_id, "pid": pid, "status": "started", "operation_id":diagnostics.id }),
                             ),
                         );
                     }
@@ -2290,7 +2349,7 @@ impl KernelRouter {
                             source_domain,
                             msg,
                             ContractStatus::ExecutionFailed,
-                            Some(json!({ "error": "spawn_failed", "reason": e.to_string() })),
+                            Some(json!({ "error": "spawn_failed", "reason": e.to_string(), "diagnostics":failure("start", &e) })),
                         );
                     }
                 }
@@ -2303,17 +2362,25 @@ impl KernelRouter {
                             source_domain,
                             msg,
                             ContractStatus::ExecutionFailed,
-                            Some(json!({ "error": "missing_domain", "reason": "domain parameter required" })),
+                            Some({
+                                diagnostics.record("validation", json!({"message":"domain parameter required"}), true);
+                                json!({"error":"missing_domain","reason":"domain parameter required","diagnostics":diagnostics.receipt(false)})
+                            }),
                         );
                         return;
                     }
                 };
-                let stopped = sup.stop_process_domain(domain_id);
+                let stopped = sup.stop_operation(domain_id, &diagnostics);
+                let mut data =
+                    json!({"domain_id":domain_id,"status":"stopped","was_running":stopped,"operation_id":diagnostics.id});
+                if diagnostics.has_fault() {
+                    data["diagnostics"] = diagnostics.receipt(false);
+                }
                 self.complete_kernel_internal_target(
                     source_domain,
                     msg,
                     ContractStatus::Completed,
-                    Some(json!({ "domain_id": domain_id, "status": "stopped", "was_running": stopped })),
+                    Some(data),
                 );
             }
             MSG_RESTART_DOMAIN => {
@@ -2324,18 +2391,21 @@ impl KernelRouter {
                             source_domain,
                             msg,
                             ContractStatus::ExecutionFailed,
-                            Some(json!({ "error": "missing_domain", "reason": "domain parameter required" })),
+                            Some({
+                                diagnostics.record("validation", json!({"message":"domain parameter required"}), true);
+                                json!({"error":"missing_domain","reason":"domain parameter required","diagnostics":diagnostics.receipt(false)})
+                            }),
                         );
                         return;
                     }
                 };
-                match sup.respawn_domain(domain_id) {
+                match sup.respawn_operation(domain_id, &diagnostics) {
                     Ok(pid) => {
                         self.complete_kernel_internal_target(
                             source_domain,
                             msg,
                             ContractStatus::Completed,
-                            Some(json!({ "domain_id": domain_id, "pid": pid, "status": "restarted" })),
+                            Some(json!({ "domain_id": domain_id, "pid": pid, "status": "restarted", "operation_id":diagnostics.id })),
                         );
                     }
                     Err(e) => {
@@ -2343,7 +2413,7 @@ impl KernelRouter {
                             source_domain,
                             msg,
                             ContractStatus::ExecutionFailed,
-                            Some(json!({ "error": "restart_failed", "reason": e.to_string() })),
+                            Some(json!({ "error": "restart_failed", "reason": e.to_string(), "diagnostics":failure("restart", &e) })),
                         );
                     }
                 }
@@ -2356,7 +2426,10 @@ impl KernelRouter {
                             source_domain,
                             msg,
                             ContractStatus::ExecutionFailed,
-                            Some(json!({ "error": "missing_domain", "reason": "domain parameter required" })),
+                            Some({
+                                diagnostics.record("validation", json!({"message":"domain parameter required"}), true);
+                                json!({"error":"missing_domain","reason":"domain parameter required","diagnostics":diagnostics.receipt(false)})
+                            }),
                         );
                         return;
                     }
@@ -2375,7 +2448,10 @@ impl KernelRouter {
                                 source_domain,
                                 msg,
                                 ContractStatus::ExecutionFailed,
-                                Some(json!({ "error": "invalid_spec", "reason": e.to_string() })),
+                                Some({
+                                    diagnostics.record_error("validation", &e, true);
+                                    json!({"error":"invalid_spec","reason":e.to_string(),"diagnostics":diagnostics.receipt(false)})
+                                }),
                             );
                             return;
                         }
@@ -2390,17 +2466,11 @@ impl KernelRouter {
                     .or_else(|| msg.data.get("timeout_ms"))
                     .and_then(Value::as_u64)
                     .unwrap_or(5000);
-                let probe_handler = msg
-                    .params
-                    .get("probe_handler")
-                    .or_else(|| msg.data.get("probe_handler"))
-                    .and_then(Value::as_str);
-
-                match sup.update_process_domain(
+                match sup.update_operation(
                     domain_id,
                     new_spec,
-                    probe_handler,
                     Duration::from_millis(timeout_ms),
+                    &diagnostics,
                 ) {
                     Ok(update_res) => {
                         let mut data = json!({
@@ -2409,6 +2479,7 @@ impl KernelRouter {
                             "old_pid": update_res.old_pid,
                             "instance_id": update_res.instance_id,
                             "status": update_res.status,
+                            "operation_id": diagnostics.id,
                         });
                         if !update_res.association_warnings.is_empty() {
                             data["association_warnings"] = json!(update_res.association_warnings);
@@ -2430,6 +2501,7 @@ impl KernelRouter {
                                 "status": "rolled_back",
                                 "error": "update_failed",
                                 "reason": e.to_string(),
+                                "diagnostics": failure("update_validation", &e),
                             })),
                         );
                     }
@@ -2498,6 +2570,7 @@ impl KernelRouter {
                 &msg.target,
                 stage,
                 None,
+                |_| false,
             ) {
                 self.observer.emit(
                     source_domain,
@@ -2534,6 +2607,7 @@ impl KernelRouter {
             &msg.target,
             final_status,
             data.clone(),
+            |_| false,
         ) {
             // Query payloads belong to the requester, not a second full result cache.
             let observed_data = if crate::core::protocol::DeliveryPolicy::is_infrastructure_query(
@@ -2657,6 +2731,7 @@ impl KernelRouter {
                                 &target,
                                 ContractStatus::ExecutionFailed,
                                 Some(json!({"error":"target_output_unavailable","reason":error.0})),
+                                |_| false,
                             )
                         {
                             failed.status = receipt.status;
@@ -2752,7 +2827,13 @@ impl KernelRouter {
             &inbound.message_id,
             &inbound.target,
             inbound.status,
-            inbound.data.clone(),
+            inbound.data,
+            |source| {
+                self.ledger
+                    .source_instance(&inbound.message_id)
+                    .and_then(|instance| self.pipe_for_instance(source, instance))
+                    .is_some_and(|pipe| pipe.uses_ipc())
+            },
         ) {
             ReceiptTransition::Advanced {
                 source_domain,

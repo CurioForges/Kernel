@@ -30,6 +30,7 @@ pub struct LogQuery<'a> {
     pub phase: Option<&'a str>,
     pub since_ts: Option<f64>,
     pub source_domain: Option<&'a str>,
+    pub operation_id: Option<&'a str>,
     /// 关键词：对 message 做大小写无关的包含匹配（%/_/\\ 自动转义）。
     pub keyword: Option<&'a str>,
 }
@@ -44,6 +45,7 @@ impl Default for LogQuery<'_> {
             phase: None,
             since_ts: None,
             source_domain: None,
+            operation_id: None,
             keyword: None,
         }
     }
@@ -88,6 +90,12 @@ impl<'a> LogQuery<'a> {
                 .or_else(|| params.get("domain"))
                 .or_else(|| params.get("source_domain"))
                 .and_then(serde_json::Value::as_str),
+            operation_id: match params.get("operation_id") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(value) => Some(value.as_str().filter(|id| !id.is_empty()).ok_or_else(|| {
+                    StorageError::InvalidLogQuery("operation_id must be a nonempty string".into())
+                })?),
+            },
             keyword: params
                 .get("keyword")
                 .or_else(|| params.get("query"))
@@ -155,7 +163,8 @@ impl LogStore {
                 component TEXT DEFAULT '',
                 message TEXT NOT NULL,
                 phase TEXT DEFAULT '',
-                source_domain TEXT
+                source_domain TEXT,
+                lifecycle TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_{LOGS_TABLE}_ts ON {LOGS_TABLE}(ts);
             CREATE INDEX IF NOT EXISTS idx_{LOGS_TABLE}_level ON {LOGS_TABLE}(level);
@@ -168,14 +177,18 @@ impl LogStore {
         let present = {
             let mut stmt = conn_writer.prepare("PRAGMA table_info(hub_logs)")?;
             let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
-            names
-                .collect::<Result<Vec<_>, _>>()?
-                .iter()
-                .any(|n| n == "source_domain")
+            names.collect::<Result<Vec<_>, _>>()?
         };
-        if !present {
+        if !present.iter().any(|name| name == "source_domain") {
             conn_writer.execute_batch("ALTER TABLE hub_logs ADD COLUMN source_domain TEXT;")?;
         }
+        if !present.iter().any(|name| name == "lifecycle") {
+            conn_writer.execute_batch("ALTER TABLE hub_logs ADD COLUMN lifecycle TEXT;")?;
+        }
+        conn_writer.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_hub_logs_operation
+             ON hub_logs(json_extract(lifecycle,'$.operation_id')) WHERE lifecycle IS NOT NULL;",
+        )?;
 
         // 历史数据规范化：level 统一为大写。早期业务域日志按 SDK 原样写入小写（info/warn/error），
         // 而查询与内核自身日志都以大写为规范形式；不统一会导致按级别筛选漏掉全部域日志。
@@ -320,6 +333,7 @@ impl LogStore {
             phase,
             since_ts,
             source_domain,
+            operation_id,
             keyword,
         } = *query;
         if limit == 0
@@ -334,7 +348,7 @@ impl LogStore {
         let _guard = self.query_gate.as_ref().map(|g| g.lock());
         let conn = self.query_conn.lock();
         let mut sql = format!(
-            "SELECT id, ts, level, layer, component, message, phase, source_domain FROM {LOGS_TABLE} WHERE 1=1"
+            "SELECT id, ts, level, layer, component, message, phase, source_domain, lifecycle FROM {LOGS_TABLE} WHERE 1=1"
         );
         let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
 
@@ -400,6 +414,10 @@ impl LogStore {
             }
         }
 
+        if let Some(operation_id) = operation_id {
+            sql.push_str(" AND lifecycle IS NOT NULL AND json_extract(lifecycle,'$.operation_id') = ?");
+            params_vec.push(Box::new(operation_id.to_string()));
+        }
         if let Some(id) = before_id {
             sql.push_str(" AND id < ?");
             params_vec.push(Box::new(id));
@@ -411,7 +429,13 @@ impl LogStore {
         let param_refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
 
         let rows = stmt.query_map(param_refs.as_slice(), |row| {
+            let lifecycle = row.get::<_, Option<String>>(8)?.map(|text| {
+                serde_json::from_str(&text).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(8, rusqlite::types::Type::Text, Box::new(error))
+                })
+            }).transpose()?;
             Ok(LogRecord {
+                lifecycle,
                 source_domain: row.get(7)?,
                 id: Some(row.get(0)?),
                 ts: row.get(1)?,
@@ -489,7 +513,7 @@ impl Drop for LogStore {
 /// - **Persistence**: `hub_logs` batch store.
 pub struct KernelLogHub {
     store: Arc<LogStore>,
-    subscribers: Mutex<Vec<std::sync::mpsc::SyncSender<LogRecord>>>,
+    subscribers: Mutex<Vec<mpsc::Sender<LogRecord>>>,
     recent_logs: Mutex<Vec<LogRecord>>,
     active_progress: Mutex<HashMap<(String, String), LogRecord>>,
     console_enabled: AtomicBool,
@@ -534,11 +558,8 @@ impl KernelLogHub {
 
     /// Subscribes to the real-time stream of all log events (both structured logs and ephemeral progress).
     pub fn subscribe(&self) -> Receiver<LogRecord> {
-        let (tx, rx) = mpsc::sync_channel(128);
-        let mut subscribers = self.subscribers.lock();
-        if subscribers.len() < 64 {
-            subscribers.push(tx);
-        }
+        let (tx, rx) = mpsc::channel();
+        self.subscribers.lock().push(tx);
         rx
     }
 
@@ -591,9 +612,7 @@ impl KernelLogHub {
                 let mut progress_map = self.active_progress.lock();
                 if record.done {
                     progress_map.remove(&key);
-                } else if (progress_map.len() < 1024 || progress_map.contains_key(&key))
-                    && serde_json::to_vec(&record).is_ok_and(|bytes| bytes.len() <= 65_536)
-                {
+                } else {
                     progress_map.insert(key.clone(), record.clone());
                 }
             }
@@ -619,14 +638,8 @@ impl KernelLogHub {
     }
 
     fn broadcast(&self, record: LogRecord) {
-        if serde_json::to_vec(&record).map_or(true, |v| v.len() > 65_536) {
-            return;
-        }
         let mut subs = self.subscribers.lock();
-        subs.retain(|tx| match tx.try_send(record.clone()) {
-            Ok(()) | Err(mpsc::TrySendError::Full(_)) => true,
-            Err(mpsc::TrySendError::Disconnected(_)) => false,
-        });
+        subs.retain(|tx| tx.send(record.clone()).is_ok());
     }
 
     /// Returns a snapshot of currently active in-flight progress records.
@@ -758,6 +771,7 @@ impl KernelLogHub {
             done,
             state: None,
             source_instance: None,
+            lifecycle: None,
         });
     }
 
@@ -779,6 +793,7 @@ impl KernelLogHub {
             done: false,
             state: None,
             source_instance: None,
+            lifecycle: None,
         });
     }
 
@@ -821,39 +836,42 @@ impl KernelLogHub {
 }
 
 #[cfg(test)]
-mod subscriber_bounds_tests {
+mod subscriber_tests {
     use super::*;
     #[test]
-    fn slow_log_subscriber_is_bounded_and_recovers_after_drain() {
+    fn log_fanout_keeps_slow_and_additional_subscribers() {
         let hub = KernelLogHub::new(None).unwrap();
         let slow = hub.subscribe();
         let fast = hub.subscribe();
-        for i in 0..10_000 {
+        let others: Vec<_> = (0..64).map(|_| hub.subscribe()).collect();
+        for i in 0..150 {
             hub.broadcast(LogRecord {
                 message: format!("event {i}"),
                 ..LogRecord::default()
             });
             assert!(fast.try_recv().is_ok());
         }
-        assert_eq!(slow.try_iter().count(), 128);
+        for rx in std::iter::once(slow).chain(others) {
+            let messages: Vec<_> = rx.try_iter().map(|log| log.message).collect();
+            assert_eq!(messages, (0..150).map(|i| format!("event {i}")).collect::<Vec<_>>());
+        }
         hub.broadcast(LogRecord {
             message: "after-drain".into(),
             ..LogRecord::default()
         });
-        assert_eq!(slow.try_recv().unwrap().message, "after-drain");
-        // Large records may still be persisted; they must not multiply unboundedly per observer.
+        assert_eq!(fast.try_recv().unwrap().message, "after-drain");
         hub.broadcast(LogRecord {
             message: "x".repeat(70_000),
             ..LogRecord::default()
         });
-        assert!(slow.try_recv().is_err());
+        assert_eq!(fast.try_recv().unwrap().message.len(), 70_000);
     }
 }
 #[cfg(test)]
 mod persistence_independence_test {
     use super::*;
     #[test]
-    fn full_live_subscriber_does_not_remove_successfully_persisted_history() {
+    fn queued_live_records_do_not_delay_persisted_history() {
         let hub = KernelLogHub::new(None).unwrap();
         let slow = hub.subscribe();
         for _ in 0..128 {
@@ -875,17 +893,32 @@ mod persistence_independence_test {
             assert!(std::time::Instant::now() < deadline);
             thread::sleep(Duration::from_millis(5));
         }
-        assert!(
-            !slow
-                .try_iter()
-                .any(|r| r.message == "persisted-with-full-live-queue")
-        );
+        assert_eq!(slow.try_iter().last().unwrap().message, "persisted-with-full-live-queue");
     }
 }
 
 #[cfg(test)]
 mod progress_state_tests {
     use super::*;
+
+    #[test]
+    fn progress_keeps_live_keys_past_the_old_count_and_size_limits() {
+        let hub = KernelLogHub::new(None).unwrap();
+        for index in 0..1025 {
+            hub.reinject_from(LogRecord {
+                key: Some(format!("job{index}")),
+                source_domain: Some("worker".into()),
+                message: if index == 1024 { "x".repeat(70_000) } else { String::new() },
+                ephemeral: true,
+                ..LogRecord::default()
+            }, Some(7));
+        }
+        let active = hub.active_progress();
+        assert_eq!(active.len(), 1025);
+        assert!(active.iter().any(|record| record.message.len() == 70_000));
+        hub.clear_instance_progress("worker", 7);
+        assert!(hub.active_progress().is_empty());
+    }
     #[test]
     fn terminal_states_clear_before_broadcast_and_preserve_fraction() {
         for state in [

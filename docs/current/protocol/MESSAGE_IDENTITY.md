@@ -10,6 +10,11 @@ Submission identity is (authenticated source domain, physical process generation
 within the source process session; generation remains internal to the kernel. The kernel
 allocates the complete split before dispatching the first child.
 
+The submission needs at least one target. Fan-out and active identities have no
+separate count admission limit. Each child still includes the complete
+deduplicated target list, parameters and data, so serialized cost grows with the
+number and size of child envelopes. IPC retains its single-frame size boundary.
+
 Repeating a positive `seq` has three distinct outcomes, not one:
 
 1. **Inside the dedup window** (the most recent 2048 submissions for that source
@@ -49,6 +54,6 @@ the sender process generation. Business side effects still need domain-owned ide
 
 Current reliability and compatibility evidence is recorded in
 [核心可靠性验收记录](../../archive/CORE_RELIABILITY_ACCEPTANCE.md).
-Python/Node SDKs expose async send returning kernel child IDs and result waits by
-those IDs. They learn identities from initial kernel receipts, retain early terminal
-receipts in bounded local memory, and never allocate message IDs themselves.
+The Python, Node.js and Rust SDKs expose async send returning kernel child IDs
+and result waits by those IDs. They learn identities from kernel receipts and
+retain results according to [SDK result ownership](SDK_CONTRACT.md#result-ownership).

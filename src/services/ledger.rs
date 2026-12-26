@@ -55,8 +55,6 @@ pub const AUDIT_COLUMNS: &[&str] = &[
     "created_at",
 ];
 
-const MAX_LIVE: usize = 65_536;
-const MAX_CHILDREN_PER_SUBMISSION: usize = 1_024;
 
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS messages(
   message_id TEXT PRIMARY KEY,logical_id TEXT NOT NULL,seq INTEGER NOT NULL,source_domain TEXT NOT NULL,
@@ -346,7 +344,7 @@ impl KernelLedger {
         }
 
         // 损坏显式拒绝（C3）：非法状态或 JSON 直接报错，不回退为 Sent。
-        // 只查 `messages`（在途行，界由 MAX_LIVE 控制，启动本来就要逐行读它）。
+        // 只查 `messages`（在途行，启动本来就要逐行读它）。
         // 历史 `audit` 的坏行校验**不在启动路径上**：那会把每次启动变成一次全历史遍历，
         // 与 C3:54「历史按需读取」冲突；改由 `--check` 调 `verify_row_integrity` 负责。
         if let Some(id) = live_row_violation(&db)? {
@@ -454,7 +452,7 @@ impl KernelLedger {
         count: usize,
     ) -> (String, Vec<String>, bool) {
         self.try_allocate_submission(source, seq, count, true)
-            .expect("kernel submission resources exhausted")
+            .expect("stale kernel submission")
     }
 
     /// `dedup_required` 为真时启用高水位过期判定（Durable/Volatile 及混合提交）；
@@ -466,20 +464,10 @@ impl KernelLedger {
         count: usize,
         dedup_required: bool,
     ) -> Result<(String, Vec<String>, bool), StorageError> {
-        if count > MAX_CHILDREN_PER_SUBMISSION {
-            return Err(StorageError::ResourceExhausted(
-                "live message identities".into(),
-            ));
-        }
         // 全局唯一 id 由 facade 生成（含 UUID + 时间 + 单调序号），核只做去重窗口。
         let logical = self.generate_message_id().replacen("msg_", "logical_", 1);
         let ids: Vec<String> = (0..count).map(|_| self.generate_message_id()).collect();
         let mut n = self.nucleus.lock();
-        if n.retention().0.saturating_add(count) > MAX_LIVE {
-            return Err(StorageError::ResourceExhausted(
-                "live message identities".into(),
-            ));
-        }
         match n.allocate_submission_with_ids(source, seq, logical, ids, dedup_required) {
             Allocation::New { logical_id, ids } => {
                 let sent = ids.len() as u64;
@@ -591,7 +579,7 @@ impl KernelLedger {
             "ephemeral_inflight": ephemeral,
             "nonpersistent_evicted": self.evicted.load(Ordering::Relaxed),
             "submissions": submissions,
-            "submission_capacity": MAX_LIVE,
+            "submission_capacity": Value::Null,
             "logical_groups": logical_groups.len(),
             "logical_capacity": child_links,
             "child_links": child_links,
@@ -773,7 +761,7 @@ impl KernelLedger {
     ) -> ReceiptTransition {
         let gate = self.message_gate(id);
         let _mutation = gate.lock();
-        self.advance_status_locked(domain, id, target, status, data)
+        self.advance_status_locked(domain, id, target, status, data, |_| false)
     }
 
     pub(crate) fn advance_status_locked(
@@ -783,6 +771,7 @@ impl KernelLedger {
         target: &str,
         status: ContractStatus,
         data: Option<Value>,
+        response_uses_ipc: impl FnOnce(&str) -> bool,
     ) -> ReceiptTransition {
         let kernel_alias =
             domain == "kernel" && (target == "web_ui" || target.starts_with("web_ui."));
@@ -822,7 +811,11 @@ impl KernelLedger {
         } else {
             (status, data)
         };
-        let r = self.commit_advance(id, &old, status, data);
+        let check_ipc_frame = matches!(
+            status,
+            ContractStatus::Completed | ContractStatus::ExecutionFailed
+        ) && response_uses_ipc(&old.source_domain);
+        let r = self.commit_advance(id, &old, status, data, check_ipc_frame);
         ReceiptTransition::Advanced {
             source_domain: r.source_domain.clone(),
             receipt: r.to_receipt(),
@@ -836,6 +829,7 @@ impl KernelLedger {
         old: &DeliveryRecord,
         status: ContractStatus,
         data: Option<Value>,
+        check_ipc_frame: bool,
     ) -> DeliveryRecord {
         let mut r = old.clone();
         r.status = status;
@@ -843,15 +837,21 @@ impl KernelLedger {
         if data.is_some() {
             r.data = data;
         }
+        if check_ipc_frame {
+            let data = r.data.take();
+            let mut receipt = r.to_receipt();
+            receipt.data = data;
+            let receipt = receipt.fit_ipc_frame();
+            r.status = receipt.status;
+            r.data = receipt.data;
+        }
         if old.policy == DeliveryPolicy::Durable {
             if let Err(e) = self.persist_advance(&r) {
                 return self.mark_unpersisted_failure(&r, e);
             }
         }
-        self.nucleus
-            .lock()
-            .advance(id, status, r.data.clone());
-        if status.is_terminal() {
+        self.nucleus.lock().advance(id, r.status, r.data.clone());
+        if r.status.is_terminal() {
             // 终态已提交：写入时就地打标记，代际退役时零回查（历史在盘上，不该为清理去翻它）。
             self.terminal_total.fetch_add(1, Ordering::Relaxed);
             self.mark_binding_terminal(id);
@@ -991,7 +991,7 @@ impl KernelLedger {
                 "reason": reason,
                 "execution_outcome": "unknown"
             }));
-            let r = self.commit_advance(&id, &old, ContractStatus::ExecutionFailed, data);
+            let r = self.commit_advance(&id, &old, ContractStatus::ExecutionFailed, data, false);
             notifications.push((r.source_domain.clone(), r.to_receipt()));
         }
         notifications
@@ -1266,6 +1266,37 @@ fn insert_audit_tx(db: &Connection, r: &DeliveryRecord) -> Result<(), StorageErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_ledger_crosses_the_old_admission_limit_and_reclaims_terminal_rows() {
+        let ledger = KernelLedger::new();
+        let count = 65_536;
+        let (logical, ids, _) = ledger.allocate_submission("sender#1", 1, count);
+        let admit = |logical_id: &str, seq, ids: &[String]| {
+            for id in ids {
+                let (_, created) = ledger.record_initial_target_state_locked(
+                    id, logical_id, seq, "sender", "worker.run", "Volatile",
+                    DeliveryPolicy::Volatile, ContractStatus::Sent, None,
+                );
+                assert!(created);
+            }
+        };
+        admit(&logical, 1, &ids);
+        assert_eq!(ledger.nucleus.lock().retention().0, count);
+        let (next_logical, next_ids, duplicate) = ledger.allocate_submission("sender#1", 2, 1);
+        assert!(!duplicate);
+        admit(&next_logical, 2, &next_ids);
+        assert_eq!(ledger.nucleus.lock().retention().0, count + 1);
+        assert_eq!(ledger.allocate_submission("sender#1", 1, count), (logical, ids.clone(), true));
+        for id in ids.iter().chain(&next_ids) {
+            assert!(matches!(ledger.advance_status(
+                "worker", id, "worker.run", ContractStatus::Completed, None,
+            ), ReceiptTransition::Advanced { .. }));
+        }
+        assert_eq!(ledger.nucleus.lock().retention().0, 0);
+        ledger.clear_session_dedup_for_domain("sender#1");
+        assert_eq!(ledger.nucleus.lock().retention(), (0, 0));
+    }
 
     #[test]
     fn terminal_ingress_durable_lands_in_audit_only() {

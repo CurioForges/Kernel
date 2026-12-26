@@ -10,7 +10,6 @@ use serde_json::{Map, Value};
 use super::{DomainStorageEngine, StorageError, pagination::SortIndex};
 
 const PAGE_ORDER: &str = "page_order";
-const MAX_PENDING_ORDERS: i64 = 64;
 
 pub(super) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS kernel_storage_index_fields (
@@ -248,18 +247,15 @@ fn pending_order_namespace(table: &str) -> String {
 pub(super) fn can_queue_order(conn: &Connection, table: &str, key: &str) -> rusqlite::Result<bool> {
     conn.prepare_cached(
         "SELECT NOT EXISTS(SELECT 1 FROM kernel_storage_index_fields
-                           WHERE table_name = ?1 AND field_key = ?2 AND field_column = ?3)
-                AND (SELECT count(*) FROM kernel_storage_index_fields WHERE table_name = ?1) < ?4",
-    )?.query_row(params![pending_order_namespace(table), key, PAGE_ORDER, MAX_PENDING_ORDERS], |row| row.get(0))
+                           WHERE table_name = ?1 AND field_key = ?2 AND field_column = ?3)",
+    )?.query_row(params![pending_order_namespace(table), key, PAGE_ORDER], |row| row.get(0))
 }
 
 pub(super) fn queue_order(conn: &Connection, table: &str, key: &str) -> rusqlite::Result<()> {
-    // Concurrent reads can both see capacity, so enforce the same budget on insert.
     conn.prepare_cached(
-        "INSERT INTO kernel_storage_index_fields
-         SELECT ?1, ?2, ?3 WHERE (SELECT count(*) FROM kernel_storage_index_fields WHERE table_name = ?1) < ?4
+        "INSERT INTO kernel_storage_index_fields VALUES (?1, ?2, ?3)
          ON CONFLICT DO NOTHING",
-    )?.execute(params![pending_order_namespace(table), key, PAGE_ORDER, MAX_PENDING_ORDERS])?;
+    )?.execute(params![pending_order_namespace(table), key, PAGE_ORDER])?;
     Ok(())
 }
 

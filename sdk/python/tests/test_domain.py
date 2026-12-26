@@ -262,9 +262,34 @@ class LocalLimitTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("m-late", domain._results)
         self.assertEqual(domain.stats()["orphans"], 0)
 
+        waiting = asyncio.create_task(domain.wait_result("m-late", timeout=1))
+        await asyncio.sleep(0)
         domain.receipt("m-late", "t.h", "completed", {"ok": 1})
-        receipt = await domain.wait_result("m-late", timeout=1)
+        receipt = await waiting
         self.assertEqual(receipt["data"], {"ok": 1})
+        self.assertEqual(domain.stats()["results"], 0)
+
+    async def test_orphans_survive_old_limit_and_release_on_receipts_and_shutdown(self):
+        domain = make_fake()
+        for _ in range(4097):
+            with self.assertRaises(asyncio.TimeoutError):
+                await domain.send(["t.h", "t.other"], "T", timeout=0)
+        first = domain.frames[0]["seq"]
+        self.assertEqual(domain.stats()["orphans"], 4097)
+        domain.receipt("wrong", "unknown.target", "sent", seq=first)
+        domain.receipt("oldest", "t.h", "started", seq=first)
+        self.assertEqual(domain.stats()["results"], 1)
+        domain.receipt("oldest", "t.h", "completed", seq=first)
+        self.assertEqual(domain.stats()["results"], 0)
+        self.assertEqual(domain.stats()["orphans"], 4097)
+        domain.receipt("other", "t.other", "target_invalid", seq=first)
+        self.assertEqual(domain.stats()["orphans"], 4096)
+        self.assertEqual(domain.stats()["results"], 0)
+        self.assertEqual(domain.stats()["dropped_orphan_receipts"], 0)
+        self.assertEqual(domain.stats()["unmatched_receipts"], 1)
+        domain.shutdown()
+        await asyncio.sleep(0)
+        self.assertEqual(domain.stats()["orphans"], 0)
 
     async def test_unknown_message_names_the_message_id(self):
         domain = make_fake()

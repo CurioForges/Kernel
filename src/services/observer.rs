@@ -2,8 +2,8 @@ use crate::core::protocol::{ContractStatus, ObservationEvent, now_millis};
 use parking_lot::Mutex;
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-const MAX_EVENT: usize = 262_144;
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
+const MAX_HISTORY_EVENT_BYTES: usize = 262_144;
 const MAX_HISTORY_BYTES: usize = 16 * 1024 * 1024;
 struct History {
     next_id: u64,
@@ -13,13 +13,13 @@ struct History {
     state_subscribers: Vec<SyncSender<()>>,
     events: VecDeque<(ObservationEvent, usize)>,
     bytes: usize,
-    subscribers: Vec<SyncSender<ObservationEvent>>,
+    subscribers: Vec<Sender<ObservationEvent>>,
 }
-/// Best-effort observations own no delivery state. One bounded history, one nonblocking fanout.
+/// Observations own no delivery state. History retention and live fanout are independent.
 pub struct KernelObserver {
     state: Mutex<History>,
     max_history: usize,
-    /// 订阅者通道满时被丢弃的事件总数：观察流有损，这个计数让它可见而不是静默。
+    /// 观察事件无法加入已选代际出口的次数。
     dropped_total: std::sync::atomic::AtomicU64,
     /// 自启动以来产生的观察事件总数（含随后被丢弃的）。
     emitted_total: std::sync::atomic::AtomicU64,
@@ -48,9 +48,13 @@ impl KernelObserver {
         }
     }
 
-    /// 观察流自启动以来丢弃的订阅事件数（订阅者消费不及时导致）。
+    /// 观察流自启动以来无法加入已选代际出口的事件数。
     pub fn dropped_total(&self) -> u64 {
         self.dropped_total.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn record_dropped_delivery(&self) {
+        self.dropped_total.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// 观察流自启动以来产生的观察事件数（含被丢弃的）。
@@ -151,11 +155,8 @@ impl KernelObserver {
         f();
     }
     pub fn subscribe(&self) -> Receiver<ObservationEvent> {
-        let (tx, rx) = mpsc::sync_channel(self.max_history.min(64));
-        let mut state = self.state.lock();
-        if state.subscribers.len() < 64 {
-            state.subscribers.push(tx);
-        }
+        let (tx, rx) = mpsc::channel();
+        self.state.lock().subscribers.push(tx);
         rx
     }
     #[allow(clippy::too_many_arguments)]
@@ -190,7 +191,7 @@ impl KernelObserver {
         struct Counter(usize);
         impl std::io::Write for Counter {
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                if bytes.len() > MAX_EVENT.saturating_sub(self.0) {
+                if bytes.len() > MAX_HISTORY_EVENT_BYTES.saturating_sub(self.0) {
                     return Err(std::io::Error::other("oversized observation"));
                 }
                 self.0 += bytes.len();
@@ -201,32 +202,18 @@ impl KernelObserver {
             }
         }
         let mut size = Counter(0);
-        if serde_json::to_writer(&mut size, &event).is_err() {
-            return event;
-        }
-        while state.events.len() >= self.max_history || state.bytes + size.0 > MAX_HISTORY_BYTES {
-            if let Some((_, bytes)) = state.events.pop_front() {
-                state.bytes -= bytes;
-            } else {
-                break;
+        if serde_json::to_writer(&mut size, &event).is_ok() {
+            while state.events.len() >= self.max_history || state.bytes + size.0 > MAX_HISTORY_BYTES {
+                if let Some((_, bytes)) = state.events.pop_front() {
+                    state.bytes -= bytes;
+                } else {
+                    break;
+                }
             }
+            state.bytes += size.0;
+            state.events.push_back((event.clone(), size.0));
         }
-        state.bytes += size.0;
-        state.events.push_back((event.clone(), size.0));
-        let mut dropped_here = 0u64;
-        state.subscribers.retain(|tx| match tx.try_send(event.clone()) {
-            Ok(()) => true,
-            Err(TrySendError::Full(_)) => {
-                dropped_here += 1;
-                true
-            }
-            Err(TrySendError::Disconnected(_)) => false,
-        });
-        if dropped_here > 0 {
-            drop(state);
-            self.dropped_total
-                .fetch_add(dropped_here, std::sync::atomic::Ordering::Relaxed);
-        }
+        state.subscribers.retain(|tx| tx.send(event.clone()).is_ok());
         event
     }
     pub fn snapshot(&self) -> Vec<ObservationEvent> {
@@ -252,6 +239,25 @@ impl KernelObserver {
 mod domain_state_tests {
     use super::*;
     use crate::core::protocol::DomainStatus;
+    #[test]
+    fn live_subscribers_keep_events_outside_the_history_window() {
+        let observer = KernelObserver::new(64);
+        let subscribers: Vec<_> = (0..66).map(|_| observer.subscribe()).collect();
+        for seq in 1..=70 {
+            observer.emit("worker", "app.run", "m", "l", seq, "Run", ContractStatus::Sent, None);
+        }
+        // Drop all but one test receiver before sending a large live-only event.
+        for rx in subscribers {
+            assert_eq!(rx.try_iter().map(|event| event.seq).collect::<Vec<_>>(), (1..=70).collect::<Vec<_>>());
+        }
+        let live = observer.subscribe();
+        observer.emit("worker", "app.run", "m", "l", 71, "Run", ContractStatus::Completed,
+            Some(serde_json::json!({"payload": "x".repeat(MAX_HISTORY_EVENT_BYTES + 1)})));
+        assert_eq!(live.try_recv().unwrap().seq, 71);
+        assert_eq!(observer.snapshot().last().unwrap().seq, 70);
+        assert_eq!(observer.dropped_total(), 0);
+    }
+
     #[test]
     fn state_notifications_coalesce_to_current_snapshot_and_deduplicate_repeated_state() {
         let observer = KernelObserver::new(64);

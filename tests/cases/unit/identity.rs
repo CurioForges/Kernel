@@ -2,6 +2,38 @@ use atelier_kernel::{AtelierKernel, ContractStatus as S, KernelToDomainFrame as 
 use serde_json::json;
 
 #[test]
+fn fanout_passes_the_old_target_bound_and_preserves_first_seen_order() {
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let sender = kernel.attach_domain("sender");
+    let worker = kernel.attach_domain("worker");
+    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile"])]);
+    worker.drain_frames();
+    let mut targets = vec!["worker.run".to_string()];
+    targets.extend((0..1024).map(|i| format!("missing{i}.run")));
+    let mut submitted = targets.clone();
+    submitted.push("worker.run".into());
+    let ids = sender.send_with_seq(42, submitted, "Volatile", json!({}), json!({"payload":7}));
+    assert_eq!(ids.len(), targets.len());
+    assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), targets.len());
+    let frames = worker.drain_frames();
+    assert_eq!(frames.len(), 1);
+    let F::Deliver(delivery) = &frames[0] else {
+        panic!("expected a single delivery for the duplicate worker target");
+    };
+    assert_eq!(delivery.targets, targets);
+    assert_eq!(delivery.data, json!({"payload":7}));
+    assert_eq!(delivery.message_id, ids[0]);
+    let receipts = sender.drain_frames();
+    assert_eq!(receipts.len(), targets.len());
+    for ((frame, target), id) in receipts.into_iter().zip(&targets).zip(&ids) {
+        let F::Receipt(receipt) = frame else { panic!("expected receipt") };
+        assert_eq!(&receipt.target, target);
+        assert_eq!(&receipt.message_id, id);
+        assert_eq!(receipt.logical_id, delivery.logical_id);
+    }
+}
+
+#[test]
 fn fanout_has_distinct_ids_shared_logical_identity_and_ordered_replay() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let sender = k.attach_domain("sender");
