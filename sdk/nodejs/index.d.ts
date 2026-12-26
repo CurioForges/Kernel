@@ -249,6 +249,7 @@ export declare class AtelierDomain {
   // 7. events
   /** Append a local event callback and return this client. Dispatch ignores synchronous exceptions from callbacks. */
   on(kind: "log" | "notify" | "observation" | "telemetry" | "receipt", fn: (payload: Json) => void): this;
+  on(kind: "domain_event", fn: (payload: Json) => void | Promise<void>): this;
   /** Observe incoming delivery receipts locally. Use waitResult for the outcome of a particular message. */
   onReceipt(fn: (frame: MessageReceipt) => void): this;
   /** Register a local live-log and progress callback. Use subscribeLogs to start the stream. */
@@ -257,6 +258,8 @@ export declare class AtelierDomain {
   onNotify(fn: (payload: Json) => void): this;
   /** Register a local observation callback. Register it before subscribeObserver to receive the initial state snapshot. */
   onObservation(fn: (payload: Json) => void): this;
+  /** Register before subscribing to receive the snapshot. Async callbacks can overlap. */
+  onDomainEvent(fn: (payload: Json) => void | Promise<void>): this;
   /** Register a local telemetry callback. Use subscribeTelemetry to start the stream. */
   onTelemetry(fn: (payload: Json) => void): this;
 
@@ -353,6 +356,10 @@ export declare class AtelierDomain {
   subscribeObserver(): Promise<Json>;
   /** Stop observations. Local onObservation callbacks remain registered. */
   unsubscribeObserver(): Promise<Json>;
+  /** Subscribe this generation to its object snapshot and committed changes. */
+  subscribeDomainEvents(): Promise<Json>;
+  /** Stop accepting new domain events. Local callbacks remain registered. */
+  unsubscribeDomainEvents(): Promise<Json>;
 
   // 12. notify
   /** Send a notification and return the kernel's delivery result. An empty or omitted title uses

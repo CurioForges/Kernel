@@ -5,5 +5,6 @@ pub mod objects;
 pub mod ledger;
 pub mod storage;
 pub mod observer;
+pub(crate) mod events;
 pub mod outbox;
 pub mod logs;
