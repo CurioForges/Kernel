@@ -1170,7 +1170,7 @@ impl KernelRouter {
                 None
             }
             DomainToKernelFrame::CancelInvocation { seq } => {
-                self.cancel_stream(authenticated_domain, instance_id, seq);
+                self.cancel_invocation(authenticated_domain, instance_id, seq);
                 None
             }
             DomainToKernelFrame::Receipt(inbound) => {
@@ -3062,9 +3062,7 @@ impl KernelRouter {
             if status == ContractStatus::Completed {
                 if let Some(opened) = session.state.get_mut(id) {
                     opened.opened = true;
-                    self.domain_events.publish(
-                        &opened.participants(), opened.event("SessionCreated", "opened", "active"),
-                    );
+                    opened.publish(&self.domain_events, "SessionCreated", "opened", "active");
                 }
             } else {
                 session.state.remove(id);
@@ -3121,7 +3119,7 @@ impl KernelRouter {
         self.send_to_domain_pipe(source, KernelToDomainFrame::Receipt(receipt));
     }
 
-    fn cancel_stream(&self, domain: &str, instance: u64, seq: u64) {
+    fn cancel_invocation(&self, domain: &str, instance: u64, seq: u64) {
         if seq == 0 {
             return;
         }
@@ -3131,13 +3129,13 @@ impl KernelRouter {
             };
             let gate = self.ledger.message_gate(&id);
             let _publication = gate.lock();
-            self.fail_stream_locked(&id, Some(instance), "stream_cancelled", json!({
-                "error": "stream_cancelled", "execution_outcome": "unknown",
+            self.fail_interaction_locked(&id, Some(instance), "invocation_cancelled", json!({
+                "error": "invocation_cancelled", "execution_outcome": "unknown",
             }), session.as_mut());
         }
     }
 
-    fn fail_stream_locked(
+    fn fail_interaction_locked(
         &self, id: &str, origin: Option<u64>, cause: &'static str, details: Value,
         session: Option<&mut LockedSession<'_>>,
     ) {
@@ -3191,9 +3189,7 @@ impl KernelRouter {
 
     fn publish_session_destroyed(&self, session: &Session, cause: &'static str) {
         if session.opened {
-            self.domain_events.publish(
-                &session.participants(), session.event("SessionDestroyed", cause, "destroyed"),
-            );
+            session.publish(&self.domain_events, "SessionDestroyed", cause, "destroyed");
         }
     }
 
@@ -3221,7 +3217,7 @@ impl KernelRouter {
         for (message_id, id) in self.ledger.session_deliveries(&ids) {
             let gate = self.ledger.message_gate(&message_id);
             let _publication = gate.lock();
-            self.fail_stream_locked(&message_id, None, cause, json!({
+            self.fail_interaction_locked(&message_id, None, cause, json!({
                 "error": "session_destroyed", "cause": cause, "session_id": id,
                 "execution_outcome": "unknown",
             }), None);
@@ -3283,7 +3279,7 @@ impl KernelRouter {
         };
         let (source, source_instance, seq) = match transition {
             StreamChunkTransition::Invalid(receipt) => {
-                self.fail_stream_locked(
+                self.fail_interaction_locked(
                     &receipt.message_id, None, "stream_chunk_rejected",
                     receipt.data.unwrap_or(Value::Null), session.as_mut(),
                 );
@@ -3307,7 +3303,7 @@ impl KernelRouter {
             Some(json!({"error": "stream_source_disconnected"}))
         };
         if let Some(data) = failure {
-            self.fail_stream_locked(&message_id, None, "stream_delivery_failed", data, session.as_mut());
+            self.fail_interaction_locked(&message_id, None, "stream_delivery_failed", data, session.as_mut());
         }
     }
 
@@ -3331,7 +3327,7 @@ impl KernelRouter {
             .ok_or_else(|| "stream target disconnected".to_owned())
             .and_then(|pipe| pipe.send(frame).map_err(|error| error.0));
         if let Err(reason) = result {
-            self.fail_stream_locked(&message_id, None, "stream_target_disconnected", json!({
+            self.fail_interaction_locked(&message_id, None, "stream_target_disconnected", json!({
                 "error": "stream_target_disconnected", "reason": reason,
             }), session.as_mut());
         }

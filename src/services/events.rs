@@ -110,10 +110,7 @@ impl DomainEvents {
         let mut subscribers = self.subscribers.lock();
         let event_id = Uuid::new_v4();
         let timestamp = now_millis();
-        for (index, &(domain, instance)) in recipients.iter().enumerate() {
-            if recipients[..index].contains(&(domain, instance)) {
-                continue;
-            }
+        for &(domain, instance) in recipients {
             if let Some(subscription) = subscribers
                 .get_mut(domain)
                 .and_then(|instances| instances.get_mut(&instance))

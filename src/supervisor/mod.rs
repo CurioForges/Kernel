@@ -1861,6 +1861,7 @@ impl DomainSupervisor {
                 .router
                 .publish_managed_candidate_locked(id, generation, || prepared.publish())
                 .ok_or_else(|| "candidate lost readiness before commit".to_owned())?;
+            let published_at = Instant::now();
             process.ingress_active = true;
             state.spec = spec;
             state.stopped = false;
@@ -1873,9 +1874,9 @@ impl DomainSupervisor {
             self.inner.router.activate_domain_events(id, generation, &invalidated, || {
                 state.port_event_snapshot(id, generation)
             });
-            Ok((previous, declaration, observation, invalidated))
+            Ok((previous, declaration, observation, invalidated, published_at))
         })();
-        let (previous, association_declaration, observation, invalidated) = match cutover {
+        let (previous, association_declaration, observation, invalidated, published_at) = match cutover {
             Ok(committed) => committed,
             Err(reason) => {
                 self.inner.router.abort_candidate(id, generation);
@@ -1889,7 +1890,8 @@ impl DomainSupervisor {
         if let Some(mut old) = previous {
             let old_instance = old.instance_id;
             if old.bindings.is_empty() {
-                thread::sleep(Duration::from_millis(600));
+                let deadline = published_at + Duration::from_millis(600);
+                thread::sleep(deadline.saturating_duration_since(Instant::now()));
                 self.inner
                     .router
                     .cleanup_draining_instance(id, old.instance_id);
@@ -1907,7 +1909,7 @@ impl DomainSupervisor {
                 control.state.lock().retiring.push(RetiringProcess {
                     diagnostics: diagnostics.retirement(old.pid, old_instance),
                     process: old,
-                    deadline: Instant::now() + Duration::from_secs(30),
+                    deadline: published_at + Duration::from_secs(30),
                 });
             }
         }

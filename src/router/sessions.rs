@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde_json::json;
 
-use crate::services::events::{Fact, ObjectState};
+use crate::services::events::{DomainEvents, Fact, ObjectState};
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Participant {
@@ -43,17 +43,40 @@ impl Session {
         }
     }
 
-    pub(super) fn event(&self, event_type: &'static str, cause: &'static str, status: &'static str) -> Fact {
-        Fact { event_type, cause, object: self.object(status) }
+    pub(super) fn publish(
+        &self,
+        events: &DomainEvents,
+        event_type: &'static str,
+        cause: &'static str,
+        status: &'static str,
+    ) {
+        let peers = self.participants();
+        let recipients = if self.source == self.execution {
+            &peers[..1]
+        } else {
+            &peers[..]
+        };
+        events.publish(
+            recipients,
+            Fact {
+                event_type,
+                cause,
+                object: self.object(status),
+            },
+        );
     }
 }
 
 pub(super) type Sessions = HashMap<String, Session>;
 
 pub(super) fn snapshot(sessions: &Sessions, generation: u64) -> Vec<ObjectState> {
-    let mut visible: Vec<_> = sessions.values()
+    let mut visible: Vec<_> = sessions
+        .values()
         .filter(|session| session.opened && session.includes(generation))
         .collect();
     visible.sort_unstable_by(|left, right| left.id.cmp(&right.id));
-    visible.into_iter().map(|session| session.object("active")).collect()
+    visible
+        .into_iter()
+        .map(|session| session.object("active"))
+        .collect()
 }

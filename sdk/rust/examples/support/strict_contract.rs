@@ -75,10 +75,13 @@ pub async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                         if !session_resources.lock().unwrap().contains(id) {
                             return Err(DomainExecutionFailed(json!({"error": "fixture_resource_missing"})));
                         }
+                        if msg.data["exit"] == true {
+                            std::process::exit(17);
+                        }
                         if msg.message_type == "SessionValues" {
                             for value in [7, 9] {
                                 let sent = domain.emit_stream(&msg.message_id, json!(value)).await;
-                                if sent.is_err() && msg.data == "cancel" {
+                                if sent.is_err() && matches!(msg.data.as_str(), Some("cancel" | "abandon")) {
                                     session_released.notify_one();
                                 }
                                 sent?;
@@ -120,6 +123,23 @@ pub async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                         close.await.unwrap()?;
                         session_released.notified().await;
                         session_destroyed.notified().await;
+                        let observed = Arc::new(tokio::sync::Notify::new());
+                        let entered = observed.clone();
+                        let consumer = domain.clone();
+                        let active = second.clone();
+                        let task = tokio::spawn(async move {
+                            consumer.request_session_stream(
+                                target, &active, "SessionValues", json!({}), json!("abandon"),
+                                move |_| {
+                                    entered.notify_one();
+                                    std::future::pending::<()>()
+                                },
+                            ).await
+                        });
+                        observed.notified().await;
+                        task.abort();
+                        let abandoned = task.await.is_err_and(|error| error.is_cancelled());
+                        session_released.notified().await;
                         let other = domain.request_session(target, &second, "SessionWork", json!({}), json!({})).await?;
                         let again = domain.close_session(target, &first).await?;
                         domain.close_session(target, &second).await?;
@@ -129,6 +149,7 @@ pub async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                             "other": other.data, "distinct": first != second,
                             "released": !session_resources.lock().unwrap().contains(&first),
                             "idempotent": again.data["closed"] == false,
+                            "abandoned": abandoned,
                         }))
                     }
                     "stream_values" => {
