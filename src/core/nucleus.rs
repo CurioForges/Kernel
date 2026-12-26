@@ -454,6 +454,18 @@ impl Nucleus {
         self.active.get(message_id)
     }
 
+    pub(crate) fn active_submission_ids(&self, source: &str, generation: u64, seq: u64) -> Vec<String> {
+        if let Some(Allocation::Replay { ids, .. }) =
+            self.cache.replay(&format!("{source}#{generation}"), seq, false)
+        {
+            return ids;
+        }
+        self.active.values()
+            .filter(|message| message.source == source && message.seq == seq)
+            .map(|message| message.message_id.clone())
+            .collect()
+    }
+
     /// 有界性诊断（I3）：(活跃行, 提交身份)。
     pub fn retention(&self) -> (usize, usize) {
         (self.active.len(), self.cache.len())

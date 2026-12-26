@@ -44,6 +44,11 @@ impl DomainEvents {
         }
     }
 
+    pub(crate) fn is_active(&self, domain: &str, instance: u64) -> bool {
+        self.subscribers.lock().get(domain).and_then(|instances| instances.get(&instance))
+            .is_some_and(|subscription| subscription.sequence != 0)
+    }
+
     /// The caller keeps the snapshot's authority locked through this handoff.
     /// A rolling candidate gets its snapshot only after it is installed.
     pub(crate) fn subscribe(
@@ -179,6 +184,8 @@ impl DomainEvents {
         data["timestamp"] = json!(timestamp);
         data["recipient"] = json!({"domain_id": domain, "instance_id": instance});
         let frame = KernelToDomainFrame::Deliver(KernelMessage {
+            session: None,
+            result_mode: Default::default(),
             logical_id: String::new(),
             message_id: event_id.to_string(),
             source_domain: "kernel".into(),

@@ -190,6 +190,8 @@ fn database_owner_remains_exclusive_while_storage_is_retained() {
     drop(kernel);
 
     let mut message = KernelMessage {
+        session: None,
+        result_mode: Default::default(),
         logical_id: "retained-write".into(),
         message_id: "retained-write".into(),
         source_domain: "owner".into(),

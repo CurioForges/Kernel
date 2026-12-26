@@ -1045,6 +1045,8 @@ fn raw_discovery_is_read_only_and_builtin_write_contracts_match_the_dispatchers(
     // Submit the original kernel envelope to the storage service. A raw resubmission
     // with a reused sequence would stop at the router's separate receipt deduplication.
     let replay = k.storage().execute_message(&KernelMessage {
+        session: None,
+        result_mode: Default::default(),
         logical_id: inserted.logical_id.clone(),
         message_id: original_message_id.clone(),
         source_domain: "catalog_check".into(),

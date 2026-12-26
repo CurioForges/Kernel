@@ -39,6 +39,27 @@ async def echo(msg):
 def echo_unicode(msg):
     return {"type": msg.message_type, "params": msg.params, "data": msg.data}
 
+if "stream" in sys.argv:
+    @domain.handler("stream", dict(purpose="Exercise native streaming", version=1, messages=[
+        dict(message_type="stream", result_mode="stream", params_schema={"const": {}},
+             data_schema={"type": "object"}, chunk_schema={"type": "integer"},
+             result_schema={"const": 2}, example=dict(params={}, data={}, chunk=7, result=2))
+    ]))
+    async def values(msg):
+        name = msg.data.get("name")
+        try:
+            if name == "cli":
+                pathlib.Path("cli.started").touch()
+                details = await msg.wait_cancelled()
+                pathlib.Path("cli.cancelled").write_text(details["cause"])
+                raise DomainExecutionFailed(details)
+            for value in (7, 9):
+                await domain.emit_stream(msg.message_id, value)
+            return 2
+        finally:
+            if name:
+                pathlib.Path(name + ".released").touch()
+
 async def ready():
     receipts = {}
     domain.on_receipt(lambda frame: receipts.update({frame["message_id"]: frame}))
@@ -70,16 +91,22 @@ struct Host {
 
 impl Host {
     fn start(http: bool) -> Self {
+        Self::start_with_streams(http, false)
+    }
+
+    fn start_with_streams(http: bool, streaming: bool) -> Self {
         let dir = std::env::temp_dir().join(format!("atelier-invoke-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("probe.py"), FIXTURE).unwrap();
+        let args = if streaming { vec!["-u", "probe.py", "ipc.json", "stream"] }
+            else { vec!["-u", "probe.py", "ipc.json"] };
         let config = json!({
             "db_path": "./kernel.db",
             "project_root": "./data",
             "domains": [{
                 "domain_id": "probe",
                 "command": if cfg!(windows) { "python" } else { "python3" },
-                "args": ["-u", "probe.py", "ipc.json"],
+                "args": args,
                 "auto_restart": false,
                 "env": {
                     "PYTHONPATH": Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python")
@@ -127,6 +154,54 @@ impl Host {
             .parse()
             .unwrap()
     }
+}
+
+#[test]
+fn native_cli_flushes_stream_results_and_cancels_disconnected_calls() {
+    let host = Host::start_with_streams(false, true);
+    let output = Command::new(BIN).current_dir(&host.dir)
+        .args(["call", "probe.stream", "{}", "--stream"])
+        .output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let frames: Vec<Value> = std::str::from_utf8(&output.stdout).unwrap()
+        .lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    fn verify(frames: &[Value]) {
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[0]["data"], 7);
+        assert_eq!(frames[1]["data"], 9);
+        assert_eq!(frames[0]["index"], 0);
+        assert_eq!(frames[1]["index"], 1);
+        assert_eq!(frames[2]["status"], "completed");
+        assert_eq!(frames[2]["data"], 2);
+        assert!(frames.iter().all(|frame| frame["message_id"] == frames[2]["message_id"]));
+    }
+    verify(&frames);
+
+    let (ok, missing_consumer) = cli(&host.dir, &["call", "probe.stream", "{}"]);
+    assert!(!ok);
+    assert_eq!(missing_consumer["data"]["error"], "stream_consumer_required");
+
+    let wait_file = |name: &str| {
+        let deadline = Instant::now() + TIMEOUT;
+        while !host.dir.join(name).exists() {
+            assert!(Instant::now() < deadline, "missing {name}\n{}", host.stdout());
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let mut disconnected = Command::new(BIN).current_dir(&host.dir)
+        .args(["call", "probe.stream", r#"{"name":"cli"}"#, "--stream"])
+        .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    wait_file("cli.started");
+    disconnected.kill().unwrap();
+    disconnected.wait().unwrap();
+    wait_file("cli.released");
+    wait_file("cli.cancelled");
+
+    assert_eq!(fs::read_to_string(host.dir.join("cli.cancelled")).unwrap(), "invocation_cancelled");
+
+    let (ok, receipt) = cli(&host.dir, &["call", "probe.echo", "{}"]);
+    assert!(ok);
+    assert_eq!(receipt["status"], "completed");
 }
 
 impl Drop for Host {

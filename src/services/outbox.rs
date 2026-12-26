@@ -1,6 +1,7 @@
 //! Per-generation transport queues. Durable payloads are spooled, never an unbounded RAM channel.
 use crate::core::protocol::{
     DeliveryPolicy, KERNEL_EVENTS_TARGET, KernelToDomainFrame, MSG_SYSTEM_DOMAIN_EVENT,
+    MAX_IPC_FRAME, StreamResult,
 };
 use parking_lot::{Condvar, Mutex};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -36,7 +37,9 @@ pub(crate) fn insert_frame(
 ) -> Result<(), crate::services::storage::StorageError> {
     let (_, lane) = classify(frame);
     let id = match frame {
-        KernelToDomainFrame::Deliver(m) => Some(m.message_id.as_str()),
+        KernelToDomainFrame::Deliver(m) => {
+            Some(m.message_id.as_str())
+        }
         _ => None,
     };
     db.execute(
@@ -48,6 +51,12 @@ pub(crate) fn insert_frame(
 
 #[derive(Debug)]
 pub struct QueueError(pub String);
+
+pub(crate) enum StreamQueueError {
+    Oversized(usize),
+    Queue(QueueError),
+}
+
 struct MemoryItem {
     frame: KernelToDomainFrame,
     bytes: usize,
@@ -145,6 +154,9 @@ fn make_channel(db: Arc<Mutex<Connection>>, uses_ipc: bool) -> (PipeSender, Pipe
 fn classify(frame: &KernelToDomainFrame) -> (bool, usize) {
     match frame {
         KernelToDomainFrame::Receipt(r) => (r.policy == DeliveryPolicy::Durable, 0),
+        KernelToDomainFrame::StreamChunk(_)
+        | KernelToDomainFrame::StreamCredit(_)
+        | KernelToDomainFrame::CancelInvocation { .. } => (false, 0),
         KernelToDomainFrame::Deliver(m) => {
             if (m.target == KERNEL_EVENTS_TARGET && m.message_type == MSG_SYSTEM_DOMAIN_EVENT)
                 || (m.target.starts_with("kernel.")
@@ -264,20 +276,23 @@ impl PipeSender {
         msg: &crate::core::protocol::KernelMessage,
         seq: u64,
         contract: Arc<crate::handler_contracts::MessageContract>,
+        target_instance: u64,
     ) -> Result<(crate::services::ledger::DeliveryRecord, bool), QueueError> {
         let mut state = self.0.state.lock();
         if state.closed {
             return Err(QueueError("domain output disconnected".into()));
         }
         let channel_seq = state.business_seq;
-        let (record, created) = ledger.record_delivery(msg, seq, &self.0.channel, channel_seq, contract);
+        let frame = KernelToDomainFrame::Deliver(msg.clone());
+        let (record, created) = ledger.record_delivery(
+            msg, seq, &self.0.channel, channel_seq, contract, target_instance, &frame,
+        );
         if created {
             state.business_seq += 1;
             if msg.delivery == DeliveryPolicy::Durable {
                 state.pending += 1;
                 self.0.wake.notify_one();
             } else {
-                let frame = KernelToDomainFrame::Deliver(msg.clone());
                 let encoded = serde_json::to_string(&frame)
                     .map_err(|e| QueueError(e.to_string()))?;
                 enqueue_transient(&mut state, frame, encoded, 1, channel_seq)?;
@@ -289,6 +304,40 @@ impl PipeSender {
     pub fn send(&self, frame: KernelToDomainFrame) -> Result<(), QueueError> {
         self.send_inner(frame, false)
     }
+
+    /// Remove an unleased transient delivery. Durable deliveries are removed
+    /// by the ledger terminal transaction.
+    pub(crate) fn discard_transient_delivery(&self, seq: u64) -> Result<(), QueueError> {
+        let mut state = self.0.state.lock();
+        if state.closed || matches!(state.lease, Some(Lease::Temporary(_, 1, leased)) if leased == seq) {
+            return Ok(());
+        }
+        if let Some(index) = state.memory[1].iter().position(|item| item.seq == seq) {
+            let item = state.memory[1].remove(index).unwrap();
+            state.bytes[1] -= item.bytes;
+            state.counts[1] -= 1;
+        } else if let Some(db) = &state.temporary {
+            let removed = db.execute("DELETE FROM frames WHERE lane=1 AND seq=?1", [seq as i64])
+                .map_err(|error| QueueError(format!("temporary delivery discard failed: {error}")))?;
+            state.temporary_pending[1] -= removed;
+            if state.temporary_pending == [0; 3] {
+                state.temporary = None;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn send_stream_result(&self, result: StreamResult) -> Result<(), StreamQueueError> {
+        let frame = KernelToDomainFrame::StreamChunk(result);
+        let encoded = serde_json::to_string(&frame)
+            .map_err(|error| StreamQueueError::Queue(QueueError(error.to_string())))?;
+        let bytes = encoded.len() + 1;
+        if self.uses_ipc() && bytes > MAX_IPC_FRAME {
+            return Err(StreamQueueError::Oversized(bytes));
+        }
+        self.send_encoded(frame, false, encoded).map_err(StreamQueueError::Queue)
+    }
+
     pub(crate) fn send_unpersisted_failure(
         &self,
         frame: KernelToDomainFrame,
@@ -296,9 +345,18 @@ impl PipeSender {
         self.send_inner(frame, true)
     }
     fn send_inner(&self, frame: KernelToDomainFrame, unpersisted: bool) -> Result<(), QueueError> {
+        let encoded = serde_json::to_string(&frame).map_err(|e| QueueError(e.to_string()))?;
+        self.send_encoded(frame, unpersisted, encoded)
+    }
+
+    fn send_encoded(
+        &self,
+        frame: KernelToDomainFrame,
+        unpersisted: bool,
+        encoded: String,
+    ) -> Result<(), QueueError> {
         let (mut durable, lane) = classify(&frame);
         durable &= !unpersisted;
-        let encoded = serde_json::to_string(&frame).map_err(|e| QueueError(e.to_string()))?;
         let mut s = self.0.state.lock();
         if s.closed {
             return Err(QueueError(
@@ -655,6 +713,8 @@ mod tests {
     use serde_json::json;
     fn frame(kind: &str, i: usize) -> KernelToDomainFrame {
         KernelToDomainFrame::Deliver(KernelMessage {
+            session: None,
+            result_mode: Default::default(),
             logical_id: format!("l{i}"),
             message_id: format!("m{i}"),
             source_domain: "sender".into(),
@@ -828,6 +888,8 @@ mod tests {
         let db = kernel.ledger().db_conn.as_ref().unwrap().clone();
         let (tx, rx) = channel(db.clone());
         let event = KernelToDomainFrame::Deliver(KernelMessage {
+            session: None,
+            result_mode: Default::default(),
             logical_id: String::new(),
             message_id: String::new(),
             source_domain: String::new(),
@@ -922,6 +984,46 @@ mod tests {
         );
         // End-to-end process recovery is covered in tests/core_reliability.rs and outbox_backpressure.rs.
     }
+
+    #[test]
+    fn startup_accepts_persisted_durable_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kernel.db");
+        let receipt = {
+            let kernel = AtelierKernel::open_with_db_and_root(&path, &dir.path().join("files"))
+                .unwrap();
+            let caller = kernel.attach_domain("caller");
+            let target = kernel.attach_domain("worker");
+            target.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
+            let id = caller.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));
+            target.report_receipt(&id, "worker.run", ContractStatus::Completed, Some(json!(7)));
+            caller
+                .drain_frames()
+                .into_iter()
+                .find(|frame| matches!(frame, KernelToDomainFrame::Receipt(receipt)
+                    if receipt.message_id == id
+                        && receipt.status == ContractStatus::Completed
+                        && receipt.policy == DeliveryPolicy::Durable))
+                .expect("caller received a completed Durable receipt")
+        };
+
+        let channel_id = uuid::Uuid::new_v4().to_string();
+        let db = Connection::open(&path).unwrap();
+        insert_frame(&db, &channel_id, 0, &receipt).unwrap();
+        drop(db);
+
+        let reopened = crate::KernelLedger::open_with_db(Some(&path)).unwrap();
+        let db = reopened.db_conn.as_ref().unwrap().lock();
+        let persisted: (i64, Option<String>, String) = db
+            .query_row(
+                "SELECT priority, delivery_id, frame FROM kernel_outbox WHERE channel=?1",
+                [&channel_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(persisted, (0, None, serde_json::to_string(&receipt).unwrap()));
+    }
+
     #[test]
     fn outbox_insert_failure_is_explicit_and_does_not_accept_payload() {
         let kernel = AtelierKernel::new_in_memory().unwrap();
@@ -1007,6 +1109,8 @@ mod domain_state_slot_tests {
         let (tx, rx) = channel(db.clone());
         for i in 0..90 {
             let message = crate::core::protocol::KernelMessage {
+                session: None,
+                result_mode: Default::default(),
                 logical_id: String::new(),
                 message_id: format!("event_{i}"),
                 source_domain: "kernel".into(),
@@ -1027,6 +1131,8 @@ mod domain_state_slot_tests {
             value["details"]["fixture_padding"] = "x".repeat(32 * 1024).into();
             tx.send(KernelToDomainFrame::Deliver(
                 crate::core::protocol::KernelMessage {
+                    session: None,
+                    result_mode: Default::default(),
                     logical_id: String::new(),
                     message_id: String::new(),
                     source_domain: "kernel".into(),
@@ -1068,6 +1174,8 @@ mod domain_state_reservation_tests {
     use serde_json::json;
     fn event(data: serde_json::Value) -> KernelToDomainFrame {
         KernelToDomainFrame::Deliver(crate::core::protocol::KernelMessage {
+            session: None,
+            result_mode: Default::default(),
             logical_id: String::new(),
             message_id: String::new(),
             source_domain: "kernel".into(),

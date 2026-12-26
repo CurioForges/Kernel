@@ -66,6 +66,12 @@ Rust 不拦截 std::fs/tokio::fs，Drop 不自动归档。持久业务文件通�
 ## 验收
 [v0.0.9](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9) 已公开发行 SDK crate 和校验文件。支持的运行包平台见[分发指南](../operations/GITHUB_DISTRIBUTION.md)；实机测试范围以对应验收记录为准。
 
+## 流式结果（开发分支）
+
+调用 `request` 时可用 `RequestOptions::default().on_chunk(...)` 设置逐增量异步闭包。闭包完成后，SDK 才释放下一帧额度。处理器使用 `emit_stream` 并可通过 `msg.wait_cancelled()` 等待协作停止信号。
+
+会话双方订阅后，调用方可用 `open_session` 开启，通过同一 `request` 的 `RequestOptions::in_session` 提供会话 ID，再用 `close_session` 结束。 [会话与流式契约](../protocol/SDK_CONTRACT.md#handler-sessions-development)
+
 ## Handler discovery
 
 The SDK defaults to full business contracts. To list summaries for both business and built-in targets:

@@ -239,6 +239,18 @@ def make_fake(**kwargs):
 
 
 class LocalLimitTest(unittest.IsolatedAsyncioTestCase):
+    async def test_session_request_timeout_abandons_only_the_interaction(self):
+        for session in (None, {"operation": "open"}):
+            domain = make_fake()
+            with self.assertRaises(asyncio.TimeoutError):
+                await domain.request("t.h", "T", timeout=0, session=session)
+            send = domain.frames[0]
+            self.assertEqual(send["frame_type"], "send")
+            expected = [] if session is None else [
+                {"frame_type": "cancel_invocation", "seq": send["seq"]}
+            ]
+            self.assertEqual(domain.frames[1:], expected)
+
     async def test_no_submission_window_accepts_many_in_flight_sends(self):
         domain = make_fake()
         tasks = [asyncio.create_task(domain.send("t.h", "T")) for _ in range(20)]

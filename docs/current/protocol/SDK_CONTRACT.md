@@ -93,6 +93,68 @@ Name-only registration and inferred descriptions are unsupported. Migrate produc
 as part of the same deployment. Built-in operations and kernel event subscriptions retain their
 own protocols.
 
+### Streaming results (development)
+
+A message declaration can set `result_mode` to `stream` and supply `chunk_schema` and
+`example.chunk`. The kernel validates increments against the compiled contract bound to
+the actual delivery. `result_mode` defaults to `single`.
+
+All business calls use `send` frames and all business deliveries use `deliver` frames. The
+single `request` API takes an optional increment consumer. Python uses `on_chunk`, Node.js
+uses `onChunk`, and Rust uses `RequestOptions::on_chunk`. The SDK sends `accepts_stream: true`
+after it installs a consumer. The registered contract determines the result mode. A streaming
+contract without a consumer returns `contract_invalid` with `stream_consumer_required`
+before delivery. A single-result contract returns its terminal receipt without invoking
+the increment consumer.
+
+The kernel sets `result_mode: "stream"` on a streaming delivery. The handler emits increments
+against its kernel-assigned message ID with `emit_stream` or Node.js `emitStream`. A
+zero-based index and one outstanding credit per message keep increments ordered and bounded.
+The SDK returns credit after the callback finishes. Other calls can continue during backpressure.
+
+Increments travel on the original authenticated generation channels. The four-stage lifecycle
+and delivery policy apply to the one message. Success requires consumption of all increments
+and returns the declared `result_schema` value. A stream can have zero increments or fail
+after partial consumption. Increments are temporary and unavailable for audit replay or resumption.
+
+A caller can abandon streaming and session operations through Python task cancellation, Rust
+future drop or Node.js `AbortSignal`. The SDK sends `cancel_invocation` with the submission
+`seq`. If cancellation wins, the kernel commits one `execution_failed` terminal and revokes
+outstanding delivery. It signals the actual stream producer with a reverse `cancel_invocation`
+carrying `message_id` and `cause` on that generation's transport. The SDK releases credit
+waiters and exposes the same cooperative signal as Python or Rust `msg.wait_cancelled()`
+and Node.js `msg.signal`. Ordinary streams use this mechanism without an event subscription.
+The execution domain owns stopping work and cleaning up resources.
+
+### Handler sessions (development)
+
+`interaction_mode` defaults to `ordinary` and is independent of `result_mode`. A session
+invocation uses optional `session` metadata in `send`, separate from business `params` and
+`data`. The lifecycle operations are `{operation: "open"}`, `{operation: "call", session_id}`
+and `{operation: "close", session_id}`. The normal `request` API handles session operations
+with or without an increment consumer. Python and Rust provide `open_session` and `close_session`
+helpers. Node.js provides `openSession` and `closeSession`.
+
+Both actual participant generations must subscribe to `kernel.events` before opening.
+An active or opening session reserves both subscriptions. Open runs the declared business
+operation and delivers kernel-issued `session: {session_id, opening}` metadata. The kernel
+commits the session when the open succeeds and returns `{session_id, result}`.
+Further requests carry the session ID and use their own message identity and receipts.
+The resource owner decides admission and handles concurrency.
+
+Close is settled by the kernel in the same receipt lifecycle. It returns `{"closed":true}`
+when the session was removed and `{"closed":false}` when it was already absent. The kernel
+checks the original caller generation and target against the active record. Successful
+rolling cutover, participant exit and explicit close end the session and its in-flight
+messages. A failed candidate preserves the original sessions. Sessions are runtime-only,
+with no idle expiry or transfer. A failed stream leaves an otherwise active session available.
+Session creation, destruction and message cancellation facts use
+[directed domain events](../capabilities/domain-events.md).
+
+CLI `call --stream` installs a native ordinary-stream consumer. Each output line is an
+increment frame or the terminal receipt. The CLI returns credit after output is flushed,
+and its local connection owns cancellation of that call when disconnected.
+
 ## Handler discovery
 
 Send `QueryHandlers` to `kernel.registry` using authenticated domain IPC, local `atelier-kernel call` with `--envelope`, or the HTTP invocation endpoint with a message envelope. The authenticated local control pipe also provides a `handlers` operation. Python `query_handlers`, Node.js `queryHandlers` and Rust `query_handlers` forward the same parameters. All paths default to `view=full` and `scope=business`.
@@ -108,6 +170,9 @@ Send `QueryHandlers` to `kernel.registry` using authenticated domain IPC, local 
 The body has `count`, `routes`, `handlers` and `description`. Results sort by target; `routes` contains the selected target names and `description` contains the purpose of the sole match or null. An empty match has count zero. Each row has `target`, `domain`, `handler` and `description`. Business rows carry `status` and `instance_id`. Directory and mixed full rows identify `kind`; the full/business response preserves the historical business row shape. A full built-in row has `kind: "builtin"` and carries no generation or process state.
 
 Directory rows keep literal types in `message_types`. Built-in rows also report `frame_types` when they accept native frames, `caller_defined_message_types: true` when callers can publish under their own type, and `accepts_other_message_types: true` when other types use a dispatcher fallback. These optional fields describe capabilities. The literal `message_type` filter still matches only `message_types`.
+Business directory rows with matched modes also list their types in
+`streaming_message_types` and `session_message_types`. Full rows include the declarations,
+increment schemas and examples.
 
 Built-in messages identify their native protocol and whether they return a completed receipt. Caller-defined message types are marked explicitly, and one-way frames or events have no result. These schemas describe the native protocol. Business schema admission still applies only to business handlers. Discovery displays examples as data and never invokes them. Local `atelier-kernel call` and HTTP invocation both send messages through the existing dispatchers and wait for a terminal receipt.
 
@@ -268,7 +333,7 @@ Naming rules:
 
 ### Result ownership
 
-- **本地时限**：不传超时不会设置 SDK 默认时限（Python `timeout=None`、Node.js 不传 `options.timeout`、Rust `Option<Duration>::None`）。显式超时或语言支持的本地取消只停止等待；不取消已经投递的业务，也不授权重发。
+- **本地时限**：不传超时不会设置 SDK 默认时限（Python `timeout=None`、Node.js 不传 `options.timeout`、Rust `Option<Duration>::None`）。普通单次调用和独立结果等待的本地超时只停止等待。会话开启、执行及流式消费通过 `request` 超时时，SDK 会请求内核终止对应在途消息。超时本身不证明业务执行完成或停止，也不授权重发。
 - **尚未取得 ID**：已提交的调用停止等待后，SDK 按连接、序号和预期目标保留关联，直到所有目标都取得各自的首个权威回执，或连接关闭。迟到的在途结果可由已知该 ID 的等待者接收。终态到达后释放无等待者的孤立结果槽。已结束的原调用不会收到补交 ID。`dropped_orphan_receipts` 保留用于统计兼容，本实现不按数量淘汰关联。
 - **`request` 已取得 ID**：`request` 自己拥有结果槽，调用结束时负责释放，包括超时及支持的本地取消。错误即使带 ID，也不保证该 ID 还能再等。
 - **调用方持有 ID**：需要等待迟到结果时，用 `send`（Rust 多目标用 `send_many`）取得 ID，再用独立的 `wait_result`／`waitResult`。仅本地超时不会释放该已知 ID 的未消费结果。观察到终态（含失败）后，待现有等待者退出即消费结果；也可在无等待者时显式 `forget_result`／`forgetResult`。这不提供跨连接或跨代际保留；连接失效参见[本地传输边界](#local-transport-safeguards)。

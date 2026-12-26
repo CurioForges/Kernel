@@ -116,6 +116,12 @@ const meta = await domain.getObject("out/clip.mp4");  // 文件对象：size / f
 
 内核与三语言 SDK 同版发布；改动须核对 [公共契约](../protocol/SDK_CONTRACT.md) 与 Python、Node.js、Rust 的实现。
 
+## 流式结果（开发分支）
+
+调用 `request` 时可传入 `onChunk` 和 `AbortSignal`。SDK 等待增量回调完成后再释放下一帧额度。处理器使用 `emitStream` 并可观察 `msg.signal`。
+
+会话双方订阅后，调用方可用 `openSession` 开启，通过同一 `request` 传入 `session: { operation: "call", session_id }`，再用 `closeSession` 结束。 [会话与流式契约](../protocol/SDK_CONTRACT.md#handler-sessions-development)
+
 ## Handler discovery
 
 The SDK defaults to full business contracts. To list summaries for both business and built-in targets:
