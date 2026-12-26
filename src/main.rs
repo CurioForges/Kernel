@@ -393,6 +393,7 @@ fn run_invocation(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             \x20 --db <PATH>      Select the running kernel by its ledger path.\n\
             \x20 --config <PATH>  Read the ledger path from a boot config (default: ./kernel_boot.json).\n\
             \x20 --envelope       Use JSON with explicit message_type, params and data.\n\
+            \x20 --stream         Consume a streaming handler and print newline-delimited frames.\n\
             \x20 -h, --help      Print this help without connecting.\n\n\
             Without --envelope, JSON becomes data and the handler name becomes message_type.\n\
             With --envelope, message_type is a required string. Omitted params and data\n\
@@ -417,8 +418,23 @@ fn run_invocation(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let envelope = options.iter().any(|arg| arg == "--envelope");
-    let receipt = invocation::cli(db_path, target, body, envelope)?;
-    println!("{}", serde_json::to_string(&receipt)?);
+    let streaming = options.iter().any(|arg| arg == "--stream");
+    let receipt = if streaming {
+        invocation::cli_stream(db_path, target, body, envelope, |increment| {
+            use std::io::Write;
+            let mut output = std::io::stdout().lock();
+            serde_json::to_writer(&mut output, increment)?;
+            output.write_all(b"\n")?;
+            output.flush()
+        })?
+    } else {
+        invocation::cli(db_path, target, body, envelope)?
+    };
+    if streaming {
+        println!("{}", serde_json::to_string(&atelier_kernel::KernelToDomainFrame::Receipt(receipt.clone()))?);
+    } else {
+        println!("{}", serde_json::to_string(&receipt)?);
+    }
     if receipt.status != ContractStatus::Completed {
         std::process::exit(1);
     }

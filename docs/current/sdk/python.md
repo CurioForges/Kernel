@@ -114,6 +114,10 @@ meta = await domain.get_object("out/clip.mp4")   # 文件对象：size / file_ty
 
 内核与三语言 SDK 同版发布；改动须核对 [公共契约](../protocol/SDK_CONTRACT.md) 与 Python、Node.js、Rust 的实现。
 
+## 流式结果（开发分支）
+
+`request_stream` 接收单一目标和 `on_chunk` 回调，最后返回成功终态回执。调用方可以提供异步回调，回调完成后才释放生产端下一帧额度。声明流式结果的处理器使用 `emit_stream` 并传入该次消息的 `message_id`。声明字段和交付边界见[流式结果契约](../protocol/SDK_CONTRACT.md#streaming-results-development)。
+
 ## Handler discovery
 
 The SDK defaults to full business contracts. To list summaries for both business and built-in targets:

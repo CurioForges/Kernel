@@ -21,6 +21,12 @@ atelier-kernel handlers --builtin --target kernel.storage
 
 With no target, the CLI prints a directory. With a target, it prints schemas and examples. Scripts that parsed the former JSON default can append `--view full --json --scope business`. The offline catalog works without a kernel or token. Online queries use the existing control handshake. Help displays examples without running them. Run the installed binary's handler help for its supported filters and output options.
 
+For an ordinary handler that declares streaming results, pass `--stream` to `atelier-kernel call`.
+The command prints increment frames and then the terminal receipt as newline-delimited JSON.
+Its exit status follows the terminal receipt. The HTTP invocation endpoint selects the same
+response format with `Accept: application/x-ndjson`. See the
+[streaming contract](../protocol/SDK_CONTRACT.md#streaming-results-development).
+
 ### Lifecycle diagnostics
 
 ```text

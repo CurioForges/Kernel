@@ -20,7 +20,8 @@ use serde_json::{Value, json};
 
 use crate::core::nucleus::{Allocation, AuditRecord, Message, Nucleus};
 use crate::core::protocol::{
-    ContractStatus, DeliveryPolicy, KernelMessage, MessageReceipt, now_millis, parse_target_address,
+    ContractStatus, DeliveryPolicy, InboundReceipt, KernelMessage, KernelToDomainFrame,
+    MessageReceipt, SessionContext, StreamChunk, StreamPosition, now_millis, parse_target_address,
 };
 use crate::services::storage::{StorageError, verify_sqlite_table_columns};
 
@@ -145,6 +146,29 @@ pub enum ReceiptTransition {
     UnauthorizedTarget,
 }
 
+pub(crate) enum StreamChunkTransition {
+    Forward {
+        source: String,
+        source_instance: u64,
+        seq: u64,
+    },
+    Invalid(InboundReceipt),
+}
+
+#[derive(Clone)]
+struct StreamBinding {
+    next_index: u64,
+    awaiting_credit: bool,
+}
+
+pub(crate) struct CancelledDelivery {
+    pub(crate) source: String,
+    pub(crate) receipt: MessageReceipt,
+    pub(crate) target_instance: u64,
+    pub(crate) channel_seq: u64,
+    pub(crate) cause: &'static str,
+}
+
 /// 代际绑定（路由推导，非状态机的一部分）：origin=进程代际，channel=目标管道。
 #[derive(Default, Clone)]
 struct Binding {
@@ -152,6 +176,10 @@ struct Binding {
     origin: u64,
     channel: Option<String>,
     contract: Option<Arc<crate::handler_contracts::MessageContract>>,
+    stream: Option<StreamBinding>,
+    session: Option<SessionContext>,
+    target_instance: u64,
+    channel_seq: u64,
     persistence_failed: bool,
     /// 该 id 已提交终态。写入时标记，代际退役据此清理，不需要回查历史。
     terminal: bool,
@@ -327,13 +355,19 @@ impl KernelLedger {
                 } else {
                     serde_json::from_str::<crate::core::protocol::KernelToDomainFrame>(&raw).is_ok_and(
                         |frame| match frame {
-                            crate::core::protocol::KernelToDomainFrame::Deliver(message) => {
+                            KernelToDomainFrame::Deliver(message)
+                            | KernelToDomainFrame::DeliverStream(message) => {
                                 priority == 1
                                     && delivery.as_deref() == Some(message.message_id.as_str())
                             }
-                            crate::core::protocol::KernelToDomainFrame::Receipt(_) => {
+                            KernelToDomainFrame::SessionDelivery(delivery_frame) => {
+                                priority == 1
+                                    && delivery.as_deref() == Some(delivery_frame.message.message_id.as_str())
+                            }
+                            KernelToDomainFrame::Receipt(_) => {
                                 priority == 0 && delivery.is_none()
                             }
+                            _ => false,
                         },
                     )
                 };
@@ -501,6 +535,130 @@ impl KernelLedger {
             .lock()
             .get(id)
             .is_some_and(|b| b.channel.as_deref() == Some(channel))
+    }
+
+    /// Admit the next increment under the same per-message gate as terminal publication.
+    pub(crate) fn accept_stream_chunk_locked(
+        &self,
+        channel: &str,
+        chunk: &StreamChunk,
+    ) -> Option<StreamChunkTransition> {
+        let id = &chunk.position.message_id;
+        let (source_instance, contract, has_credit) = {
+            let bindings = self.bindings.lock();
+            let binding = bindings.get(id)?;
+            let stream = binding.stream.as_ref()?;
+            if binding.channel.as_deref() != Some(channel) {
+                return None;
+            }
+            (
+                binding.origin,
+                binding.contract.as_ref()?.clone(),
+                !stream.awaiting_credit && stream.next_index == chunk.position.index,
+            )
+        };
+        let (source, seq, target, message_type) = {
+            let nucleus = self.nucleus.lock();
+            let live = nucleus.get(id)?;
+            (live.source.clone(), live.seq, live.target.clone(), live.message_type.clone())
+        };
+        let invalid = |code, path: &str| StreamChunkTransition::Invalid(InboundReceipt {
+            message_id: id.clone(),
+            target: target.clone(),
+            status: ContractStatus::ExecutionFailed,
+            data: Some(crate::handler_contracts::error(
+                code, &target, Some(&message_type), "chunk", path,
+            )),
+        });
+        if !has_credit {
+            return Some(invalid("invalid_stream_position", ""));
+        }
+        if let Err(error) = contract.chunk.as_ref()?.validate(&chunk.data) {
+            return Some(invalid("invalid_stream_chunk", &error.schema_path().to_string()));
+        }
+        self.bindings.lock().get_mut(id)?.stream.as_mut()?.awaiting_credit = true;
+        Some(StreamChunkTransition::Forward { source, source_instance, seq })
+    }
+
+    pub(crate) fn release_stream_credit_locked(
+        &self,
+        source: &str,
+        source_instance: u64,
+        position: &StreamPosition,
+    ) -> Option<(String, u64)> {
+        let target = {
+            let nucleus = self.nucleus.lock();
+            let live = nucleus.get(&position.message_id)?;
+            if live.source != source {
+                return None;
+            }
+            live.target.clone()
+        };
+        let mut bindings = self.bindings.lock();
+        let binding = bindings.get_mut(&position.message_id)?;
+        if binding.origin != source_instance {
+            return None;
+        }
+        let stream = binding.stream.as_mut()?;
+        if !stream.awaiting_credit || stream.next_index != position.index {
+            return None;
+        }
+        stream.awaiting_credit = false;
+        stream.next_index += 1;
+        Some((target, binding.target_instance))
+    }
+
+    pub(crate) fn active_submission_ids(&self, source: &str, generation: u64, seq: u64) -> Vec<String> {
+        self.nucleus.lock().active_submission_ids(source, generation, seq)
+    }
+
+    pub(crate) fn session_context(&self, id: &str) -> Option<SessionContext> {
+        self.bindings.lock().get(id)?.session.clone()
+    }
+
+    pub(crate) fn stream_is_live(&self, id: &str) -> bool {
+        self.bindings.lock().get(id).is_some_and(|binding| binding.stream.is_some())
+    }
+
+    pub(crate) fn session_deliveries(&self, session_ids: &HashSet<&str>) -> Vec<(String, String)> {
+        self.bindings.lock().iter()
+            .filter_map(|(id, binding)| {
+                let session = binding.session.as_ref()?;
+                session_ids.contains(session.session_id.as_str())
+                    .then(|| (id.clone(), session.session_id.clone()))
+            })
+            .collect()
+    }
+
+    pub(crate) fn cancel_interaction_locked(
+        &self,
+        id: &str,
+        origin: Option<u64>,
+        cause: &'static str,
+        data: Value,
+    ) -> Option<CancelledDelivery> {
+        let (target_instance, channel_seq) = {
+            let bindings = self.bindings.lock();
+            let binding = bindings.get(id)?;
+            if let Some(instance) = origin {
+                if binding.origin != instance {
+                    return None;
+                }
+            }
+            if binding.stream.is_none() && binding.session.is_none() {
+                return None;
+            }
+            (binding.target_instance, binding.channel_seq)
+        };
+        let record = record_from_message(self.nucleus.lock().get(id)?);
+        let terminal = self.commit_advance(id, &record, ContractStatus::ExecutionFailed, Some(data), false);
+        Some(CancelledDelivery {
+            source: terminal.source_domain.clone(),
+            receipt: terminal.to_receipt(),
+            target_instance,
+            channel_seq,
+            cause,
+        })
     }
 
     pub(crate) fn has_unpersisted_failure(&self, id: &str) -> bool {
@@ -690,6 +848,9 @@ impl KernelLedger {
         channel: &str,
         channel_seq: u64,
         contract: Arc<crate::handler_contracts::MessageContract>,
+        target_instance: u64,
+        session: Option<SessionContext>,
+        frame: &KernelToDomainFrame,
     ) -> (DeliveryRecord, bool) {
         let now = now_millis();
         let r = DeliveryRecord {
@@ -705,10 +866,18 @@ impl KernelLedger {
             created_at: now,
             updated_at: now,
         };
+        let streaming = contract.chunk.is_some();
         {
             let mut b = self.bindings.lock();
             let binding = b.entry(msg.message_id.clone()).or_default();
             binding.channel = Some(channel.to_string());
+            binding.target_instance = target_instance;
+            binding.channel_seq = channel_seq;
+            binding.session = session;
+            binding.stream = streaming.then_some(StreamBinding {
+                next_index: 0,
+                awaiting_credit: false,
+            });
             binding.contract = Some(contract);
             binding.logical_id = msg.logical_id.clone();
         }
@@ -739,7 +908,7 @@ impl KernelLedger {
                     &tx,
                     channel,
                     channel_seq,
-                    &crate::core::protocol::KernelToDomainFrame::Deliver(msg.clone()),
+                    frame,
                 )?;
                 tx.commit()?;
                 Ok(())
@@ -788,11 +957,26 @@ impl KernelLedger {
             return ReceiptTransition::DuplicateOrStale;
         }
         let (status, data) = if status == ContractStatus::Completed {
-            let contract = self.bindings.lock().get(id).and_then(|b| b.contract.clone());
-            if let Some(contract) = contract {
+            let (contract, awaiting_credit, session) = self.bindings.lock().get(id).map_or(
+                (None, false, None),
+                |binding| (
+                    binding.contract.clone(),
+                    binding.stream.as_ref().is_some_and(|stream| stream.awaiting_credit),
+                    binding.session.clone(),
+                ),
+            );
+            if awaiting_credit {
+                (ContractStatus::ExecutionFailed, Some(json!({"error": "stream_completed_before_consumption"})))
+            } else if let Some(contract) = contract {
                 let value = data.unwrap_or(Value::Null);
                 match contract.result.validate(&value) {
-                    Ok(()) => (status, Some(value)),
+                    Ok(()) => {
+                        let result = match session.filter(|session| session.opening) {
+                            Some(session) => json!({"session_id": session.session_id, "result": value}),
+                            None => value,
+                        };
+                        (status, Some(result))
+                    }
                     Err(e) => {
                         let mut details = crate::handler_contracts::error(
                             "invalid_handler_result",
@@ -865,6 +1049,8 @@ impl KernelLedger {
         if let Some(b) = self.bindings.lock().get_mut(id) {
             b.terminal = true;
             b.contract = None;
+            b.stream = None;
+            b.session = None;
         }
     }
 
@@ -948,41 +1134,61 @@ impl KernelLedger {
         domain: &str,
         reason: &str,
     ) -> Vec<(String, MessageReceipt)> {
-        self.fail_live(domain, None, reason)
+        self.fail_live(domain, None, None, reason, |_| {})
     }
 
-    pub(crate) fn fail_inflight_for_channel(
+    pub(crate) fn fail_inflight_for_generation(
         &self,
         domain: &str,
+        generation: u64,
         channel: &str,
         reason: &str,
+        report_cancelled: impl FnMut(CancelledDelivery),
     ) -> Vec<(String, MessageReceipt)> {
-        self.fail_live(domain, Some(channel), reason)
+        self.fail_live(domain, Some(channel), Some(generation), reason, report_cancelled)
     }
 
     fn fail_live(
         &self,
         domain: &str,
         channel: Option<&str>,
+        source_generation: Option<u64>,
         reason: &str,
+        mut report_cancelled: impl FnMut(CancelledDelivery),
     ) -> Vec<(String, MessageReceipt)> {
-        let ids: Vec<String> = {
+        let ids: Vec<_> = {
             let b = self.bindings.lock();
-            b.iter()
-                .filter(|(_, b)| channel.is_none_or(|c| b.channel.as_deref() == Some(c)))
-                .map(|(id, _)| id.clone())
-                .collect()
+            b.iter().filter_map(|(id, binding)| {
+                let lost_stream_source = binding.stream.is_some() && source_generation == Some(binding.origin);
+                let target_matches = channel.is_none_or(|c| binding.channel.as_deref() == Some(c));
+                (lost_stream_source || target_matches).then(|| (id.clone(), lost_stream_source))
+            }).collect()
         };
         let mut notifications = Vec::new();
-        for id in ids {
+        for (id, lost_stream_source) in ids {
             let gate = self.message_gate(&id);
             let _guard = gate.lock();
+            if lost_stream_source {
+                let details = json!({
+                    "error": "stream_source_disconnected",
+                    "domain": domain,
+                    "reason": reason,
+                    "execution_outcome": "unknown",
+                });
+                if let Some(cancelled) = self.cancel_interaction_locked(
+                    &id, source_generation, "stream_source_disconnected", details,
+                ) {
+                    report_cancelled(cancelled);
+                }
+                continue;
+            }
             let Some(old) = self.record_for_message(&id) else {
                 continue;
             };
-            if old.status.is_terminal()
-                || parse_target_address(&old.target).is_none_or(|(d, _)| d != domain)
-            {
+            if old.status.is_terminal() {
+                continue;
+            }
+            if parse_target_address(&old.target).is_none_or(|(owner, _)| owner != domain) {
                 continue;
             }
             let data = Some(json!({
@@ -1087,6 +1293,8 @@ impl KernelLedger {
     fn set_persistence_failed(&self, id: &str) {
         if let Some(b) = self.bindings.lock().get_mut(id) {
             b.persistence_failed = true;
+            b.stream = None;
+            b.session = None;
         }
     }
 

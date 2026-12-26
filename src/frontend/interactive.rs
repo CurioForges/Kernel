@@ -556,6 +556,7 @@ impl<'a> InteractiveFrontendDomain<'a> {
                 Ok(KernelToDomainFrame::Deliver(msg)) => {
                     self.handle_delivered_to_frontend(msg);
                 }
+                Ok(_) => {}
                 Err(_) => break,
             }
         }

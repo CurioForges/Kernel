@@ -99,6 +99,12 @@ mod imp {
             let writer = self.0.try_clone().expect("clone unix stream");
             (EndpointReader(self.0), EndpointWriter(writer))
         }
+
+        pub(crate) fn invocation_reader(&self) -> io::Result<EndpointReader> {
+            let input = self.0.try_clone()?;
+            input.set_read_timeout(Some(std::time::Duration::from_millis(50)))?;
+            Ok(EndpointReader(input))
+        }
     }
 
     impl io::Read for EndpointStream {
@@ -540,6 +546,10 @@ mod imp {
 
         pub fn into_split(self) -> (EndpointReader, EndpointWriter) {
             (EndpointReader(self.shared.clone()), EndpointWriter(self.shared))
+        }
+
+        pub(crate) fn invocation_reader(&self) -> io::Result<EndpointReader> {
+            Ok(EndpointReader(self.shared.clone()))
         }
     }
 

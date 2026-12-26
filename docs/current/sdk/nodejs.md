@@ -116,6 +116,10 @@ const meta = await domain.getObject("out/clip.mp4");  // 文件对象：size / f
 
 内核与三语言 SDK 同版发布；改动须核对 [公共契约](../protocol/SDK_CONTRACT.md) 与 Python、Node.js、Rust 的实现。
 
+## 流式结果（开发分支）
+
+`requestStream` 接收单一目标，最后一个参数是含 `onChunk` 的选项对象。SDK 会等待回调返回的 Promise，再释放生产端的下一帧额度。流式处理器用 `emitStream` 携带本次消息的 `message_id` 并等待消费确认。声明字段和终态行为见[流式结果契约](../protocol/SDK_CONTRACT.md#streaming-results-development)。
+
 ## Handler discovery
 
 The SDK defaults to full business contracts. To list summaries for both business and built-in targets:

@@ -9,6 +9,7 @@ __version__ = "0.0.10"
 from ._describe import describe
 
 import asyncio
+import inspect
 import io
 import json
 import os
@@ -24,6 +25,8 @@ class _OptionalHandlerDirectoryFields(TypedDict, total=False):
     instance_id: int
     status: str
     frame_types: List[str]
+    streaming_message_types: List[str]
+    session_message_types: List[str]
     caller_defined_message_types: Literal[True]
     accepts_other_message_types: Literal[True]
 
@@ -146,6 +149,8 @@ class AtelierDomain:
         self._contracts = []
         self._pending = {}  # seq -> {"targets", "ids", "future"}
         self._results = {}  # message_id -> {"target", "future", "waiters"}
+        self._stream_consumers = {}
+        self._stream_producers = {}
         self._orphans = {}  # seq -> 与 _pending 同构，供已停止等待的提交继续认领回执
         self._transport_closed = False
         self._stats = {
@@ -203,6 +208,9 @@ class AtelierDomain:
 
         Example: await domain.send("worker.ping", "ping", timeout=5)
         """
+        return await self._submit(targets, message_type, params, data, timeout)
+
+    async def _submit(self, targets, message_type, params, data, timeout, consumer=None, session=None, tracking=None):
         if self._closed or self._transport_closed:
             # 端到端已关闭：消息不可能交给内核，必须显式拒绝而不是静默丢弃后等超时。
             self._stats["local_backpressure"] += 1
@@ -218,22 +226,23 @@ class AtelierDomain:
         data = self._encode_files({} if data is _UNSET else data)
         loop = asyncio.get_running_loop()
 
-        with self._lock:
-            seq = self._seq
-            self._seq += 1
+        seq = self._next_seq()
         future = loop.create_future()
         self._pending[seq] = {"targets": names, "ids": {}, "future": future}
+        if tracking is not None:
+            tracking["seq"] = seq
+        if consumer is not None:
+            self._stream_consumers[seq] = consumer
+            consumer["seq"] = seq
         try:
-            written = self._write(
-                {
-                    "frame_type": "send",
-                    "seq": seq,
-                    "targets": names,
-                    "message_type": message_type,
-                    "params": params,
-                    "data": data,
-                }
-            )
+            frame = {
+                "frame_type": "send" if consumer is None else "send_stream",
+                "seq": seq, "targets": names, "message_type": message_type,
+                "params": params, "data": data,
+            }
+            if session is not None:
+                frame.update(session, frame_type="session_send", streaming=consumer is not None)
+            written = self._write(frame)
             if written is False:
                 self._stats["local_backpressure"] += 1
                 raise DomainRequestError("local_backpressure", {"submitted": False, "reason": "transport closed"})
@@ -272,6 +281,120 @@ class AtelierDomain:
             return await self.wait_result(message_id, timeout=timeout)
         finally:
             self.forget_result(message_id)
+
+    async def request_stream(self, target, message_type, params=None, data=_UNSET, *, on_chunk):
+        """Consume each increment with on_chunk, then return the completed receipt.
+
+        An awaitable callback releases the producer's credit only after it returns.
+        Each call owns one stream against one target.
+        """
+        return await self._request_stream(target, message_type, params, data, on_chunk)
+
+    async def open_session(self, target, message_type, params=None, data=_UNSET):
+        """Open a session and return a receipt whose data contains session_id and result."""
+        return await self._request_session(target, message_type, params, data, {"operation": "open"})
+
+    async def request_session(self, target, session_id, message_type, params=None, data=_UNSET):
+        """Run a single-result operation in an open session."""
+        return await self._request_session(
+            target, message_type, params, data, {"operation": "call", "session_id": session_id},
+        )
+
+    async def request_session_stream(self, target, session_id, message_type, params=None, data=_UNSET, *, on_chunk):
+        """Consume a stream in an open session with the ordinary stream credit protocol."""
+        return await self._request_stream(
+            target, message_type, params, data, on_chunk, {"operation": "call", "session_id": session_id},
+        )
+
+    async def close_session(self, target, session_id):
+        """Close a session. An already absent session returns a completed receipt."""
+        return await self._request_session(
+            target, "SessionClose", {}, {}, {"operation": "close", "session_id": session_id},
+        )
+
+    async def _request_session(self, target, message_type, params, data, session):
+        message_id = None
+        tracking = {}
+        try:
+            message_id = await self._submit(target, message_type, params, data, None, session=session, tracking=tracking)
+            return await self.wait_result(message_id)
+        except asyncio.CancelledError:
+            if "seq" in tracking and session["operation"] != "close":
+                self._abandon_invocation(tracking["seq"])
+            raise
+        finally:
+            if message_id is not None:
+                self.forget_result(message_id)
+
+    def _abandon_invocation(self, seq):
+        try:
+            self._write({"frame_type": "cancel_invocation", "seq": seq})
+        except OSError:
+            # Generation teardown settles transport loss.
+            pass
+
+    async def _request_stream(self, target, message_type, params, data, on_chunk, session=None):
+        if not isinstance(target, str):
+            raise ValueError("expected one target")
+        consumer = {"chunks": asyncio.Queue(maxsize=1), "seq": None}
+        message_id = terminal = read_chunk = callback = None
+        try:
+            message_id = await self._submit(target, message_type, params, data, None, consumer, session)
+            terminal = asyncio.create_task(self.wait_result(message_id))
+            while True:
+                read_chunk = asyncio.create_task(consumer["chunks"].get())
+                done, _ = await asyncio.wait((terminal, read_chunk), return_when=asyncio.FIRST_COMPLETED)
+                if terminal in done:
+                    return terminal.result()
+                frame = read_chunk.result()
+                value = on_chunk(frame["data"])
+                if inspect.isawaitable(value):
+                    callback = asyncio.ensure_future(value)
+                    done, _ = await asyncio.wait((terminal, callback), return_when=asyncio.FIRST_COMPLETED)
+                    if terminal in done:
+                        return terminal.result()
+                    callback.result()
+                if terminal.done():
+                    return terminal.result()
+                if not self._write({
+                    "frame_type": "stream_credit", "message_id": message_id, "index": frame["index"],
+                }):
+                    raise DomainRequestError("transport_closed", {"submitted": True}, message_id)
+        finally:
+            self._stream_consumers.pop(consumer["seq"], None)
+            if consumer["seq"] is not None and (terminal is None or not terminal.done()):
+                self._abandon_invocation(consumer["seq"])
+            if read_chunk is not None:
+                read_chunk.cancel()
+            if callback is not None and not callback.done():
+                callback.cancel()
+            if terminal is not None:
+                terminal.cancel()
+                await asyncio.gather(terminal, return_exceptions=True)
+            if message_id is not None:
+                self.forget_result(message_id)
+
+    async def emit_stream(self, message_id, data):
+        """Send one increment and await the caller's consumption before sending another."""
+        producer = self._stream_producers.get(message_id)
+        if producer is None:
+            raise ValueError("message has no active result stream")
+        async with producer["lock"]:
+            if producer["cancelled"] is not None:
+                raise DomainExecutionFailed(producer["cancelled"])
+            index = producer["index"]
+            credit = asyncio.get_running_loop().create_future()
+            producer["credit"] = credit
+            try:
+                if not self._write({
+                    "frame_type": "stream_chunk", "message_id": message_id, "index": index,
+                    "data": self._encode_files(data),
+                }):
+                    raise DomainRequestError("transport_closed", {"submitted": True}, message_id)
+                await credit
+                producer["index"] += 1
+            finally:
+                producer["credit"] = None
 
     # ── 能力 5：等待 / 遗忘 ────────────────────────────────────────────
     async def wait_result(self, message_id, *, timeout=None):
@@ -910,7 +1033,10 @@ class AtelierDomain:
             self._stats["dropped_frames"] += 1
             return False
         try:
-            encoded = json.dumps(frame, ensure_ascii=False, allow_nan=not handler_result)
+            encoded = json.dumps(
+                frame, ensure_ascii=False,
+                allow_nan=not (handler_result or frame["frame_type"] == "stream_chunk"),
+            )
             line = (encoded + "\n").encode("utf-8")
         except (TypeError, ValueError, RecursionError) as error:
             if not handler_result:
@@ -929,6 +1055,10 @@ class AtelierDomain:
                 },
             }
             line = (json.dumps(failure, ensure_ascii=False) + "\n").encode("utf-8")
+        if len(line) > _MAX_IPC_FRAME and frame["frame_type"] == "stream_chunk":
+            raise DomainExecutionFailed({
+                "error": "response_too_large", "actual_bytes": len(line), "limit_bytes": _MAX_IPC_FRAME,
+            })
         with self._lock:
             self._write_pipe.write(line)
         return True
@@ -1006,6 +1136,11 @@ class AtelierDomain:
                 entry["future"].set_exception(error)
         self._pending.clear()
         self._orphans.clear()
+        for producer in self._stream_producers.values():
+            credit = producer["credit"]
+            if credit is not None and not credit.done():
+                credit.cancel()
+        self._stream_producers.clear()
         for message_id, result in list(self._results.items()):
             if result["waiters"] and not result["future"].done():
                 result["future"].set_exception(error)
@@ -1016,9 +1151,29 @@ class AtelierDomain:
             self._receive_result(frame)
             self._emit("receipt", frame)
             return
+        if frame.get("frame_type") == "stream_chunk":
+            consumer = self._stream_consumers.get(frame["seq"])
+            if consumer is not None:
+                consumer["chunks"].put_nowait(frame)
+            return
+        if frame.get("frame_type") == "stream_credit":
+            producer = self._stream_producers.get(frame["message_id"])
+            if producer is not None and producer["index"] == frame["index"]:
+                credit = producer["credit"]
+                if credit is not None and not credit.done():
+                    credit.set_result(None)
+            return
         kind = SYSTEM_EVENTS.get((frame.get("target"), frame.get("message_type")))
         if kind is not None:
-            self._emit(kind, frame.get("data") or {})
+            data = frame.get("data") or {}
+            if kind == "domain_event" and data.get("event_type") == "MessageCancelled":
+                producer = self._stream_producers.get(data["object"]["id"])
+                if producer is not None:
+                    producer["cancelled"] = {"error": "stream_cancelled", "cause": data["cause"]}
+                    credit = producer["credit"]
+                    if credit is not None and not credit.done():
+                        credit.set_exception(DomainExecutionFailed(producer["cancelled"]))
+            self._emit(kind, data)
             return
         await self._dispatch(frame)
 
@@ -1087,6 +1242,12 @@ class AtelierDomain:
             return
         self.report_receipt(message_id, target, "received")
         self.report_receipt(message_id, target, "started")
+        if frame.get("frame_type") == "deliver_stream" or (
+            frame.get("frame_type") == "session_delivery" and frame["streaming"]
+        ):
+            self._stream_producers[message_id] = {
+                "index": 0, "credit": None, "lock": asyncio.Lock(), "cancelled": None,
+            }
         status = "completed"
         try:
             frame["data"] = await self._decode_files(frame.get("data"))
@@ -1097,6 +1258,8 @@ class AtelierDomain:
             status, result = "execution_failed", error.payload
         except Exception as error:  # noqa: BLE001
             status, result = "execution_failed", _handler_exception(error)
+        finally:
+            self._stream_producers.pop(message_id, None)
         self._report_receipt(message_id, target, status, result, handler_result=True)
 
 
@@ -1127,6 +1290,16 @@ class _Message:
     @property
     def message_id(self):
         return self._frame.get("message_id")
+
+    @property
+    def session_id(self):
+        """The kernel-assigned session ID for a session operation."""
+        return self._frame.get("session_id")
+
+    @property
+    def opening(self):
+        """Whether this operation is opening the session."""
+        return self._frame.get("opening", False)
 
     @property
     def target(self):

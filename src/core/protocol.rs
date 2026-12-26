@@ -397,6 +397,16 @@ pub enum DomainToKernelFrame {
     },
     /// Submit a new message for routing or storage.
     Send(OutboundMessage),
+    /// Submit a business message and consume its incremental results.
+    SendStream(OutboundMessage),
+    /// Produce one incremental result for a running stream.
+    StreamChunk(StreamChunk),
+    /// Release the stream's send credit after consuming an increment.
+    StreamCredit(StreamPosition),
+    /// Stop an interaction belonging to this authenticated source generation and submission.
+    CancelInvocation { seq: u64 },
+    /// Open, use or close a generation-bound handler session.
+    SessionSend(SessionRequest),
     /// Report execution progress/completion receipt for a delivered message.
     Receipt(InboundReceipt),
     /// Structured multi-state log frame or ephemeral progress telemetry.
@@ -409,8 +419,83 @@ pub enum DomainToKernelFrame {
 pub enum KernelToDomainFrame {
     /// Deliver a routed message to a target domain handler.
     Deliver(KernelMessage),
+    /// Deliver a routed message to a handler with a streaming result contract.
+    DeliverStream(KernelMessage),
+    SessionDelivery(SessionDelivery),
+    /// Deliver one increment to the original calling generation.
+    StreamChunk(StreamResult),
+    /// Release the producing handler's send credit.
+    StreamCredit(StreamPosition),
     /// Push a lifecycle receipt or contract status back to the sender domain.
     Receipt(MessageReceipt),
+}
+
+/// Coordinates of a stream increment within one kernel-assigned message.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamPosition {
+    pub message_id: String,
+    pub index: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamChunk {
+    #[serde(flatten)]
+    pub position: StreamPosition,
+    pub data: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamResult {
+    #[serde(flatten)]
+    pub chunk: StreamChunk,
+    pub seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+pub enum SessionOperation {
+    Open,
+    Call { session_id: String },
+    Close { session_id: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionRequest {
+    #[serde(flatten)]
+    pub operation: SessionOperation,
+    #[serde(flatten)]
+    pub message: OutboundMessage,
+    #[serde(default)]
+    pub streaming: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionContext {
+    pub session_id: String,
+    pub opening: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionDelivery {
+    #[serde(flatten)]
+    pub message: KernelMessage,
+    #[serde(flatten)]
+    pub session: SessionContext,
+    pub streaming: bool,
+}
+
+impl KernelToDomainFrame {
+    pub(crate) fn business_delivery(
+        message: KernelMessage, streaming: bool, session: Option<SessionContext>,
+    ) -> Self {
+        if let Some(session) = session {
+            Self::SessionDelivery(SessionDelivery { message, session, streaming })
+        } else if streaming {
+            Self::DeliverStream(message)
+        } else {
+            Self::Deliver(message)
+        }
+    }
 }
 
 /// Outbound message submitted by a Domain (no `message_id` or `source_domain` needed).
