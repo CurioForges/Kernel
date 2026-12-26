@@ -1,4 +1,7 @@
-use atelier_kernel::{AtelierKernel, ContractStatus, KernelToDomainFrame};
+use atelier_kernel::{
+    AtelierKernel, ContractStatus, DeliveryPolicy, DomainToKernelFrame, KERNEL_STORAGE_TARGET,
+    KernelToDomainFrame, MSG_STORAGE_INSERT, OutboundMessage,
+};
 use rusqlite::{Connection, params};
 use serde_json::json;
 use std::{path::Path, sync::Barrier, time::Duration};
@@ -135,7 +138,30 @@ fn kernel_storage_checkpoint(path: &Path) {
     let domain = kernel.attach_domain("wal_probe");
     domain.drain_frames();
 
-    let initial = domain.storage_insert(json!({"record_id":"baseline"}), json!({"value":-1}));
+    // Built-in StorageInsert defaults to Volatile. This regression explicitly
+    // requests the supported Durable policy so there is actual persisted
+    // terminal history for the concurrent Ledger reader to check.
+    let insert = |params, data| {
+        kernel
+            .router()
+            .handle_frame_for_instance(
+                domain.domain_id(),
+                domain.instance_id(),
+                DomainToKernelFrame::Send(OutboundMessage {
+                    seq: domain.next_seq(),
+                    targets: vec![KERNEL_STORAGE_TARGET.into()],
+                    message_type: MSG_STORAGE_INSERT.into(),
+                    delivery: Some(DeliveryPolicy::Durable),
+                    params,
+                    data,
+                }),
+            )
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap()
+    };
+    let initial = insert(json!({"record_id":"baseline"}), json!({"value":-1}));
     assert!(domain.drain_frames().iter().any(|frame| matches!(
         frame, KernelToDomainFrame::Receipt(r)
         if r.message_id == initial && r.status == ContractStatus::Completed
@@ -162,7 +188,7 @@ fn kernel_storage_checkpoint(path: &Path) {
         let mut ok = true;
         for i in 0..rounds {
             start.wait();
-            let id = domain.storage_insert(
+            let id = insert(
                 json!({"record_id":format!("row-{i}"),"category":"wal"}),
                 json!({"value":i}),
             );
@@ -177,12 +203,32 @@ fn kernel_storage_checkpoint(path: &Path) {
         }
         (ids, ok, reader.join().unwrap())
     });
-    assert!(receipts_ok && read_ok);
+    assert!(receipts_ok, "Durable storage receipts did not complete");
+    assert!(read_ok, "existing durable ledger reads differed");
     for id in ids.iter().chain(std::iter::once(&initial)) {
         assert_eq!(
             ledger.get_persisted_record(id).unwrap().status,
             ContractStatus::Completed
         );
+    }
+    // Establish log import completion before sampling the idle checkpoint.
+    kernel
+        .logger()
+        .info("test", "wal_checkpoint", "final diagnostic marker");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let logs = kernel
+            .logger()
+            .query_logs(10, None, Some("test"), Some("wal_checkpoint"), None, None)
+            .unwrap();
+        if logs.iter().any(|l| l.message == "final diagnostic marker") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "log import did not drain"
+        );
+        std::thread::sleep(Duration::from_millis(10));
     }
     let db = open(path);
     let rows: i64 = db
