@@ -239,8 +239,9 @@ export declare class AtelierDomain {
    * to the initial receipt and the terminal receipt. Omit it for no local deadline.
    * Once the initial receipt supplies a message ID, the request releases its result slot
    * on exit, including after a local timeout.
-   * @throws {DomainRequestError} A local timeout has status "timeout". It does not cancel
-   * the request or establish its remote outcome.
+   * @throws {DomainRequestError} A local timeout has status "timeout". A timed-out
+   * stream or session interaction requests kernel cancellation. A local timeout
+   * does not establish the remote outcome.
    */
   request(target: string, messageType: string, params?: Json, data?: JsonValue, options?: RequestOptions): Promise<MessageReceipt>;
   /** Send one increment from a streaming handler and wait for the caller to consume it. */

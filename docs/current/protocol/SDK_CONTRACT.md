@@ -333,7 +333,7 @@ Naming rules:
 
 ### Result ownership
 
-- **本地时限**：不传超时不会设置 SDK 默认时限（Python `timeout=None`、Node.js 不传 `options.timeout`、Rust `Option<Duration>::None`）。显式超时或语言支持的本地取消只停止等待；不取消已经投递的业务，也不授权重发。
+- **本地时限**：不传超时不会设置 SDK 默认时限（Python `timeout=None`、Node.js 不传 `options.timeout`、Rust `Option<Duration>::None`）。普通单次调用和独立结果等待的本地超时只停止等待。会话开启、执行及流式消费通过 `request` 超时时，SDK 会请求内核终止对应在途消息。超时本身不证明业务执行完成或停止，也不授权重发。
 - **尚未取得 ID**：已提交的调用停止等待后，SDK 按连接、序号和预期目标保留关联，直到所有目标都取得各自的首个权威回执，或连接关闭。迟到的在途结果可由已知该 ID 的等待者接收。终态到达后释放无等待者的孤立结果槽。已结束的原调用不会收到补交 ID。`dropped_orphan_receipts` 保留用于统计兼容，本实现不按数量淘汰关联。
 - **`request` 已取得 ID**：`request` 自己拥有结果槽，调用结束时负责释放，包括超时及支持的本地取消。错误即使带 ID，也不保证该 ID 还能再等。
 - **调用方持有 ID**：需要等待迟到结果时，用 `send`（Rust 多目标用 `send_many`）取得 ID，再用独立的 `wait_result`／`waitResult`。仅本地超时不会释放该已知 ID 的未消费结果。观察到终态（含失败）后，待现有等待者退出即消费结果；也可在无等待者时显式 `forget_result`／`forgetResult`。这不提供跨连接或跨代际保留；连接失效参见[本地传输边界](#local-transport-safeguards)。

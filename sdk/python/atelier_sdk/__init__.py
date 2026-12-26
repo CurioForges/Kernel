@@ -310,7 +310,7 @@ class AtelierDomain:
                     "frame_type": "stream_credit", "message_id": message_id, "index": frame["index"],
                 }):
                     raise DomainRequestError("transport_closed", {"submitted": True}, message_id)
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, asyncio.TimeoutError):
             if consumer is None and "seq" in tracking:
                 self._abandon_invocation(tracking["seq"])
             raise
