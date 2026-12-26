@@ -84,4 +84,27 @@ Windows 批量日志位于 `target/issue55-b9cd25e-*.log`，最终会话套件�
 
 ## 统一业务帧验收
 
-验收使用同一固定提交的 SDK 示例和内核，测试构建目录按源码检出隔离。实际命令与结果记录于完成后的验收表。
+统一原生帧检查点为 `532bebddc4faf97e4ae15d7a88cd872ffe0f1989`。运行时源码以 `62d0c8a8aaab4f1d33d75e588632c607faddc4db` 为准，该提交统一了会话请求超时后的 SDK 取消行为。随后 `2cf7283167eaadb14308585149e66da64ecfd54f` 修订抓帧断言，`21f7c69e85230f5e04bcc282af407464bb2f6403` 更新 Rust SDK 单测夹具。可用 `git diff --name-only 62d0c8a..21f7c69` 核对这两个测试提交的范围。
+
+真实 Python、Node.js、Rust 子进程经隔离的测试转发器与内核通信。转发器记录并原样转发物理端点上的 JSON-Lines。用例用回执关联实际业务投递，检查普通单次、普通流式、会话单次及会话流式都使用同型的发送和交付帧，并检查增量能力、会话上下文和内核发布的流式标记。未订阅的普通流式执行方收到原生取消控制，释放等待，调用方随后仍可发起独立请求。会话事件、两边异常退出、TX-06 成功与候选失败、在途并发、迟到终态和队列撤销沿原有用例覆盖。CLI 断开用例在执行方尚未输出增量时停止发起进程，通过协作信号验证执行方释放。既有 HTTP JSON 用例随生命周期套件回归。
+
+Windows HUR 使用 x64 Windows 10.0.26300、Rust 1.97.1、Python 3.11.15、Node.js 24.13.0。原生 Debian 使用 x64 Linux 6.1.0-28-amd64、Rust 1.97.1、Python 3.11.2、Node.js 22.22.1，经 SSH 运行，用 `cargo +1.97.1` 和 `python3`，源码与 `TMPDIR` 均置于隔离的 `/home` 目录。两端都验证固定源码，先构建配套 Rust SDK 示例。
+
+首次 Windows 批量运行中，既有进程树与状态观察用例有四项因调用 Windows 进程查询或终止接口的权限报错。切回原生用户环境后，Windows 的 63 项生命周期用例全部通过。首次 Debian 扩展套件的一条抓帧断言按共享消息 ID 取到了回执。修正后以业务信封的来源字段和同一 ID 区分投递与回执。Rust SDK 旧单测夹具曾使用无效的入站标签，更新为实际的 `deliver` 后两端单测均通过。首跑的失败结果保留在日志中。
+
+| 实跑命令 | Windows HUR | 原生 Debian |
+| --- | --- | --- |
+| `cargo test --offline --locked -- --test-threads=1 --skip adversarial --skip stress` | `62d0c8a`，261 项通过 | `532bebd`，276 项通过 |
+| `cargo test --offline --locked --test rust_sdk_e2e -- --test-threads=1 --skip adversarial --skip stress` | 完整套件内 6 项通过 | `62d0c8a`，单独重跑 6 项通过 |
+| `cargo test --offline --locked --test lifecycle invocation:: -- --test-threads=1` | 完整套件内前端用例通过 | `62d0c8a`，9 项通过 |
+| `cargo build --offline --manifest-path sdk/rust/Cargo.toml --example domain`，随后 `cargo test --offline --locked --test rust_sdk_e2e -- --ignored --test-threads=1 --skip adversarial --skip stress` | `62d0c8a`，10 组通过 | `2cf7283`，10 组通过 |
+| 分别运行 `cargo test --offline --locked --test rust_sdk_e2e strict_contracts::<用例名> -- --ignored --exact`，用例为 `sdk_stream_consumption_and_terminal_results` 和 `sdk_sessions_cancel_running_stream_and_release_resources` | `2cf7283`，2 组通过 | 两组均在 `2cf7283` 扩展套件通过 |
+| `cargo test --offline --manifest-path sdk/rust/Cargo.toml --all-targets -- --skip many_concurrent_large_frames_keep_correlation` | 12 项通过 | `21f7c69`，12 项通过 |
+| 设置 `PYTHONPATH=sdk/python` 后执行 `python -m unittest discover -s sdk/python/tests -q` | 32 项通过 | `21f7c69`，32 项通过 |
+| `node --test sdk/nodejs/tests/domain.test.mjs` | 35 项通过 | `21f7c69`，35 项通过 |
+| `cargo build --offline --locked --release`，随后用生成的二进制执行 `call --help` | `62d0c8a`，构建通过，帮助显示 `--stream` | `2cf7283`，构建通过，帮助显示 `--stream` |
+| `python scripts/check_docs.py` | 通过 | `21f7c69`，通过 |
+
+Windows 的原生完整套件日志位于 `target/issue55-unified-62d0c8a-win/`，抓帧复验日志为 `target/issue55-unified-2cf7283-win-wire.log`，最终 SDK 单测日志位于 `target/issue55-unified-sdk-final/`。Debian 的内核全量日志位于 `/home/kernel-issue55-unified.ZQ0zu3/kernel.log`，SDK 超时修正后的定向日志位于 `/home/kernel-issue55-final.y400qn/`，修正抓帧后的扩展套件日志位于 `/home/kernel-issue55-unified.ZQ0zu3/acceptance-2cf7283/`，最终 SDK 单测日志位于 `/home/kernel-issue55-final.y400qn/sdk-unit-21f7c69/`。
+
+静态搜索核对了生产代码、SDK、当前文档和测试中的旧业务入口、旧调用组合方法及 HTTP 流式媒体类型，`git diff --check` 通过。当前分支和共同主干的 `cargo fmt --check` 均返回 1，包含 `src/core/mod.rs` 的已有差异。两端按命令跳过攻击、压力和 Rust SDK 大帧并发用例。完整六平台发行矩阵、生产环境和引擎域迁移未执行。草稿保留给 Dot 独立复审。
