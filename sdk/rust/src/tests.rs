@@ -87,6 +87,23 @@ async fn orphans_survive_old_limit_and_release_on_receipts_and_shutdown() {
     domain.shutdown();
     assert_eq!(domain.stats().orphans, 0);
 }
+
+#[tokio::test]
+async fn closing_after_initial_receipt_preserves_the_confirmed_identity() {
+    let domain = AtelierDomain::new("a");
+    let (mut reader, _writer) = connect_mock(&domain);
+    let client = domain.clone();
+    let job = tokio::spawn(async move {
+        client.send("b.echo", "Echo", json!({}), json!({}), None).await
+    });
+    let frame = next(&mut reader).await;
+    domain.handle_frame(json!({"frame_type":"receipt", "message_id":"confirmed",
+        "target":"b.echo", "status":"sent", "seq":frame["seq"]}));
+    domain.shutdown();
+    assert_eq!(job.await.unwrap().unwrap(), "confirmed");
+    assert_eq!(domain.stats().pending, 0);
+    assert_eq!(domain.stats().results, 0);
+}
 #[tokio::test]
 async fn multi_target_terminal_errors_and_dedup(){
     let d=AtelierDomain::new("a");

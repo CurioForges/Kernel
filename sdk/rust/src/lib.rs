@@ -444,7 +444,9 @@ impl AtelierDomain {
         s.writer.take();
         let err = DomainRequestError::local("transport_closed", json!({"submitted":true,"reason":reason}));
         for (_,p) in s.pending.drain() {
-            if let Some(tx) = p.tx { tx.send_replace(Some(Err(err.clone()))); }
+            if let Some(tx) = p.tx.filter(|tx| tx.borrow().is_none()) {
+                tx.send_replace(Some(Err(err.clone())));
+            }
         }
         s.orphans = 0;
         for (_,e) in s.results.drain() {

@@ -211,6 +211,7 @@ export declare class AtelierDomain {
   // 3/4/5. messages
   /** 字符串目标返回单个消息 ID，数组目标返回有序去重列表。timeout 单位为秒，省略时等待初始回执且无本地截止时间。
    * @throws {DomainRequestError} Transport rejection or local timeout. A timeout after submission leaves delivery uncertain.
+   * @throws {TypeError} An empty target list is invalid.
    * @example const id = await domain.send("worker.ping", "ping", {}, {}, { timeout: 5 });
    */
   send(target: string, messageType: string, params?: Json, data?: JsonValue, options?: { timeout?: number }): Promise<string>;
