@@ -682,7 +682,8 @@ fn assert_business_wire(dir: &Path, expected: &[(&str, Option<&str>, bool)]) {
             frame["frame_type"] == "receipt" && frame["seq"] == send["seq"] && frame["status"] == "completed"
         ).expect("completed SDK request");
         let delivery = deliveries.iter().find(|frame|
-            frame["message_type"] == kind && frame["message_id"] == receipt["message_id"]
+            frame.get("source_domain").is_some()
+                && frame["message_type"] == kind && frame["message_id"] == receipt["message_id"]
         ).expect("actual IPC delivery for the same message");
         assert_eq!(delivery["frame_type"], "deliver");
         assert_eq!(delivery.get("result_mode").and_then(Value::as_str), streaming.then_some("stream"));
