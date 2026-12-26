@@ -4,14 +4,14 @@
 //! > 每条消息有且仅有一行权威状态；状态单调推进；终态即离开活跃集合（声明 Durable 则转审计）；活跃集合有界。
 //!
 //! 核只有三个基础操作，且全部是全函数（任意输入都有确定输出、无副作用泄漏）：
-//!   - `admit`     —— 收进活跃集合（去重键命中窗口则复用原 id）
-//!   - `advance`   —— 单调推进；推进到终态即自动"转审计或清除 + 回收去重窗口"
+//!   - `admit`     —— 收进活跃集合（活跃提交命中则复用原 id）
+//!   - `advance`   —— 单调推进；推进到终态即移除活跃行
 //!   - `retire_source` —— 退役一个 source 的活跃行（代际退役的批量收敛）
 //!
 //! 一切外围能力（传输 outbox、存储 C4、observer、supervisor）都是对这三个操作的
 //! 确定性组合与只读投影。**只有核能改消息状态。**
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::core::protocol::{ContractStatus, DeliveryPolicy, now_millis};
 
@@ -48,7 +48,7 @@ pub struct AuditRecord {
 pub struct Submission {
     pub logical_id: String,
     pub ids: Vec<String>,
-    /// `true` 表示命中去重窗口，复用原 id，未产生新活跃行。
+    /// `true` 表示命中已有身份，复用原 id，未产生新活跃行。
     pub replayed: bool,
 }
 
@@ -61,29 +61,26 @@ pub enum Advance {
     Unknown,
 }
 
-/// 有界去重窗口：每个 source（去重键）只保留最近 `window` 个 seq 的提交身份。
-const REPLAY_WINDOW: usize = 2_048;
-
 /// 一次提交身份分配的结果。
-///
-/// `Stale` 是必须存在的第三态：`seq` 已滑出窗口（身份被回收）但仍低于高水位，
-/// 说明它是一次**过期重放**，而不是新提交。此时绝不能分发新身份，否则同一次提交
-/// 会被执行两次（`docs/ledger-core-rewrite.md` §2:79 明确要求高水位参与判定）。
 pub enum Allocation {
-    /// 窗口内未命中：分配了全新身份。
     New { logical_id: String, ids: Vec<String> },
-    /// 窗口内命中：复用原身份，不产生新的活跃行。
     Replay { logical_id: String, ids: Vec<String> },
-    /// 过期重放：`seq <= high_water` 但身份已离开窗口。
+    /// 没有可复用的身份，且序号不高于高水位。
     Stale { high_water: u64 },
 }
 
-/// SubmissionCache —— 提交身份/去重/高水位：核外的一个推导。
-/// 旧 `allocate_submission` 映射到这里；它不持有消息状态，只记录"哪次提交对应哪些 id"。
+pub(crate) struct SubmissionEntry {
+    pub(crate) source_key: String,
+    pub(crate) seq: u64,
+    pub(crate) ids: Vec<String>,
+    pending: HashSet<String>,
+    retain_history: bool,
+}
+
+/// 内存提交身份与高水位。全部子 ID 在派发前一次登记。
 pub struct SubmissionCache {
-    /// 去重窗口 `(dedup_key, seq) -> Submission`，按 seq 有界。
-    submissions: BTreeMap<(String, u64), Submission>,
-    /// 单调高水位：会话行被回收后仍记住"到过的最高 seq"，用于识别滑出窗口的过期重放。
+    by_source: HashMap<String, BTreeMap<u64, String>>,
+    by_logical: HashMap<String, SubmissionEntry>,
     high_water: BTreeMap<String, u64>,
     next_id: u64,
 }
@@ -96,7 +93,12 @@ impl Default for SubmissionCache {
 
 impl SubmissionCache {
     pub fn new() -> Self {
-        SubmissionCache { submissions: BTreeMap::new(), high_water: BTreeMap::new(), next_id: 1 }
+        Self {
+            by_source: HashMap::new(),
+            by_logical: HashMap::new(),
+            high_water: BTreeMap::new(),
+            next_id: 1,
+        }
     }
 
     fn generate_id(&mut self) -> String {
@@ -105,32 +107,38 @@ impl SubmissionCache {
         id
     }
 
-    /// 去重判定：窗口命中 → 复用；否则若该提交要求去重且 `seq` 低于高水位 → 过期。
-    /// 返回 `None` 表示可以安全分配新身份。
-    ///
-    /// `dedup_required == false`（纯 Ephemeral 提交）不做过期判定：宪法 C3:56 规定
-    /// 瞬态消息"同一序号再次提交是一次新瞬态投递"，不能当成重放拒绝。
-    fn replay(&self, dedup_key: &str, seq: u64, dedup_required: bool) -> Option<Allocation> {
-        if seq == 0 {
-            return None;
-        }
-        if let Some(existing) = self.submissions.get(&(dedup_key.to_string(), seq)) {
-            return Some(Allocation::Replay {
-                logical_id: existing.logical_id.clone(),
-                ids: existing.ids.clone(),
-            });
-        }
-        if dedup_required {
-            if let Some(&high_water) = self.high_water.get(dedup_key) {
-                if seq <= high_water {
-                    return Some(Allocation::Stale { high_water });
-                }
-            }
-        }
-        None
+    fn identity(&self, key: &str, seq: u64) -> Option<Submission> {
+        let logical_id = self.by_source.get(key)?.get(&seq)?;
+        let entry = &self.by_logical[logical_id];
+        Some(Submission {
+            logical_id: logical_id.clone(),
+            ids: entry.ids.clone(),
+            replayed: true,
+        })
     }
 
-    /// 分配提交身份：去重命中窗口则复用原身份，否则分配新 id。
+    fn stale_high_water(&self, key: &str, seq: u64, dedup_required: bool) -> Option<u64> {
+        if seq == 0 || !dedup_required {
+            return None;
+        }
+        self.high_water
+            .get(key)
+            .copied()
+            .filter(|&high| seq <= high)
+    }
+
+    fn replay(&self, key: &str, seq: u64, dedup_required: bool) -> Option<Allocation> {
+        if let Some(identity) = self.identity(key, seq) {
+            return Some(Allocation::Replay {
+                logical_id: identity.logical_id,
+                ids: identity.ids,
+            });
+        }
+        self.stale_high_water(key, seq, dedup_required)
+            .map(|high_water| Allocation::Stale { high_water })
+    }
+
+    /// 分配提交身份：命中则复用原身份，否则分配新 id。
     /// `seq == 0` 表示调用方不提供序号去重，每次都分配新身份（旧 `try_allocate_submission` 语义）。
     pub fn allocate(
         &mut self,
@@ -175,62 +183,72 @@ impl SubmissionCache {
         if seq == 0 {
             return;
         }
-        self.submissions
-            .insert((dedup_key.to_string(), seq), Submission { logical_id, ids, replayed: false });
+        self.by_source
+            .entry(dedup_key.to_owned())
+            .or_default()
+            .insert(seq, logical_id.clone());
+        self.by_logical.insert(
+            logical_id,
+            SubmissionEntry {
+                source_key: dedup_key.to_owned(),
+                seq,
+                pending: ids.iter().cloned().collect(),
+                ids,
+                retain_history: false,
+            },
+        );
         if dedup_required {
             self.high_water
-                .entry(dedup_key.to_string())
+                .entry(dedup_key.to_owned())
                 .and_modify(|h| *h = (*h).max(seq))
                 .or_insert(seq);
         }
-        self.trim_window(dedup_key);
     }
 
-    /// 某 logical 的全部子消息终态后，回收其提交身份。
+    /// Only registered children can settle, including during registration.
+    fn finish_child(&mut self, logical_id: &str, message_id: &str, policy: DeliveryPolicy) -> bool {
+        let Some(entry) = self.by_logical.get_mut(logical_id) else {
+            return false;
+        };
+        if !entry.pending.remove(message_id) {
+            return false;
+        }
+        entry.retain_history |= policy != DeliveryPolicy::Ephemeral;
+        if !entry.pending.is_empty() {
+            return false;
+        }
+        if entry.retain_history {
+            return true;
+        }
+        self.reclaim_logical(logical_id);
+        false
+    }
+
     pub fn reclaim_logical(&mut self, logical_id: &str) {
-        self.submissions.retain(|_, s| s.logical_id != logical_id);
-    }
-
-    /// 退役一个去重键：清掉其提交身份与高水位。
-    pub fn retire(&mut self, dedup_key: &str) {
-        self.submissions.retain(|(k, _), _| k != dedup_key);
-        self.high_water.remove(dedup_key);
-    }
-
-    /// 有界化：每个去重键只保留最近 `REPLAY_WINDOW` 个 seq 的提交身份。
-    fn trim_window(&mut self, dedup_key: &str) {
-        let keys: Vec<u64> = self
-            .submissions
-            .keys()
-            .filter(|(k, _)| k == dedup_key)
-            .map(|(_, s)| *s)
-            .collect();
-        if keys.len() > REPLAY_WINDOW {
-            let mut sorted = keys;
-            sorted.sort_unstable();
-            let keep_from = sorted[sorted.len() - REPLAY_WINDOW];
-            let stale: Vec<(String, u64)> = self
-                .submissions
-                .keys()
-                .filter(|(k, s)| k == dedup_key && *s < keep_from)
-                .cloned()
-                .collect();
-            for k in stale {
-                self.submissions.remove(&k);
+        if let Some(entry) = self.by_logical.remove(logical_id) {
+            let source = self.by_source.get_mut(&entry.source_key).unwrap();
+            source.remove(&entry.seq);
+            if source.is_empty() {
+                self.by_source.remove(&entry.source_key);
             }
         }
     }
 
+    pub fn retire(&mut self, dedup_key: &str) {
+        if let Some(submissions) = self.by_source.remove(dedup_key) {
+            for logical_id in submissions.values() {
+                self.by_logical.remove(logical_id);
+            }
+        }
+        self.high_water.remove(dedup_key);
+    }
+
     pub fn len(&self) -> usize {
-        self.submissions.len()
+        self.by_logical.len()
     }
 }
 
-/// 核只做状态机：持有**活跃行**与提交身份，不持有任何历史。
-///
-/// 终态结果的唯一权威是 SQLite 的 `audit` 表（宪法 C3:54：历史身份及结果直接查 SQLite，
-/// 不建立全量内存索引，不把全部历史结果一次性展开到内存）。因此这里没有 `audit` 字段，
-/// 也没有持久层 backend——持久化完全由 facade（`KernelLedger`）在核外完成。
+/// 权威活跃状态。SQLite 历史与持久化由 Ledger 负责。
 pub struct Nucleus {
     active: BTreeMap<String, Message>,
     cache: SubmissionCache,
@@ -304,6 +322,54 @@ impl Nucleus {
         self.cache.allocate_with(dedup_key, seq, logical_id, ids, dedup_required)
     }
 
+    pub(crate) fn submission_identity(&self, key: &str, seq: u64) -> Option<Submission> {
+        self.cache.identity(key, seq)
+    }
+
+    pub(crate) fn stale_high_water(
+        &self,
+        key: &str,
+        seq: u64,
+        dedup_required: bool,
+    ) -> Option<u64> {
+        self.cache.stale_high_water(key, seq, dedup_required)
+    }
+
+    /// Ledger has resolved both identity sources and the high-water mark under the same lock.
+    pub(crate) fn register_submission(
+        &mut self,
+        key: &str,
+        seq: u64,
+        logical_id: String,
+        ids: Vec<String>,
+        dedup_required: bool,
+    ) {
+        self.cache
+            .insert_submission(key, seq, logical_id, ids, dedup_required);
+    }
+
+    pub(crate) fn pending_child(&self, logical_id: &str, message_id: &str) -> bool {
+        self.cache
+            .by_logical
+            .get(logical_id)
+            .is_some_and(|entry| entry.pending.contains(message_id))
+    }
+
+    pub(crate) fn finish_child(
+        &mut self,
+        logical_id: &str,
+        message_id: &str,
+        policy: DeliveryPolicy,
+    ) -> Option<&SubmissionEntry> {
+        self.cache
+            .finish_child(logical_id, message_id, policy)
+            .then(|| &self.cache.by_logical[logical_id])
+    }
+
+    pub(crate) fn release_submission(&mut self, logical_id: &str) {
+        self.cache.reclaim_logical(logical_id);
+    }
+
     /// 把一条活行就地标记为失败，但**保留在活跃集合**。
     ///
     /// 用于"持久化失败"：这条结果没有落盘，所以它不是历史（不能进 `audit`），
@@ -324,10 +390,10 @@ impl Nucleus {
     /// 由子消息 id 反查提交 logical_id。
     pub fn logical_id_for(&self, message_id: &str) -> Option<String> {
         self.cache
-            .submissions
-            .values()
-            .find(|s| s.ids.iter().any(|id| id == message_id))
-            .map(|s| s.logical_id.clone())
+            .by_logical
+            .iter()
+            .find(|(_, s)| s.ids.iter().any(|id| id == message_id))
+            .map(|(logical_id, _)| logical_id.clone())
     }
 
     pub fn active_snapshot(&self) -> Vec<Message> {
@@ -342,7 +408,7 @@ impl Nucleus {
     /// 收进一个提交。`dedup_key` 是 source 的去重键（`{domain}#{generation}`），
     /// `source` 是纯域 id；二者显式分离，绝不混用。
     ///
-    /// `Err(high_water)` 表示这是一次已滑出窗口的过期重放：调用方必须显式拒绝，
+    /// `Err(high_water)` 表示这是一次无法找到身份的旧序号重放：调用方必须显式拒绝，
     /// 不能把它当作新提交重新执行。
     pub fn admit(
         &mut self,
@@ -379,8 +445,26 @@ impl Nucleus {
         Ok(Submission { logical_id, ids, replayed: false })
     }
 
-    /// 单调推进一条消息；推进到终态即清除活行并回收去重窗口。
+    /// 直接调用者在内存推进状态。运行期 Ledger 接续非瞬态身份转存。
     pub fn advance(
+        &mut self,
+        message_id: &str,
+        status: ContractStatus,
+        data: Option<serde_json::Value>,
+    ) -> Advance {
+        let terminal = self
+            .active
+            .get(message_id)
+            .filter(|_| status.is_terminal())
+            .map(|message| (message.logical_id.clone(), message.policy));
+        let advance = self.advance_message(message_id, status, data);
+        if let (Advance::Advanced { .. }, Some((logical_id, policy))) = (&advance, terminal) {
+            self.finish_child(&logical_id, message_id, policy);
+        }
+        advance
+    }
+
+    pub(crate) fn advance_message(
         &mut self,
         message_id: &str,
         status: ContractStatus,
@@ -402,11 +486,6 @@ impl Nucleus {
             // 终态：活行立即清除。Durable 的历史结果由 facade 在同一个事务里写入 `audit` 表，
             // 核内不保留任何历史副本（权威唯一性：核只存活跃，盘只存历史）。
             self.active.remove(message_id);
-            // 回收该 logical 的去重窗口：仅 Ephemeral 到达终态即回收；
-            // Durable/Volatile 保留去重与重放契约，由 REPLAY_WINDOW 有界化（宪法 C3:56）。
-            if next.policy == DeliveryPolicy::Ephemeral {
-                self.reclaim_ephemeral(&next.logical_id);
-            }
         } else {
             self.active.insert(message_id.to_string(), next.clone());
         }
@@ -415,17 +494,6 @@ impl Nucleus {
             status,
             data: next.data.clone(),
             target: next.target.clone(),
-        }
-    }
-
-    /// 瞬态身份回收：该 logical 已无在途子消息时，释放其提交身份（含去重 seq）。
-    ///
-    /// 与 `advance` 终态分支同一规则，供**入口即终态**（未建活跃行、不经过 `advance`）
-    /// 的路径复用。C3:56：瞬态身份随在途生命周期回收，完成后同序号重提是新瞬态投递；
-    /// 在途期间仍保留身份，重提复用原身份。
-    pub fn reclaim_ephemeral(&mut self, logical_id: &str) {
-        if !self.active.values().any(|m| m.logical_id == logical_id) {
-            self.cache.reclaim_logical(logical_id);
         }
     }
 
@@ -455,10 +523,8 @@ impl Nucleus {
     }
 
     pub(crate) fn active_submission_ids(&self, source: &str, generation: u64, seq: u64) -> Vec<String> {
-        if let Some(Allocation::Replay { ids, .. }) =
-            self.cache.replay(&format!("{source}#{generation}"), seq, false)
-        {
-            return ids;
+        if let Some(identity) = self.cache.identity(&format!("{source}#{generation}"), seq) {
+            return identity.ids;
         }
         self.active.values()
             .filter(|message| message.source == source && message.seq == seq)
@@ -509,42 +575,116 @@ mod tests {
     }
 
     #[test]
-    fn i3_bounded_active_and_dedup() {
+    fn i3_ephemeral_identity_is_resident_until_terminal() {
         let mut n = Nucleus::new();
-        for seq in 1..=10_000u64 {
-            let sub = n.admit("d#1", "d", seq, &[target("w.run")], "Run", DeliveryPolicy::Volatile, None).unwrap();
-            let id = sub.ids[0].clone();
-            n.advance(&id, ContractStatus::Completed, None);
+        let targets = [target("w.run")];
+        let first = n
+            .admit(
+                "d#1",
+                "d",
+                1,
+                &targets,
+                "Run",
+                DeliveryPolicy::Ephemeral,
+                None,
+            )
+            .unwrap();
+        for seq in 2..=2_050 {
+            let sub = n
+                .admit(
+                    "d#1",
+                    "d",
+                    seq,
+                    &targets,
+                    "Run",
+                    DeliveryPolicy::Ephemeral,
+                    None,
+                )
+                .unwrap();
+            n.advance(&sub.ids[0], ContractStatus::Completed, None);
         }
-        let (active, submissions) = n.retention();
-        assert_eq!(active, 0, "terminal volatile leaves no active row");
-        assert!(submissions <= REPLAY_WINDOW, "dedup window bounded: {submissions}");
-    }
-
-    #[test]
-    fn replay_within_window_reuses_identity() {
-        let mut n = Nucleus::new();
-        let first = n.admit("d#1", "d", 7, &[target("w.run")], "Run", DeliveryPolicy::Volatile, None).unwrap();
-        let replay = n.admit("d#1", "d", 7, &[target("w.run")], "Run", DeliveryPolicy::Volatile, None).unwrap();
+        assert_eq!(n.retention(), (1, 1));
+        let replay = n
+            .admit(
+                "d#1",
+                "d",
+                1,
+                &targets,
+                "Run",
+                DeliveryPolicy::Ephemeral,
+                None,
+            )
+            .unwrap();
         assert!(replay.replayed);
-        assert_eq!(replay.logical_id, first.logical_id);
-        assert_eq!(replay.ids, first.ids);
+        assert_eq!(first.ids, replay.ids);
+        n.advance(&first.ids[0], ContractStatus::Completed, None);
+        assert_eq!(n.retention(), (0, 0));
+        let fresh = n
+            .admit(
+                "d#1",
+                "d",
+                1,
+                &targets,
+                "Run",
+                DeliveryPolicy::Ephemeral,
+                None,
+            )
+            .unwrap();
+        assert!(!fresh.replayed);
+        assert_ne!(first.ids, fresh.ids);
     }
 
-    /// 滑出窗口的过期重放必须被拒绝，不能重新分配身份（高水位参与判定）。
     #[test]
-    fn stale_seq_beyond_the_window_is_rejected() {
+    fn unknown_sequence_below_high_water_is_stale() {
         let mut n = Nucleus::new();
-        for seq in 1..=REPLAY_WINDOW as u64 + 1 {
-            n.admit("d#1", "d", seq, &[target("w.run")], "Run", DeliveryPolicy::Durable, None).unwrap();
-        }
-        // seq=1 已被窗口淘汰但低于高水位
-        let stale = n.admit("d#1", "d", 1, &[target("w.run")], "Run", DeliveryPolicy::Durable, None);
+        let targets = [target("w.run")];
+        let first = n
+            .admit(
+                "d#1",
+                "d",
+                3,
+                &targets,
+                "Run",
+                DeliveryPolicy::Durable,
+                None,
+            )
+            .unwrap();
+        let replay = n
+            .admit(
+                "d#1",
+                "d",
+                3,
+                &targets,
+                "Run",
+                DeliveryPolicy::Durable,
+                None,
+            )
+            .unwrap();
+        assert!(replay.replayed);
+        assert_eq!(first.ids, replay.ids);
+        assert!(matches!(
+            n.admit(
+                "d#1",
+                "d",
+                1,
+                &targets,
+                "Run",
+                DeliveryPolicy::Durable,
+                None
+            ),
+            Err(3)
+        ));
         assert!(
-            matches!(stale, Err(high) if high == REPLAY_WINDOW as u64 + 1),
-            "stale seq must be rejected with the high-water mark"
+            n.admit(
+                "d#1",
+                "d",
+                1,
+                &targets,
+                "Run",
+                DeliveryPolicy::Ephemeral,
+                None
+            )
+            .is_ok()
         );
-        // 纯 Ephemeral 不受高水位限制（C3:56）
-        assert!(n.admit("e#1", "e", 1, &[target("w.run")], "Run", DeliveryPolicy::Ephemeral, None).is_ok());
     }
 }

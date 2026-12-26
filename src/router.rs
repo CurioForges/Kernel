@@ -247,6 +247,7 @@ impl KernelRouter {
         logger: Arc<KernelLogHub>,
         object_hub: Arc<Mutex<ObjectHub>>,
     ) -> Self {
+        ledger.set_logger(&logger);
         let domains = Arc::new(RwLock::new(HashMap::<String, DomainEntry>::new()));
         let log_subscribers =
             Arc::new(RwLock::new(HashMap::<String, LogSubscriptionFilter>::new()));
@@ -1240,7 +1241,22 @@ impl KernelRouter {
         ) {
             Ok(value) => value,
             Err(error) => {
-                // The sequence has passed out of the replay window.
+                let (status, details) = match &error {
+                    StorageError::StaleSubmission { .. } => (
+                        ContractStatus::ContractInvalid,
+                        json!({"error": "stale_submission", "reason": error.to_string(), "persisted": false}),
+                    ),
+                    _ => (
+                        ContractStatus::ExecutionFailed,
+                        json!({
+                            "error": "kernel_persistence_failed",
+                            "phase": "submission_identity_lookup",
+                            "reason": error.to_string(),
+                            "persisted": false,
+                        }),
+                    ),
+                };
+                // These IDs only correlate rejection receipts with the caller's submission.
                 let logical = self.ledger.generate_message_id();
                 let ids: Vec<_> = targets
                     .iter()
@@ -1248,11 +1264,22 @@ impl KernelRouter {
                     .collect();
                 for (target, id) in targets.iter().zip(&ids) {
                     let delivery = policy_of(target);
-                    self.send_to_instance_inner(authenticated_domain,Some(instance_id),KernelToDomainFrame::Receipt(MessageReceipt {
-                        logical_id:logical.clone(),message_id:id.clone(),seq:outbound.seq,target:target.clone(),message_type:outbound.message_type.clone(),
-                        policy: delivery,
-                        status:ContractStatus::ContractInvalid,data:Some(json!({"error":"stale_submission","reason":error.to_string(),"persisted":false})),timestamp:now_millis(),
-                    }), true);
+                    self.send_to_instance_inner(
+                        authenticated_domain,
+                        Some(instance_id),
+                        KernelToDomainFrame::Receipt(MessageReceipt {
+                            logical_id: logical.clone(),
+                            message_id: id.clone(),
+                            seq: outbound.seq,
+                            target: target.clone(),
+                            message_type: outbound.message_type.clone(),
+                            policy: delivery,
+                            status,
+                            data: Some(details.clone()),
+                            timestamp: now_millis(),
+                        }),
+                        true,
+                    );
                 }
                 return ids;
             }
@@ -1263,7 +1290,9 @@ impl KernelRouter {
             for (target, id) in targets.iter().zip(&ids) {
                 let gate = self.ledger.message_gate(id);
                 let _guard = gate.lock();
-                let receipts = self.ledger.receipts_for_message(id);
+                let Some(receipts) = self.ledger.receipts_for_replay(&logical_id, id) else {
+                    continue;
+                };
                 if receipts.is_empty() {
                     // 结果已随终态回收：从观察器还原真实终态，而不是一律报告失败。
                     let delivery = outbound.delivery.unwrap_or_else(|| {
