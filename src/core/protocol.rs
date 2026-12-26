@@ -511,7 +511,8 @@ impl MessageReceipt {
         // Count the actual kernel envelope, including the newline, without buffering a second copy.
         let frame = KernelToDomainFrame::Receipt(self);
         let mut bytes = ByteCount(1);
-        let oversized = serde_json::to_writer(&mut bytes, &frame).is_ok() && bytes.0 > MAX_IPC_FRAME;
+        let oversized =
+            serde_json::to_writer(&mut bytes, &frame).is_ok() && bytes.0 > MAX_IPC_FRAME;
         let KernelToDomainFrame::Receipt(mut receipt) = frame else {
             unreachable!();
         };

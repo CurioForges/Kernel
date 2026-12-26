@@ -1099,11 +1099,19 @@ fn sdk_ipc_response_limit_isolates_the_original_call() {
                 .ledger()
                 .get_persisted_record(&rejected.message_id)
                 .unwrap();
-            assert_eq!((stored.status, stored.data), (rejected.status, rejected.data));
             assert_eq!(
-                kernel.observer().snapshot().iter().filter(|event| {
-                    event.message_id == rejected.message_id && event.status.is_terminal()
-                }).count(),
+                (stored.status, stored.data),
+                (rejected.status, rejected.data)
+            );
+            assert_eq!(
+                kernel
+                    .observer()
+                    .snapshot()
+                    .iter()
+                    .filter(|event| {
+                        event.message_id == rejected.message_id && event.status.is_terminal()
+                    })
+                    .count(),
                 1
             );
         }
@@ -1114,8 +1122,7 @@ fn sdk_ipc_response_limit_isolates_the_original_call() {
             json!({}),
             json!({"wire_bytes": LIMIT}),
         );
-        let forwarded =
-            receipt_with_timeout(&client, &forwarded_id, None, Duration::from_secs(45));
+        let forwarded = receipt_with_timeout(&client, &forwarded_id, None, Duration::from_secs(45));
         assert_eq!(forwarded.status, Status::Completed);
         let forwarded = forwarded.data.unwrap();
         assert_eq!(forwarded["status"], "execution_failed");
@@ -1139,7 +1146,10 @@ fn sdk_ipc_response_limit_isolates_the_original_call() {
         assert_eq!(next.status, Status::Completed);
         assert_eq!(next.data, Some(json!({"value": 9})));
         assert_eq!(kernel.supervisor().get_pid("fixture"), Some(pid));
-        assert_eq!(kernel.router().domain_instance_id("fixture"), Some(generation));
+        assert_eq!(
+            kernel.router().domain_instance_id("fixture"),
+            Some(generation)
+        );
         assert_eq!(kernel.router().active_routes(), routes);
         eprintln!(
             "{sdk:?}: SDK rejected {} and {} bytes, kernel envelope rejected {actual} bytes, \
@@ -1167,11 +1177,19 @@ fn sdk_ipc_disconnect_still_fails_pending_call_and_restarts_domain() {
     wait(|| kernel.router().active_routes().iter().any(|r| r == target));
     let generation = kernel.router().domain_instance_id("fixture").unwrap();
     let client = kernel.attach_domain("caller");
-    let failed = call(&client, target, "SizedResponse", json!({"disconnect": true}));
+    let failed = call(
+        &client,
+        target,
+        "SizedResponse",
+        json!({"disconnect": true}),
+    );
     assert_eq!(failed.status, Status::ExecutionFailed);
     assert_eq!(failed.data.unwrap()["error"], "target_domain_faulted");
     wait(|| {
-        kernel.router().domain_instance_id("fixture").is_some_and(|id| id > generation)
+        kernel
+            .router()
+            .domain_instance_id("fixture")
+            .is_some_and(|id| id > generation)
             && kernel.router().active_routes().iter().any(|r| r == target)
     });
     let replacement = kernel.supervisor().get_pid("fixture").unwrap();

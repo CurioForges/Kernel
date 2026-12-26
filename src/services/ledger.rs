@@ -862,9 +862,7 @@ impl KernelLedger {
                 return self.mark_unpersisted_failure(&r, e);
             }
         }
-        self.nucleus
-            .lock()
-            .advance(id, r.status, r.data.clone());
+        self.nucleus.lock().advance(id, r.status, r.data.clone());
         if r.status.is_terminal() {
             // 终态已提交：写入时就地打标记，代际退役时零回查（历史在盘上，不该为清理去翻它）。
             self.terminal_total.fetch_add(1, Ordering::Relaxed);
