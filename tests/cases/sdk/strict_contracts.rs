@@ -1695,6 +1695,68 @@ fn session_cutover_seals_old_work_and_preserves_ordinary_drain() {
 }
 
 #[test]
+fn session_caller_process_exit_fails_stream_and_releases_remote_resource() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let kernel = AtelierKernel::open_with_db_and_root(root.join("test.db"), root.join("files")).unwrap();
+    let contracts = session_contracts();
+    kernel.supervisor()
+        .spawn_process_domain(spec(Sdk::Python, root, "worker", contracts.clone(), false))
+        .unwrap();
+    wait(|| kernel.router().domain_status("fixture") == Some(atelier_kernel::DomainStatus::Active));
+
+    let caller_program = r#"
+import asyncio, json, os, sys
+from pathlib import Path
+from atelier_sdk import AtelierDomain
+
+domain = AtelierDomain("session_caller")
+config = json.loads(Path(sys.argv[1]).read_text())
+prefix = sys.argv[2]
+definition = config["handlers"][0]
+
+@domain.handler(definition["name"], definition)
+async def run(_):
+    target = "fixture.session_work"
+    opened = await domain.open_session(target, "SessionWork")
+    async def receive(value):
+        assert value == 7
+        Path(prefix + ".first").touch()
+        while not Path(prefix + ".exit").exists():
+            await asyncio.sleep(0.005)
+        os._exit(18)
+    await domain.request_session_stream(
+        target, opened["data"]["session_id"], "SessionValues", {}, "cancel", on_chunk=receive)
+
+asyncio.run(domain.run_async(on_start=domain.subscribe_domain_events))
+"#;
+    let mut caller_spec = spec(Sdk::Python, root, "caller", json!([contracts[1]]), false);
+    caller_spec.domain_id = "session_caller".into();
+    caller_spec.args[1] = caller_program.into();
+    kernel.supervisor().spawn_process_domain(caller_spec).unwrap();
+    wait(|| kernel.router().domain_status("session_caller") == Some(atelier_kernel::DomainStatus::Active));
+    let driver = kernel.attach_domain("driver");
+    let invocation = driver.send_one(
+        vec!["session_caller.session_bridge".into()], "Run", json!({}), json!({}),
+    );
+    wait(|| root.join("caller.first").exists());
+    let stream = kernel.observer().snapshot().into_iter()
+        .find(|event| event.source_domain == "session_caller" && event.message_type == "SessionValues")
+        .expect("the source must have sent a session stream before the exit gate")
+        .message_id;
+
+    std::fs::write(root.join("caller.exit"), "").unwrap();
+    assert_eq!(receipt(&driver, &invocation, None).status, Status::ExecutionFailed);
+    wait(|| root.join("worker.session_destroyed").exists() && root.join("worker.session_released").exists());
+    let terminal: Vec<_> = kernel.ledger().receipts_for_message(&stream).into_iter()
+        .filter(|receipt| receipt.status.is_terminal())
+        .collect();
+    assert_eq!(terminal.len(), 1);
+    assert_eq!(terminal[0].status, Status::ExecutionFailed);
+    assert_eq!(terminal[0].data.as_ref().unwrap()["cause"], "generation_disconnected");
+}
+
+#[test]
 #[ignore = "requires built Rust SDK example and Python/Node runtimes; invoked by Rust SDK CI"]
 fn sdk_handler_terminal_receipts() {
     let mut failures = Vec::new();
