@@ -24,9 +24,10 @@ async fn request_and_nested_handler(){
     let clone=d.clone();
     let job=tokio::spawn(async move{clone.request("b.echo","Echo",json!({}),json!({"n":7}),None).await.unwrap()});
     let f=next(&mut r).await;
+    assert_eq!(f["frame_type"], "send");
     assert_eq!(f["data"]["n"],7);
     push(&mut w,json!({"frame_type":"receipt","message_id":"m1","target":"b.echo","status":"sent","seq":f["seq"]})).await;
-    push(&mut w,json!({"frame_type":"message","message_id":"incoming","target":"a.echo","message_type":"Echo","source_domain":"b","params":{},"data":{"n":3}})).await;
+    push(&mut w,json!({"frame_type":"deliver","message_id":"incoming","target":"a.echo","message_type":"Echo","source_domain":"b","params":{},"data":{"n":3}})).await;
     for status in ["received","started","completed"]{
         let f=next(&mut r).await;assert_eq!(f["status"],status);
     }
