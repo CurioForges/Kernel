@@ -207,6 +207,7 @@ pub struct KernelRouter {
     notify_subscribers: Arc<RwLock<HashSet<String>>>,
     /// Active domain subscriptions for kernel observation events.
     observer_subscribers: Arc<RwLock<HashSet<String>>>,
+    system_events: std::sync::mpsc::Sender<(PipeSender, KernelToDomainFrame)>,
     /// Shutdown signal for the background log fanout thread.
     stop_log_pump: Arc<AtomicBool>,
     /// Handle to the background log fanout worker thread.
@@ -290,6 +291,7 @@ impl KernelRouter {
             .expect("cannot start kernel stream fanout");
 
         let obs_rx = observer.subscribe();
+        let (system_events, system_rx) = std::sync::mpsc::channel::<(PipeSender, KernelToDomainFrame)>();
         let state_rx = observer.subscribe_domain_states();
         let state_observer = observer.clone();
         let counters_worker = Arc::clone(&ledger);
@@ -322,7 +324,15 @@ impl KernelRouter {
                             }
                         }
                     }
-                    match obs_rx.recv_timeout(Duration::from_millis(50)) {
+                    // Telemetry and notify select the destination generation at publication,
+                    // then release the producer to continue without doing overflow I/O.
+                    let wait = if let Ok((tx, frame)) = system_rx.try_recv() {
+                        let _ = tx.send(frame);
+                        Duration::ZERO
+                    } else {
+                        Duration::from_millis(50)
+                    };
+                    match obs_rx.recv_timeout(wait) {
                         Ok(event) => {
                             let subs = obs_subs_worker.read().clone();
                             if subs.is_empty() {
@@ -365,7 +375,9 @@ impl KernelRouter {
                                     // Enqueue failures close this generation's outbox and retain its failure reason.
                                     // The supervisor converges it outside publication/domain locks; do not fault
                                     // synchronously here (that would recursively publish under the same locks).
-                                    let _ = tx.send(frame);
+                                    if tx.send(frame).is_err() {
+                                        state_observer.record_dropped_delivery();
+                                    }
                                 }
                             }
                         }
@@ -390,6 +402,7 @@ impl KernelRouter {
             telemetry_subscribers,
             notify_subscribers,
             observer_subscribers,
+            system_events,
             stop_log_pump,
             log_pump_handle: Mutex::new(Some(pump_handle)),
             observer_pump_handle: Mutex::new(Some(observer_pump_handle)),
@@ -1913,7 +1926,7 @@ impl KernelRouter {
                             data: telem_data.clone(),
                         };
                         if let Some(tx) = generation_pipe(&self.domains, &sub_domain) {
-                            let _ = tx.send(KernelToDomainFrame::Deliver(event_msg));
+                            let _ = self.system_events.send((tx, KernelToDomainFrame::Deliver(event_msg)));
                         }
                     }
                 }
@@ -2018,7 +2031,7 @@ impl KernelRouter {
                             data: alert_data.clone(),
                         };
                         if let Some(tx) = generation_pipe(&self.domains, &sub_domain) {
-                            let _ = tx.send(KernelToDomainFrame::Deliver(event_msg));
+                            let _ = self.system_events.send((tx, KernelToDomainFrame::Deliver(event_msg)));
                         }
                     }
                 }

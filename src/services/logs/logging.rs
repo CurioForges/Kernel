@@ -513,7 +513,7 @@ impl Drop for LogStore {
 /// - **Persistence**: `hub_logs` batch store.
 pub struct KernelLogHub {
     store: Arc<LogStore>,
-    subscribers: Mutex<Vec<std::sync::mpsc::SyncSender<LogRecord>>>,
+    subscribers: Mutex<Vec<mpsc::Sender<LogRecord>>>,
     recent_logs: Mutex<Vec<LogRecord>>,
     active_progress: Mutex<HashMap<(String, String), LogRecord>>,
     console_enabled: AtomicBool,
@@ -558,11 +558,8 @@ impl KernelLogHub {
 
     /// Subscribes to the real-time stream of all log events (both structured logs and ephemeral progress).
     pub fn subscribe(&self) -> Receiver<LogRecord> {
-        let (tx, rx) = mpsc::sync_channel(128);
-        let mut subscribers = self.subscribers.lock();
-        if subscribers.len() < 64 {
-            subscribers.push(tx);
-        }
+        let (tx, rx) = mpsc::channel();
+        self.subscribers.lock().push(tx);
         rx
     }
 
@@ -643,14 +640,8 @@ impl KernelLogHub {
     }
 
     fn broadcast(&self, record: LogRecord) {
-        if serde_json::to_vec(&record).map_or(true, |v| v.len() > 65_536) {
-            return;
-        }
         let mut subs = self.subscribers.lock();
-        subs.retain(|tx| match tx.try_send(record.clone()) {
-            Ok(()) | Err(mpsc::TrySendError::Full(_)) => true,
-            Err(mpsc::TrySendError::Disconnected(_)) => false,
-        });
+        subs.retain(|tx| tx.send(record.clone()).is_ok());
     }
 
     /// Returns a snapshot of currently active in-flight progress records.
@@ -847,39 +838,42 @@ impl KernelLogHub {
 }
 
 #[cfg(test)]
-mod subscriber_bounds_tests {
+mod subscriber_tests {
     use super::*;
     #[test]
-    fn slow_log_subscriber_is_bounded_and_recovers_after_drain() {
+    fn log_fanout_keeps_slow_and_additional_subscribers() {
         let hub = KernelLogHub::new(None).unwrap();
         let slow = hub.subscribe();
         let fast = hub.subscribe();
-        for i in 0..10_000 {
+        let others: Vec<_> = (0..64).map(|_| hub.subscribe()).collect();
+        for i in 0..150 {
             hub.broadcast(LogRecord {
                 message: format!("event {i}"),
                 ..LogRecord::default()
             });
             assert!(fast.try_recv().is_ok());
         }
-        assert_eq!(slow.try_iter().count(), 128);
+        for rx in std::iter::once(slow).chain(others) {
+            let messages: Vec<_> = rx.try_iter().map(|log| log.message).collect();
+            assert_eq!(messages, (0..150).map(|i| format!("event {i}")).collect::<Vec<_>>());
+        }
         hub.broadcast(LogRecord {
             message: "after-drain".into(),
             ..LogRecord::default()
         });
-        assert_eq!(slow.try_recv().unwrap().message, "after-drain");
-        // Large records may still be persisted; they must not multiply unboundedly per observer.
+        assert_eq!(fast.try_recv().unwrap().message, "after-drain");
         hub.broadcast(LogRecord {
             message: "x".repeat(70_000),
             ..LogRecord::default()
         });
-        assert!(slow.try_recv().is_err());
+        assert_eq!(fast.try_recv().unwrap().message.len(), 70_000);
     }
 }
 #[cfg(test)]
 mod persistence_independence_test {
     use super::*;
     #[test]
-    fn full_live_subscriber_does_not_remove_successfully_persisted_history() {
+    fn queued_live_records_do_not_delay_persisted_history() {
         let hub = KernelLogHub::new(None).unwrap();
         let slow = hub.subscribe();
         for _ in 0..128 {
@@ -901,11 +895,7 @@ mod persistence_independence_test {
             assert!(std::time::Instant::now() < deadline);
             thread::sleep(Duration::from_millis(5));
         }
-        assert!(
-            !slow
-                .try_iter()
-                .any(|r| r.message == "persisted-with-full-live-queue")
-        );
+        assert_eq!(slow.try_iter().last().unwrap().message, "persisted-with-full-live-queue");
     }
 }
 

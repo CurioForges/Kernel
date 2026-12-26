@@ -15,6 +15,6 @@ atelier-kernel call kernel.logger '{"message_type":"QueryLogs","params":{"operat
 - `SUBPROCESS` 的 `stdout` / `stderr` 条目沿用 Logger 的原有文本采集，保留有损 UTF-8 解码和行尾空白处理。日志读取器在回收时继续读取，复用既有有界线程回收。子进程管道仍有 16 MiB 行读取上限。
 - `SUPERVISOR` 条目的 `message` 为错误或状态细节的 JSON 文本，可含原始错误链、OS 错误码、退出码或 Unix 信号。应用启动错误仍使用现有 IPC 就绪帧上限，带错误的 `ready` 帧须短于 8192 字节。
 - `first_fault` 表示该操作及代际最先观察到的故障。结合阶段、自然退出 `child_exit` 和清理退出 `child_exit_after_cleanup` 判断原因。候选在回滚前区分 `registration_timeout` 和 `application_readiness_timeout`。
-- Logger 的历史页仍受 2 MiB 响应预算约束，实时推送仍受 65536 字节单条预算约束。日志写入失败由 Logger 的持久化健康状态和宿主告警报告，生命周期处理继续使用原有结果。
+- Logger 的历史页受 2 MiB 响应预算约束，实时推送使用代际出口及既有 IPC 单帧边界。日志写入失败由 Logger 的持久化健康状态和宿主告警报告，生命周期处理继续使用原有结果。
 
 `kernel.supervisor` 域回执也提供操作身份和必要故障元数据。业务结果仍由目标处理器回执给出。参见 [Runtime Trust Contract](../operations/cli.md#runtime-trust-contract)。
