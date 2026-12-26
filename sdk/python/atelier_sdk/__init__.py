@@ -59,7 +59,7 @@ def _open_endpoint(path, mode):
 
 TERMINAL = {"completed", "execution_failed", "target_invalid", "contract_invalid", "response_contract_invalid"}
 _MAX_IPC_FRAME = 16 * 1024 * 1024
-# 已停止等待、但帧已写入内核的提交，其回执归属最多保留这么多条；超出按先进先出丢弃并计数。
+# Submitted identities survive local waiting deadlines until receipts or connection close.
 _UNSET: Any = object()
 
 
