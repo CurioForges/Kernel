@@ -14,6 +14,7 @@ const SYSTEM_EVENTS = new Map([
   ["LogEvent", { target: "kernel.logger", kind: "log" }],
   ["NotifyEvent", { target: "kernel.notify", kind: "notify" }],
   ["ObservationEvent", { target: "kernel.observer", kind: "observation" }],
+  ["DomainEvent", { target: "kernel.events", kind: "domain_event" }],
   ["TelemetryEvent", { target: "kernel.telemetry", kind: "telemetry" }],
 ]);
 
@@ -105,7 +106,7 @@ class AtelierDomain {
       unknown_statuses: 0,
       dropped_frames: 0,
     };
-    this._events = { receipt: [], log: [], notify: [], observation: [], telemetry: [] };
+    this._events = { receipt: [], log: [], notify: [], observation: [], telemetry: [], domain_event: [] };
     this._seq = 1;
     this._namespace = null;
     this._handles = new WeakMap();
@@ -384,6 +385,8 @@ class AtelierDomain {
   async unsubscribeNotify() { return this._subscribe("notify", "Notify", false); }
   async subscribeObserver() { return this._subscribe("observer", "Observer", true); }
   async unsubscribeObserver() { return this._subscribe("observer", "Observer", false); }
+  async subscribeDomainEvents() { return this._subscribe("events", "DomainEvents", true); }
+  async unsubscribeDomainEvents() { return this._subscribe("events", "DomainEvents", false); }
 
   // 能力 12：通知
   async notify(level, message, title = "", details = {}) {
@@ -713,10 +716,14 @@ class AtelierDomain {
   onLog(fn) { return this.on("log", fn); }
   onNotify(fn) { return this.on("notify", fn); }
   onObservation(fn) { return this.on("observation", fn); }
+  onDomainEvent(fn) { return this.on("domain_event", fn); }
   onTelemetry(fn) { return this.on("telemetry", fn); }
   _emit(kind, payload) {
     for (const fn of this._events[kind]) {
-      try { fn(payload); } catch (_) {}
+      try {
+        const result = fn(payload);
+        if (kind === "domain_event") Promise.resolve(result).catch(() => {});
+      } catch (_) {}
     }
   }
 

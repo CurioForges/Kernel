@@ -148,7 +148,7 @@ For CLI usage and JSON migration see [Control Pipe handler discovery](../operati
 
 ## Native Infrastructure Facilities
 
-按 [能力索引](../capabilities/INDEX.md#八大内置设施) 找到八个内置目标和协议说明，再查 [三语言 API 对照](#api-semantics-and-naming-python-nodejs-and-rust)。这些能力由单层 `AtelierDomain` 与各语言 SDK 的对应方法提供，不需要另设门面对象或自行拼接 IPC 帧。
+按 [能力索引](../capabilities/INDEX.md#内置设施) 找到内置目标和协议说明，再查 [三语言 API 对照](#api-semantics-and-naming-python-nodejs-and-rust)。这些能力由单层 `AtelierDomain` 与各语言 SDK 的对应方法提供。
 
 ### Lifecycle operation diagnostics
 
@@ -235,6 +235,10 @@ Python/Node 的现有调用保持不变。SDK **没有独立的入站并发配�
 `domain.bindings` exposes the kernel-assigned private endpoint for each configured public port binding. See [端口绑定](../capabilities/port-bindings.md). `probe_handler` is compatibility-only and does not execute a health probe. For how updates without an explicit spec resolve the source, see [UpdateDomain](../operations/control-plane.md).
 
 `on_observation` / `onObservation` also receives DomainStatusChanged and DomainStateSnapshot (after `subscribe_observer` / `subscribeObserver`). The former is best-effort; the latter carries the latest current-state image and coalesces slow delivery. **The SDK keeps no state cache** — there is no `domain.observer` sub-object and no `domain_states` / `domainStates`; a caller that needs the latest image must retain it from the events it receives. No polling, persistent replay, or subscriber queue settings. See [域状态观察](../capabilities/domain-state-observation.md). The snapshot does not make ordinary lifecycle observations lossless.
+
+## Directed domain events
+
+`kernel.events` sends ordered, generation-bound snapshots and changes to explicitly subscribed participants. Set the SDK's domain event callback before subscribing. Subscribe and unsubscribe use standard request receipts. `DomainEvent` is a kernel-to-domain event without a reply. See [directed domain events](../capabilities/domain-events.md) for the three SDK entry points, payload, and lifecycle.
 
 ## C4 file objects (`vfs://`)
 

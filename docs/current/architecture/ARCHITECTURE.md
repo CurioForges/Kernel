@@ -22,7 +22,7 @@
    - 业务投递的阶段和异常终态以[宪法 C3](CONSTITUTION.md#c3--四阶段回执与零盲发契约)为准。`Sent` 是目标出口接受消息，不是管道已经写完；`Completed` 权威确认公开契约定义的操作已完成，调用方直接使用其 `data`。
     - 内核以“域”为单位利用上层契约元数据自动建表，内层存标准 JSON 数据包；存储操作以 `message_type` 表示，**增、删、改、查（CRUD）完全等同于向内核发送一条标准消息**。域提交的写入严格绑定端点所属域，内核依照已生效的原子关联派生等值同步写入。读取操作支持通过 `params.domain` 跨表只读查询。
 10. **内核基础设施方法 vs 严格禁止域间发布订阅**：
-    - 内核将通用的系统级底层能力收敛为 8 大内置基础设施目标（`kernel.*`），直接作为多语言 SDK 的基础设施对象与方法提供，不作为外部可订阅的消息处理器。
+    - 内核提供系统级基础设施目标（`kernel.*`），由内核分发并通过多语言 SDK 使用。
     - 业务路由列表（`available_handlers`）严格**排除**所有 `kernel.*` 处理器。
     - **域间通信严格禁止 Pub-Sub 强绑定**，只允许点对点精确路由；只有内核流（日志、遥测、告警、观察者）可通过 SDK 原生方法监听，且全部采用 `DeliveryPolicy::Ephemeral` 瞬态推流，不占用账本、零收据产生，域断开连接时内核自动清理订阅。
 11. **候选隔离就绪、路由切换与失败回滚**：
@@ -40,15 +40,16 @@
 | 模块 | 源码文件 | 核心职责 |
 | :--- | :--- | :--- |
 | **命名端点传输** | `src/edge/endpoint.rs` | 每代际一对端点（Windows 命名管道 / Unix domain socket），`EndpointListener` 负责 accept，`EndpointStream` 拆成阻塞写与轮询读两半。 |
-| **核心协议与两层契约** | `src/core/protocol.rs` | 定义 `DomainToKernelFrame`、`KernelToDomainFrame`、`KernelMessage`、`MessageReceipt`、`ContractStatus`、`ObservationEvent` 及 8 大内置目标常量。 |
+| **核心协议与两层契约** | `src/core/protocol.rs` | 定义帧、消息、回执、观察事件与内置目标。 |
 | **消息状态机（核）** | `src/core/nucleus.rs` | 只持有活跃行与提交去重窗口；四阶段单调推进；终态即清除，不留历史副本。 |
 | **账本门面与历史权威** | `src/services/ledger.rs` | 生成带内核实例 UUID 的唯一 ID；维护 `(source_domain, 进程代际, seq)` 提交幂等与高水位；终态历史只在 SQLite `audit` 表，按需点查。 |
 | **出口持久化与有界队列** | `src/services/outbox.rs` | `kernel_outbox` 持久 spool、三通道优先级、内存上界与临时磁盘溢出、「实际写完才清除」。 |
 | **全局消息观察组件** | `src/services/observer.rs` | 独立旁路观察器 `KernelObserver`，多订阅者实时流式观测与历史快照检索，不阻塞主投递链路。 |
+| **定向域事件** | `src/services/events.rs` | 绑定订阅与接收代际，排序快照和已提交事实，经公共 Outbox 发送。 |
 | **按域存储引擎** | `src/services/storage.rs` | 基于 SQLite 的按域建表与「写隔离、读可跨表」存储引擎，响应 `StorageInsert`、`StorageQuery`、`StorageUpdate`、`StorageDelete` 并产生标准四阶段回执。 |
 | **结构化日志与游标查询** | `src/services/logs/` | 同步 WAL 缓冲 + 批量导入 `hub_logs`、游标分页查询、实时订阅推流。 |
 | **对外端口托管** | `src/services/ports.rs` | 独立薄 TCP 转发进程、代际后端切换、连接排空与故障恢复。 |
-| **契约校验与自动路由器** | `src/router.rs` | 维护 `<domain>.<handler>` 路由表、`TargetInvalid` 零盲发拦截、内置 8 大基础设施分发、系统流扇出与原子候选路由交接。 |
+| **契约校验与自动路由器** | `src/router.rs` | 维护 `<domain>.<handler>` 路由表、`TargetInvalid` 零盲发拦截、内置设施分发、系统流扇出与原子候选路由交接。 |
 | **处理器契约发现** | `src/handler_discovery.rs`、`src/handler_discovery/builtin.rs` | 对已发布业务契约与编译进内核的内置描述执行同一筛选、排序和有界投影。域 IPC、控制面和离线 CLI 共享描述，CLI 渲染文本。 |
 | **域宿主与代际生命周期** | `src/supervisor/mod.rs` | 创建端点并拉起子进程、物理绑定 `domain_id` 身份、代际隔离、崩溃自动恢复，以及候选注册就绪、路由切换与失败回滚。 |
 | **域的进程回收边界** | `src/supervisor/job.rs` · `src/supervisor/linux_guard.rs` | Windows 用 Job Object（`KILL_ON_JOB_CLOSE`，挂接失败或域指定 `windows_job: false` 时退回快照遍历），Unix 按代际建立和清理进程组。Linux 另有同会话、独立进程组的守护进程处理内核意外退出。详见 [进程回收](../capabilities/process-reaping.md)。 |
@@ -59,7 +60,7 @@
 
 ---
 
-## 三、内核 8 大内置基础设施规范
+## 三、内核内置基础设施规范
 
 内核内置目标不属于任何业务域，由内核路由器直接接管处理，不向外界暴露为业务路由：
 
@@ -87,6 +88,10 @@
 
 ### 8. `kernel.supervisor`（域生命周期管理与平滑更新）
 - **说明**：提供对指定域的显式拉起、受控停止（显式停止不触发崩溃自动重启）和重启；`UpdateDomain` 对启动文件装配的域，无显式 spec 时重读来源文件；动态域复用内存规格；候选注册及应用启动握手后切换路由和已有端口后端，失败保留旧实例。
+
+### 9. `kernel.events`（权威运行时事件）
+
+域通过一次订阅接收其相关对象的快照与增量。生产者提供已提交事实及确切参与代际，事件模块通过公共 Outbox 定向发送。[域事件协议](../capabilities/domain-events.md)
 
 ---
 

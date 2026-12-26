@@ -666,6 +666,10 @@ fn conformance(sdk: Sdk) {
     assert_eq!(builtin("kernel.logger")["frame_types"], json!(["log"]));
     assert_eq!(builtin("kernel.telemetry")["caller_defined_message_types"], true);
     assert_eq!(builtin("kernel.notify")["caller_defined_message_types"], true);
+    let events = discover(json!({"scope":"builtin","target":"kernel.events","message_type":"DomainEvent"}));
+    let event = events["handlers"][0]["contract"]["messages"].as_array().unwrap().iter()
+        .find(|message| message["message_type"] == "DomainEvent").unwrap();
+    assert_eq!(event["protocol"], "kernel_to_domain_event");
     assert_eq!(discover(json!({"scope":"builtin","target":"kernel.storage","message_type":"StorageQuery"})),
         atelier_kernel::handler_discovery::query_builtin_handlers(&json!({"target":"kernel.storage","message_type":"StorageQuery"})).unwrap());
     assert_eq!(discover(json!({"view":"wrong"})),json!({"status":"contract_invalid","error":"invalid_handler_view"}));

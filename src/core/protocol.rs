@@ -176,6 +176,12 @@ pub const MSG_SUBSCRIBE_OBSERVER: &str = "SubscribeObserver";
 pub const MSG_UNSUBSCRIBE_OBSERVER: &str = "UnsubscribeObserver";
 pub const MSG_SYSTEM_OBSERVER_EVENT: &str = "ObservationEvent";
 
+/// Directed runtime facts from authoritative commits.
+pub const KERNEL_EVENTS_TARGET: &str = "kernel.events";
+pub const MSG_SUBSCRIBE_DOMAIN_EVENTS: &str = "SubscribeDomainEvents";
+pub const MSG_UNSUBSCRIBE_DOMAIN_EVENTS: &str = "UnsubscribeDomainEvents";
+pub const MSG_SYSTEM_DOMAIN_EVENT: &str = "DomainEvent";
+
 /// Built-in supervisor control message types.
 pub const MSG_START_DOMAIN: &str = "StartDomain";
 pub const MSG_STOP_DOMAIN: &str = "StopDomain";

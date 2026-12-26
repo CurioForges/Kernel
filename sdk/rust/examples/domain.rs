@@ -3,6 +3,8 @@ use serde_json::{Value, json};
 
 #[path = "support/strict_contract.rs"]
 mod strict_contract;
+#[path = "support/domain_events.rs"]
+mod domain_events;
 
 fn contract(purpose: &str, types: &[&str], data: (Value, Value), result: (Value, Value)) -> Value {
     let messages: Vec<_> = types.iter().map(|message_type| json!({
@@ -23,8 +25,10 @@ fn object(example: Value) -> (Value, Value) { (json!({"type": "object"}), exampl
 #[tokio::main]
 async fn main() -> Result<(),Box<dyn std::error::Error>>{
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some("--strict-contract-fixture") {
-        return strict_contract::run(args.collect()).await;
+    match args.next().as_deref() {
+        Some("--strict-contract-fixture") => return strict_contract::run(args.collect()).await,
+        Some("--domain-events-fixture") => return domain_events::run(args.collect()).await,
+        _ => {}
     }
     let domain=AtelierDomain::new("rust_sdk_test");
     domain.handler("echo", contract("Echo opaque JSON", &["echo", "Echo", "IntegrationTest"], opaque_json(), opaque_json()),|msg|async move{Ok(msg.data)});

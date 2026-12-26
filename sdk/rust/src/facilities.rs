@@ -151,6 +151,14 @@ impl AtelierDomain {
     pub async fn subscribe_observer(&self)->Result<Value>{self.call("kernel.observer","SubscribeObserver",json!({}),json!({})).await}
     /// Stop observations. on_observation callbacks remain registered locally.
     pub async fn unsubscribe_observer(&self)->Result<Value>{self.call("kernel.observer","UnsubscribeObserver",json!({}),json!({})).await}
+    /// Subscribe this generation to its object snapshot and committed changes.
+    pub async fn subscribe_domain_events(&self) -> Result<Value> {
+        self.call("kernel.events", "SubscribeDomainEvents", json!({}), json!({})).await
+    }
+    /// Stop accepting new domain events. Local callbacks remain registered.
+    pub async fn unsubscribe_domain_events(&self) -> Result<Value> {
+        self.call("kernel.events", "UnsubscribeDomainEvents", json!({}), json!({})).await
+    }
     /// Write a log frame. Absent layer and component default to DOMAIN and
     /// the domain ID. Success confirms a transport write. Log frames have no delivery receipt.
     pub async fn log(&self,level:&str,message:&str,fields:Value)->Result<()>{
