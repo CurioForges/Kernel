@@ -108,3 +108,18 @@ Windows HUR 使用 x64 Windows 10.0.26300、Rust 1.97.1、Python 3.11.15、Node.
 Windows 的原生完整套件日志位于 `target/issue55-unified-62d0c8a-win/`，抓帧复验日志为 `target/issue55-unified-2cf7283-win-wire.log`，最终 SDK 单测日志位于 `target/issue55-unified-sdk-final/`。Debian 的内核全量日志位于 `/home/kernel-issue55-unified.ZQ0zu3/kernel.log`，SDK 超时修正后的定向日志位于 `/home/kernel-issue55-final.y400qn/`，修正抓帧后的扩展套件日志位于 `/home/kernel-issue55-unified.ZQ0zu3/acceptance-2cf7283/`，最终 SDK 单测日志位于 `/home/kernel-issue55-final.y400qn/sdk-unit-21f7c69/`。
 
 静态搜索核对了生产代码、SDK、当前文档和测试中的旧业务入口、旧调用组合方法及 HTTP 流式媒体类型，`git diff --check` 通过。当前分支和共同主干的 `cargo fmt --check` 均返回 1，包含 `src/core/mod.rs` 的已有差异。两端按命令跳过攻击、压力和 Rust SDK 大帧并发用例。完整六平台发行矩阵、生产环境和引擎域迁移未执行。草稿保留给 Dot 独立复审。
+
+## Durable 回执启动恢复复审修正
+
+实测修复提交为 `99411ba65ae9c319e0e26da42192535e3c87a4ce`。归约遗漏了共同主干已经接受的持久回执记录形态。正常 Outbox 可以将 Durable `Receipt` 写入持久队列，记录为 `priority = 0`、`delivery_id IS NULL`。账本现在按共同主干的规则接受该形态。既有业务投递校验、损坏拒绝和启动清理规则仍适用。
+
+新用例由真实域调用产生一条成功的 Durable 回执，经现有 `insert_frame` 写入隔离库。Windows 修复前复现了 `CorruptLedgerRecord("outbox:2")`。修复后，两端均成功重开账本，并核对回执记录的优先级、空关联 ID 和完整序列化内容。
+
+| 实跑命令 | 原生 Windows HUR | 原生 Debian |
+| --- | --- | --- |
+| `cargo test --offline --locked --lib services::outbox::tests::startup_accepts_persisted_durable_receipt -- --exact` | 通过 | 通过 |
+| `cargo test --offline --locked --test reliability ledger::corrupt_persisted_transport_is_rejected_before_startup_cleanup -- --exact` | 通过 | 通过 |
+| `cargo test --offline --locked --test reliability ledger::process_recovery_closes_every_old_nonterminal_and_clears_old_terminal_rows -- --exact` | 通过 | 通过 |
+| `cargo test --offline --locked --test lifecycle invocation::all_entry_points_return_the_same_kernel_receipts -- --exact` | 通过 | 通过 |
+
+两端均使用 Rust 1.97.1。Debian 通过 `ssh debian` 运行 `cargo +1.97.1`，临时目录位于 `/home`。Windows 修复前日志为 `target/issue55-durable-receipt-before.log`，修复后日志位于 `target/issue55-durable-receipt-win/`。Debian 日志位于 `/home/kernel-issue55-final.y400qn/durable-receipt-99411ba/`。本次复审修正采用定向复验，未重复运行全量套件、SDK 全套或发布配置构建。
