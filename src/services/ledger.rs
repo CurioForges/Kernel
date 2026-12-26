@@ -361,6 +361,7 @@ impl KernelLedger {
                                 priority == 1
                                     && delivery.as_deref() == Some(message.message_id.as_str())
                             }
+                            KernelToDomainFrame::Receipt(_) => priority == 0 && delivery.is_none(),
                             _ => false,
                         },
                     )

@@ -984,6 +984,46 @@ mod tests {
         );
         // End-to-end process recovery is covered in tests/core_reliability.rs and outbox_backpressure.rs.
     }
+
+    #[test]
+    fn startup_accepts_persisted_durable_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kernel.db");
+        let receipt = {
+            let kernel = AtelierKernel::open_with_db_and_root(&path, &dir.path().join("files"))
+                .unwrap();
+            let caller = kernel.attach_domain("caller");
+            let target = kernel.attach_domain("worker");
+            target.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
+            let id = caller.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));
+            target.report_receipt(&id, "worker.run", ContractStatus::Completed, Some(json!(7)));
+            caller
+                .drain_frames()
+                .into_iter()
+                .find(|frame| matches!(frame, KernelToDomainFrame::Receipt(receipt)
+                    if receipt.message_id == id
+                        && receipt.status == ContractStatus::Completed
+                        && receipt.policy == DeliveryPolicy::Durable))
+                .expect("caller received a completed Durable receipt")
+        };
+
+        let channel_id = uuid::Uuid::new_v4().to_string();
+        let db = Connection::open(&path).unwrap();
+        insert_frame(&db, &channel_id, 0, &receipt).unwrap();
+        drop(db);
+
+        let reopened = crate::KernelLedger::open_with_db(Some(&path)).unwrap();
+        let db = reopened.db_conn.as_ref().unwrap().lock();
+        let persisted: (i64, Option<String>, String) = db
+            .query_row(
+                "SELECT priority, delivery_id, frame FROM kernel_outbox WHERE channel=?1",
+                [&channel_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(persisted, (0, None, serde_json::to_string(&receipt).unwrap()));
+    }
+
     #[test]
     fn outbox_insert_failure_is_explicit_and_does_not_accept_payload() {
         let kernel = AtelierKernel::new_in_memory().unwrap();
