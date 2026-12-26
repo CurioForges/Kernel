@@ -672,7 +672,7 @@ fn runtime() -> Vec<Value> {
     let output = json!({"count":0,"domains":[],"domain":null,"ledger":{
         "sent_total":1,"terminal_total":0,"resident_records":1,"record_capacity":1,
         "durable_records":0,"volatile_records":0,"ephemeral_inflight":1,"nonpersistent_evicted":0,
-        "submissions":1,"submission_capacity":65536,"logical_groups":1,"logical_capacity":1,
+        "submissions":1,"submission_capacity":null,"logical_groups":1,"logical_capacity":1,
         "child_links":1,"child_capacity":1
     },"observations":{"dropped_total":0},
         "logging":{"persistence_error":null}});

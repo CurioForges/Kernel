@@ -749,7 +749,7 @@ fn storage_order_registry_tracks_only_discovered_fields_and_sort_shapes() {
             "SELECT count(*) FROM kernel_storage_index_fields WHERE table_name='store_pages:pending_order'",
             [], |row| row.get(0),
         ).unwrap();
-        assert_eq!(pending_orders, 64, "undiscovered keys have a fixed per-table budget");
+        assert_eq!(pending_orders, 65);
 
         writer.storage_insert(json!({"record_id":"params","category":"work","new":7}), json!({}));
         completed(writer.drain_frames());
@@ -757,9 +757,10 @@ fn storage_order_registry_tracks_only_discovered_fields_and_sort_shapes() {
         assert_eq!(count_orders(), 0, "params discovery must not register data ordering");
 
         insert(&writer, "data", "work", json!({"new":1}));
+        insert(&writer, "previously-over-limit", "work", json!({"absent_63":1}));
     }
     // The first request is sufficient: discovery on write makes it buildable.
-    assert_built(&config, 6);
+    assert_built(&config, 8);
     assert_built(&config, 0);
     {
         let kernel = AtelierKernel::open_with_db(&path).unwrap();
@@ -776,7 +777,7 @@ fn storage_order_registry_tracks_only_discovered_fields_and_sort_shapes() {
             "SELECT count(*) FROM kernel_storage_index_fields WHERE table_name='store_pages' AND field_column='page_order'",
             [], |row| row.get(0),
         ).unwrap();
-        assert_eq!(order_count, 2);
+        assert_eq!(order_count, 3);
 
         // A registration from an older implementation may predate field discovery.
         db.execute(
@@ -793,7 +794,7 @@ fn storage_order_registry_tracks_only_discovered_fields_and_sort_shapes() {
         "SELECT count(*) FROM sqlite_schema WHERE name GLOB 'idx_storage_order_*'",
         [], |row| row.get(0),
     ).unwrap();
-    assert_eq!(order_indexes, 2, "maintenance must skip the historical absent-field registration");
+    assert_eq!(order_indexes, 3, "maintenance must skip the historical absent-field registration");
 }
 
 #[test]

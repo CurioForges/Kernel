@@ -99,7 +99,7 @@ Windows 默认尝试把域及其后代纳入独立 Job Object。需要退出该�
 
 ### 3.4 `snapshot` 与 `list` 的区别
 
-`snapshot` 以 supervisor 的**已知域**为基准，刚 attach、还没 `register_handlers` 的域也在列表里（`status` 为 `spawning`）；`routes` 来自 router，所以未注册的域是空数组。`messages` 是观察流的事件计数（`emitted` / `dropped`），**不是**业务消息数——观察流有界且允许丢弃，所以两个数一起给。
+`snapshot` 以 supervisor 的**已知域**为基准，刚 attach、还没 `register_handlers` 的域也在列表里（`status` 为 `spawning`）；`routes` 来自 router，所以未注册的域是空数组。`messages.emitted` 是生命周期观察事件生成数，`messages.dropped` 是观察事件未能加入已选代际出口的次数。
 
 `attach` 在进程挂接后返回。异步故障使用回执的 `data.operation_id` 经 `kernel.logger.QueryLogs` 查询。同步失败在原回执的 `diagnostics` 提供阶段与操作 ID。定向 `snapshot` 返回当前挂接进程的操作 ID。字段和查询方法见[进程诊断](../capabilities/process-diagnostics.md)。
 
@@ -149,7 +149,7 @@ Full business text includes a request envelope built from the registered example
 
 ## 5. 连接语义
 
-- **有界并发**。每个控制端点最多同时服务 16 条会话。达到上限时，新连接可能在操作系统里等待，也可能返回连接忙或失败。已有会话正常断开后会释放名额，已接入的域继续运行。
+- **会话并发**。控制端点为接入的会话分别运行工作线程。连接等待与可用性沿用操作系统的命名端点语义。内核回收已断开的会话，并在关闭控制端点时等待工作线程结束。
 - **请求顺序**。同一会话按帧顺序返回响应。其他会话可以在滚动更新期间查询，或更新其他域。同域生命周期操作仍由 supervisor 串行执行。
 - **停机**。控制端点停止接入，读写等待中的会话关闭。已交给 supervisor 的操作按现有内核关闭流程收尾。Unix 控制宿主可用 SIGTERM 或 SIGINT 正常退出。
 - **每条连接独立握手**。`hello` 通过后同一连接后续帧无需携带令牌。令牌不符或未 `hello` 就发别的 op 会返回 `unauthorized` 并关闭该连接。

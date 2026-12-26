@@ -147,7 +147,7 @@ mod imp {
     pub(crate) struct ControlStream(UnixStream);
 
     impl ControlListener {
-        pub(crate) fn bind(path: &str, _instances: usize) -> io::Result<Self> {
+        pub(crate) fn bind(path: &str) -> io::Result<Self> {
             let listener = bind(path)?;
             listener.set_nonblocking(true)?;
             Ok(Self(listener))
@@ -340,7 +340,6 @@ mod imp {
 
     pub(crate) struct ControlListener {
         path: String,
-        instances: u32,
         pending: Option<ControlStream>,
     }
 
@@ -350,10 +349,9 @@ mod imp {
     }
 
     impl ControlListener {
-        pub(crate) fn bind(path: &str, instances: usize) -> io::Result<Self> {
+        pub(crate) fn bind(path: &str) -> io::Result<Self> {
             let mut listener = Self {
                 path: path.into(),
-                instances: instances as u32,
                 pending: None,
             };
             listener.replenish()?;
@@ -362,7 +360,7 @@ mod imp {
 
         fn replenish(&mut self) -> io::Result<()> {
             if self.pending.is_none() {
-                let pipe = bind_pipe(&self.path, FILE_FLAG_OVERLAPPED, PIPE_WAIT, self.instances)?;
+                let pipe = bind_pipe(&self.path, FILE_FLAG_OVERLAPPED, PIPE_WAIT, PIPE_UNLIMITED_INSTANCES)?;
                 let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
                 if event.is_null() {
                     return Err(io::Error::last_os_error());

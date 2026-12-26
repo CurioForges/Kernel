@@ -576,12 +576,6 @@ impl DomainSupervisorInner {
     fn ensure(&self, spec: &DomainProcessSpec) -> Result<Arc<DomainControl>, SupervisorError> {
         Self::validate_spec(spec)?;
         let mut domains = self.domains.write();
-        if domains.len() >= 1024 && !domains.contains_key(&spec.domain_id) {
-            return Err(SupervisorError::SpawnFailed {
-                domain: spec.domain_id.clone(),
-                source: std::io::Error::other("kernel managed domain registry capacity exhausted"),
-            });
-        }
         Ok(domains
             .entry(spec.domain_id.clone())
             .or_insert_with(|| {
@@ -2112,6 +2106,61 @@ mod diagnostic_pipe_tests {
 #[cfg(test)]
 mod process_reaping_tests {
     use super::*;
+
+    #[test]
+    fn registry_accepts_more_than_1024_managed_specs_without_spawning() {
+        let kernel = crate::AtelierKernel::new_in_memory().unwrap();
+        let supervisor = kernel.supervisor();
+        for index in 0..1025 {
+            let name = format!("fixture{index}");
+            let spec = DomainProcessSpec::new(&name, "unused", Vec::new());
+            supervisor.with_spawn_operation(spec, |control, _| {
+                assert!(control.state.lock().process.is_none());
+                Ok(())
+            }).unwrap();
+        }
+        assert_eq!(supervisor.managed_domain_ids().len(), 1025);
+        assert!(supervisor.inner.control("fixture1024").is_some());
+    }
+
+    #[test]
+    fn lifecycle_workers_cross_old_admission_limit_and_wait_on_the_domain_lock() {
+        use crate::core::protocol::ContractStatus;
+        let kernel = crate::AtelierKernel::new_in_memory().unwrap();
+        kernel.logger().set_console_enabled(false);
+        let supervisor = kernel.supervisor();
+        let caller = kernel.attach_domain("caller");
+        let spec = DomainProcessSpec::new("fixture", "unused", Vec::new());
+        let count = 35;
+        let mut ids = std::collections::HashSet::new();
+        supervisor.with_spawn_operation(spec, |_, _| {
+            for _ in 0..count {
+                ids.insert(caller.send_one(vec!["kernel.supervisor".into()], "StopDomain",
+                    json!({"domain":"fixture"}), json!({})));
+            }
+            let mut started = std::collections::HashSet::new();
+            while started.len() < count {
+                let KernelToDomainFrame::Receipt(receipt) = caller.recv_frame_timeout(Duration::from_secs(5)).unwrap()
+                else { panic!("expected lifecycle receipt") };
+                assert!(ids.contains(&receipt.message_id));
+                assert!(!receipt.status.is_terminal());
+                if receipt.status == ContractStatus::Started { started.insert(receipt.message_id); }
+            }
+            assert_eq!(kernel.ledger().retention_counts()["resident_records"], count);
+            Ok(())
+        }).unwrap();
+        kernel.router().finish_shutdown();
+        let completions: std::collections::HashSet<_> = caller.drain_frames().into_iter()
+            .map(|frame| match frame {
+                KernelToDomainFrame::Receipt(receipt) => {
+                    assert_eq!(receipt.status, ContractStatus::Completed);
+                    receipt.message_id
+                }
+                _ => panic!("expected lifecycle completion"),
+            }).collect();
+        assert_eq!(completions, ids);
+        assert_eq!(kernel.ledger().retention_counts()["resident_records"], 0);
+    }
 
     #[test]
     fn domain_operation_requires_current_registry_ownership() {

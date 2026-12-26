@@ -9,8 +9,7 @@ const path = require("path");
 
 const TERMINAL = new Set(["completed", "execution_failed", "target_invalid", "contract_invalid", "response_contract_invalid"]);
 const MAX_IPC_FRAME = 16 * 1024 * 1024;
-// 已停止等待、但帧已写入内核的提交，其回执归属最多保留这么多条；超出按先进先出丢弃并计数。
-const ORPHAN_LIMIT = 4096;
+// Submitted identities survive local waiting deadlines until receipts or connection close.
 const SYSTEM_EVENTS = new Map([
   ["LogEvent", { target: "kernel.logger", kind: "log" }],
   ["NotifyEvent", { target: "kernel.notify", kind: "notify" }],
@@ -95,7 +94,6 @@ class AtelierDomain {
     this._results = new Map();
     // 显式超时后帧已经写进管道：内核仍可能回执，归属必须保留，不能丢掉内核发出的回执。
     this._orphans = new Map();
-    this._orphanLimit = ORPHAN_LIMIT;
     this._transportClosed = false;
     this._stats = {
       dropped_orphan_receipts: 0,
@@ -138,6 +136,7 @@ class AtelierDomain {
       );
     }
     const names = typeof targets === "string" ? [targets] : [...new Set(targets)];
+    if (!names.length) throw new TypeError("targets required");
     // 超时是调用方的选择，不是 SDK 的策略：不传就一直等内核的初始回执。
     const timeout = options.timeout ?? null;
     params = this._encodeFiles(params);
@@ -146,14 +145,18 @@ class AtelierDomain {
     const promise = new Promise((resolve, reject) => {
       this._pending.set(seq, { targets: names, ids: new Map(), resolve, reject, seq });
     });
-    this._write({ frame_type: "send", seq, targets: names, message_type: messageType, params, data });
     try {
+      if (this._write({ frame_type: "send", seq, targets: names, message_type: messageType, params, data }) === false) {
+        this._stats.local_backpressure += 1;
+        throw new DomainRequestError("local_backpressure", { submitted: false, reason: "transport closed" }, null);
+      }
       const ids = await withTimeout(promise, timeout);
       return typeof targets === "string" ? ids[0] : ids;
     } catch (error) {
-      // 本地已停止等待初始回执；有界地保留关联，不保证回执到达。
       const entry = this._pending.get(seq);
-      if (entry) this._rememberOrphan(seq, entry);
+      if (entry && error instanceof DomainRequestError && error.status === "timeout") {
+        this._rememberOrphan(seq, entry);
+      }
       throw error;
     } finally {
       this._pending.delete(seq);
@@ -161,14 +164,15 @@ class AtelierDomain {
   }
 
   _rememberOrphan(seq, entry) {
-    if (this._orphanLimit <= 0) {
-      this._stats.dropped_orphan_receipts += 1;
-      return;
+    for (const messageId of entry.ids.values()) {
+      const result = this._results.get(messageId);
+      if (result) {
+        result.orphan = true;
+        if (result.terminal && !result.waiters) this._results.delete(messageId);
+      }
     }
-    this._orphans.set(seq, entry);
-    while (this._orphans.size > this._orphanLimit) {
-      this._orphans.delete(this._orphans.keys().next().value);
-      this._stats.dropped_orphan_receipts += 1;
+    if (entry.ids.size < entry.targets.length) {
+      this._orphans.set(seq, { targets: entry.targets, ids: entry.ids });
     }
   }
 
@@ -199,7 +203,7 @@ class AtelierDomain {
       return receipt;
     } finally {
       entry.waiters--;
-      if (entry.observed && !entry.waiters) this._results.delete(messageId);
+      if ((entry.observed || (entry.orphan && entry.terminal)) && !entry.waiters) this._results.delete(messageId);
     }
   }
 
@@ -701,6 +705,7 @@ class AtelierDomain {
   }
   shutdown() {
     this._closed = true;
+    this._onTransportClosed("sdk closed");
     if (this._finish) this._finish();
     if (this._streams?.input) this._streams.input.destroy();
     if (this._streams?.output) this._streams.output.destroy();
@@ -709,7 +714,7 @@ class AtelierDomain {
   _write(frame, handlerResult = false) {
     if (this._closed || !this._output) {
       this._stats.dropped_frames += 1;
-      return;
+      return false;
     }
     let line;
     try {
@@ -729,6 +734,7 @@ class AtelierDomain {
       }
     }
     this._output.write(line + "\n");
+    return true;
   }
 
   _readLoop() {
@@ -760,7 +766,6 @@ class AtelierDomain {
     const error = new DomainRequestError("transport_closed", { submitted: true, reason }, null);
     for (const entry of this._pending.values()) entry.reject(error);
     this._pending.clear();
-    for (const entry of this._orphans.values()) entry.reject?.(error);
     this._orphans.clear();
     for (const [messageId, result] of this._results) {
       if (result.waiters > 0) result.reject?.(error);
@@ -801,21 +806,23 @@ class AtelierDomain {
       let resolve;
       let reject;
       const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
-      const result = { target, promise, resolve, reject, waiters: 0, observed: false, evict: null };
+      const result = { target, promise, resolve, reject, waiters: 0, observed: false,
+        terminal: false, orphan: this._orphans.has(frame.seq) };
       this._results.set(messageId, result);
       claimed = true;
       if (entry.ids.size === entry.targets.length) {
-        entry.resolve(entry.targets.map((t) => entry.ids.get(t)));
+        entry.resolve?.(entry.targets.map((t) => entry.ids.get(t)));
         this._orphans.delete(frame.seq);
       }
     }
     const result = this._results.get(messageId);
-    if (result && result.target === target && !result.observed && TERMINAL.has(status)) {
-      // 结果不自动过期：取走或用 forgetResult 释放，寿命由域自己决定。
+    if (result && result.target === target && !result.terminal && TERMINAL.has(status)) {
+      result.terminal = true;
       result.resolve(frame);
+      if (result.orphan && !result.waiters) this._results.delete(messageId);
     }
     if (!claimed && !result) {
-      // 回执找不到任何归属（超出孤儿窗口、或来自其他代际）：计数，不静默。
+      // 回执找不到当前连接的待处理归属。
       this._stats.unmatched_receipts += 1;
     }
   }
@@ -882,10 +889,11 @@ function openStreams(paths) {
 
 function withTimeout(promise, seconds) {
   if (seconds === null || seconds === undefined) return promise;
+  let timer;
   return Promise.race([
     promise,
-    new Promise((_, reject) => setTimeout(() => reject(new DomainRequestError("timeout")), seconds * 1000)),
-  ]);
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new DomainRequestError("timeout")), seconds * 1000); }),
+  ]).finally(() => clearTimeout(timer));
 }
 
 // 与旧 SDK 一致：模块加载时就认领 IPC 端点。

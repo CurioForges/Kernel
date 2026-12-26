@@ -241,7 +241,7 @@ pub struct HandlerDescriptor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum DeliveryPolicy {
-    /// Persisted in SQLite; only bounded live metadata and explicit failures reside in memory.
+    /// Persisted in SQLite; live metadata and explicit failures reside in memory.
     #[default]
     Durable,
     /// Tracked in the in-memory ledger and observer only; never written to SQLite `messages`.

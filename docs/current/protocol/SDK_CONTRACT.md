@@ -144,7 +144,7 @@ System pushes use `DeliveryPolicy::Ephemeral`.
 
 SDK 负责命名端点传输、JSON-Lines 编解码、handler 分发、回执上报与关联。SDK 的本地状态不是内核的准入或执行判决。
 
-调用方法见 [三语言 API 对照](#api-semantics-and-naming-python-nodejs-and-rust)。默认时限、初始回执的有界关联与已知 ID 的结果槽分别见[等待与结果所有权](#result-ownership)。
+调用方法见 [三语言 API 对照](#api-semantics-and-naming-python-nodejs-and-rust)。本地时限、初始回执关联和已知 ID 的结果槽见[等待与结果所有权](#result-ownership)。
 
 ### 本地限制与内核终态的边界（硬约束）
 
@@ -197,7 +197,7 @@ and connection cleanup. Runtime integration is tested with the installed package
 
 Python/Node 的现有调用保持不变。SDK **没有独立的入站并发配额**，也不会因为本地容量拒绝内核投递；在途工作量由业务域自己控制。按 B6 避免阻塞 SDK 的传输与分发；执行型处理器异步等待契约承诺的工作完成后返回，提交型处理器在完成契约定义的提交后返回。同步阻塞或不响应取消的业务代码由进程停止隔离，SDK 不承诺能强制终止语言运行时中的任意函数。
 
-观察与实时日志订阅仍为尽力副本，内核历史、每个订阅和进程出口均有内部资源上限。慢订阅、超大事件、订阅资源不足或断开可能产生缺口；不提供持久重放保证，不新增队列/背压/重连参数。普通日志的持久接收独立于这些副本，主库写入落后可由独立 WAL 缓冲及游标恢复。
+观察与实时日志经异步分发进入订阅代际的公共出口。超过内存窗口的普通观察事件进入临时 SQLite，域状态快照保留合并语义。传输关闭会释放代际积压，历史查询仅覆盖既有保留窗口。普通日志的持久接收独立于实时副本，主库写入落后可由独立 WAL 缓冲及游标恢复。详见[出口积压](../capabilities/outbox-overflow.md)。
 
 ## Port bindings and domain state
 
@@ -265,7 +265,7 @@ Naming rules:
 ### Result ownership
 
 - **本地时限**：不传超时不会设置 SDK 默认时限（Python `timeout=None`、Node.js 不传 `options.timeout`、Rust `Option<Duration>::None`）。显式超时或语言支持的本地取消只停止等待；不取消已经投递的业务，也不授权重发。
-- **尚未取得 ID**：停止等待初始回执后，SDK 可以有界保留提交与迟到回执的关联。孤儿提交保留上限为 4096，超限可淘汰；相关计数只描述本地状态。这个关联只用于本地处理迟到回执，不会把 ID 补交给已经返回的调用。
+- **尚未取得 ID**：已提交的调用停止等待后，SDK 按连接、序号和预期目标保留关联，直到所有目标都取得各自的首个权威回执，或连接关闭。迟到的在途结果可由已知该 ID 的等待者接收。终态到达后释放无等待者的孤立结果槽。已结束的原调用不会收到补交 ID。`dropped_orphan_receipts` 保留用于统计兼容，本实现不按数量淘汰关联。
 - **`request` 已取得 ID**：`request` 自己拥有结果槽，调用结束时负责释放，包括超时及支持的本地取消。错误即使带 ID，也不保证该 ID 还能再等。
 - **调用方持有 ID**：需要等待迟到结果时，用 `send`（Rust 多目标用 `send_many`）取得 ID，再用独立的 `wait_result`／`waitResult`。仅本地超时不会释放该已知 ID 的未消费结果。观察到终态（含失败）后，待现有等待者退出即消费结果；也可在无等待者时显式 `forget_result`／`forgetResult`。这不提供跨连接或跨代际保留；连接失效参见[本地传输边界](#local-transport-safeguards)。
 
