@@ -25,7 +25,7 @@
   1. **跨域业务消息投递策略（`target = "<domain>.<handler>"`，严格 4-stage 回执闭环）**：
      - 业务处理器必须显式登记用途和版本，并为每个支持的 `message_type` 提供 JSON Schema 2020-12 的 `params`、`data`、成功结果定义和符合定义的示例。缺少契约或批次中的任意定义无效时，内核拒绝整个批次。候选契约随路由原子切换，切换前只公开原服务代际。
      - 内核在逐目标投递前检查实际目标代际的调用契约，违约以 `ContractInvalid` 终结。成功回包按投递时绑定的同一契约校验。成功回包违约以 `ResponseContractInvalid` 终结，表示处理器已报告成功且业务可能已产生效果。业务失败继续用 `ExecutionFailed` 传递原失败载荷。内核和 SDK 不自动重试可能已执行的业务调用。完整定义见[处理器契约](../protocol/SDK_CONTRACT.md#business-handler-contracts)。
-     - `Durable`：写入 SQLite 持久投递账本（`messages` 活行 + `audit` 终态审计）；内存仅保留有界在途身份与故障反馈元信息，支持跨重启状态恢复与审计（未显式指定时默认按 `Durable` 处理）；
+     - `Durable`：写入 SQLite 持久投递账本（`messages` 活行 + `audit` 终态审计）；内存保留在途身份与故障反馈元信息，支持跨重启状态恢复与审计（未显式指定时默认按 `Durable` 处理）；
      - `Volatile`：仅进入内存账本与实时观察器（`KernelObserver`），**不写持久业务账本**；
      - `Ephemeral`：瞬态流式投递，不写持久业务账本，仅在途（In-Flight）驻留内存账本以完成四阶段回执，到达终态后立即自动从内存账本驱逐（不随已完成数量增长）。
   2. **内核 8 大内置基础设施（`target = "kernel.*"`，SDK 原生方法调用，不对外作为业务路由暴露）**：

@@ -32,9 +32,6 @@ const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 /// 单次管道读取的块大小。
 const READ_CHUNK: usize = 8 * 1024;
 
-/// Active sessions per control endpoint. The OS holds any pending connections.
-const MAX_SESSIONS: usize = 16;
-
 /// 无 spec 滚动更新的默认超时（毫秒）。
 const DEFAULT_UPDATE_TIMEOUT_MS: u64 = 5_000;
 
@@ -44,7 +41,7 @@ static STARTED_AT: OnceLock<Instant> = OnceLock::new();
 /// 与 [`STARTED_AT`] 对应的 RFC3339 时间戳，供 `hello` 回报。
 static STARTED_ISO: OnceLock<String> = OnceLock::new();
 
-/// Owns the control listener and its bounded group of session workers.
+/// Owns the control listener and its session workers.
 pub struct ControlChannel {
     path: String,
     stop: Arc<AtomicBool>,
@@ -114,7 +111,7 @@ pub fn spawn(
     let _ = STARTED_AT.set(Instant::now());
     let _ = STARTED_ISO.set(chrono::Utc::now().to_rfc3339());
 
-    let listener = ControlListener::bind(&path, MAX_SESSIONS + 1)?;
+    let listener = ControlListener::bind(&path)?;
     let stop = Arc::new(AtomicBool::new(false));
     let host = Arc::new(ControlHost {
         supervisor: Arc::clone(kernel.supervisor()),
@@ -149,10 +146,6 @@ fn accept_loop(
             } else {
                 i += 1;
             }
-        }
-        if workers.len() == MAX_SESSIONS {
-            thread::sleep(Duration::from_millis(10));
-            continue;
         }
         match listener.accept(&|| host.stopping()) {
             Ok(stream) if !host.stopping() => {
@@ -671,7 +664,7 @@ fn snapshot(host: &ControlHost) -> Value {
     json!({
         "domains": domains,
         "routes": routes,
-        // Observation counters describe the bounded stream, not business traffic.
+        // These counters describe generation and enqueue of observation events.
         "messages": {
             "emitted": observer.emitted_total(),
             "dropped": observer.dropped_total(),

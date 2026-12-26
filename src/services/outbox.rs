@@ -655,7 +655,11 @@ mod tests {
             .into(),
             targets: vec!["worker.run".into()],
             message_type: kind.into(),
-            delivery: DeliveryPolicy::from_message_type(kind),
+            delivery: if kind == "LogEvent" {
+                DeliveryPolicy::Ephemeral
+            } else {
+                DeliveryPolicy::from_message_type(kind)
+            },
             params: json!({"index":i}),
             timestamp: 0,
             data: json!({"text":"x".repeat(8192)}),
@@ -764,12 +768,25 @@ mod tests {
         assert!(tx.counts().1 <= EVENT_BYTES);
         assert!(tx.0.state.lock().temporary_pending[2] > 0);
         tx.send(frame("Ephemeral", 7)).unwrap();
+        tx.send(KernelToDomainFrame::Receipt(crate::core::protocol::MessageReceipt {
+            logical_id: "control".into(),
+            message_id: "control".into(),
+            seq: 1,
+            target: "worker.run".into(),
+            message_type: "Ephemeral".into(),
+            policy: DeliveryPolicy::Ephemeral,
+            status: crate::core::protocol::ContractStatus::Completed,
+            data: None,
+            timestamp: 0,
+        })).unwrap();
+        assert!(matches!(rx.try_recv().unwrap(), KernelToDomainFrame::Receipt(_)));
+        rx.acknowledge().unwrap();
         match rx.try_recv().unwrap() {
             KernelToDomainFrame::Deliver(m) => assert_eq!(m.message_type, "Ephemeral"),
             _ => panic!("expected business priority"),
         }
         rx.acknowledge().unwrap();
-        for i in 0..1_100 {
+        for i in 0..=1_100 {
             match rx.try_recv().unwrap() {
                 KernelToDomainFrame::Deliver(m) => {
                     assert_eq!(m.params["index"], i);
@@ -778,9 +795,13 @@ mod tests {
                 _ => panic!("expected an observation delivery"),
             }
             rx.acknowledge().unwrap();
+            if i == 0 {
+                // Freed memory cannot overtake older rows while this lane is spilling.
+                tx.send(frame("LogEvent", 1_100)).unwrap();
+            }
         }
         assert!(tx.0.state.lock().temporary.is_none());
-        tx.send(frame("LogEvent", 1_100)).unwrap();
+        tx.send(frame("LogEvent", 1_101)).unwrap();
         assert_eq!(tx.0.state.lock().memory[2].len(), 1);
         let disk: i64 = db
             .lock()

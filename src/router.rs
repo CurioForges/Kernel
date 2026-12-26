@@ -414,7 +414,7 @@ impl KernelRouter {
 
     pub(crate) fn finish_shutdown(&self) {
         // The supervisor's closing flag rejects new input. Wait out frames that entered
-        // before it was set, then their bounded lifecycle workers. No lock is held while waiting.
+        // before it was set, then their lifecycle workers. No lock is held while waiting.
         let gates: Vec<_> = self.domain_gates.read().values().cloned().collect();
         for gate in gates {
             drop(gate.lock());
@@ -1127,7 +1127,7 @@ impl KernelRouter {
         outbound: OutboundMessage,
         diagnostics: Option<&ProcessDiagnostics>,
     ) -> Vec<String> {
-        let invalid_targets = outbound.targets.is_empty() || outbound.targets.len() > 1024;
+        let invalid_targets = outbound.targets.is_empty();
         let invalid_field = if invalid_targets {
             Some("targets")
         } else if outbound.message_type.trim().is_empty() {
@@ -1144,7 +1144,7 @@ impl KernelRouter {
             outbound
                 .targets
                 .iter()
-                .filter(|t| seen.insert((*t).clone()))
+                .filter(|t| seen.insert(t.as_str()))
                 .cloned()
                 .collect()
         };
@@ -1165,17 +1165,7 @@ impl KernelRouter {
         ) {
             Ok(value) => value,
             Err(error) => {
-                // 过期重放是来源域违反了提交契约（seq 已滑出去重窗口），不是基础设施失败。
-                let stale = matches!(
-                    &error,
-                    crate::services::storage::StorageError::StaleSubmission { .. }
-                );
-                let status = if stale {
-                    ContractStatus::ContractInvalid
-                } else {
-                    ContractStatus::ExecutionFailed
-                };
-                let code = if stale { "stale_submission" } else { "kernel_admission_failed" };
+                // The sequence has passed out of the replay window.
                 let logical = self.ledger.generate_message_id();
                 let ids: Vec<_> = targets
                     .iter()
@@ -1186,7 +1176,7 @@ impl KernelRouter {
                     self.send_to_instance_inner(authenticated_domain,Some(instance_id),KernelToDomainFrame::Receipt(MessageReceipt {
                         logical_id:logical.clone(),message_id:id.clone(),seq:outbound.seq,target:target.clone(),message_type:outbound.message_type.clone(),
                         policy: delivery,
-                        status,data:Some(json!({"error":code,"reason":error.to_string(),"persisted":false})),timestamp:now_millis(),
+                        status:ContractStatus::ContractInvalid,data:Some(json!({"error":"stale_submission","reason":error.to_string(),"persisted":false})),timestamp:now_millis(),
                     }), true);
                 }
                 return ids;
@@ -1314,23 +1304,7 @@ impl KernelRouter {
                 // the source gate. Lifecycle work may replace that very source domain;
                 // execute it outside the gate, without weakening pipe identity checks.
                 if let Some(supervisor) = self.supervisor() {
-                    if self
-                        .control_inflight
-                        .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                            (count < 32).then_some(count + 1)
-                        })
-                        .is_err()
-                    {
-                        if self.emit_kernel_internal_stages(
-                            authenticated_domain,
-                            outbound.seq,
-                            &kernel_msg,
-                        ) {
-                            self.complete_kernel_internal_target(authenticated_domain, &kernel_msg, ContractStatus::ExecutionFailed,
-                                Some(json!({"error":"supervisor_busy","reason":"Lifecycle control capacity reached"})));
-                        }
-                        continue;
-                    }
+                    self.control_inflight.fetch_add(1, Ordering::AcqRel);
                     let permit = ControlPermit {
                         count: Arc::clone(&self.control_inflight),
                     };

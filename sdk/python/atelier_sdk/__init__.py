@@ -60,7 +60,6 @@ def _open_endpoint(path, mode):
 TERMINAL = {"completed", "execution_failed", "target_invalid", "contract_invalid", "response_contract_invalid"}
 _MAX_IPC_FRAME = 16 * 1024 * 1024
 # 已停止等待、但帧已写入内核的提交，其回执归属最多保留这么多条；超出按先进先出丢弃并计数。
-_ORPHAN_LIMIT = 4096
 _UNSET: Any = object()
 
 
@@ -142,7 +141,6 @@ class AtelierDomain:
         """Create a client and open the inherited IPC endpoints when both are configured."""
         self.domain = domain
         # 显式超时后帧已经写进管道：内核仍可能回执，归属必须保留，不能丢弃内核发出的回执。
-        self._orphan_limit = _ORPHAN_LIMIT
 
         self._handlers = {}
         self._contracts = []
@@ -226,7 +224,7 @@ class AtelierDomain:
         future = loop.create_future()
         self._pending[seq] = {"targets": names, "ids": {}, "future": future}
         try:
-            self._write(
+            written = self._write(
                 {
                     "frame_type": "send",
                     "seq": seq,
@@ -236,10 +234,13 @@ class AtelierDomain:
                     "data": data,
                 }
             )
+            if written is False:
+                self._stats["local_backpressure"] += 1
+                raise DomainRequestError("local_backpressure", {"submitted": False, "reason": "transport closed"})
             ids = await asyncio.wait_for(asyncio.shield(future), None if timeout is None else timeout)
             return ids[0] if isinstance(targets, str) else ids
         except (asyncio.TimeoutError, asyncio.CancelledError):
-            # 本地已停止等待初始回执；有界地保留关联，不保证回执到达。
+            # 已提交的消息仍由内核处理，保留未取得的身份及在途结果。
             entry = self._pending.get(seq)
             if entry is not None:
                 self._remember_orphan(seq, entry)
@@ -248,14 +249,15 @@ class AtelierDomain:
             self._pending.pop(seq, None)
 
     def _remember_orphan(self, seq, entry):
-        if self._orphan_limit <= 0:
-            self._stats["dropped_orphan_receipts"] += 1
-            return
-        self._orphans[seq] = entry
-        while len(self._orphans) > self._orphan_limit:
-            oldest = next(iter(self._orphans))
-            self._orphans.pop(oldest, None)
-            self._stats["dropped_orphan_receipts"] += 1
+        for message_id in entry["ids"].values():
+            result = self._results.get(message_id)
+            if result is not None:
+                result["orphan"] = True
+                if result["future"].done() and not result["waiters"]:
+                    self._results.pop(message_id)
+        if len(entry["ids"]) < len(entry["targets"]):
+            entry["future"].cancel()
+            self._orphans[seq] = entry
 
     async def request(self, target, message_type, params=None, data=_UNSET, *, timeout=None):
         """Submit and return the completed receipt, releasing the local result on exit.
@@ -295,7 +297,7 @@ class AtelierDomain:
             return receipt
         finally:
             entry["waiters"] -= 1
-            if observed and not entry["waiters"]:
+            if (observed or (entry["orphan"] and entry["future"].done())) and not entry["waiters"]:
                 self._results.pop(message_id, None)
 
     async def wait_results(self, message_ids, *, timeout=None):
@@ -878,6 +880,8 @@ class AtelierDomain:
     def shutdown(self):
         """Mark this client closed and schedule completion of its run wait when active."""
         self._closed = True
+        if self._loop is not None and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(self._fail_pending_on_transport_close, "sdk closed")
         if self._done is not None and not self._done.done() and self._loop is not None:
             self._loop.call_soon_threadsafe(self._done.set_result, True)
 
@@ -891,7 +895,7 @@ class AtelierDomain:
     def _write(self, frame, *, handler_result=False):
         if self._closed or self._write_pipe is None:
             self._stats["dropped_frames"] += 1
-            return
+            return False
         try:
             encoded = json.dumps(frame, ensure_ascii=False, allow_nan=not handler_result)
             line = (encoded + "\n").encode("utf-8")
@@ -914,6 +918,7 @@ class AtelierDomain:
             line = (json.dumps(failure, ensure_ascii=False) + "\n").encode("utf-8")
         with self._lock:
             self._write_pipe.write(line)
+        return True
 
     def _deliver_sync_receipt(self, frame):
         """同步桥回执在 reader 线程直接交付，避免 close/open 阻塞事件循环。"""
@@ -1041,6 +1046,7 @@ class AtelierDomain:
                 "target": target,
                 "future": self._loop.create_future(),
                 "waiters": 0,
+                "orphan": seq in self._orphans,
             }
             claimed = True
             if len(entry["ids"]) == len(entry["targets"]):
@@ -1049,10 +1055,11 @@ class AtelierDomain:
                 self._orphans.pop(seq, None)
         result = self._results.get(message_id)
         if result and result["target"] == target and not result["future"].done() and status in TERMINAL:
-            # 结果不自动过期：取走或用 forget_result 释放，寿命由域自己决定。
             result["future"].set_result(frame)
+            if result["orphan"] and not result["waiters"]:
+                self._results.pop(message_id)
         if not claimed and not result:
-            # 回执找不到任何归属（超出孤儿窗口、或来自其他代际）：计数，不静默。
+            # 回执找不到当前连接的待处理归属。
             self._stats["unmatched_receipts"] += 1
 
     async def _dispatch(self, frame):

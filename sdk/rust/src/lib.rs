@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet},
     future::Future,
     io,
     pin::Pin,
@@ -14,7 +14,6 @@ use tokio::{
     sync::{mpsc, oneshot, watch},
 };
 
-const ORPHAN_LIMIT: usize = 4096;
 const MAX_IPC_FRAME: usize = 16 * 1024 * 1024;
 // One serialized transport buffer; no business admission quota or drop-on-full policy.
 const WRITE_BUFFER: usize = 1;
@@ -119,14 +118,14 @@ type ReceiptResult = Result<Receipt>;
 struct Submission {
     targets: Vec<String>,
     ids: HashMap<String, String>,
-    tx: watch::Sender<Option<SubmissionResult>>,
-    orphan: bool,
+    tx: Option<watch::Sender<Option<SubmissionResult>>>,
 }
 struct Entry {
     target: String,
     tx: watch::Sender<Option<ReceiptResult>>,
     waiters: usize,
     consumed: bool,
+    orphan: bool,
 }
 #[derive(Default)]
 struct State {
@@ -135,7 +134,7 @@ struct State {
     started: bool,
     closed: bool,
     pending: HashMap<u64, Submission>,
-    orphans: VecDeque<u64>,
+    orphans: usize,
     results: HashMap<String, Entry>,
     stats: TransportStats,
 }
@@ -154,21 +153,24 @@ struct Inner {
 #[derive(Clone)]
 pub struct AtelierDomain(Arc<Inner>);
 
-struct SubmissionGuard { domain: AtelierDomain, seq: u64 }
+struct SubmissionGuard { domain: AtelierDomain, seq: u64, returned_ids: bool }
 impl Drop for SubmissionGuard {
     fn drop(&mut self) {
         let mut s = self.domain.0.state.lock().unwrap();
-        if let Some(p) = s.pending.get_mut(&self.seq) {
-            if p.orphan { return; }
-            p.orphan = true;
-            s.orphans.push_back(self.seq);
-            while s.orphans.len() > ORPHAN_LIMIT {
-                if let Some(seq) = s.orphans.pop_front() {
-                    if s.pending.remove(&seq).is_some() {
-                        s.stats.dropped_orphan_receipts += 1;
-                    }
+        let Some(mut submission) = s.pending.remove(&self.seq) else { return; };
+        if self.returned_ids { return; }
+        for id in submission.ids.values() {
+            if let Some(entry) = s.results.get_mut(id) {
+                entry.orphan = true;
+                if entry.waiters == 0 && entry.tx.borrow().is_some() {
+                    s.results.remove(id);
                 }
             }
+        }
+        if submission.ids.len() < submission.targets.len() {
+            submission.tx = None;
+            s.pending.insert(self.seq, submission);
+            s.orphans += 1;
         }
     }
 }
@@ -179,7 +181,7 @@ impl Drop for WaitGuard {
         if let Some(e) = s.results.get_mut(&self.id) {
             e.waiters -= 1;
             e.consumed |= self.observed;
-            if e.waiters == 0 && e.consumed {
+            if e.waiters == 0 && (e.consumed || (e.orphan && e.tx.borrow().is_some())) {
                 s.results.remove(&self.id);
             }
         }
@@ -259,8 +261,8 @@ impl AtelierDomain {
     pub fn stats(&self) -> TransportStats {
         let s = self.0.state.lock().unwrap();
         let mut t = s.stats.clone();
-        t.pending = s.pending.len() - s.orphans.len();
-        t.orphans = s.orphans.len();
+        t.pending = s.pending.len() - s.orphans;
+        t.orphans = s.orphans;
         t.results = s.results.len();
         t
     }
@@ -305,10 +307,9 @@ impl AtelierDomain {
     /// Return message IDs in deduplicated target order. An empty target list is invalid_request.
     /// The timeout covers both enqueue and initial receipts. None sets no deadline.
     pub async fn send_many(&self, targets: &[&str], message_type: &str, params: Value, data: Value, timeout: Option<Duration>) -> Result<Vec<String>> {
-        let mut names = Vec::new();
-        for t in targets {
-            if !names.iter().any(|n: &String| n.as_str() == *t) { names.push((*t).to_owned()); }
-        }
+        let mut seen = HashSet::new();
+        let names: Vec<_> = targets.iter().copied().filter(|target| seen.insert(*target))
+            .map(str::to_owned).collect();
         if names.is_empty() {
             return Err(DomainRequestError::local("invalid_request", json!({"reason":"targets required"})));
         }
@@ -321,13 +322,15 @@ impl AtelierDomain {
             let seq = s.next_seq;
             s.next_seq += 1;
             let frame=json!({"frame_type":"send","seq":seq,"targets":names,"message_type":message_type,"params":params,"data":data});
-            s.pending.insert(seq, Submission { targets:names, ids:HashMap::new(), tx, orphan:false });
+            s.pending.insert(seq, Submission { targets:names, ids:HashMap::new(), tx:Some(tx) });
             permit.send(Outbound{frame,written:None});
             seq
         };
-        let _guard = SubmissionGuard { domain:self.clone(), seq };
+        let mut guard = SubmissionGuard { domain:self.clone(), seq, returned_ids:false };
         // Once queued, delivery may be uncertain on timeout. Never authorize a blind resend.
-        wait_value(rx, timeout.map(|t|t.saturating_sub(started.elapsed()))).await
+        let result = wait_value(rx, timeout.map(|t|t.saturating_sub(started.elapsed()))).await;
+        guard.returned_ids = result.is_ok();
+        result
     }
     /// Return the completed receipt or DomainRequestError for an unknown ID or failed terminal receipt.
     /// None sets no deadline. A local timeout keeps the result available for a later wait.
@@ -395,29 +398,39 @@ impl AtelierDomain {
         }
         let mut claimed = false;
         if let Some(seq) = r.seq {
-            let mut finished = false;
+            let mut orphan = false;
+            let mut orphan_complete = false;
             if let Some(p) = s.pending.get_mut(&seq) {
                 if p.targets.contains(&r.target) && !p.ids.contains_key(&r.target) {
                     p.ids.insert(r.target.clone(),r.message_id.clone());
                     claimed = true;
-                    finished = p.ids.len() == p.targets.len();
+                    orphan = p.tx.is_none();
+                    if p.ids.len() == p.targets.len() {
+                        if let Some(tx) = &p.tx {
+                            let ids = p.targets.iter().map(|target| p.ids[target].clone()).collect();
+                            tx.send_replace(Some(Ok(ids)));
+                        } else {
+                            orphan_complete = true;
+                        }
+                    }
                 }
             }
             if claimed {
                 let (tx,_) = watch::channel(None);
-                s.results.insert(r.message_id.clone(), Entry { target:r.target.clone(),tx,waiters:0,consumed:false });
+                s.results.insert(r.message_id.clone(), Entry { target:r.target.clone(),tx,waiters:0,consumed:false,orphan });
             }
-            if finished {
-                if let Some(p) = s.pending.remove(&seq) {
-                    let ids = p.targets.iter().map(|t| p.ids[t].clone()).collect();
-                    p.tx.send_replace(Some(Ok(ids)));
-                    s.orphans.retain(|v| *v != seq);
-                }
+            if orphan_complete {
+                s.pending.remove(&seq);
+                s.orphans -= 1;
             }
         }
         if let Some(e) = s.results.get(&r.message_id) {
             if e.target == r.target && terminal(&r.status) && e.tx.borrow().is_none() {
-                e.tx.send_replace(Some(Ok(r)));
+                if e.orphan && e.waiters == 0 {
+                    s.results.remove(&r.message_id);
+                } else {
+                    e.tx.send_replace(Some(Ok(r)));
+                }
             }
         } else if !claimed {
             s.stats.unmatched_receipts += 1;
@@ -430,8 +443,10 @@ impl AtelierDomain {
         s.stats.transport_closed = failure;
         s.writer.take();
         let err = DomainRequestError::local("transport_closed", json!({"submitted":true,"reason":reason}));
-        for (_,p) in s.pending.drain() { p.tx.send_replace(Some(Err(err.clone()))); }
-        s.orphans.clear();
+        for (_,p) in s.pending.drain() {
+            if let Some(tx) = p.tx { tx.send_replace(Some(Err(err.clone()))); }
+        }
+        s.orphans = 0;
         for (_,e) in s.results.drain() {
             if e.tx.borrow().is_none() { e.tx.send_replace(Some(Err(err.clone()))); }
         }

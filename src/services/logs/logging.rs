@@ -612,9 +612,7 @@ impl KernelLogHub {
                 let mut progress_map = self.active_progress.lock();
                 if record.done {
                     progress_map.remove(&key);
-                } else if (progress_map.len() < 1024 || progress_map.contains_key(&key))
-                    && serde_json::to_vec(&record).is_ok_and(|bytes| bytes.len() <= 65_536)
-                {
+                } else {
                     progress_map.insert(key.clone(), record.clone());
                 }
             }
@@ -902,6 +900,25 @@ mod persistence_independence_test {
 #[cfg(test)]
 mod progress_state_tests {
     use super::*;
+
+    #[test]
+    fn progress_keeps_live_keys_past_the_old_count_and_size_limits() {
+        let hub = KernelLogHub::new(None).unwrap();
+        for index in 0..1025 {
+            hub.reinject_from(LogRecord {
+                key: Some(format!("job{index}")),
+                source_domain: Some("worker".into()),
+                message: if index == 1024 { "x".repeat(70_000) } else { String::new() },
+                ephemeral: true,
+                ..LogRecord::default()
+            }, Some(7));
+        }
+        let active = hub.active_progress();
+        assert_eq!(active.len(), 1025);
+        assert!(active.iter().any(|record| record.message.len() == 70_000));
+        hub.clear_instance_progress("worker", 7);
+        assert!(hub.active_progress().is_empty());
+    }
     #[test]
     fn terminal_states_clear_before_broadcast_and_preserve_fraction() {
         for state in [
