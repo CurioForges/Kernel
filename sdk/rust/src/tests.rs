@@ -44,11 +44,65 @@ async fn orphan_and_late_receipt(){
     let f=next(&mut r).await;
     assert_eq!(job.await.unwrap().unwrap_err().status,"local_timeout");
     assert_eq!(d.stats().orphans,1);
-    push(&mut w,json!({"frame_type":"receipt","message_id":"late","target":"b.echo","seq":f["seq"],"status":"completed","data":{"ok":true}})).await;
+    push(&mut w,json!({"frame_type":"receipt","message_id":"late","target":"b.echo","seq":f["seq"],"status":"sent"})).await;
     for _ in 0..100 {if d.stats().results==1{break;}tokio::time::sleep(Duration::from_millis(2)).await;}
-    assert_eq!(d.wait_result("late",None).await.unwrap().data["ok"],true);
+    let (result, ()) = tokio::join!(d.wait_result("late", None), push(&mut w, json!({
+        "frame_type":"receipt","message_id":"late","target":"b.echo","status":"completed","data":{"ok":true}
+    })));
+    assert_eq!(result.unwrap().data["ok"], true);
     assert_eq!(d.stats().orphans,0);
+    assert_eq!(d.stats().results,0);
     d.shutdown();
+}
+
+#[tokio::test]
+async fn orphans_survive_old_limit_and_release_on_receipts_and_shutdown() {
+    let domain = AtelierDomain::new("a");
+    let (mut reader, _writer) = connect_mock(&domain);
+    let mut first_seq = None;
+    for _ in 0..4097 {
+        let client = domain.clone();
+        let job = tokio::spawn(async move {
+            client.send_many(&["b.echo", "b.other"], "Echo", json!({}), json!({}), None).await
+        });
+        let frame = next(&mut reader).await;
+        first_seq.get_or_insert(frame["seq"].as_u64().unwrap());
+        job.abort();
+        assert!(job.await.unwrap_err().is_cancelled());
+    }
+    assert_eq!(domain.stats().orphans, 4097);
+    let receive = |id, target, status| domain.handle_frame(json!({"frame_type":"receipt",
+        "message_id":id,"target":target,"status":status,"seq":first_seq}));
+    receive("wrong", "unknown.target", "sent");
+    receive("oldest", "b.echo", "started");
+    assert_eq!(domain.stats().results, 1);
+    receive("oldest", "b.echo", "completed");
+    assert_eq!(domain.stats().results, 0);
+    assert_eq!(domain.stats().orphans, 4097);
+    receive("other", "b.other", "target_invalid");
+    assert_eq!(domain.stats().orphans, 4096);
+    assert_eq!(domain.stats().results, 0);
+    assert_eq!(domain.stats().dropped_orphan_receipts, 0);
+    assert_eq!(domain.stats().unmatched_receipts, 1);
+    domain.shutdown();
+    assert_eq!(domain.stats().orphans, 0);
+}
+
+#[tokio::test]
+async fn closing_after_initial_receipt_preserves_the_confirmed_identity() {
+    let domain = AtelierDomain::new("a");
+    let (mut reader, _writer) = connect_mock(&domain);
+    let client = domain.clone();
+    let job = tokio::spawn(async move {
+        client.send("b.echo", "Echo", json!({}), json!({}), None).await
+    });
+    let frame = next(&mut reader).await;
+    domain.handle_frame(json!({"frame_type":"receipt", "message_id":"confirmed",
+        "target":"b.echo", "status":"sent", "seq":frame["seq"]}));
+    domain.shutdown();
+    assert_eq!(job.await.unwrap().unwrap(), "confirmed");
+    assert_eq!(domain.stats().pending, 0);
+    assert_eq!(domain.stats().results, 0);
 }
 #[tokio::test]
 async fn multi_target_terminal_errors_and_dedup(){

@@ -85,7 +85,7 @@ impl ControlClient {
 }
 
 #[test]
-fn authorized_control_sessions_reuse_bounded_capacity_and_close() {
+fn control_serves_more_than_sixteen_concurrent_sessions_and_closes_them() {
     let kernel = Arc::new(AtelierKernel::new_in_memory().unwrap());
     let id = uuid::Uuid::new_v4().simple();
     let channel = control::spawn(
@@ -110,25 +110,12 @@ fn authorized_control_sessions_reuse_bounded_capacity_and_close() {
     let challenger_path = path.clone();
     let waiting = thread::spawn(move || {
         let mut client = ControlClient::connect(&challenger_path);
-        client.send("hello", json!({"token": "fixture"}));
-        tx.send(()).unwrap();
+        let response = client.call("hello", json!({"token": "fixture"}));
+        let _ = tx.send(response);
         client
     });
-    // The operating system can hold a pending connection while all workers are busy.
-    rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    let mut client = waiting.join().unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let response = thread::spawn(move || {
-        tx.send(client.receive()).unwrap();
-        client
-    });
-    assert_eq!(
-        rx.recv_timeout(Duration::from_millis(200)),
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-    );
-    drop(sessions.pop());
     assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap()["ok"], true);
-    drop(response.join().unwrap());
+    sessions.push(waiting.join().unwrap());
     for _ in 0..24 {
         let mut client = connect(&path);
         assert_eq!(client.call("ping", json!({}))["data"]["pong"], true);
@@ -369,10 +356,9 @@ fn control_detach_unloads_domain_from_supervisor_router_and_observer() {
     assert!(kernel.supervisor().stop_process_domain("ephemeral_probe"));
     let detached2 = client.call("detach", json!({ "domain": "ephemeral_probe" }));
     assert_eq!(detached2["ok"], json!(true));
-    assert_eq!(
-        detached2["data"],
-        json!({ "domain": "ephemeral_probe", "was_running": false })
-    );
+    assert_eq!(detached2["data"]["domain"], "ephemeral_probe");
+    assert_eq!(detached2["data"]["was_running"], false);
+    uuid::Uuid::parse_str(detached2["data"]["operation_id"].as_str().unwrap()).unwrap();
     assert!(kernel.supervisor().get_spec("ephemeral_probe").is_none());
 
     channel.stop();
@@ -715,6 +701,9 @@ asyncio.run(domain.run_async(on_start=start))
         assert_eq!(reply["error"], "update_failed", "{mode}: {reply}");
         if mode == "error" {
             assert!(reply.to_string().contains("candidate startup rejected"), "{reply}");
+        }
+        if mode == "timeout" {
+            assert_eq!(reply["diagnostics"]["stage"], "application_readiness_timeout", "{reply}");
         }
         assert_eq!(call_pid(), active_pid, "{mode} replaced the serving generation");
         let pid = candidate_pid(mode);

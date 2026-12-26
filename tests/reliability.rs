@@ -11,3 +11,6 @@ mod regressions;
 mod adversarial;
 #[path = "cases/reliability/storage_indexes.rs"]
 mod storage_indexes;
+
+#[path = "cases/reliability/wal_checkpoint.rs"]
+mod wal_checkpoint;

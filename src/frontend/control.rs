@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 
 use crate::AtelierKernel;
 use crate::core::protocol::DomainStatus;
+use crate::diag::process_diagnostics::ProcessDiagnostics;
 use crate::edge::endpoint::{ControlListener, ControlStream};
 use crate::supervisor::{DetachOutcome, DomainSupervisor};
 use crate::supervisor::config::{DomainProcessSpec, SupervisorError};
@@ -31,9 +32,6 @@ const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 /// 单次管道读取的块大小。
 const READ_CHUNK: usize = 8 * 1024;
 
-/// Active sessions per control endpoint. The OS holds any pending connections.
-const MAX_SESSIONS: usize = 16;
-
 /// 无 spec 滚动更新的默认超时（毫秒）。
 const DEFAULT_UPDATE_TIMEOUT_MS: u64 = 5_000;
 
@@ -43,7 +41,7 @@ static STARTED_AT: OnceLock<Instant> = OnceLock::new();
 /// 与 [`STARTED_AT`] 对应的 RFC3339 时间戳，供 `hello` 回报。
 static STARTED_ISO: OnceLock<String> = OnceLock::new();
 
-/// Owns the control listener and its bounded group of session workers.
+/// Owns the control listener and its session workers.
 pub struct ControlChannel {
     path: String,
     stop: Arc<AtomicBool>,
@@ -113,7 +111,7 @@ pub fn spawn(
     let _ = STARTED_AT.set(Instant::now());
     let _ = STARTED_ISO.set(chrono::Utc::now().to_rfc3339());
 
-    let listener = ControlListener::bind(&path, MAX_SESSIONS + 1)?;
+    let listener = ControlListener::bind(&path)?;
     let stop = Arc::new(AtomicBool::new(false));
     let host = Arc::new(ControlHost {
         supervisor: Arc::clone(kernel.supervisor()),
@@ -148,10 +146,6 @@ fn accept_loop(
             } else {
                 i += 1;
             }
-        }
-        if workers.len() == MAX_SESSIONS {
-            thread::sleep(Duration::from_millis(10));
-            continue;
         }
         match listener.accept(&|| host.stopping()) {
             Ok(stream) if !host.stopping() => {
@@ -365,12 +359,67 @@ fn dispatch(host: &ControlHost, session: &mut Session, request: &Value) -> (Valu
     }
 
     match op {
-        "ping" => (ok_response(id, json!({ "pong": true, "uptime_ms": uptime_ms() })), Next::Continue),
-        "attach" => attach(&host.supervisor, id, request),
-        "detach" => detach(&host.supervisor, id, request),
-        "update" => update(&host.supervisor, id, request),
-        "list" => (ok_response(id, list_domains(&host.supervisor)), Next::Continue),
-        "snapshot" => (ok_response(id, snapshot(host)), Next::Continue),
+        "ping" => (
+            ok_response(id, json!({ "pong": true, "uptime_ms": uptime_ms() })),
+            Next::Continue,
+        ),
+        "attach" | "detach" | "update" => {
+            let (operation, domain) = match op {
+                "attach" => ("attach", request["spec"]["domain_id"].as_str()),
+                "detach" => ("detach", request["domain"].as_str()),
+                _ => ("update", request["domain"].as_str()),
+            };
+            let diagnostics = ProcessDiagnostics::operation(host.supervisor.router().logger(), operation, domain);
+            let (mut response, next) = match operation {
+                "attach" => attach(&host.supervisor, id, request, &diagnostics),
+                "detach" => detach(&host.supervisor, id, request, &diagnostics),
+                _ => update(&host.supervisor, id, request, &diagnostics),
+            };
+            if response["ok"] == true {
+                response["data"]["operation_id"] = json!(diagnostics.id);
+            } else {
+                if !diagnostics.has_fault() {
+                    let stage = match response["error"].as_str() {
+                        Some("invalid_spec" | "invalid_frame") => "validation",
+                        Some("already_attached" | "unknown_domain") => "domain_lookup",
+                        Some("shutting_down") => "shutdown",
+                        _ => "lifecycle_operation",
+                    };
+                    diagnostics.record(stage, json!({"message":response["message"]}), true);
+                }
+                response["diagnostics"] = diagnostics.receipt(true);
+            }
+            (response, next)
+        }
+        "list" => (
+            ok_response(id, list_domains(&host.supervisor)),
+            Next::Continue,
+        ),
+        "snapshot" => match request.get("domain") {
+            None => (ok_response(id, snapshot(host)), Next::Continue),
+            Some(Value::String(domain)) => {
+                let data =
+                    host.supervisor.inspect_domain(domain, |state| {
+                        state.map(|state| json!({
+                        "domain_id":domain, "pid":state.pid(),
+                        "status":status_value(host.supervisor.router().domain_status(domain)),
+                        "restarts":state.restart_count(),
+                        "operation_id":state.operation_id(),
+                    }))
+                    });
+                let response = match data {
+                    Some(data) => ok_response(id, data),
+                    None => {
+                        error_response(id, "unknown_domain", format!("no such domain {domain:?}"))
+                    }
+                };
+                (response, Next::Continue)
+            }
+            Some(_) => (
+                error_response(id, "invalid_frame", "snapshot domain must be a string"),
+                Next::Continue,
+            ),
+        },
         "handlers" => {
             let result = host.supervisor.router().query_handlers(request);
             let response = match result {
@@ -390,7 +439,12 @@ fn dispatch(host: &ControlHost, session: &mut Session, request: &Value) -> (Valu
     }
 }
 
-fn attach(supervisor: &DomainSupervisor, id: Value, request: &Value) -> (Value, Next) {
+fn attach(
+    supervisor: &DomainSupervisor,
+    id: Value,
+    request: &Value,
+    diagnostics: &Arc<ProcessDiagnostics>,
+) -> (Value, Next) {
     if supervisor.is_shutting_down() {
         return (
             error_response(id, "shutting_down", "kernel is shutting down"),
@@ -421,7 +475,7 @@ fn attach(supervisor: &DomainSupervisor, id: Value, request: &Value) -> (Value, 
     }
 
     let domain = spec.domain_id.clone();
-    match supervisor.attach_process_domain(spec) {
+    match supervisor.attach_process_domain(spec, diagnostics) {
         Ok(None) => (
             error_response(
                 id,
@@ -434,18 +488,31 @@ fn attach(supervisor: &DomainSupervisor, id: Value, request: &Value) -> (Value, 
             ok_response(id, json!({ "domain": domain, "pid": pid })),
             Next::Continue,
         ),
-        Err(error) => (error_response(id, "spawn_failed", error.to_string()), Next::Continue),
+        Err(error) => {
+            if !diagnostics.has_fault() {
+                diagnostics.record_error("launch", &error, true);
+            }
+            (
+                error_response(id, "spawn_failed", error.to_string()),
+                Next::Continue,
+            )
+        }
     }
 }
 
-fn detach(supervisor: &DomainSupervisor, id: Value, request: &Value) -> (Value, Next) {
+fn detach(
+    supervisor: &DomainSupervisor,
+    id: Value,
+    request: &Value,
+    diagnostics: &Arc<ProcessDiagnostics>,
+) -> (Value, Next) {
     let Some(domain) = request.get("domain").and_then(Value::as_str) else {
         return (
             error_response(id, "invalid_frame", "detach requires a string \"domain\" field"),
             Next::Continue,
         );
     };
-    let outcome = supervisor.detach_process_domain_result(domain);
+    let outcome = supervisor.detach_process_domain_result(domain, diagnostics);
     (detach_response(id, domain, outcome), Next::Continue)
 }
 
@@ -465,7 +532,12 @@ fn detach_response(id: Value, domain: &str, outcome: DetachOutcome) -> Value {
     }
 }
 
-fn update(supervisor: &DomainSupervisor, id: Value, request: &Value) -> (Value, Next) {
+fn update(
+    supervisor: &DomainSupervisor,
+    id: Value,
+    request: &Value,
+    diagnostics: &Arc<ProcessDiagnostics>,
+) -> (Value, Next) {
     let Some(domain) = request.get("domain").and_then(Value::as_str) else {
         return (
             error_response(id, "invalid_frame", "update requires a string \"domain\" field"),
@@ -509,18 +581,14 @@ fn update(supervisor: &DomainSupervisor, id: Value, request: &Value) -> (Value, 
             }
         },
     };
-    let probe_handler = request.get("probe_handler").and_then(Value::as_str);
+
     let timeout_ms = request
         .get("timeout_ms")
         .and_then(Value::as_u64)
         .unwrap_or(DEFAULT_UPDATE_TIMEOUT_MS);
 
-    match supervisor.update_process_domain(
-        domain,
-        spec,
-        probe_handler,
-        Duration::from_millis(timeout_ms),
-    ) {
+    match supervisor.update_operation(domain, spec, Duration::from_millis(timeout_ms), diagnostics)
+    {
         Ok(result) => {
             let mut data = json!({
                 "domain": result.domain_id,
@@ -538,10 +606,15 @@ fn update(supervisor: &DomainSupervisor, id: Value, request: &Value) -> (Value, 
             error_response(id, "unknown_domain", format!("no such domain {domain:?}")),
             Next::Continue,
         ),
-        Err(error) => (
-            error_response(id, "update_failed", error.to_string()),
-            Next::Continue,
-        ),
+        Err(error) => {
+            if !diagnostics.has_fault() {
+                diagnostics.record_error("update_validation", &error, true);
+            }
+            (
+                error_response(id, "update_failed", error.to_string()),
+                Next::Continue,
+            )
+        }
     }
 }
 
@@ -591,7 +664,7 @@ fn snapshot(host: &ControlHost) -> Value {
     json!({
         "domains": domains,
         "routes": routes,
-        // Observation counters describe the bounded stream, not business traffic.
+        // These counters describe generation and enqueue of observation events.
         "messages": {
             "emitted": observer.emitted_total(),
             "dropped": observer.dropped_total(),

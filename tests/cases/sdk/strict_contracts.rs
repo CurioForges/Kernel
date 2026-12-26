@@ -72,6 +72,27 @@ def terminal_encoding(msg):
         raise DomainExecutionFailed(payload)
     return payload
 
+async def sized_response(msg):
+    if msg.data.get("disconnect"):
+        domain._write_pipe.close()
+        await asyncio.sleep(60)
+    failure = msg.data.get("failure", False)
+    frame = {"frame_type": "receipt", "message_id": msg.message_id, "target": msg.target,
+             "status": "execution_failed" if failure else "completed", "data": {"payload": ""}}
+    size = msg.data["wire_bytes"] - len(json.dumps(frame).encode("utf-8")) - 1
+    payload = {"payload": "\u00e9" * (size // 2) + "x" * (size % 2)}
+    if failure:
+        raise DomainExecutionFailed(payload)
+    return payload
+
+async def sized_bridge(msg):
+    try:
+        receipt = await domain.request("fixture.sized_response", "SizedResponse", {}, msg.data)
+        payload = receipt["data"]["payload"]
+        return {"status": receipt["status"], "payload_bytes": len(payload.encode("utf-8"))}
+    except DomainRequestError as error:
+        return {"status": error.status, "data": error.data, "message_id": error.message_id}
+
 async def bridge(msg):
     query = await domain.query_handlers(target="fixture.exercise")
     version = query["handlers"][0]["contract"]["version"]
@@ -104,14 +125,14 @@ for definition in config["handlers"]:
     domain.handler(name, definition)({
         "read": lambda msg: {"calls": calls}, "bridge": bridge, "discover": discover, "scalar": lambda msg: msg.data,
         "collision": lambda msg: msg.data, "events": lambda msg: list(events),
-        "terminal_encoding": terminal_encoding,
+        "terminal_encoding": terminal_encoding, "sized_response": sized_response, "sized_bridge": sized_bridge,
     }.get(name, exercise))
 asyncio.run(domain.run_async(on_start=start))
 "#;
 
 const NODE: &str = r#"
 const fs = require("node:fs");
-const { AtelierDomain, DomainExecutionFailed } = require(process.argv[1]);
+const { AtelierDomain, DomainExecutionFailed, DomainRequestError } = require(process.argv[1]);
 const config = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const prefix = process.argv[3];
 const domain = new AtelierDomain("fixture");
@@ -181,6 +202,24 @@ function terminalEncoding(msg) {
     if (failure) throw new DomainExecutionFailed(payload);
     return payload;
 }
+function sizedResponse(msg) {
+    const { wire_bytes: wireBytes, failure } = msg.data;
+    const frame = { frame_type: "receipt", message_id: msg.message_id, target: msg.target,
+        status: failure ? "execution_failed" : "completed", data: { payload: "" } };
+    const size = wireBytes - Buffer.byteLength(JSON.stringify(frame), "utf8") - 1;
+    const payload = { payload: "\u00e9".repeat(Math.floor(size / 2)) + "x".repeat(size % 2) };
+    if (failure) throw new DomainExecutionFailed(payload);
+    return payload;
+}
+async function sizedBridge(msg) {
+    try {
+        const receipt = await domain.request("fixture.sized_response", "SizedResponse", {}, msg.data);
+        return { status: receipt.status, payload_bytes: Buffer.byteLength(receipt.data.payload, "utf8") };
+    } catch (error) {
+        if (!(error instanceof DomainRequestError)) throw error;
+        return { status: error.status, data: error.data, message_id: error.message_id };
+    }
+}
 async function bridge(msg) {
     const query = await domain.queryHandlers({ target: "fixture.exercise" });
     const version = query.handlers[0].contract.version;
@@ -196,6 +235,7 @@ async function bridge(msg) {
 const callbacks = {
     read: () => ({ calls }), bridge, discover, scalar: msg => msg.data,
     collision: msg => msg.data, events: () => events.slice(), terminal_encoding: terminalEncoding,
+    sized_response: sizedResponse, sized_bridge: sizedBridge,
 };
 for (const definition of config.handlers) {
     domain.handler(definition.name, callbacks[definition.name] || exercise, definition);
@@ -319,7 +359,16 @@ fn wait(mut condition: impl FnMut() -> bool) {
 }
 
 fn receipt(client: &DomainPipeClient, id: &str, status: Option<Status>) -> MessageReceipt {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    receipt_with_timeout(client, id, status, Duration::from_secs(5))
+}
+
+fn receipt_with_timeout(
+    client: &DomainPipeClient,
+    id: &str,
+    status: Option<Status>,
+    timeout: Duration,
+) -> MessageReceipt {
+    let deadline = Instant::now() + timeout;
     loop {
         let frame = client
             .recv_frame_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -981,6 +1030,185 @@ fn sdk_handler_terminal_receipts() {
         std::fs::remove_dir_all(dir).unwrap();
     }
     assert!(failures.is_empty(), "terminal receipt failures: {failures:?}");
+}
+
+#[test]
+#[ignore = "requires built Rust SDK example and Python/Node runtimes; invoked by Rust SDK CI"]
+fn sdk_ipc_response_limit_isolates_the_original_call() {
+    const LIMIT: usize = 16 * 1024 * 1024;
+    let target = "fixture.sized_response";
+    for sdk in [Sdk::Python, Sdk::Node, Sdk::Rust] {
+        let dir = tempfile::tempdir().unwrap();
+        let kernel = AtelierKernel::new_in_memory().unwrap();
+        let mut handlers = definitions(1);
+        handlers.as_array_mut().unwrap().extend([
+            sized_handler("sized_response", "SizedResponse"),
+            sized_handler("sized_bridge", "SizedBridge"),
+        ]);
+        let mut process = spec(sdk, dir.path(), "size", handlers, false);
+        process.auto_restart = true;
+        let pid = kernel.spawn_process_domain(process).unwrap();
+        wait(|| kernel.router().active_routes().iter().any(|r| r == target));
+        let generation = kernel.router().domain_instance_id("fixture").unwrap();
+        let routes = kernel.router().active_routes();
+        let client = kernel.attach_domain("caller");
+
+        let ordinary = call(
+            &client,
+            "fixture.exercise",
+            "Exercise",
+            json!({"value": 42}),
+        );
+        assert_eq!(ordinary.status, Status::Completed);
+        assert_eq!(ordinary.data, Some(json!({"value": 42})));
+
+        let near_limit_id = client.send_one(
+            vec!["fixture.sized_bridge".into()],
+            "SizedBridge",
+            json!({}),
+            json!({"wire_bytes": LIMIT - 512}),
+        );
+        let near_limit =
+            receipt_with_timeout(&client, &near_limit_id, None, Duration::from_secs(45));
+        assert_eq!(near_limit.status, Status::Completed);
+        let near_limit = near_limit.data.unwrap();
+        assert_eq!(near_limit["status"], "completed");
+        assert!(near_limit["payload_bytes"].as_u64().unwrap() > (LIMIT - 1024) as u64);
+
+        let concurrent = client.send_one(
+            vec!["fixture.exercise".into()],
+            "Exercise",
+            json!({}),
+            json!({"action": "hold", "value": 7}),
+        );
+        receipt(&client, &concurrent, Some(Status::Started));
+        for (wire_bytes, failure) in [(LIMIT + 1, false), (LIMIT + 1024, true)] {
+            let rejected = call(
+                &client,
+                target,
+                "SizedResponse",
+                json!({"wire_bytes": wire_bytes, "failure": failure}),
+            );
+            let expected = json!({
+                "error": "response_too_large", "actual_bytes": wire_bytes, "limit_bytes": LIMIT,
+            });
+            assert_eq!(rejected.status, Status::ExecutionFailed);
+            assert_eq!(rejected.target, target);
+            assert_eq!(rejected.data.as_ref(), Some(&expected));
+            let stored = kernel
+                .ledger()
+                .get_persisted_record(&rejected.message_id)
+                .unwrap();
+            assert_eq!(
+                (stored.status, stored.data),
+                (rejected.status, rejected.data)
+            );
+            assert_eq!(
+                kernel
+                    .observer()
+                    .snapshot()
+                    .iter()
+                    .filter(|event| {
+                        event.message_id == rejected.message_id && event.status.is_terminal()
+                    })
+                    .count(),
+                1
+            );
+        }
+
+        let forwarded_id = client.send_one(
+            vec!["fixture.sized_bridge".into()],
+            "SizedBridge",
+            json!({}),
+            json!({"wire_bytes": LIMIT}),
+        );
+        let forwarded = receipt_with_timeout(&client, &forwarded_id, None, Duration::from_secs(45));
+        assert_eq!(forwarded.status, Status::Completed);
+        let forwarded = forwarded.data.unwrap();
+        assert_eq!(forwarded["status"], "execution_failed");
+        let error = &forwarded["data"];
+        assert_eq!(error["error"], "response_too_large");
+        assert_eq!(error["limit_bytes"], LIMIT);
+        let actual = error["actual_bytes"].as_u64().unwrap();
+        assert!(actual > LIMIT as u64, "{sdk:?}: {forwarded}");
+        let stored = kernel
+            .ledger()
+            .get_persisted_record(forwarded["message_id"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(stored.status, Status::ExecutionFailed);
+        assert_eq!(stored.data.as_ref(), Some(error));
+
+        std::fs::write(dir.path().join("size.reply"), "").unwrap();
+        let unaffected = receipt(&client, &concurrent, None);
+        assert_eq!(unaffected.status, Status::Completed);
+        assert_eq!(unaffected.data, Some(json!({"value": 7})));
+        let next = call(&client, "fixture.exercise", "Exercise", json!({"value": 9}));
+        assert_eq!(next.status, Status::Completed);
+        assert_eq!(next.data, Some(json!({"value": 9})));
+        assert_eq!(kernel.supervisor().get_pid("fixture"), Some(pid));
+        assert_eq!(
+            kernel.router().domain_instance_id("fixture"),
+            Some(generation)
+        );
+        assert_eq!(kernel.router().active_routes(), routes);
+        eprintln!(
+            "{sdk:?}: SDK rejected {} and {} bytes, kernel envelope rejected {actual} bytes, \
+             PID {pid} and generation {generation} kept their routes",
+            LIMIT + 1,
+            LIMIT + 1024
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires native Python SDK; invoked by Rust SDK CI"]
+fn sdk_ipc_disconnect_still_fails_pending_call_and_restarts_domain() {
+    let dir = tempfile::tempdir().unwrap();
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let mut handlers = definitions(1);
+    handlers
+        .as_array_mut()
+        .unwrap()
+        .push(sized_handler("sized_response", "SizedResponse"));
+    let mut process = spec(Sdk::Python, dir.path(), "broken", handlers, false);
+    process.auto_restart = true;
+    let pid = kernel.spawn_process_domain(process).unwrap();
+    let target = "fixture.sized_response";
+    wait(|| kernel.router().active_routes().iter().any(|r| r == target));
+    let generation = kernel.router().domain_instance_id("fixture").unwrap();
+    let client = kernel.attach_domain("caller");
+    let failed = call(
+        &client,
+        target,
+        "SizedResponse",
+        json!({"disconnect": true}),
+    );
+    assert_eq!(failed.status, Status::ExecutionFailed);
+    assert_eq!(failed.data.unwrap()["error"], "target_domain_faulted");
+    wait(|| {
+        kernel
+            .router()
+            .domain_instance_id("fixture")
+            .is_some_and(|id| id > generation)
+            && kernel.router().active_routes().iter().any(|r| r == target)
+    });
+    let replacement = kernel.supervisor().get_pid("fixture").unwrap();
+    assert_ne!(replacement, pid);
+    let next = call(&client, "fixture.exercise", "Exercise", json!({"value": 9}));
+    assert_eq!(next.status, Status::Completed);
+    assert_eq!(next.data, Some(json!({"value": 9})));
+    eprintln!("Python IPC EOF: PID {pid} replaced by {replacement} after correlated failure");
+}
+
+fn sized_handler(name: &str, message_type: &str) -> Value {
+    json!({
+        "name": name, "purpose": "Exercise sized IPC responses", "version": 1,
+        "messages": [{
+            "message_type": message_type, "params_schema": {"const": {}},
+            "data_schema": {"type": "object"}, "result_schema": {"type": "object"},
+            "example": {"params": {}, "data": {"wire_bytes": 1024}, "result": {}},
+        }],
+    })
 }
 
 #[test]
