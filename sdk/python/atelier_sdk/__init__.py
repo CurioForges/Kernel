@@ -156,7 +156,7 @@ class AtelierDomain:
             "unknown_statuses": 0,
             "dropped_frames": 0,
         }
-        self._events = {kind: [] for kind in ("receipt", "log", "notify", "observation", "telemetry")}
+        self._events = {kind: [] for kind in ("receipt", "log", "notify", "observation", "telemetry", "domain_event")}
         self._logger = _Logger(self)
         self._namespace = None
         self._vfs_files = {}       # virtual_path -> file object metadata
@@ -555,6 +555,14 @@ class AtelierDomain:
         """Stop observations. Local on_observation callbacks remain registered."""
         return await self._subscribe("observer", "Observer", False)
 
+    async def subscribe_domain_events(self):
+        """Subscribe this generation to its object snapshot and committed changes."""
+        return await self._subscribe("events", "DomainEvents", True)
+
+    async def unsubscribe_domain_events(self):
+        """Stop accepting new domain events. Local callbacks remain registered."""
+        return await self._subscribe("events", "DomainEvents", False)
+
     # ── 能力 12：通知（唯一实现 `notify`）───────────────────────────────
     async def notify(self, level, message, title="", details=None):
         """Send a notification and return the kernel's delivery result.
@@ -590,6 +598,11 @@ class AtelierDomain:
     def on_observation(self, fn):
         """Append a local observation callback and return fn. Register it before subscribing to receive the initial snapshot."""
         self._events["observation"].append(fn)
+        return fn
+
+    def on_domain_event(self, fn):
+        """Register the callback before subscribing. Async callbacks can overlap."""
+        self._events["domain_event"].append(fn)
         return fn
 
     def on_telemetry(self, fn):
@@ -1100,6 +1113,7 @@ SYSTEM_EVENTS = {
     ("kernel.logger", "LogEvent"): "log",
     ("kernel.notify", "NotifyEvent"): "notify",
     ("kernel.observer", "ObservationEvent"): "observation",
+    ("kernel.events", "DomainEvent"): "domain_event",
     ("kernel.telemetry", "TelemetryEvent"): "telemetry",
 }
 

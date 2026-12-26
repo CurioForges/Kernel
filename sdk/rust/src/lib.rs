@@ -249,6 +249,16 @@ impl AtelierDomain {
     pub fn on_notify(&self, f: impl Fn(Value)+Send+Sync+'static) { self.on("notify", f); }
     /// Append a local observation callback. Set it before subscribing to receive the initial domain-state snapshot.
     pub fn on_observation(&self, f: impl Fn(Value)+Send+Sync+'static) { self.on("observation", f); }
+    /// Register before subscribing. Callback futures run independently of frame receipt.
+    pub fn on_domain_event<F, Fut>(&self, f: F)
+    where
+        F: Fn(Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.on("domain_event", move |event| {
+            tokio::spawn(f(event));
+        });
+    }
     /// Append a local telemetry callback. Use subscribe_telemetry to start delivery.
     pub fn on_telemetry(&self, f: impl Fn(Value)+Send+Sync+'static) { self.on("telemetry", f); }
     fn emit(&self, kind: &str, value: Value) {
@@ -468,6 +478,7 @@ impl AtelierDomain {
             (Some("kernel.logger"), Some("LogEvent")) => Some("log"),
             (Some("kernel.notify"), Some("NotifyEvent")) => Some("notify"),
             (Some("kernel.observer"), Some("ObservationEvent" | "KernelStats")) => Some("observation"),
+            (Some("kernel.events"), Some("DomainEvent")) => Some("domain_event"),
             (Some("kernel.telemetry"), Some("TelemetryEvent")) => Some("telemetry"),
             _ => None,
         };

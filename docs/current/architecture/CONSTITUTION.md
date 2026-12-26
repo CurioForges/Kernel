@@ -28,7 +28,7 @@
      - `Durable`：写入 SQLite 持久投递账本（`messages` 活行 + `audit` 终态审计）；内存保留在途身份与故障反馈元信息，支持跨重启状态恢复与审计（未显式指定时默认按 `Durable` 处理）；
      - `Volatile`：仅进入内存账本与实时观察器（`KernelObserver`），**不写持久业务账本**；
      - `Ephemeral`：瞬态流式投递，不写持久业务账本，仅在途（In-Flight）驻留内存账本以完成四阶段回执，到达终态后立即自动从内存账本驱逐（不随已完成数量增长）。
-  2. **内核 8 大内置基础设施（`target = "kernel.*"`，SDK 原生方法调用，不对外作为业务路由暴露）**：
+  2. **内核内置基础设施（`target = "kernel.*"`，SDK 原生方法调用，不对外作为业务路由暴露）**：
      - `kernel.registry`：`RegisterHandlers`、`UnregisterHandlers`、`QueryHandlers`（元数据发现，默认返回业务契约，可显式包含内置描述）；
      - `kernel.storage`：`StorageInsert`、`StorageQuery`、`StorageUpdate`、`StorageDelete`（按域隔离存储）；
      - `kernel.logger`：`QueryLogs`、`QueryProgress`、`SubscribeLogs`、`UnsubscribeLogs`（日志与进度查询/监听）；
@@ -36,6 +36,7 @@
      - `kernel.notify`：`SubscribeNotify`、`UnsubscribeNotify`（系统告警通知广播）；
      - `kernel.runtime`：`QueryRuntime`、`QueryDomainAssembly`（域运行态拓扑与装配查询）；
      - `kernel.observer`：`QueryObserver`、`SubscribeObserver`、`UnsubscribeObserver`（生命周期观察与快照检索）；
+     - `kernel.events`：`SubscribeDomainEvents`、`UnsubscribeDomainEvents`（向实际参与代际定向交付已提交的权威运行时事件）；
      - `kernel.supervisor`：`StartDomain`、`StopDomain`、`RestartDomain`、`UpdateDomain`（域进程管控与滚动更新）。替换现有代际前，候选必须完成处理器注册和应用启动握手，即使没有托管端口。
   3. **系统事件推流与零发布订阅约束**：
      - 域间不做发布订阅。调用显式指定目标地址；`request` 只接受一个目标，`send` 支持[显式扇出](../protocol/MESSAGE_IDENTITY.md)，每个不同目标有独立消息身份和回执。

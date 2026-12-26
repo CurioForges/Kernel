@@ -16,19 +16,20 @@ use crate::services::logs::logging::{KernelLogHub, LogQuery};
 use crate::core::protocol::LogRecord;
 use crate::services::objects::{DeleteOutcome, FileObject, GetOutcome, ObjectHub};
 use crate::services::observer::KernelObserver;
+use crate::services::events::DomainEvents;
 use crate::core::protocol::{
     ContractStatus, DeliveryPolicy, DomainStatus, DomainToKernelFrame, HandlerDescriptor,
-    InboundReceipt, KERNEL_LOGGER_TARGET, KERNEL_NOTIFY_TARGET, KERNEL_OBSERVER_TARGET,
+    InboundReceipt, KERNEL_EVENTS_TARGET, KERNEL_LOGGER_TARGET, KERNEL_NOTIFY_TARGET, KERNEL_OBSERVER_TARGET,
     KERNEL_REGISTRY_TARGET, KERNEL_RUNTIME_TARGET, KERNEL_STORAGE_TARGET, KERNEL_SUPERVISOR_TARGET,
     KERNEL_TELEMETRY_TARGET, KernelMessage, KernelToDomainFrame, MSG_QUERY_DOMAIN_ASSEMBLY,
     MSG_QUERY_HANDLERS, MSG_QUERY_LOGS, MSG_QUERY_OBSERVER, MSG_QUERY_PROGRESS, MSG_QUERY_RUNTIME,
     MSG_REGISTER_HANDLERS, MSG_RESTART_DOMAIN, MSG_START_DOMAIN, MSG_STOP_DOMAIN,
     MSG_STORAGE_OBJECT_DELETE, MSG_STORAGE_OBJECT_GET, MSG_STORAGE_OBJECT_LIST,
     MSG_STORAGE_OBJECT_PUT,
-    MSG_SUBSCRIBE_LOGS, MSG_SUBSCRIBE_NOTIFY, MSG_SUBSCRIBE_OBSERVER, MSG_SUBSCRIBE_TELEMETRY,
+    MSG_SUBSCRIBE_DOMAIN_EVENTS, MSG_SUBSCRIBE_LOGS, MSG_SUBSCRIBE_NOTIFY, MSG_SUBSCRIBE_OBSERVER, MSG_SUBSCRIBE_TELEMETRY,
     MSG_SYSTEM_LOG_EVENT, MSG_SYSTEM_NOTIFY_EVENT, MSG_SYSTEM_OBSERVER_EVENT,
     MSG_SYSTEM_TELEMETRY_EVENT, MSG_UNREGISTER_HANDLERS, MSG_UNSUBSCRIBE_LOGS,
-    MSG_UNSUBSCRIBE_NOTIFY, MSG_UNSUBSCRIBE_OBSERVER, MSG_UNSUBSCRIBE_TELEMETRY, MSG_UPDATE_DOMAIN,
+    MSG_UNSUBSCRIBE_DOMAIN_EVENTS, MSG_UNSUBSCRIBE_NOTIFY, MSG_UNSUBSCRIBE_OBSERVER, MSG_UNSUBSCRIBE_TELEMETRY, MSG_UPDATE_DOMAIN,
     MessageReceipt, ObservationEvent, OutboundMessage, now_millis, parse_target_address,
 };
 use crate::services::storage::{DomainStorageEngine, StorageError};
@@ -207,6 +208,7 @@ pub struct KernelRouter {
     notify_subscribers: Arc<RwLock<HashSet<String>>>,
     /// Active domain subscriptions for kernel observation events.
     observer_subscribers: Arc<RwLock<HashSet<String>>>,
+    domain_events: DomainEvents,
     system_events: std::sync::mpsc::Sender<(PipeSender, KernelToDomainFrame)>,
     /// Shutdown signal for the background log fanout thread.
     stop_log_pump: Arc<AtomicBool>,
@@ -402,6 +404,7 @@ impl KernelRouter {
             telemetry_subscribers,
             notify_subscribers,
             observer_subscribers,
+            domain_events: DomainEvents::new(system_events.clone()),
             system_events,
             stop_log_pump,
             log_pump_handle: Mutex::new(Some(pump_handle)),
@@ -468,6 +471,10 @@ impl KernelRouter {
 
     pub fn logger(&self) -> &Arc<KernelLogHub> {
         &self.logger
+    }
+
+    pub(crate) fn domain_events(&self) -> &DomainEvents {
+        &self.domain_events
     }
 
     /// Returns a snapshot of recently ingested system notifications and telemetry messages.
@@ -539,7 +546,9 @@ impl KernelRouter {
             routes.remove(&format!("{domain_id}.{h}"));
         }
         entry.handlers.clear();
-        entry.candidate = None;
+        if let Some(candidate) = entry.candidate.take() {
+            self.domain_events.unsubscribe(domain_id, candidate.instance_id);
+        }
         if let Some(declaration) = entry.association_declaration.take() {
             entry.association_predecessor_pending |= declaration.supersede();
         }
@@ -576,13 +585,15 @@ impl KernelRouter {
                 association_predecessor_pending: false,
                 rolling_observation: None,
             });
-        entry.candidate = Some(CandidateEntry {
+        if let Some(candidate) = entry.candidate.replace(CandidateEntry {
             instance_id: candidate_instance_id,
             pipe_tx,
             handlers: HashMap::new(),
             ready: false,
             association_declaration: None,
-        });
+        }) {
+            self.domain_events.unsubscribe(domain_id, candidate.instance_id);
+        }
         candidate_instance_id
     }
 
@@ -605,6 +616,7 @@ impl KernelRouter {
         if let Some((_, observation)) =
             self.commit_candidate_locked(domain_id, candidate_instance_id, false, || true)
         {
+            self.domain_events.activate(domain_id, candidate_instance_id, Vec::new);
             self.observe_candidate_publication(domain_id, candidate_instance_id, &observation);
             true
         } else {
@@ -622,6 +634,7 @@ impl KernelRouter {
         let _domain_guard = gate.lock();
         let (declaration, observation) =
             self.publish_managed_candidate_locked(domain_id, candidate_instance_id, || true)?;
+        self.domain_events.activate(domain_id, candidate_instance_id, Vec::new);
         self.observe_candidate_publication(domain_id, candidate_instance_id, &observation);
         Some(declaration)
     }
@@ -675,6 +688,7 @@ impl KernelRouter {
                 && publish()
             {
                 if let Some(candidate) = entry.candidate.take() {
+                    self.domain_events.unsubscribe(domain_id, entry.instance_id);
                     if let Some(old_pipe) = entry.pipe_tx.take() {
                         if entry.instance_id > 0 {
                             entry.draining.push(DrainingEntry {
@@ -1299,6 +1313,8 @@ impl KernelRouter {
                 self.dispatch_kernel_runtime(authenticated_domain, outbound.seq, &kernel_msg);
             } else if target == KERNEL_OBSERVER_TARGET {
                 self.dispatch_kernel_observer(authenticated_domain, outbound.seq, &kernel_msg);
+            } else if target == KERNEL_EVENTS_TARGET {
+                self.dispatch_kernel_events(authenticated_domain, instance_id, outbound.seq, &kernel_msg);
             } else if target == KERNEL_SUPERVISOR_TARGET {
                 // The request has been authenticated and its identities allocated under
                 // the source gate. Lifecycle work may replace that very source domain;
@@ -2137,6 +2153,59 @@ impl KernelRouter {
             ContractStatus::Completed,
             Some(response_data),
         );
+    }
+
+    fn dispatch_kernel_events(
+        &self,
+        domain: &str,
+        instance: u64,
+        seq: u64,
+        msg: &KernelMessage,
+    ) {
+        if !self.emit_kernel_internal_stages(domain, seq, msg) {
+            return;
+        }
+
+        let apply = |state: Option<&crate::supervisor::DomainState>| match msg.message_type.as_str() {
+            MSG_SUBSCRIBE_DOMAIN_EVENTS => {
+                // Frame authentication and this dispatch share the domain gate with cutover.
+                let (pipe, pending) = {
+                    let domains = self.domains.read();
+                    let entry = &domains[domain];
+                    if entry.instance_id == instance {
+                        (entry.pipe_tx.clone(), false)
+                    } else {
+                        let candidate = entry.candidate.as_ref().filter(|c| c.instance_id == instance);
+                        (candidate.map(|c| c.pipe_tx.clone()), true)
+                    }
+                };
+                if let Some(pipe) = pipe {
+                    let snapshot = (!pending).then_some(|| {
+                        state.map_or_else(Vec::new, |state| state.port_event_snapshot(domain, instance))
+                    });
+                    let id = self.domain_events.subscribe(domain, instance, pipe, snapshot);
+                    Ok(json!({"target": KERNEL_EVENTS_TARGET, "status": "subscribed", "subscription_id": id}))
+                } else {
+                    Err("domain_generation_retired")
+                }
+            }
+            MSG_UNSUBSCRIBE_DOMAIN_EVENTS => {
+                self.domain_events.unsubscribe(domain, instance);
+                Ok(json!({"target": KERNEL_EVENTS_TARGET, "status": "unsubscribed"}))
+            }
+            _ => Err("unknown_message_type"),
+        };
+        // Establish and end subscriptions under the same authority lock as
+        // binding publication. No receipt or transport is written under it.
+        let result = match self.supervisor() {
+            Some(supervisor) => supervisor.inspect_domain(domain, apply),
+            None => apply(None),
+        };
+        let (status, data) = match result {
+            Ok(data) => (ContractStatus::Completed, data),
+            Err(error) => (ContractStatus::ExecutionFailed, json!({"error": error})),
+        };
+        self.complete_kernel_internal_target(domain, msg, status, Some(data));
     }
 
     /// Dispatches a message lifecycle observation message targeting `kernel.observer`.
@@ -3108,6 +3177,7 @@ impl KernelRouter {
         )
     }
     fn remove_subscriptions(&self, domain: &str, generation: u64) {
+        self.domain_events.unsubscribe(domain, generation);
         let key = format!("{domain}#{generation}");
         self.log_subscribers.write().remove(&key);
         self.telemetry_subscribers.write().remove(&key);

@@ -16,6 +16,7 @@ use parking_lot::{Mutex, MutexGuard, RwLock};
 use serde_json::{Value, json};
 
 use crate::core::protocol::{KernelToDomainFrame, LogRecord, MAX_IPC_FRAME};
+use crate::services::events::{Fact, ObjectState};
 use crate::router::KernelRouter;
 
 pub mod client;
@@ -505,14 +506,28 @@ impl DomainState {
         // launch stores bindings in the order of the installed spec.
         self.spec.ports.iter().zip(&process.bindings)
             .filter(|(_, (relay, backend))| process.ingress_active || relay.forwards_to(*backend))
-            .map(|(binding, (_, backend))| json!({
-                "name": binding.name,
-                "service_listen": binding.listen,
-                "internal_bind": backend,
-            }))
+            .map(|(binding, (_, backend))| managed_port(binding, *backend))
+            .collect()
+    }
+
+    pub(crate) fn port_event_snapshot(&self, domain: &str, instance: u64) -> Vec<ObjectState> {
+        self.active_managed_ports(instance)
+            .into_iter()
+            .map(|port| port_event_object(domain, instance, port))
             .collect()
     }
 }
+
+fn managed_port(binding: &PortBinding, backend: std::net::SocketAddr) -> Value {
+    json!({"name": binding.name, "service_listen": binding.listen, "internal_bind": backend})
+}
+
+fn port_event_object(domain: &str, instance: u64, mut port: Value) -> ObjectState {
+    let id = json!({"domain_id": domain, "name": port["name"]});
+    port["instance_id"] = json!(instance);
+    ObjectState { object_type: "port_binding", id, state: port }
+}
+
 struct DomainControl {
     operation: Mutex<Option<Publisher>>,
     state: Mutex<DomainState>,
@@ -1123,7 +1138,8 @@ impl DomainSupervisorInner {
                 // The installed process owns ingress activation, including while a
                 // candidate waits for readiness. Detach takes that process under this lock.
                 let mut state = control.state.lock();
-                if let Some(process) = state.process.as_mut() {
+                let DomainState { spec, process, .. } = &mut *state;
+                if let Some(process) = process {
                     if !process.ingress_active
                         && !process.bindings.is_empty()
                         && process.app_ready.load(Ordering::Acquire)
@@ -1132,7 +1148,22 @@ impl DomainSupervisorInner {
                         let switched = process
                             .bindings
                             .iter()
-                            .all(|(relay, backend)| relay.switch(Some(*backend)).is_ok());
+                            .zip(&spec.ports)
+                            .all(|((relay, backend), binding)| {
+                                let changed = !relay.forwards_to(*backend);
+                                if relay.switch(Some(*backend)).is_err() {
+                                    return false;
+                                }
+                                if changed {
+                                    let instance = process.instance_id;
+                                    self.router.domain_events().publish(&[(&id, instance)], Fact {
+                                        event_type: "PortBindingChanged",
+                                        cause: "backend_activated",
+                                        object: port_event_object(&id, instance, managed_port(binding, *backend)),
+                                    });
+                                }
+                                true
+                            });
                         process.ingress_active = switched;
                     }
                 }
@@ -1832,6 +1863,11 @@ impl DomainSupervisor {
             state.last_spawn = Some(Instant::now());
             let previous = state.process.take();
             state.process = candidate.take();
+            // A candidate subscription starts at the binding state installed by
+            // this transaction. No snapshot or change is sent before publication.
+            self.inner.router.domain_events().activate(id, generation, || {
+                state.port_event_snapshot(id, generation)
+            });
             Ok((previous, declaration, observation))
         })();
         let (previous, association_declaration, observation) = match cutover {

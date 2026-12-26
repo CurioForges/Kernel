@@ -1,5 +1,7 @@
 //! Per-generation transport queues. Durable payloads are spooled, never an unbounded RAM channel.
-use crate::core::protocol::{DeliveryPolicy, KernelToDomainFrame};
+use crate::core::protocol::{
+    DeliveryPolicy, KERNEL_EVENTS_TARGET, KernelToDomainFrame, MSG_SYSTEM_DOMAIN_EVENT,
+};
 use parking_lot::{Condvar, Mutex};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::VecDeque;
@@ -144,11 +146,12 @@ fn classify(frame: &KernelToDomainFrame) -> (bool, usize) {
     match frame {
         KernelToDomainFrame::Receipt(r) => (r.policy == DeliveryPolicy::Durable, 0),
         KernelToDomainFrame::Deliver(m) => {
-            if m.target.starts_with("kernel.")
+            if (m.target == KERNEL_EVENTS_TARGET && m.message_type == MSG_SYSTEM_DOMAIN_EVENT)
+                || (m.target.starts_with("kernel.")
                 && matches!(
                     m.message_type.as_str(),
                     "LogEvent" | "ObservationEvent" | "TelemetryEvent" | "NotifyEvent"
-                )
+                ))
             {
                 (false, 2)
             } else {
@@ -384,6 +387,14 @@ impl PipeSender {
     }
     pub fn close(&self) {
         close(&self.0);
+    }
+    pub(crate) fn fail(&self, reason: &str) {
+        let mut state = self.0.state.lock();
+        if !state.closed {
+            state.failure = Some(reason.into());
+            state.closed = true;
+            self.0.wake.notify_all();
+        }
     }
     #[cfg(test)]
     fn counts(&self) -> (usize, usize) {
@@ -757,6 +768,7 @@ mod tests {
             ("ObservationEvent", "kernel.observer"),
             ("TelemetryEvent", "kernel.telemetry"),
             ("NotifyEvent", "kernel.notify"),
+            (MSG_SYSTEM_DOMAIN_EVENT, KERNEL_EVENTS_TARGET),
         ];
         for i in 0..1_100 {
             let (kind, target) = kinds[i % kinds.len()];
@@ -792,7 +804,7 @@ mod tests {
                     assert_eq!(m.params["index"], i);
                     assert_eq!(m.message_type, kinds[i % kinds.len()].0);
                 }
-                _ => panic!("expected an observation delivery"),
+                _ => panic!("expected a system event"),
             }
             rx.acknowledge().unwrap();
             if i == 0 {

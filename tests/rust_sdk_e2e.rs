@@ -3,6 +3,8 @@
 mod strict_contracts;
 #[path = "cases/sdk/storage_associations.rs"]
 mod storage_associations;
+#[path = "cases/sdk/domain_events.rs"]
+mod domain_events;
 
 use atelier_kernel::{AtelierKernel, ContractStatus, DomainPipeClient, DomainProcessSpec, KernelBootConfig, KernelToDomainFrame as F};
 use serde_json::{json,Value};

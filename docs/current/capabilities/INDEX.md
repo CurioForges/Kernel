@@ -11,7 +11,7 @@
 | C3 四阶段回执、错误与幂等边界 | [宪法](../architecture/CONSTITUTION.md#c3--四阶段回执与零盲发契约) · [消息身份与扇出](../protocol/MESSAGE_IDENTITY.md) |
 | C4 大文件与虚拟对象 | [宪法](../architecture/CONSTITUTION.md#c4--存储枢纽数据对象索引契约大文件不走管道) · [C4 SDK 语义](../protocol/SDK_CONTRACT.md#c4-file-objects-vfs) |
 
-## 八大内置设施
+## 内置设施
 
 | 目标 | 查阅入口 |
 | --- | --- |
@@ -22,6 +22,7 @@
 | kernel.notify | [通知和告警](observation.md) |
 | kernel.runtime | [运行拓扑](../architecture/ARCHITECTURE.md) · [实际域状态快照](domain-state-observation.md) |
 | kernel.observer | [生命周期观察与丢失边界](observation.md) · [状态镜像](domain-state-observation.md) |
+| kernel.events | [域事件订阅、快照与增量](domain-events.md) |
 | kernel.supervisor | [滚动更新](../operations/control-plane.md) · [端口绑定](port-bindings.md) · [进程回收](process-reaping.md) |
 
 ## 使用和边界

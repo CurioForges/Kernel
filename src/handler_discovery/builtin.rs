@@ -47,6 +47,11 @@ pub(super) fn catalog() -> &'static [(&'static str, Value, usize)] {
                 observer(),
             ),
             (
+                KERNEL_EVENTS_TARGET,
+                "Directed events from committed runtime state",
+                domain_events(),
+            ),
+            (
                 KERNEL_SUPERVISOR_TARGET,
                 "Managed process lifecycle",
                 supervisor(),
@@ -135,6 +140,73 @@ fn subscription(target: &str, name: &str, status: &str, purpose: &str, params: V
         json!({}),
         result,
     )
+}
+
+fn domain_events() -> Vec<Value> {
+    let subscribed = json!({
+        "status": "subscribed",
+        "target": KERNEL_EVENTS_TARGET,
+        "subscription_id": "7a43d524-ec8e-4b51-af75-820b23dbc28e",
+    });
+    let data = json!({
+        "type": "object",
+        "required": ["kind", "event_id", "subscription_id", "sequence", "timestamp", "recipient"],
+        "properties": {
+            "kind": {"enum": ["snapshot_item", "snapshot_complete", "change"]},
+            "event_id": string(),
+            "subscription_id": string(),
+            "sequence": {"type":"integer", "minimum":1},
+            "timestamp": integer(),
+            "recipient": object(&["domain_id", "instance_id"],
+                json!({"domain_id": string(), "instance_id": count()})),
+            "object": object(&["type", "id"], json!({"type": string(), "id": true})),
+            "state": true,
+            "event_type": string(),
+            "cause": string(),
+        },
+        "allOf": [
+            {"if":{"properties":{"kind":{"const":"snapshot_item"}}},
+             "then":{"required":["object","state"]}},
+            {"if":{"properties":{"kind":{"const":"change"}}},
+             "then":{"required":["object","state","event_type","cause"]}},
+        ],
+    });
+    vec![
+        query(
+            MSG_SUBSCRIBE_DOMAIN_EVENTS,
+            "Subscribe this generation to its current objects and subsequent committed changes.",
+            json!(true),
+            object(&["target", "status", "subscription_id"], json!({
+                "target": exact(json!(KERNEL_EVENTS_TARGET)),
+                "status": exact(json!("subscribed")),
+                "subscription_id": string(),
+            })),
+            json!({}),
+            subscribed,
+        ),
+        subscription(
+            KERNEL_EVENTS_TARGET,
+            MSG_UNSUBSCRIBE_DOMAIN_EVENTS,
+            "unsubscribed",
+            "Stop accepting new events for this generation's subscription.",
+            json!(true),
+        ),
+        event(
+            MSG_SYSTEM_DOMAIN_EVENT,
+            "An ordered snapshot item, snapshot completion marker, or committed change.",
+            exact(json!({})),
+            data,
+            json!({}),
+            json!({
+                "kind": "snapshot_complete",
+                "event_id": "1d28b1fa-fd4c-40fe-b4d7-21d5ff29976c",
+                "subscription_id": "7a43d524-ec8e-4b51-af75-820b23dbc28e",
+                "sequence": 1,
+                "timestamp": 1700000000000_i64,
+                "recipient": {"domain_id": "worker", "instance_id": 42},
+            }),
+        ),
+    ]
 }
 
 fn event(
