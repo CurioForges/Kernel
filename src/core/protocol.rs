@@ -403,6 +403,10 @@ pub enum DomainToKernelFrame {
     StreamChunk(StreamChunk),
     /// Release the stream's send credit after consuming an increment.
     StreamCredit(StreamPosition),
+    /// Stop an interaction belonging to this authenticated source generation and submission.
+    CancelInvocation { seq: u64 },
+    /// Open, use or close a generation-bound handler session.
+    SessionSend(SessionRequest),
     /// Report execution progress/completion receipt for a delivered message.
     Receipt(InboundReceipt),
     /// Structured multi-state log frame or ephemeral progress telemetry.
@@ -417,6 +421,7 @@ pub enum KernelToDomainFrame {
     Deliver(KernelMessage),
     /// Deliver a routed message to a handler with a streaming result contract.
     DeliverStream(KernelMessage),
+    SessionDelivery(SessionDelivery),
     /// Deliver one increment to the original calling generation.
     StreamChunk(StreamResult),
     /// Release the producing handler's send credit.
@@ -446,9 +451,46 @@ pub struct StreamResult {
     pub seq: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+pub enum SessionOperation {
+    Open,
+    Call { session_id: String },
+    Close { session_id: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionRequest {
+    #[serde(flatten)]
+    pub operation: SessionOperation,
+    #[serde(flatten)]
+    pub message: OutboundMessage,
+    #[serde(default)]
+    pub streaming: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionContext {
+    pub session_id: String,
+    pub opening: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionDelivery {
+    #[serde(flatten)]
+    pub message: KernelMessage,
+    #[serde(flatten)]
+    pub session: SessionContext,
+    pub streaming: bool,
+}
+
 impl KernelToDomainFrame {
-    pub(crate) fn business_delivery(message: KernelMessage, streaming: bool) -> Self {
-        if streaming {
+    pub(crate) fn business_delivery(
+        message: KernelMessage, streaming: bool, session: Option<SessionContext>,
+    ) -> Self {
+        if let Some(session) = session {
+            Self::SessionDelivery(SessionDelivery { message, session, streaming })
+        } else if streaming {
             Self::DeliverStream(message)
         } else {
             Self::Deliver(message)

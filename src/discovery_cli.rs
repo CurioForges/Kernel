@@ -66,7 +66,7 @@ impl Output {
         let ok = reply["ok"] == true;
         if let Some(kind) = self.message_type.as_deref().filter(|_| ok) {
             for handler in reply["data"]["handlers"].as_array_mut().unwrap() {
-                for field in ["message_types", "streaming_message_types"] {
+                for field in ["message_types", "streaming_message_types", "session_message_types"] {
                     if let Some(values) = handler.get_mut(field).and_then(Value::as_array_mut) {
                         values.retain(|name| name == kind);
                     }
@@ -208,10 +208,15 @@ fn print_text(data: &Value) -> Result<(), serde_json::Error> {
                 let frames: Vec<_> = frames.iter().filter_map(Value::as_str).collect();
                 println!("  Frame types {}", frames.join(", "));
             }
-            if let Some(types) = handler["streaming_message_types"].as_array() {
-                let types: Vec<_> = types.iter().filter_map(Value::as_str).collect();
-                if !types.is_empty() {
-                    println!("  Streaming message types {}", types.join(", "));
+            for (key, label) in [
+                ("streaming_message_types", "Streaming message types"),
+                ("session_message_types", "Session message types"),
+            ] {
+                if let Some(types) = handler[key].as_array() {
+                    let types: Vec<_> = types.iter().filter_map(Value::as_str).collect();
+                    if !types.is_empty() {
+                        println!("  {label} {}", types.join(", "));
+                    }
                 }
             }
             if handler["caller_defined_message_types"] == true {
@@ -248,8 +253,11 @@ fn print_text(data: &Value) -> Result<(), serde_json::Error> {
                 }
                 if let Some(example) = message.get("example") {
                     print_json("    Example", example)?;
-                    if !builtin && message["result_mode"] != "stream" {
-                        print_invocation(handler["target"].as_str().unwrap(), name, example)?;
+                    if !builtin && message["interaction_mode"] != "session" {
+                        print_invocation(
+                            handler["target"].as_str().unwrap(), name, example,
+                            message["result_mode"] == "stream",
+                        )?;
                     }
                 }
                 for (name, value) in message.as_object().unwrap() {
@@ -282,6 +290,7 @@ fn print_invocation(
     target: &str,
     message_type: &str,
     example: &Value,
+    streaming: bool,
 ) -> Result<(), serde_json::Error> {
     let envelope = serde_json::to_string(&json!({
         "message_type": message_type,
@@ -304,15 +313,16 @@ fn print_invocation(
     println!(
         "    Replace KERNEL_DB with the running instance's ledger path, or use --config with its boot config."
     );
+    let mode = if streaming { " --stream" } else { "" };
     println!("    POSIX shell");
     println!(
-        "      atelier-kernel call {} {} --envelope --db 'KERNEL_DB'",
+        "      atelier-kernel call {} {} --envelope{mode} --db 'KERNEL_DB'",
         posix(target),
         posix(&envelope)
     );
     println!("    PowerShell 7.3+ (Standard or Windows native argument passing)");
     println!(
-        "      atelier-kernel call {} {} --envelope --db 'KERNEL_DB'",
+        "      atelier-kernel call {} {} --envelope{mode} --db 'KERNEL_DB'",
         powershell(target),
         powershell(&envelope)
     );

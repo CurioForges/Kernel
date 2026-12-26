@@ -132,7 +132,7 @@ class AtelierDomain {
     return this._submit(targets, messageType, params, data, options.timeout ?? null);
   }
 
-  async _submit(targets, messageType, params, data, timeout, consumer = null) {
+  async _submit(targets, messageType, params, data, timeout, consumer = null, session = null, tracking = null) {
     if (this._closed || this._transportClosed) {
       // 端到端已关闭：这条消息不可能交给内核，必须显式拒绝而不是静默丢弃后等超时。
       this._stats.local_backpressure += 1;
@@ -148,6 +148,7 @@ class AtelierDomain {
     params = this._encodeFiles(params);
     data = this._encodeFiles(data);
     const seq = this._seq++;
+    if (tracking) tracking.seq = seq;
     const promise = new Promise((resolve, reject) => {
       this._pending.set(seq, { targets: names, ids: new Map(), resolve, reject, seq });
     });
@@ -156,8 +157,9 @@ class AtelierDomain {
       this._streamConsumers.set(seq, consumer);
     }
     try {
-      const frameType = consumer ? "send_stream" : "send";
-      if (this._write({ frame_type: frameType, seq, targets: names, message_type: messageType, params, data }) === false) {
+      const frame = { frame_type: consumer ? "send_stream" : "send", seq, targets: names, message_type: messageType, params, data };
+      if (session) Object.assign(frame, session, { frame_type: "session_send", streaming: Boolean(consumer) });
+      if (this._write(frame) === false) {
         this._stats.local_backpressure += 1;
         throw new DomainRequestError("local_backpressure", { submitted: false, reason: "transport closed" }, null);
       }
@@ -198,19 +200,67 @@ class AtelierDomain {
     }
   }
 
-  async requestStream(target, messageType, params, data, { onChunk }) {
+  async requestStream(target, messageType, params, data, { onChunk, signal }) {
+    return this._requestStream(target, messageType, params, data, onChunk, signal);
+  }
+
+  async openSession(target, messageType, params = {}, data = {}, { signal } = {}) {
+    return this._requestSession(target, messageType, params, data, { operation: "open" }, signal);
+  }
+
+  async requestSession(target, sessionId, messageType, params = {}, data = {}, { signal } = {}) {
+    return this._requestSession(target, messageType, params, data, { operation: "call", session_id: sessionId }, signal);
+  }
+
+  async requestSessionStream(target, sessionId, messageType, params, data, { onChunk, signal }) {
+    return this._requestStream(target, messageType, params, data, onChunk, signal, { operation: "call", session_id: sessionId });
+  }
+
+  async closeSession(target, sessionId) {
+    return this._requestSession(target, "SessionClose", {}, {}, { operation: "close", session_id: sessionId });
+  }
+
+  async _requestSession(target, messageType, params, data, session, signal) {
+    if (signal?.aborted) throw new DomainRequestError("invocation_abandoned", { submitted: false });
+    const tracking = {};
+    let reject;
+    const failure = signal ? new Promise((_, fail) => { reject = fail; }) : null;
+    failure?.catch(() => {});
+    const abort = () => {
+      if (tracking.seq !== undefined) this._write({ frame_type: "cancel_invocation", seq: tracking.seq });
+      reject(new DomainRequestError("invocation_abandoned", { submitted: tracking.seq !== undefined }));
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+    let messageId;
+    try {
+      messageId = await this._submit(target, messageType, params, data, null, null, session, tracking);
+      return await this._waitResult(messageId, null, failure);
+    } finally {
+      signal?.removeEventListener("abort", abort);
+      if (messageId !== undefined) this.forgetResult(messageId);
+    }
+  }
+
+  async _requestStream(target, messageType, params, data, onChunk, signal, session = null) {
     if (typeof target !== "string") throw new TypeError("expected one target");
     if (typeof onChunk !== "function") throw new TypeError("expected an onChunk callback");
     const consumer = { onChunk };
     const failed = new Promise((_, reject) => { consumer.reject = reject; });
     // The first increment may reach the reader before the initial receipt is consumed.
     failed.catch(() => {});
+    const abort = () => consumer.reject(new DomainRequestError("stream_abandoned", { submitted: consumer.seq !== undefined }));
+    if (signal?.aborted) throw new DomainRequestError("stream_abandoned", { submitted: false });
+    signal?.addEventListener("abort", abort, { once: true });
     let messageId;
     try {
-      messageId = await this._submit(target, messageType, params, data, null, consumer);
+      messageId = await this._submit(target, messageType, params, data, null, consumer, session);
       return await this._waitResult(messageId, null, failed);
     } finally {
+      signal?.removeEventListener("abort", abort);
       this._streamConsumers.delete(consumer.seq);
+      if (messageId !== undefined && !consumer.terminal) {
+        this._write({ frame_type: "cancel_invocation", seq: consumer.seq });
+      }
       if (messageId !== undefined) this.forgetResult(messageId);
     }
   }
@@ -220,6 +270,7 @@ class AtelierDomain {
     if (!producer) throw new TypeError("message has no active result stream");
     const emission = producer.previous.then(async () => {
       const index = producer.index;
+      if (producer.cancelled) throw new DomainExecutionFailed(producer.cancelled);
       if (this._transportClosed) {
         throw new DomainRequestError("transport_closed", { submitted: true }, messageId);
       }
@@ -860,7 +911,15 @@ class AtelierDomain {
     }
     const event = SYSTEM_EVENTS.get(frame.message_type);
     if (event && frame.target === event.target) {
-      this._emit(event.kind, frame.data || {});
+      const data = frame.data || {};
+      if (event.kind === "domain_event" && data.event_type === "MessageCancelled") {
+        const producer = this._streamProducers.get(data.object.id);
+        if (producer) {
+          producer.cancelled = { error: "stream_cancelled", cause: data.cause };
+          producer.credit?.reject(new DomainExecutionFailed(producer.cancelled));
+        }
+      }
+      this._emit(event.kind, data);
       return;
     }
     this._dispatch(frame).catch(() => {});
@@ -904,6 +963,8 @@ class AtelierDomain {
     }
     const result = this._results.get(messageId);
     if (result && result.target === target && !result.terminal && TERMINAL.has(status)) {
+      const consumer = this._streamConsumers.get(frame.seq);
+      if (consumer) consumer.terminal = true;
       result.terminal = true;
       result.resolve(frame);
       if (result.orphan && !result.waiters) this._results.delete(messageId);
@@ -924,7 +985,7 @@ class AtelierDomain {
     }
     this.reportReceipt(messageId, target, "received");
     this.reportReceipt(messageId, target, "started");
-    if (frame.frame_type === "deliver_stream") {
+    if (frame.frame_type === "deliver_stream" || (frame.frame_type === "session_delivery" && frame.streaming)) {
       this._streamProducers.set(messageId, { index: 0, credit: null, previous: Promise.resolve() });
     }
     let status = "completed";

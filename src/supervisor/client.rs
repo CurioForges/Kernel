@@ -89,13 +89,13 @@ impl DomainPipeClient {
             params,
             data,
         };
-        self.router
-            .handle_frame_for_instance(
-                &self.domain_id,
-                self.instance_id,
-                DomainToKernelFrame::Send(outbound),
-            )
+        self.submit_frame(DomainToKernelFrame::Send(outbound))
             .unwrap_or_default()
+    }
+
+    pub(crate) fn submit_frame(&self, frame: DomainToKernelFrame) -> Option<Vec<String>> {
+        self.router
+            .handle_frame_for_instance(&self.domain_id, self.instance_id, frame)
     }
 
     /// Convenience for an explicitly single-target submission.
@@ -192,9 +192,14 @@ impl DomainPipeClient {
     /// Receives the next frame (`Deliver(KernelMessage)` or `Receipt(MessageReceipt)`) from the Kernel pipe.
     pub fn recv_frame(&self) -> Result<KernelToDomainFrame, mpsc::RecvError> {
         let inbox = self.inbox.lock();
-        let frame = inbox.recv()?;
-        inbox.acknowledge().map_err(|_| mpsc::RecvError)?;
-        Ok(frame)
+        loop {
+            let frame = inbox.recv()?;
+            let deliver = self.router.delivery_is_live(&frame);
+            inbox.acknowledge().map_err(|_| mpsc::RecvError)?;
+            if deliver {
+                return Ok(frame);
+            }
+        }
     }
 
     /// Receives the next frame with a timeout.
@@ -203,11 +208,15 @@ impl DomainPipeClient {
         timeout: std::time::Duration,
     ) -> Result<KernelToDomainFrame, mpsc::RecvTimeoutError> {
         let inbox = self.inbox.lock();
-        let frame = inbox.recv_timeout(timeout)?;
-        inbox
-            .acknowledge()
-            .map_err(|_| mpsc::RecvTimeoutError::Disconnected)?;
-        Ok(frame)
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let frame = inbox.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))?;
+            let deliver = self.router.delivery_is_live(&frame);
+            inbox.acknowledge().map_err(|_| mpsc::RecvTimeoutError::Disconnected)?;
+            if deliver {
+                return Ok(frame);
+            }
+        }
     }
 
     /// Drains all currently queued frames from this domain's pipe without blocking.
@@ -215,10 +224,13 @@ impl DomainPipeClient {
         let mut out = Vec::new();
         let inbox = self.inbox.lock();
         while let Ok(frame) = inbox.try_recv() {
+            let deliver = self.router.delivery_is_live(&frame);
             if inbox.acknowledge().is_err() {
                 break;
             }
-            out.push(frame);
+            if deliver {
+                out.push(frame);
+            }
         }
         out
     }

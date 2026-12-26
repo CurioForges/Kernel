@@ -148,7 +148,7 @@ fn accept_reader(
     Ok(Some(reader))
 }
 
-fn pump_lines<R: std::io::Read>(
+pub(crate) fn pump_lines<R: std::io::Read>(
     input: R,
     stop: &AtomicBool,
     drain: Option<&AtomicBool>,
@@ -807,6 +807,7 @@ impl DomainSupervisorInner {
             let drain = process.drain.clone();
             let diagnostics = process.diagnostics.clone();
             let output = process.output.clone();
+            let delivery_router = Arc::downgrade(&self.router);
             process.workers.push(
                 thread::Builder::new()
                     .name(format!("kernel-tx-{id}-{generation}"))
@@ -826,7 +827,11 @@ impl DomainSupervisorInner {
                         while !stop.load(Ordering::Acquire) {
                             match inbox.recv_timeout(Duration::from_millis(50)) {
                                 Ok(frame) => {
-                                    if let Err(error) = write_frame(&mut tx, &frame, &stop) {
+                                    let send = !matches!(frame,
+                                        KernelToDomainFrame::SessionDelivery(_) | KernelToDomainFrame::DeliverStream(_))
+                                        || delivery_router.upgrade()
+                                            .is_some_and(|router| router.delivery_is_live(&frame));
+                                    if send && let Err(error) = write_frame(&mut tx, &frame, &stop) {
                                         if !stop.load(Ordering::Acquire) {
                                             diagnostics.record("tx_write", io_error(&error), true);
                                         }
@@ -1851,7 +1856,7 @@ impl DomainSupervisor {
             if self.is_shutting_down() || process.exited() || process.drain.load(Ordering::Acquire) {
                 return Err("candidate lost readiness before commit".into());
             }
-            let (declaration, observation) = self
+            let (declaration, observation, invalidated) = self
                 .inner
                 .router
                 .publish_managed_candidate_locked(id, generation, || prepared.publish())
@@ -1865,12 +1870,12 @@ impl DomainSupervisor {
             state.process = candidate.take();
             // A candidate subscription starts at the binding state installed by
             // this transaction. No snapshot or change is sent before publication.
-            self.inner.router.domain_events().activate(id, generation, || {
+            self.inner.router.activate_domain_events(id, generation, &invalidated, || {
                 state.port_event_snapshot(id, generation)
             });
-            Ok((previous, declaration, observation))
+            Ok((previous, declaration, observation, invalidated))
         })();
-        let (previous, association_declaration, observation) = match cutover {
+        let (previous, association_declaration, observation, invalidated) = match cutover {
             Ok(committed) => committed,
             Err(reason) => {
                 self.inner.router.abort_candidate(id, generation);
@@ -1880,6 +1885,7 @@ impl DomainSupervisor {
                 return Err(SupervisorError::UpdateValidationFailed { domain: id.into(), reason });
             }
         };
+        self.inner.router.finish_cutover_sessions(invalidated);
         if let Some(mut old) = previous {
             let old_instance = old.instance_id;
             if old.bindings.is_empty() {

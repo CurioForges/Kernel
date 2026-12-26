@@ -94,6 +94,8 @@ pub struct Message {
     pub source_domain: String,
     #[serde(default)] pub params: Value,
     #[serde(default)] pub data: Value,
+    #[serde(default)] pub session_id: Option<String>,
+    #[serde(default)] pub opening: bool,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Receipt {
@@ -149,7 +151,13 @@ struct StreamItem {
 #[derive(Default)]
 struct StreamProducer {
     next_index: tokio::sync::Mutex<u64>,
-    credit: Mutex<Option<(u64, oneshot::Sender<()>)>>,
+    credit: Mutex<StreamProducerCredit>,
+}
+
+#[derive(Default)]
+struct StreamProducerCredit {
+    waiting: Option<(u64, oneshot::Sender<()>)>,
+    cancelled: Option<Value>,
 }
 
 #[derive(Default)]
@@ -229,12 +237,27 @@ impl Drop for RequestGuard {
 struct StreamConsumerGuard {
     domain: AtelierDomain,
     seq: Option<u64>,
+    terminal: bool,
+}
+
+struct InvocationSubmission<'a> {
+    seq: &'a mut Option<u64>,
+    chunks: Option<mpsc::Sender<StreamItem>>,
+    session: Option<Value>,
 }
 
 impl Drop for StreamConsumerGuard {
     fn drop(&mut self) {
         if let Some(seq) = self.seq {
             self.domain.0.state.lock().unwrap().stream_consumers.remove(&seq);
+            if !self.terminal {
+                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                    let domain = self.domain.clone();
+                    runtime.spawn(async move {
+                        let _ = domain.write_frame(json!({"frame_type": "cancel_invocation", "seq": seq})).await;
+                    });
+                }
+            }
         }
     }
 }
@@ -378,7 +401,7 @@ impl AtelierDomain {
         params: Value,
         data: Value,
         timeout: Option<Duration>,
-        consumer: Option<(mpsc::Sender<StreamItem>, &mut Option<u64>)>,
+        invocation: Option<InvocationSubmission<'_>>,
     ) -> Result<Vec<String>> {
         let mut seen = HashSet::new();
         let names: Vec<_> = targets.iter().copied().filter(|target| seen.insert(*target))
@@ -394,17 +417,23 @@ impl AtelierDomain {
             if s.closed { return Err(Self::reject_write(&mut s)); }
             let seq = s.next_seq;
             s.next_seq += 1;
-            let frame_type = if let Some((chunks, stream_seq)) = consumer {
-                s.stream_consumers.insert(seq, chunks);
-                *stream_seq = Some(seq);
-                "send_stream"
-            } else {
-                "send"
-            };
-            let frame = json!({
-                "frame_type": frame_type, "seq": seq, "targets": names,
+            let mut frame = json!({
+                "frame_type": "send", "seq": seq, "targets": names,
                 "message_type": message_type, "params": params, "data": data,
             });
+            if let Some(invocation) = invocation {
+                *invocation.seq = Some(seq);
+                let streaming = invocation.chunks.is_some();
+                if let Some(chunks) = invocation.chunks {
+                    s.stream_consumers.insert(seq, chunks);
+                    frame["frame_type"] = json!("send_stream");
+                }
+                if let Some(session) = invocation.session {
+                    frame["frame_type"] = json!("session_send");
+                    frame["streaming"] = json!(streaming);
+                    frame.as_object_mut().unwrap().extend(session.as_object().unwrap().clone());
+                }
+            }
             s.pending.insert(seq, Submission { targets:names, ids:HashMap::new(), tx:Some(tx) });
             permit.send(Outbound { frame: OutboundFrame::Json(frame), written: None });
             seq
@@ -470,37 +499,101 @@ impl AtelierDomain {
     /// Consume each increment before returning the completed receipt.
     /// The next increment is released only after the asynchronous callback completes.
     pub async fn request_stream<F, Fut>(
+        &self, target: &str, message_type: &str, params: Value, data: Value, on_chunk: F,
+    ) -> Result<Receipt>
+    where
+        F: FnMut(Value) -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        self.consume_stream(target, message_type, params, data, on_chunk, None).await
+    }
+
+    /// Open a session. Receipt data contains the session_id and the handler's result.
+    pub async fn open_session(&self, target: &str, message_type: &str, params: Value, data: Value) -> Result<Receipt> {
+        self.session_request(target, message_type, params, data, json!({"operation": "open"})).await
+    }
+
+    /// Invoke a single-result operation in the specified session.
+    pub async fn request_session(
+        &self, target: &str, session_id: &str, message_type: &str, params: Value, data: Value,
+    ) -> Result<Receipt> {
+        self.session_request(target, message_type, params, data, json!({
+            "operation": "call", "session_id": session_id,
+        })).await
+    }
+
+    /// Consume a streaming operation in the specified session.
+    pub async fn request_session_stream<F, Fut>(
+        &self, target: &str, session_id: &str, message_type: &str, params: Value, data: Value, on_chunk: F,
+    ) -> Result<Receipt>
+    where
+        F: FnMut(Value) -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        self.consume_stream(target, message_type, params, data, on_chunk, Some(json!({
+            "operation": "call", "session_id": session_id,
+        }))).await
+    }
+
+    /// Close a session. An already absent session returns a completed receipt.
+    pub async fn close_session(&self, target: &str, session_id: &str) -> Result<Receipt> {
+        self.session_request(target, "SessionClose", json!({}), json!({}), json!({
+            "operation": "close", "session_id": session_id,
+        })).await
+    }
+
+    async fn session_request(
+        &self, target: &str, message_type: &str, params: Value, data: Value, session: Value,
+    ) -> Result<Receipt> {
+        let mut invocation = StreamConsumerGuard {
+            domain: self.clone(), seq: None, terminal: session["operation"] == "close",
+        };
+        let id = self.submit(&[target], message_type, params, data, None, Some(InvocationSubmission {
+            seq: &mut invocation.seq, chunks: None, session: Some(session),
+        })).await?.remove(0);
+        let _request = RequestGuard(self.clone(), id.clone());
+        let result = self.wait_result(&id, None).await;
+        invocation.terminal = true;
+        result
+    }
+
+    async fn consume_stream<F, Fut>(
         &self, target: &str, message_type: &str, params: Value, data: Value, mut on_chunk: F,
+        session: Option<Value>,
     ) -> Result<Receipt>
     where
         F: FnMut(Value) -> Fut,
         Fut: Future<Output = ()>,
     {
         let (tx, mut rx) = mpsc::channel(1);
-        let mut consumer = StreamConsumerGuard { domain: self.clone(), seq: None };
-        let id = self.submit(&[target], message_type, params, data, None, Some((tx, &mut consumer.seq)))
+        let mut consumer = StreamConsumerGuard { domain: self.clone(), seq: None, terminal: false };
+        let id = self.submit(&[target], message_type, params, data, None, Some(InvocationSubmission {
+            seq: &mut consumer.seq, chunks: Some(tx), session,
+        }))
             .await?.remove(0);
         let _request = RequestGuard(self.clone(), id.clone());
         let terminal = self.wait_result(&id, None);
         tokio::pin!(terminal);
-        loop {
+        let result = loop {
             let item = tokio::select! {
                 biased;
-                result = &mut terminal => return result,
+                result = &mut terminal => break result,
                 item = rx.recv() => match item {
                     Some(item) => item,
-                    None => return terminal.await,
+                    None => break terminal.await,
                 },
             };
             tokio::select! {
                 biased;
-                result = &mut terminal => return result,
+                result = &mut terminal => break result,
                 () = on_chunk(item.data) => {}
             }
             self.write_frame(json!({
                 "frame_type": "stream_credit", "message_id": id, "index": item.index,
             })).await?;
-        }
+        };
+        consumer.terminal = true;
+        result
     }
 
     /// Emit an increment from a streaming handler and wait for the caller to consume it.
@@ -521,9 +614,20 @@ impl AtelierDomain {
             })));
         }
         let (tx, rx) = oneshot::channel();
-        *producer.credit.lock().unwrap() = Some((*index, tx));
+        {
+            let mut credit = producer.credit.lock().unwrap();
+            if let Some(details) = &credit.cancelled {
+                return Err(DomainExecutionFailed(details.clone()));
+            }
+            credit.waiting = Some((*index, tx));
+        }
         self.write_outbound(OutboundFrame::Encoded(bytes)).await?;
-        rx.await.map_err(|_| DomainExecutionFailed(json!({"error": "stream_transport_closed"})))?;
+        if rx.await.is_err() {
+            let credit = producer.credit.lock().unwrap();
+            let details = credit.cancelled.clone()
+                .unwrap_or_else(|| json!({"error": "stream_transport_closed"}));
+            return Err(DomainExecutionFailed(details));
+        }
         *index += 1;
         Ok(())
     }
@@ -592,7 +696,7 @@ impl AtelierDomain {
         s.orphans = 0;
         s.stream_consumers.clear();
         for (_, producer) in s.stream_producers.drain() {
-            producer.credit.lock().unwrap().take();
+            producer.credit.lock().unwrap().waiting.take();
         }
         for (_,e) in s.results.drain() {
             if e.tx.borrow().is_none() { e.tx.send_replace(Some(Err(err.clone()))); }
@@ -624,8 +728,8 @@ impl AtelierDomain {
             let state = self.0.state.lock().unwrap();
             if let Some(producer) = frame["message_id"].as_str().and_then(|id| state.stream_producers.get(id)) {
                 let mut credit = producer.credit.lock().unwrap();
-                if credit.as_ref().is_some_and(|(index, _)| Some(*index) == frame["index"].as_u64()) {
-                    if let Some((_, tx)) = credit.take() {
+                if credit.waiting.as_ref().is_some_and(|(index, _)| Some(*index) == frame["index"].as_u64()) {
+                    if let Some((_, tx)) = credit.waiting.take() {
                         let _ = tx.send(());
                     }
                 }
@@ -640,8 +744,21 @@ impl AtelierDomain {
             (Some("kernel.telemetry"), Some("TelemetryEvent")) => Some("telemetry"),
             _ => None,
         };
-        if let Some(kind) = kind { self.emit(kind, frame["data"].clone()); return; }
-        let streaming = frame["frame_type"] == "deliver_stream";
+        if let Some(kind) = kind {
+            let data = &frame["data"];
+            if kind == "domain_event" && data["event_type"] == "MessageCancelled" {
+                let state = self.0.state.lock().unwrap();
+                if let Some(producer) = data["object"]["id"].as_str().and_then(|id| state.stream_producers.get(id)) {
+                    let mut credit = producer.credit.lock().unwrap();
+                    credit.cancelled = Some(json!({"error": "stream_cancelled", "cause": data["cause"]}));
+                    credit.waiting.take();
+                }
+            }
+            self.emit(kind, data.clone());
+            return;
+        }
+        let streaming = frame["frame_type"] == "deliver_stream"
+            || (frame["frame_type"] == "session_delivery" && frame["streaming"] == true);
         let msg: Message = match serde_json::from_value(frame) {
             Ok(m) => m,
             Err(_) => { self.0.state.lock().unwrap().stats.malformed_frames += 1; return; }
@@ -654,12 +771,18 @@ impl AtelierDomain {
             return;
         };
         let domain = self.clone();
+        if streaming {
+            self.0.state.lock().unwrap().stream_producers.insert(msg.message_id.clone(), Arc::new(StreamProducer::default()));
+        }
         tokio::spawn(async move {
             let (id,target) = (msg.message_id.clone(),msg.target.clone());
-            if domain.report_receipt(&id,&target,"received",json!({})).await.is_err() { return; }
-            if domain.report_receipt(&id,&target,"started",json!({})).await.is_err() { return; }
-            if streaming {
-                domain.0.state.lock().unwrap().stream_producers.insert(id.clone(), Arc::new(StreamProducer::default()));
+            if domain.report_receipt(&id,&target,"received",json!({})).await.is_err()
+                || domain.report_receipt(&id,&target,"started",json!({})).await.is_err()
+            {
+                if streaming {
+                    domain.0.state.lock().unwrap().stream_producers.remove(&id);
+                }
+                return;
             }
             let (status,data) = match tokio::spawn(async move { h(msg).await }).await {
                 Ok(Ok(data)) => ("completed",data),

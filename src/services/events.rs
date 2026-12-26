@@ -44,6 +44,11 @@ impl DomainEvents {
         }
     }
 
+    pub(crate) fn is_active(&self, domain: &str, instance: u64) -> bool {
+        self.subscribers.lock().get(domain).and_then(|instances| instances.get(&instance))
+            .is_some_and(|subscription| subscription.sequence != 0)
+    }
+
     /// The caller keeps the snapshot's authority locked through this handoff.
     /// A rolling candidate gets its snapshot only after it is installed.
     pub(crate) fn subscribe(
@@ -105,7 +110,10 @@ impl DomainEvents {
         let mut subscribers = self.subscribers.lock();
         let event_id = Uuid::new_v4();
         let timestamp = now_millis();
-        for &(domain, instance) in recipients {
+        for (index, &(domain, instance)) in recipients.iter().enumerate() {
+            if recipients[..index].contains(&(domain, instance)) {
+                continue;
+            }
             if let Some(subscription) = subscribers
                 .get_mut(domain)
                 .and_then(|instances| instances.get_mut(&instance))

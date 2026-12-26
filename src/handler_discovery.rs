@@ -132,6 +132,8 @@ struct DirectoryMessages<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     streaming_message_types: Vec<&'a str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    session_message_types: Vec<&'a str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     frame_types: Vec<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     caller_defined_message_types: Option<bool>,
@@ -150,6 +152,9 @@ impl<'a> DirectoryMessages<'a> {
                 summary
                     .streaming_message_types
                     .extend(message["message_type"].as_str());
+            }
+            if !builtin && message["interaction_mode"] == "session" {
+                summary.session_message_types.extend(message["message_type"].as_str());
             }
             if builtin {
                 summary.frame_types.extend(message["frame_type"].as_str());

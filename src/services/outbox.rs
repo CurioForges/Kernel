@@ -1,7 +1,7 @@
 //! Per-generation transport queues. Durable payloads are spooled, never an unbounded RAM channel.
 use crate::core::protocol::{
     DeliveryPolicy, KERNEL_EVENTS_TARGET, KernelToDomainFrame, MSG_SYSTEM_DOMAIN_EVENT,
-    MAX_IPC_FRAME, StreamResult,
+    MAX_IPC_FRAME, SessionContext, StreamResult,
 };
 use parking_lot::{Condvar, Mutex};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -40,6 +40,7 @@ pub(crate) fn insert_frame(
         KernelToDomainFrame::Deliver(m) | KernelToDomainFrame::DeliverStream(m) => {
             Some(m.message_id.as_str())
         }
+        KernelToDomainFrame::SessionDelivery(delivery) => Some(delivery.message.message_id.as_str()),
         _ => None,
     };
     db.execute(
@@ -156,6 +157,9 @@ fn classify(frame: &KernelToDomainFrame) -> (bool, usize) {
         KernelToDomainFrame::Receipt(r) => (r.policy == DeliveryPolicy::Durable, 0),
         KernelToDomainFrame::StreamChunk(_) | KernelToDomainFrame::StreamCredit(_) => (false, 0),
         KernelToDomainFrame::DeliverStream(m) => (m.delivery == DeliveryPolicy::Durable, 1),
+        KernelToDomainFrame::SessionDelivery(delivery) => (
+            delivery.message.delivery == DeliveryPolicy::Durable, 1,
+        ),
         KernelToDomainFrame::Deliver(m) => {
             if (m.target == KERNEL_EVENTS_TARGET && m.message_type == MSG_SYSTEM_DOMAIN_EVENT)
                 || (m.target.starts_with("kernel.")
@@ -276,6 +280,7 @@ impl PipeSender {
         seq: u64,
         contract: Arc<crate::handler_contracts::MessageContract>,
         target_instance: u64,
+        session: Option<SessionContext>,
     ) -> Result<(crate::services::ledger::DeliveryRecord, bool), QueueError> {
         let mut state = self.0.state.lock();
         if state.closed {
@@ -283,8 +288,9 @@ impl PipeSender {
         }
         let channel_seq = state.business_seq;
         let streaming = contract.chunk.is_some();
+        let frame = KernelToDomainFrame::business_delivery(msg.clone(), streaming, session.clone());
         let (record, created) = ledger.record_delivery(
-            msg, seq, &self.0.channel, channel_seq, contract, target_instance,
+            msg, seq, &self.0.channel, channel_seq, contract, target_instance, session, &frame,
         );
         if created {
             state.business_seq += 1;
@@ -292,7 +298,6 @@ impl PipeSender {
                 state.pending += 1;
                 self.0.wake.notify_one();
             } else {
-                let frame = KernelToDomainFrame::business_delivery(msg.clone(), streaming);
                 let encoded = serde_json::to_string(&frame)
                     .map_err(|e| QueueError(e.to_string()))?;
                 enqueue_transient(&mut state, frame, encoded, 1, channel_seq)?;
@@ -303,6 +308,28 @@ impl PipeSender {
     }
     pub fn send(&self, frame: KernelToDomainFrame) -> Result<(), QueueError> {
         self.send_inner(frame, false)
+    }
+
+    /// Remove an unleased transient delivery. Durable deliveries are removed
+    /// by the ledger terminal transaction.
+    pub(crate) fn discard_transient_delivery(&self, seq: u64) -> Result<(), QueueError> {
+        let mut state = self.0.state.lock();
+        if state.closed || matches!(state.lease, Some(Lease::Temporary(_, 1, leased)) if leased == seq) {
+            return Ok(());
+        }
+        if let Some(index) = state.memory[1].iter().position(|item| item.seq == seq) {
+            let item = state.memory[1].remove(index).unwrap();
+            state.bytes[1] -= item.bytes;
+            state.counts[1] -= 1;
+        } else if let Some(db) = &state.temporary {
+            let removed = db.execute("DELETE FROM frames WHERE lane=1 AND seq=?1", [seq as i64])
+                .map_err(|error| QueueError(format!("temporary delivery discard failed: {error}")))?;
+            state.temporary_pending[1] -= removed;
+            if state.temporary_pending == [0; 3] {
+                state.temporary = None;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn send_stream_result(&self, result: StreamResult) -> Result<(), StreamQueueError> {

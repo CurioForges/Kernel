@@ -69,7 +69,7 @@ export type HandlerDirectoryEntry = HandlerAddress & { version: number; message_
     frame_types?: string[];
     caller_defined_message_types?: true;
     accepts_other_message_types?: true;
-  } | ({ kind: "business"; streaming_message_types?: string[] } & BusinessHandlerGeneration)
+  } | ({ kind: "business"; streaming_message_types?: string[]; session_message_types?: string[] } & BusinessHandlerGeneration)
 );
 
 export interface HandlerQueryResult<Row = HandlerDirectoryEntry | BusinessHandlerDetails | BuiltinHandlerDetails> {
@@ -95,6 +95,8 @@ export interface Message {
   source_domain: string;
   params: Json;
   data: JsonValue;
+  session_id?: string;
+  opening?: boolean;
 }
 
 export type Handler = (msg: Message) => unknown | Promise<unknown>;
@@ -107,6 +109,7 @@ export interface HandlerContract {
     params_schema: Json | boolean;
     data_schema: Json | boolean;
     result_schema: Json | boolean;
+    interaction_mode?: "ordinary" | "session";
   } & ({
     result_mode?: "single";
     example: { params: Json; data: unknown; result: unknown };
@@ -235,9 +238,14 @@ export declare class AtelierDomain {
   /** Consume the increments in order before returning the completed receipt. The producer
    * receives credit after the callback finishes, including an awaited callback.
    */
-  requestStream(target: string, messageType: string, params: Json, data: JsonValue, options: { onChunk: (chunk: JsonValue) => void | Promise<void> }): Promise<MessageReceipt>;
+  requestStream(target: string, messageType: string, params: Json, data: JsonValue, options: { onChunk: (chunk: JsonValue) => void | Promise<void>; signal?: AbortSignal }): Promise<MessageReceipt>;
   /** Send one increment from a streaming handler and wait for the caller to consume it. */
   emitStream(messageId: string, data: JsonValue): Promise<void>;
+  /** Open a session. The completed receipt data contains session_id and result. */
+  openSession(target: string, messageType: string, params?: Json, data?: JsonValue, options?: { signal?: AbortSignal }): Promise<MessageReceipt>;
+  requestSession(target: string, sessionId: string, messageType: string, params?: Json, data?: JsonValue, options?: { signal?: AbortSignal }): Promise<MessageReceipt>;
+  requestSessionStream(target: string, sessionId: string, messageType: string, params: Json, data: JsonValue, options: { onChunk: (chunk: JsonValue) => void | Promise<void>; signal?: AbortSignal }): Promise<MessageReceipt>;
+  closeSession(target: string, sessionId: string): Promise<MessageReceipt>;
   /** Wait for a local result. Timeout is in seconds. Omit it for no local deadline.
    * @throws {DomainRequestError} An unknown ID or unsuccessful terminal receipt rejects the wait.
    * A local timeout has status "timeout" and leaves the result available for a later wait.

@@ -18,4 +18,21 @@ A rolling candidate can subscribe during its SDK startup hook. Its snapshot begi
 
 The initial producer is [managed port bindings](port-bindings.md). Each current backend for the subscribing generation appears as a `port_binding` object. The ID is `{domain_id, name}`. State includes `name`, `service_listen`, `internal_bind` and the backend's `instance_id`. After a relay acknowledges initial backend activation, the owner generation's established subscription gets `PortBindingChanged` with cause `backend_activated`. During rolling replacement, the new subscribed generation sees the committed new backends in its initial snapshot. A relay recovering its existing target does not change the binding. Stopping or losing the owner ends its stream. An unrelated domain's subscription does not receive these objects.
 
-The [Observer](observation.md) serves the existing separate log and lifecycle observation contracts. The issue [#56](https://github.com/CurioForges/Kernel/issues/56) tracks the additional producers for associations, sessions and cancellation.
+## Handler sessions and cancellation
+
+An active session appears as a `session` object for its two bound participants.
+The session state identifies the originating and execution generations, target route
+and status. `SessionCreated` marks successful open. `SessionDestroyed` marks the
+committed removal and carries its cause. Both facts use the same session ID.
+A self-call reaches the single subscribed generation once. Failed opens and failed
+rolling candidates do not create an active session in the event stream.
+
+`MessageCancelled` carries an object of type `message` with the affected message ID,
+source domain, target and terminal status. The execution generation receives the event
+if it still has a reachable subscription. Old subscriptions can receive cancellation
+for their own work until retirement. New generations never inherit an earlier
+generation's event or subscription. Delivery and the terminal receipt do not establish
+that the application has stopped executing or rolled back its side effects.
+
+The [Observer](observation.md) serves the existing separate log and lifecycle observation contracts.
+Issue [#56](https://github.com/CurioForges/Kernel/issues/56) tracks acceptance across producers, including associations.

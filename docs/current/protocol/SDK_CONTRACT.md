@@ -117,10 +117,48 @@ increments. A failure can follow previously consumed increments and the SDK repo
 message's terminal failure. A physical source-generation exit while consuming commits a
 stream failure, without replay to a replacement generation.
 
-This development stage covers ordinary streaming delivery. The
-[#55 implementation design](../../plans/issue-55-native-interaction-modes.md) tracks caller
-abandonment, cooperative execution cancellation, session lifecycle and the #56 notification
-dependency before complete acceptance.
+An SDK can abandon an outstanding streaming call. Python task cancellation, Rust future
+drop, or a Node.js AbortSignal submits a cancellation for the original source generation
+and submission sequence. The kernel commits an `execution_failed` receipt if cancellation
+wins the terminal transition. A subscribed execution generation receives `MessageCancelled`
+over [directed domain events](../capabilities/domain-events.md). The SDK releases a producer
+waiting for credit. The domain owns cooperative cancellation and resource cleanup.
+
+### Handler sessions (development)
+
+A message declaration can set `interaction_mode` to `session`. The default `ordinary`
+and the result mode are independent. Session operations reach only the bound handler.
+Both the authenticated caller and the serving generation must subscribe to
+`kernel.events` before opening. An active session or an opening operation reserves
+both subscriptions. Close the session before unsubscribing.
+
+| SDK | Open | Execute | Execute with increments | Close |
+| --- | --- | --- | --- | --- |
+| Python | `open_session` | `request_session` | `request_session_stream` | `close_session` |
+| Node.js | `openSession` | `requestSession` | `requestSessionStream` | `closeSession` |
+| Rust | `open_session` | `request_session` | `request_session_stream` | `close_session` |
+
+Open runs the declared operation in the serving domain. A handler sees `session_id`
+and `opening`. The kernel validates the handler's opening result and returns
+`{session_id, result}` on success. Subsequent messages carry the same session ID.
+Each operation has its own message identity and receipt lifecycle. A caller can
+keep several sessions with one handler and make concurrent calls within a session.
+The handler manages admission, application state and any serialization it needs.
+
+Explicit close completes with `{"closed":true}` when it removes the session.
+Repeating a close after it is absent completes with `{"closed":false}`. An active session
+belongs to the original caller generation and its original handler route and generation.
+Successful rolling cutover, participant exit or explicit close terminates its in-flight
+messages. A failed candidate leaves the original sessions in place. The kernel does not
+transfer or recreate sessions on generation change or restart, or expire them for inactivity.
+An individual failed stream leaves the session available until a session-level termination.
+The domain owns release of business resources and any external side effects.
+
+CLI `call --stream` and HTTP `Accept: application/x-ndjson` consume ordinary streaming
+results. Each output line is an increment frame or the final receipt frame. CLI returns
+credit after output is flushed. HTTP returns credit after the server writes the increment
+to the response transport. The kernel terminates the specific call when its frontend
+observes disconnection. For HTTP, this occurs when the response write or flush fails.
 
 ## Handler discovery
 
@@ -137,8 +175,9 @@ Send `QueryHandlers` to `kernel.registry` using authenticated domain IPC, local 
 The body has `count`, `routes`, `handlers` and `description`. Results sort by target; `routes` contains the selected target names and `description` contains the purpose of the sole match or null. An empty match has count zero. Each row has `target`, `domain`, `handler` and `description`. Business rows carry `status` and `instance_id`. Directory and mixed full rows identify `kind`; the full/business response preserves the historical business row shape. A full built-in row has `kind: "builtin"` and carries no generation or process state.
 
 Directory rows keep literal types in `message_types`. Built-in rows also report `frame_types` when they accept native frames, `caller_defined_message_types: true` when callers can publish under their own type, and `accepts_other_message_types: true` when other types use a dispatcher fallback. These optional fields describe capabilities. The literal `message_type` filter still matches only `message_types`.
-Business directory rows with streaming operations also list their types in
-`streaming_message_types`. Full rows include their increment schemas and examples.
+Business directory rows with matched modes also list their types in
+`streaming_message_types` and `session_message_types`. Full rows include the declarations,
+increment schemas and examples.
 
 Built-in messages identify their native protocol and whether they return a completed receipt. Caller-defined message types are marked explicitly, and one-way frames or events have no result. These schemas describe the native protocol. Business schema admission still applies only to business handlers. Discovery displays examples as data and never invokes them. Local `atelier-kernel call` and HTTP invocation both send messages through the existing dispatchers and wait for a terminal receipt.
 

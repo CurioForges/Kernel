@@ -1,6 +1,7 @@
 use atelier_sdk::{AtelierDomain, DomainExecutionFailed, DomainRequestError};
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     path::Path,
     sync::{
         Arc, Mutex,
@@ -16,6 +17,25 @@ pub async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let count = Arc::new(AtomicUsize::new(0));
     let stream_step = Arc::new(AtomicUsize::new(0));
     let events = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let session_resources = Arc::new(Mutex::new(HashSet::<String>::new()));
+    let session_destroyed = Arc::new(tokio::sync::Notify::new());
+    let session_released = Arc::new(tokio::sync::Notify::new());
+    domain.on_domain_event({
+        let resources = session_resources.clone();
+        let destroyed = session_destroyed.clone();
+        move |event| {
+            let resources = resources.clone();
+            let destroyed = destroyed.clone();
+            async move {
+                if event["event_type"] == "SessionDestroyed" {
+                    if let Some(id) = event["object"]["id"].as_str() {
+                        resources.lock().unwrap().remove(id);
+                        destroyed.notify_one();
+                    }
+                }
+            }
+        }
+    });
     let record = |kind| {
         let events = events.clone();
         move |payload| events.lock().unwrap().push(json!([kind, payload]))
@@ -30,6 +50,9 @@ pub async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         let stream_step = stream_step.clone();
         let domain_ref = domain.clone();
         let events = events.clone();
+        let session_resources = session_resources.clone();
+        let session_destroyed = session_destroyed.clone();
+        let session_released = session_released.clone();
         let reply_gate = format!("{prefix}.reply");
         let name_for_call = name.to_owned();
         domain.handler(name, definition.clone(), move |msg| {
@@ -37,10 +60,77 @@ pub async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             let stream_step = stream_step.clone();
             let domain = domain_ref.clone();
             let events = events.clone();
+            let session_resources = session_resources.clone();
+            let session_destroyed = session_destroyed.clone();
+            let session_released = session_released.clone();
             let reply_gate = reply_gate.clone();
             let name = name_for_call.clone();
             async move {
                 match name.as_str() {
+                    "session_work" => {
+                        let id = msg.session_id.as_deref().unwrap();
+                        if msg.opening {
+                            session_resources.lock().unwrap().insert(id.to_owned());
+                        }
+                        if !session_resources.lock().unwrap().contains(id) {
+                            return Err(DomainExecutionFailed(json!({"error": "fixture_resource_missing"})));
+                        }
+                        if msg.message_type == "SessionValues" {
+                            for value in [7, 9] {
+                                let sent = domain.emit_stream(&msg.message_id, json!(value)).await;
+                                if sent.is_err() && msg.data == "cancel" {
+                                    session_released.notify_one();
+                                }
+                                sent?;
+                            }
+                        }
+                        Ok(json!(7))
+                    }
+                    "session_bridge" => {
+                        let target = "fixture.session_work";
+                        let first = domain.open_session(target, "SessionWork", json!({}), json!({})).await?
+                            .data["session_id"].as_str().unwrap().to_owned();
+                        let second = domain.open_session(target, "SessionWork", json!({}), json!({})).await?
+                            .data["session_id"].as_str().unwrap().to_owned();
+                        let values = Arc::new(Mutex::new(Vec::new()));
+                        let samples = values.clone();
+                        domain.request_session_stream(
+                            target, &second, "SessionValues", json!({}), json!("keep"),
+                            move |value| {
+                                samples.lock().unwrap().push(value);
+                                std::future::ready(())
+                            },
+                        ).await?;
+                        let close = Arc::new(Mutex::new(None));
+                        let closes = close.clone();
+                        let closer = domain.clone();
+                        let owned_id = first.clone();
+                        let failure = domain.request_session_stream(
+                            target, &first, "SessionValues", json!({}), json!("cancel"),
+                            move |_| {
+                                let closer = closer.clone();
+                                let id = owned_id.clone();
+                                *closes.lock().unwrap() = Some(tokio::spawn(async move {
+                                    closer.close_session(target, &id).await
+                                }));
+                                std::future::pending::<()>()
+                            },
+                        ).await.expect_err("closing the session cancels its stream");
+                        let close = close.lock().unwrap().take().unwrap();
+                        close.await.unwrap()?;
+                        session_released.notified().await;
+                        session_destroyed.notified().await;
+                        let other = domain.request_session(target, &second, "SessionWork", json!({}), json!({})).await?;
+                        let again = domain.close_session(target, &first).await?;
+                        domain.close_session(target, &second).await?;
+                        domain.unsubscribe_domain_events().await?;
+                        Ok(json!({
+                            "cancelled": failure.data["error"], "values": *values.lock().unwrap(),
+                            "other": other.data, "distinct": first != second,
+                            "released": !session_resources.lock().unwrap().contains(&first),
+                            "idempotent": again.data["closed"] == false,
+                        }))
+                    }
                     "stream_values" => {
                         stream_step.store(0, Ordering::Relaxed);
                         if msg.data == "oversize" {
@@ -172,6 +262,9 @@ pub async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     domain
         .run_with(
             || async {
+                if config["handlers"].as_array().unwrap().iter().any(|handler| handler["name"] == "session_bridge") {
+                    domain.subscribe_domain_events().await?;
+                }
                 if config["handlers"]
                     .as_array()
                     .unwrap()

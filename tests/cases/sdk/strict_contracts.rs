@@ -21,6 +21,9 @@ domain = AtelierDomain("fixture")
 calls = 0
 stream_step = 0
 events = []
+session_resources = set()
+session_destroyed = None
+session_released = None
 
 async def exercise(msg):
     global calls
@@ -130,7 +133,60 @@ async def stream_bridge(msg):
     except DomainRequestError as error:
         return {"values": values, "status": error.status, "terminal": error.data}
 
+async def session_work(msg):
+    if msg.opening:
+        session_resources.add(msg.session_id)
+    if msg.session_id not in session_resources:
+        raise DomainExecutionFailed({"error": "fixture_resource_missing"})
+    if msg.message_type == "SessionValues":
+        try:
+            for value in (7, 9):
+                await domain.emit_stream(msg.message_id, value)
+        finally:
+            if msg.data == "cancel":
+                session_released.set()
+                Path(prefix + ".session_released").touch()
+    return 7
+
+def session_event(event):
+    if event.get("event_type") == "SessionDestroyed":
+        session_resources.discard(event["object"]["id"])
+        session_destroyed.set()
+        Path(prefix + ".session_destroyed").touch()
+
+async def session_bridge(msg):
+    target = "fixture.session_work"
+    first = (await domain.open_session(target, "SessionWork"))["data"]["session_id"]
+    second = (await domain.open_session(target, "SessionWork"))["data"]["session_id"]
+    values = []
+    await domain.request_session_stream(target, second, "SessionValues", {}, "keep", on_chunk=values.append)
+    close_task = None
+    async def consume(_):
+        nonlocal close_task
+        close_task = asyncio.create_task(domain.close_session(target, first))
+        await asyncio.shield(close_task)
+    try:
+        await domain.request_session_stream(target, first, "SessionValues", {}, "cancel", on_chunk=consume)
+    except DomainRequestError as error:
+        cancelled = error.data["error"]
+    await close_task
+    await session_released.wait()
+    await session_destroyed.wait()
+    result = await domain.request_session(target, second, "SessionWork")
+    again = await domain.close_session(target, first)
+    await domain.close_session(target, second)
+    await domain.unsubscribe_domain_events()
+    return {"cancelled": cancelled, "values": values, "other": result["data"],
+            "distinct": first != second, "released": first not in session_resources,
+            "idempotent": not again["data"]["closed"]}
+
 async def start():
+    global session_destroyed, session_released
+    if any(definition["name"] == "session_bridge" for definition in config["handlers"]):
+        session_destroyed = asyncio.Event()
+        session_released = asyncio.Event()
+        domain.on_domain_event(session_event)
+        await domain.subscribe_domain_events()
     if any(definition["name"] == "events" for definition in config["handlers"]):
         for kind, on, subscribe in [
             ("log", domain.on_log, domain.subscribe_logs),
@@ -153,6 +209,7 @@ for definition in config["handlers"]:
         "terminal_encoding": terminal_encoding, "sized_response": sized_response, "sized_bridge": sized_bridge,
         "stream_values": stream_values, "stream_bridge": stream_bridge,
         "stream_probe": lambda msg: stream_step,
+        "session_work": session_work, "session_bridge": session_bridge,
     }.get(name, exercise))
 asyncio.run(domain.run_async(on_start=start))
 "#;
@@ -166,6 +223,11 @@ const domain = new AtelierDomain("fixture");
 const delay = () => new Promise(resolve => setTimeout(resolve, 5));
 let calls = 0;
 let streamStep = 0;
+const sessionResources = new Set();
+let destroyed;
+let released;
+const sessionDestroyed = new Promise(resolve => { destroyed = resolve; });
+const sessionReleased = new Promise(resolve => { released = resolve; });
 const events = [];
 async function exercise(msg) {
     calls++;
@@ -288,16 +350,63 @@ async function streamBridge(msg) {
         return { values, status: error.status, terminal: error.data };
     }
 }
+async function sessionWork(msg) {
+    if (msg.opening) sessionResources.add(msg.session_id);
+    if (!sessionResources.has(msg.session_id)) throw new DomainExecutionFailed({ error: "fixture_resource_missing" });
+    if (msg.message_type === "SessionValues") {
+        try {
+            for (const value of [7, 9]) await domain.emitStream(msg.message_id, value);
+        } finally {
+            if (msg.data === "cancel") released();
+        }
+    }
+    return 7;
+}
+async function sessionBridge() {
+    const target = "fixture.session_work";
+    const first = (await domain.openSession(target, "SessionWork")).data.session_id;
+    const second = (await domain.openSession(target, "SessionWork")).data.session_id;
+    const values = [];
+    await domain.requestSessionStream(target, second, "SessionValues", {}, "keep", { onChunk: value => { values.push(value); } });
+    let close;
+    let cancelled;
+    try {
+        await domain.requestSessionStream(target, first, "SessionValues", {}, "cancel", {
+            onChunk: () => { close = domain.closeSession(target, first); return close; },
+        });
+    } catch (error) {
+        cancelled = error.data.error;
+    }
+    await close;
+    await sessionReleased;
+    await sessionDestroyed;
+    const other = await domain.requestSession(target, second, "SessionWork");
+    const again = await domain.closeSession(target, first);
+    await domain.closeSession(target, second);
+    await domain.unsubscribeDomainEvents();
+    return { cancelled, values, other: other.data, distinct: first !== second,
+        released: !sessionResources.has(first), idempotent: !again.data.closed };
+}
 const callbacks = {
     read: () => ({ calls }), bridge, discover, scalar: msg => msg.data,
     collision: msg => msg.data, events: () => events.slice(), terminal_encoding: terminalEncoding,
     sized_response: sizedResponse, sized_bridge: sizedBridge,
     stream_values: streamValues, stream_bridge: streamBridge, stream_probe: () => streamStep,
+    session_work: sessionWork, session_bridge: sessionBridge,
 };
 for (const definition of config.handlers) {
     domain.handler(definition.name, callbacks[definition.name] || exercise, definition);
 }
 domain.runAsync({onStart: async () => {
+    if (config.handlers.some(definition => definition.name === "session_bridge")) {
+        domain.onDomainEvent(event => {
+            if (event.event_type === "SessionDestroyed") {
+                sessionResources.delete(event.object.id);
+                destroyed();
+            }
+        });
+        await domain.subscribeDomainEvents();
+    }
     if (config.handlers.some(definition => definition.name === "events")) {
         for (const [kind, subscribe] of [
             ["log", "subscribeLogs"], ["notify", "subscribeNotify"],
@@ -445,6 +554,108 @@ fn call(client: &DomainPipeClient, target: &str, kind: &str, data: Value) -> Mes
 }
 
 #[test]
+fn native_sessions_require_both_subscriptions_and_cancel_only_the_closed_session() {
+    use atelier_kernel::core::protocol::{SessionOperation, SessionRequest};
+    use atelier_kernel::{DeliveryPolicy, DomainToKernelFrame, OutboundMessage};
+
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let caller = kernel.attach_domain("caller");
+    let worker = kernel.attach_domain("worker");
+    let observer = kernel.attach_domain("observer");
+    let registered = worker.register_handlers(&[json!({
+        "name": "work", "purpose": "Open and execute a fixture session", "version": 1,
+        "messages": [{
+            "message_type": "Work", "interaction_mode": "session", "params_schema": {"const": {}},
+            "data_schema": {"const": {}}, "result_schema": {"const": 7},
+            "example": {"params": {}, "data": {}, "result": 7},
+        }],
+    })]);
+    assert_eq!(receipt(&worker, &registered, None).status, Status::Completed);
+    let submit = |client: &DomainPipeClient, operation| {
+        kernel.router().handle_frame_for_instance(
+            client.domain_id(), client.instance_id(),
+            DomainToKernelFrame::SessionSend(SessionRequest {
+                operation,
+                streaming: false,
+                message: OutboundMessage {
+                    seq: client.next_seq(), targets: vec!["worker.work".into()],
+                    message_type: "Work".into(), delivery: Some(DeliveryPolicy::Volatile),
+                    params: json!({}), data: json!({}),
+                },
+            }),
+        ).unwrap().remove(0)
+    };
+    let event = |client: &DomainPipeClient, kind: &str| {
+        loop {
+            let frame = client.recv_frame_timeout(Duration::from_secs(2)).unwrap();
+            if let KernelToDomainFrame::Deliver(frame) = frame
+                && frame.target == "kernel.events" && frame.data["event_type"] == kind
+            {
+                return frame.data;
+            }
+        }
+    };
+    let rejected = submit(&caller, SessionOperation::Open);
+    assert_eq!(receipt(&caller, &rejected, None).data.unwrap()["error"], "session_subscription_required");
+    for client in [&caller, &worker, &observer] {
+        let subscription = call(client, "kernel.events", "SubscribeDomainEvents", json!({}));
+        assert_eq!(subscription.status, Status::Completed);
+    }
+
+    let mut opened = Vec::new();
+    for _ in 0..2 {
+        let id = submit(&caller, SessionOperation::Open);
+        let session_id = loop {
+            if let KernelToDomainFrame::SessionDelivery(delivery) =
+                worker.recv_frame_timeout(Duration::from_secs(2)).unwrap()
+            {
+                assert_eq!(delivery.message.message_id, id);
+                assert!(delivery.session.opening);
+                break delivery.session.session_id;
+            }
+        };
+        worker.report_receipt(&id, "worker.work", Status::Completed, Some(json!(7)));
+        let result = receipt(&caller, &id, None).data.unwrap();
+        assert_eq!(result, json!({"session_id": session_id, "result": 7}));
+        let received = event(&worker, "SessionCreated");
+        assert_eq!(received["object"]["id"], session_id);
+        opened.push(session_id);
+    }
+    assert_ne!(opened[0], opened[1]);
+    let denied = call(&worker, "kernel.events", "UnsubscribeDomainEvents", json!({}));
+    assert_eq!(denied.data.unwrap()["error"], "domain_has_sessions");
+    let pending = submit(&caller, SessionOperation::Call { session_id: opened[0].clone() });
+    let close = submit(&caller, SessionOperation::Close { session_id: opened[0].clone() });
+
+    let mut seen = std::collections::HashMap::new();
+    while seen.len() < 2 {
+        if let KernelToDomainFrame::Receipt(receipt) = caller.recv_frame_timeout(Duration::from_secs(2)).unwrap()
+            && receipt.status.is_terminal()
+        {
+            seen.insert(receipt.message_id, (receipt.status, receipt.data.unwrap()));
+        }
+    }
+    assert_eq!(seen[&pending].0, Status::ExecutionFailed);
+    assert_eq!(seen[&pending].1["error"], "session_destroyed");
+    assert_eq!(seen[&close], (Status::Completed, json!({"closed": true})));
+    assert_eq!(event(&worker, "SessionDestroyed")["object"]["id"], opened[0]);
+    assert_eq!(event(&worker, "MessageCancelled")["object"]["id"], pending);
+
+    let duplicate = submit(&caller, SessionOperation::Close { session_id: opened[0].clone() });
+    assert_eq!(receipt(&caller, &duplicate, None).data.unwrap(), json!({"closed": false}));
+    let other = submit(&caller, SessionOperation::Call { session_id: opened[1].clone() });
+    let KernelToDomainFrame::SessionDelivery(delivery) =
+        worker.recv_frame_timeout(Duration::from_secs(2)).unwrap() else { panic!("second session should remain open"); };
+    assert_eq!(delivery.message.message_id, other);
+    assert!(!delivery.session.opening);
+    worker.report_receipt(&other, "worker.work", Status::Completed, Some(json!(7)));
+    assert_eq!(receipt(&caller, &other, None).data.unwrap(), 7);
+    assert!(observer.drain_frames().iter().all(|frame| !matches!(
+        frame, KernelToDomainFrame::Deliver(event) if event.data["kind"] == "change"
+    )));
+}
+
+#[test]
 fn stream_increments_are_consumed_before_the_durable_terminal_receipt() {
     use atelier_kernel::core::protocol::{StreamChunk, StreamPosition};
     use atelier_kernel::{DomainToKernelFrame, OutboundMessage};
@@ -485,13 +696,13 @@ fn stream_increments_are_consumed_before_the_durable_terminal_receipt() {
     let route_frame = |client: &DomainPipeClient, frame| {
         kernel.router().handle_frame_for_instance(client.domain_id(), client.instance_id(), frame)
     };
-    let open = || {
+    let open = |delivery| {
         let seq = caller.next_seq();
         let id = route_frame(&caller, DomainToKernelFrame::SendStream(OutboundMessage {
             seq,
             targets: vec!["producer.values".into()],
             message_type: "Values".into(),
-            delivery: None,
+            delivery,
             params: json!({}),
             data: json!({}),
         }))
@@ -499,7 +710,7 @@ fn stream_increments_are_consumed_before_the_durable_terminal_receipt() {
         .remove(0);
         (seq, id)
     };
-    let (seq, id) = open();
+    let (seq, id) = open(None);
     let read = |client: &DomainPipeClient| client.recv_frame_timeout(Duration::from_secs(2));
     let KernelToDomainFrame::DeliverStream(delivery) = read(&producer).unwrap() else {
         panic!("streaming call should arrive as a stream delivery");
@@ -550,7 +761,31 @@ fn stream_increments_are_consumed_before_the_durable_terminal_receipt() {
     assert_eq!(kernel.ledger().get_persisted_record(&id).unwrap().data, Some(json!(2)));
     assert!(caller.drain_frames().is_empty());
 
-    let (_, interrupted) = open();
+    let subscription = call(&producer, "kernel.events", "SubscribeDomainEvents", json!({}));
+    assert_eq!(subscription.status, Status::Completed);
+    let (seq, queued) = open(Some(atelier_kernel::DeliveryPolicy::Volatile));
+    route_frame(&caller, DomainToKernelFrame::CancelInvocation { seq });
+    let cancelled = receipt(&caller, &queued, None);
+    assert_eq!(cancelled.status, Status::ExecutionFailed);
+    assert_eq!(cancelled.data.unwrap()["error"], "stream_cancelled");
+
+    let cancellation_event = |id: &str| {
+        loop {
+            let KernelToDomainFrame::Deliver(event) = read(&producer).unwrap() else {
+                panic!("only system events should reach the subscribed producer");
+            };
+            assert_eq!(event.target, "kernel.events");
+            if event.data["event_type"] == "MessageCancelled" {
+                assert_eq!(event.data["object"]["id"], id);
+                assert_eq!(event.data["recipient"]["instance_id"], producer.instance_id());
+                return event.data;
+            }
+            assert_eq!(event.data["kind"], "snapshot_complete");
+        }
+    };
+    assert_eq!(cancellation_event(&queued)["cause"], "stream_cancelled");
+
+    let (_, interrupted) = open(None);
     assert!(matches!(read(&producer).unwrap(), KernelToDomainFrame::DeliverStream(_)));
     producer.report_receipt(&interrupted, "producer.values", Status::Started, None);
     route_frame(&producer, DomainToKernelFrame::StreamChunk(StreamChunk {
@@ -570,7 +805,7 @@ fn stream_increments_are_consumed_before_the_durable_terminal_receipt() {
     let after_late_result = kernel.ledger().get_persisted_record(&interrupted).unwrap();
     assert_eq!(after_late_result.status, Status::ExecutionFailed);
     assert_eq!(after_late_result.data.unwrap()["error"], "stream_source_disconnected");
-    assert!(producer.drain_frames().is_empty());
+    assert_eq!(cancellation_event(&interrupted)["cause"], "stream_source_disconnected");
 }
 
 fn discovery_definitions(version: u64) -> Value {
@@ -1107,6 +1342,154 @@ fn sdk_stream_consumption_and_terminal_results() {
             "values": [[7, 1], [9, 2]], "status": "completed", "terminal": 2,
         })), "{sdk:?}");
     }
+}
+
+fn session_contracts() -> Value {
+    json!([
+        {"name": "session_work", "purpose": "Own a fixture session resource", "version": 1, "messages": [{
+            "message_type": "SessionWork", "interaction_mode": "session",
+            "params_schema": {"const": {}}, "data_schema": {"const": {}}, "result_schema": {"const": 7},
+            "example": {"params": {}, "data": {}, "result": 7}
+        }, {
+            "message_type": "SessionValues", "interaction_mode": "session", "result_mode": "stream",
+            "params_schema": {"const": {}}, "data_schema": {"enum": ["keep", "cancel"]},
+            "chunk_schema": {"type": "integer"}, "result_schema": {"const": 7},
+            "example": {"params": {}, "data": "keep", "chunk": 7, "result": 7}
+        }]},
+        {"name": "session_bridge", "purpose": "Exercise the public streaming session APIs", "version": 1, "messages": [{
+            "message_type": "Run", "params_schema": {"const": {}}, "data_schema": {"const": {}},
+            "result_schema": {"type": "object"},
+            "example": {"params": {}, "data": {}, "result": {}}
+        }]},
+    ])
+}
+
+#[test]
+#[ignore = "requires built Rust SDK example and Python/Node runtimes"]
+fn sdk_sessions_cancel_running_stream_and_release_resources() {
+    let contracts = session_contracts();
+    let expected = json!({
+        "cancelled": "session_destroyed", "values": [7, 9], "other": 7,
+        "distinct": true, "released": true, "idempotent": true,
+    });
+    for sdk in [Sdk::Python, Sdk::Node, Sdk::Rust] {
+        let dir = tempfile::tempdir().unwrap();
+        let kernel = AtelierKernel::open_with_db_and_root(
+            dir.path().join("test.db"), dir.path().join("files"),
+        ).unwrap();
+        kernel.supervisor()
+            .spawn_process_domain(spec(sdk, dir.path(), "session", contracts.clone(), false))
+            .unwrap();
+        wait(|| dir.path().join("session.started").exists());
+        let caller = kernel.attach_domain("caller");
+        let receipt = call(&caller, "fixture.session_bridge", "Run", json!({}));
+        assert_eq!(receipt.status, Status::Completed, "{sdk:?}: {receipt:?}");
+        assert_eq!(receipt.data, Some(expected.clone()), "{sdk:?}");
+    }
+}
+
+#[test]
+fn session_cutover_seals_old_work_and_preserves_ordinary_drain() {
+    use atelier_kernel::core::protocol::{SessionOperation, SessionRequest};
+    use atelier_kernel::{DomainToKernelFrame, OutboundMessage};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let kernel = AtelierKernel::open_with_db_and_root(root.join("test.db"), root.join("files")).unwrap();
+    let mut handlers = definitions(1);
+    handlers.as_array_mut().unwrap().extend(session_contracts().as_array().unwrap().iter().cloned());
+    kernel.supervisor().spawn_process_domain(spec(Sdk::Python, root, "old", handlers.clone(), false)).unwrap();
+    wait(|| root.join("old.started").exists());
+    let client = kernel.attach_domain("caller");
+    assert_eq!(call(&client, "kernel.events", "SubscribeDomainEvents", json!({})).status, Status::Completed);
+    let submit = |client: &DomainPipeClient, operation, kind: &str, data, streaming| {
+        kernel.router().handle_frame_for_instance(client.domain_id(), client.instance_id(),
+            DomainToKernelFrame::SessionSend(SessionRequest {
+                operation, streaming,
+                message: OutboundMessage {
+                    seq: client.next_seq(), targets: vec!["fixture.session_work".into()],
+                    message_type: kind.into(), delivery: None, params: json!({}), data,
+                },
+            }),
+        ).unwrap().remove(0)
+    };
+    let open = |client: &DomainPipeClient| {
+        let id = submit(client, SessionOperation::Open, "SessionWork", json!({}), false);
+        let result = receipt(client, &id, None);
+        assert_eq!(result.status, Status::Completed, "{result:?}");
+        result.data.unwrap()["session_id"].as_str().unwrap().to_owned()
+    };
+    let session_id = open(&client);
+    let held = submit(&client, SessionOperation::Call { session_id: session_id.clone() },
+                      "SessionValues", json!("cancel"), true);
+    loop {
+        if let KernelToDomainFrame::StreamChunk(result) = client.recv_frame_timeout(Duration::from_secs(5)).unwrap()
+            && result.chunk.position.message_id == held
+        {
+            assert_eq!(result.chunk.data, 7);
+            break;
+        }
+    }
+
+    let mut rejected = handlers.clone();
+    rejected[0]["messages"][0]["example"]["params"] = json!({"invalid": true});
+    let failed = kernel.supervisor().update_process_domain(
+        "fixture", Some(spec(Sdk::Python, root, "failed", rejected, false)), None, Duration::from_secs(5),
+    );
+    assert!(failed.is_err());
+    let still_active = submit(&client, SessionOperation::Call { session_id: session_id.clone() },
+                              "SessionWork", json!({}), false);
+    assert_eq!(receipt(&client, &still_active, None).status, Status::Completed);
+    assert!(!root.join("old.session_destroyed").exists());
+
+    let ordinary = client.send_one(vec!["fixture.exercise".into()], "Exercise", json!({}),
+                                   json!({"value": 3, "action": "hold"}));
+    receipt(&client, &ordinary, Some(Status::Started));
+    let old_generation = kernel.router().domain_instance_id("fixture").unwrap();
+    thread::scope(|scope| {
+        let update = scope.spawn(|| kernel.supervisor().update_process_domain(
+            "fixture", Some(spec(Sdk::Python, root, "new", handlers, true)), None, Duration::from_secs(8),
+        ));
+        wait(|| root.join("new.started").exists());
+        assert_eq!(kernel.router().domain_instance_id("fixture"), Some(old_generation));
+        std::fs::write(root.join("new.release"), "").unwrap();
+        wait(|| kernel.router().domain_instance_id("fixture") != Some(old_generation));
+        std::fs::write(root.join("old.reply"), "").unwrap();
+        let mut terminals = std::collections::HashMap::new();
+        let mut destroyed = false;
+        while terminals.len() < 2 || !destroyed {
+            match client.recv_frame_timeout(Duration::from_secs(5)).unwrap() {
+                KernelToDomainFrame::Receipt(result) if result.status.is_terminal() => {
+                    terminals.insert(result.message_id.clone(), result);
+                }
+                KernelToDomainFrame::Deliver(event) if event.data["event_type"] == "SessionDestroyed" => {
+                    assert_eq!(event.data["object"]["id"], session_id);
+                    assert_eq!(event.data["cause"], "generation_replaced");
+                    destroyed = true;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(terminals[&ordinary].status, Status::Completed);
+        assert_eq!(terminals[&held].status, Status::ExecutionFailed);
+        assert_eq!(terminals[&held].data.as_ref().unwrap()["error"], "session_destroyed");
+        wait(|| root.join("old.session_released").exists());
+        update.join().unwrap().unwrap();
+    });
+
+    let obsolete = submit(&client, SessionOperation::Call { session_id: session_id.clone() },
+                          "SessionWork", json!({}), false);
+    assert_eq!(receipt(&client, &obsolete, None).data.unwrap()["error"], "session_unavailable");
+    let fresh = open(&client);
+    assert_ne!(fresh, session_id);
+    assert!(!root.join("new.session_destroyed").exists());
+    let successor = kernel.attach_domain("caller");
+    assert_eq!(call(&successor, "kernel.events", "SubscribeDomainEvents", json!({})).status, Status::Completed);
+    wait(|| root.join("new.session_destroyed").exists());
+    let obsolete = submit(&successor, SessionOperation::Call { session_id: fresh.clone() },
+                          "SessionWork", json!({}), false);
+    assert_eq!(receipt(&successor, &obsolete, None).data.unwrap()["error"], "session_unavailable");
+    assert_ne!(open(&successor), fresh);
 }
 
 #[test]

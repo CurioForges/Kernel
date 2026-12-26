@@ -23,6 +23,7 @@ pub(crate) struct MessageContract {
     pub(crate) data: Validator,
     pub(crate) result: Validator,
     pub(crate) chunk: Option<Validator>,
+    pub(crate) session: bool,
 }
 
 pub(crate) fn error(
@@ -216,6 +217,14 @@ pub(crate) fn compile(domain: &str, handlers: &Value) -> Result<Handlers, Value>
                 data: compile_field("data_schema")?,
                 result: compile_field("result_schema")?,
                 chunk,
+                session: match spec.get("interaction_mode").map(Value::as_str) {
+                    None | Some(Some("ordinary")) => false,
+                    Some(Some("session")) => true,
+                    _ => return Err(error(
+                        "invalid_handler_interaction_mode", &target, Some(message_type),
+                        "interaction_mode", "",
+                    )),
+                },
             };
             let examples = [
                 ("params", &contract.params),

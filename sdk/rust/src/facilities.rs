@@ -101,7 +101,8 @@ impl AtelierDomain {
     /// Returns the kernel's count/routes/handlers/description JSON object.
     /// Directory rows report literal message_types and may include frame_types,
     /// caller_defined_message_types or accepts_other_message_types. A business row can
-    /// report streaming_message_types for operations with streaming results.
+    /// report streaming_message_types and session_message_types for operations
+    /// with those modes.
     pub async fn query_handlers(&self, params: Value) -> Result<Value> {
         self.call("kernel.registry", "QueryHandlers", params, json!({})).await
     }
