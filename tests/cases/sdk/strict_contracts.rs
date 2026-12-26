@@ -597,28 +597,32 @@ fn native_sessions_require_both_subscriptions_and_cancel_only_the_closed_session
     let caller = kernel.attach_domain("caller");
     let worker = kernel.attach_domain("worker");
     let observer = kernel.attach_domain("observer");
-    let registered = worker.register_handlers(&[json!({
+    let work_contract = json!({
         "name": "work", "purpose": "Open and execute a fixture session", "version": 1,
         "messages": [{
             "message_type": "Work", "interaction_mode": "session", "params_schema": {"const": {}},
             "data_schema": {"const": {}}, "result_schema": {"const": 7},
             "example": {"params": {}, "data": {}, "result": 7},
         }],
-    })]);
+    });
+    let registered = worker.register_handlers(std::slice::from_ref(&work_contract));
     assert_eq!(receipt(&worker, &registered, None).status, Status::Completed);
-    let submit = |client: &DomainPipeClient, operation| {
+    let submit_for = |domain: &str, generation, seq, operation| {
         kernel.router().handle_frame_for_instance(
-            client.domain_id(), client.instance_id(),
+            domain, generation,
             DomainToKernelFrame::SessionSend(SessionRequest {
                 operation,
                 streaming: false,
                 message: OutboundMessage {
-                    seq: client.next_seq(), targets: vec!["worker.work".into()],
+                    seq, targets: vec!["worker.work".into()],
                     message_type: "Work".into(), delivery: Some(DeliveryPolicy::Volatile),
                     params: json!({}), data: json!({}),
                 },
             }),
         ).unwrap().remove(0)
+    };
+    let submit = |client: &DomainPipeClient, operation| {
+        submit_for(client.domain_id(), client.instance_id(), client.next_seq(), operation)
     };
     let event = |client: &DomainPipeClient, kind: &str| {
         loop {
@@ -630,12 +634,20 @@ fn native_sessions_require_both_subscriptions_and_cancel_only_the_closed_session
             }
         }
     };
-    let rejected = submit(&caller, SessionOperation::Open);
-    assert_eq!(receipt(&caller, &rejected, None).data.unwrap()["error"], "session_subscription_required");
-    for client in [&caller, &worker, &observer] {
-        let subscription = call(client, "kernel.events", "SubscribeDomainEvents", json!({}));
-        assert_eq!(subscription.status, Status::Completed);
-    }
+    let subscribe = |client| {
+        assert_eq!(call(client, "kernel.events", "SubscribeDomainEvents", json!({})).status, Status::Completed);
+    };
+    let assert_missing_subscription = || {
+        let rejected = submit(&caller, SessionOperation::Open);
+        assert_eq!(receipt(&caller, &rejected, None).data.unwrap()["error"], "session_subscription_required");
+    };
+    subscribe(&caller);
+    assert_missing_subscription();
+    assert_eq!(call(&caller, "kernel.events", "UnsubscribeDomainEvents", json!({})).status, Status::Completed);
+    subscribe(&worker);
+    assert_missing_subscription();
+    subscribe(&caller);
+    subscribe(&observer);
 
     let mut opened = Vec::new();
     for _ in 0..2 {
@@ -692,14 +704,16 @@ fn native_sessions_require_both_subscriptions_and_cancel_only_the_closed_session
     assert_eq!(pending.message.message_id, opening);
     worker.report_receipt(&opening, "worker.work", Status::Started, None);
     receipt(&caller, &opening, Some(Status::Started));
+    let queued = submit(&caller, SessionOperation::Call { session_id: opened[1].clone() });
     let candidate = |domain: &str| {
         let db = rusqlite::Connection::open_in_memory().unwrap();
         let (pipe, inbox) = atelier_kernel::services::outbox::channel(
             std::sync::Arc::new(parking_lot::Mutex::new(db)),
         );
         let generation = kernel.router().attach_candidate_pipe(domain, pipe);
+        let handlers = if domain == "worker" { json!([work_contract]) } else { definitions(1) };
         for (seq, target, kind, params) in [
-            (1, "kernel.registry", "RegisterHandlers", json!({"handlers": definitions(1)})),
+            (1, "kernel.registry", "RegisterHandlers", json!({"handlers": handlers})),
             (2, "kernel.events", "SubscribeDomainEvents", json!({})),
         ] {
             kernel.router().handle_frame_for_instance(
@@ -734,18 +748,41 @@ fn native_sessions_require_both_subscriptions_and_cancel_only_the_closed_session
         assert!(kernel.router().commit_candidate("worker", new_worker));
         assert!(source.join().unwrap());
     });
-    let failure = receipt(&caller, &opening, None);
-    assert_eq!(failure.data.unwrap()["cause"], "generation_replaced");
-    assert_eq!(event(&worker, "SessionDestroyed")["object"]["id"], opened[1]);
-    assert_eq!(event(&worker, "MessageCancelled")["object"]["id"], opening);
-    worker.report_receipt(&opening, "worker.work", Status::Completed, Some(json!(7)));
-    assert!(caller.drain_frames().iter().all(|frame| !matches!(
-        frame, KernelToDomainFrame::Receipt(result) if result.message_id == opening
-    )));
-    assert!(worker.drain_frames().iter().all(|frame| !matches!(
-        frame, KernelToDomainFrame::Deliver(fact) if fact.data["kind"] == "change"
-    )));
-    for inbox in [caller_inbox, worker_inbox] {
+    let mut cancelled = std::collections::HashSet::new();
+    while cancelled.len() < 2 {
+        if let KernelToDomainFrame::Receipt(result) =
+            caller.recv_frame_timeout(Duration::from_secs(2)).unwrap()
+            && result.status.is_terminal()
+        {
+            assert_eq!(result.status, Status::ExecutionFailed);
+            assert_eq!(result.data.unwrap()["cause"], "generation_replaced");
+            assert!(cancelled.insert(result.message_id));
+        }
+    }
+    assert_eq!(cancelled, [opening.clone(), queued.clone()].into());
+    let mut destroyed = false;
+    let mut cancelled_events = std::collections::HashSet::new();
+    while !destroyed || cancelled_events.len() < 2 {
+        match worker.recv_frame_timeout(Duration::from_secs(2)).unwrap() {
+            KernelToDomainFrame::Deliver(fact) if fact.data["event_type"] == "SessionDestroyed" => {
+                assert_eq!(fact.data["object"]["id"], opened[1]);
+                assert!(!destroyed);
+                destroyed = true;
+            }
+            KernelToDomainFrame::Deliver(fact) if fact.data["event_type"] == "MessageCancelled" => {
+                assert!(cancelled_events.insert(fact.data["object"]["id"].as_str().unwrap().to_owned()));
+            }
+            KernelToDomainFrame::SessionDelivery(delivery) => assert_ne!(delivery.message.message_id, queued),
+            _ => {}
+        }
+    }
+    assert_eq!(cancelled_events, cancelled);
+    assert!(worker.drain_frames().iter().all(|frame| match frame {
+        KernelToDomainFrame::Deliver(fact) => fact.data["kind"] != "change",
+        KernelToDomainFrame::SessionDelivery(delivery) => delivery.message.message_id != queued,
+        _ => true,
+    }));
+    for inbox in [&caller_inbox, &worker_inbox] {
         let KernelToDomainFrame::Deliver(snapshot) = inbox.recv_timeout(Duration::from_secs(2)).unwrap()
         else { panic!("expected a snapshot for the newly installed generation"); };
         inbox.acknowledge().unwrap();
@@ -754,6 +791,50 @@ fn native_sessions_require_both_subscriptions_and_cancel_only_the_closed_session
     assert!(observer.drain_frames().iter().all(|frame| !matches!(
         frame, KernelToDomainFrame::Deliver(event) if event.data["kind"] == "change"
     )));
+
+    let next_delivery = || loop {
+        let frame = worker_inbox.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker_inbox.acknowledge().unwrap();
+        if let KernelToDomainFrame::SessionDelivery(delivery) = frame {
+            break delivery;
+        }
+    };
+    let next_terminal = || loop {
+        let frame = caller_inbox.recv_timeout(Duration::from_secs(2)).unwrap();
+        caller_inbox.acknowledge().unwrap();
+        if let KernelToDomainFrame::Receipt(receipt) = frame && receipt.status.is_terminal() {
+            break receipt;
+        }
+    };
+    let complete = |id| {
+        kernel.router().handle_frame_for_instance(
+            "worker", new_worker, DomainToKernelFrame::Receipt(atelier_kernel::core::protocol::InboundReceipt {
+                message_id: id, target: "worker.work".into(), status: Status::Completed, data: Some(json!(7)),
+            }),
+        );
+    };
+    let replacement = submit_for("caller", new_caller, 3, SessionOperation::Open);
+    let delivery = next_delivery();
+    assert_eq!(delivery.message.message_id, replacement);
+    let replacement_session = delivery.session.session_id;
+    assert!(!opened.contains(&replacement_session));
+    complete(replacement.clone());
+    let opened_result = next_terminal();
+    assert_eq!(opened_result.message_id, replacement);
+    assert_eq!(opened_result.data.unwrap()["session_id"], replacement_session);
+
+    let stale_close = submit(&caller, SessionOperation::Close { session_id: opened[1].clone() });
+    assert_eq!(receipt(&caller, &stale_close, None).data.unwrap(), json!({"closed": false}));
+    worker.report_receipt(&opening, "worker.work", Status::Completed, Some(json!(7)));
+    assert!(caller.drain_frames().iter().all(|frame| !matches!(
+        frame, KernelToDomainFrame::Receipt(result) if result.message_id == opening
+    )));
+    let id = submit_for("caller", new_caller, 4, SessionOperation::Call { session_id: replacement_session });
+    assert_eq!(next_delivery().message.message_id, id);
+    complete(id.clone());
+    let result = next_terminal();
+    assert_eq!(result.message_id, id);
+    assert_eq!(result.data.unwrap(), 7);
 }
 
 #[test]
