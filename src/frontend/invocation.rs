@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tiny_http::{Header, Method, Request, Response, Server};
 
-use crate::core::protocol::{MAX_IPC_FRAME, StreamPosition};
+use crate::core::protocol::MAX_IPC_FRAME;
 use crate::edge::endpoint::{self, EndpointStream};
 use crate::{
     AtelierKernel, DomainPipeClient, DomainToKernelFrame, KernelToDomainFrame, MessageReceipt,
@@ -24,7 +24,6 @@ use crate::{
 };
 
 const ENVELOPE_TYPE: &str = "application/vnd.atelier.invoke+json";
-const STREAM_TYPE: &str = "application/x-ndjson";
 const JSON_HEADER: (&str, &str) = ("Content-Type", "application/json");
 
 #[derive(Deserialize)]
@@ -60,6 +59,8 @@ fn outbound(
         }
     };
     Ok(OutboundMessage {
+        session: None,
+        accepts_stream: false,
         seq: 0,
         targets: vec![target],
         delivery: None,
@@ -78,19 +79,20 @@ struct Invocation {
 
 impl Invocation {
     fn call(&self, message: OutboundMessage) -> io::Result<MessageReceipt> {
-        match self.begin(message, false)?.receive()? {
+        match self.begin(message)?.receive()? {
             KernelToDomainFrame::Receipt(receipt) => Ok(receipt),
             _ => Err(io::Error::new(io::ErrorKind::InvalidData, "expected a terminal receipt")),
         }
     }
 
-    fn begin(&self, mut message: OutboundMessage, streaming: bool) -> io::Result<ActiveCall<'_>> {
+    fn begin(&self, mut message: OutboundMessage) -> io::Result<ActiveCall<'_>> {
         let [_] = message.targets.as_slice() else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "expected one target",
             ));
         };
+        let streaming = message.accepts_stream;
         let (tx, rx) = mpsc::channel();
         let seq;
         let message_id;
@@ -105,11 +107,7 @@ impl Invocation {
             pending.insert(seq, tx);
             drop(pending);
             message.seq = seq;
-            let frame = if streaming {
-                DomainToKernelFrame::SendStream(message)
-            } else {
-                DomainToKernelFrame::Send(message)
-            };
+            let frame = DomainToKernelFrame::Send(message);
             let Some(id) = self.client.submit_frame(frame).and_then(|ids| ids.into_iter().next()) else {
                 self.pending.lock().remove(&seq);
                 return Err(unavailable());
@@ -157,9 +155,6 @@ impl ActiveCall<'_> {
         Ok(frame)
     }
 
-    fn credit(&self, position: StreamPosition) {
-        self.invocation.client.submit_frame(DomainToKernelFrame::StreamCredit(position));
-    }
 }
 
 impl Drop for ActiveCall<'_> {
@@ -305,44 +300,42 @@ fn write_frame<T: serde::Serialize>(stream: &mut impl Write, frame: &T) -> io::R
 }
 
 fn serve_ipc(invocation: &Invocation, mut stream: EndpointStream) -> io::Result<()> {
-    match read_frame(&mut stream)? {
-        DomainToKernelFrame::Send(message) => {
-            let receipt = invocation.call(message)?;
-            write_frame(&mut stream, &KernelToDomainFrame::Receipt(receipt))?;
-            stream.flush_response()
-        }
-        DomainToKernelFrame::SendStream(message) => {
-            let mut call = invocation.begin(message, true)?;
-            let input = stream.invocation_reader()?;
-            let seq = call.seq;
-            let message_id = call.message_id.clone();
-            let stopped = AtomicBool::new(false);
-            thread::scope(|scope| {
-                scope.spawn(|| {
-                    let _ = crate::supervisor::pump_lines(input, &stopped, None, |line| {
-                        if let Ok(DomainToKernelFrame::StreamCredit(position)) = serde_json::from_str(line)
-                            && position.message_id == message_id
-                        {
-                            invocation.client.submit_frame(DomainToKernelFrame::StreamCredit(position));
-                        }
-                    });
-                    if !stopped.load(Ordering::Acquire) {
-                        invocation.client.submit_frame(DomainToKernelFrame::CancelInvocation { seq });
-                    }
-                });
-                let result = (|| {
-                    while !call.done {
-                        write_frame(&mut stream, &call.receive()?)?;
-                        stream.flush_response()?;
-                    }
-                    Ok(())
-                })();
-                stopped.store(true, Ordering::Release);
-                result
-            })
-        }
-        _ => Err(io::ErrorKind::InvalidData.into()),
+    let DomainToKernelFrame::Send(message) = read_frame(&mut stream)? else {
+        return Err(io::ErrorKind::InvalidData.into());
+    };
+    if !message.accepts_stream {
+        let receipt = invocation.call(message)?;
+        write_frame(&mut stream, &KernelToDomainFrame::Receipt(receipt))?;
+        return stream.flush_response();
     }
+    let mut call = invocation.begin(message)?;
+    let input = stream.invocation_reader()?;
+    let seq = call.seq;
+    let message_id = call.message_id.clone();
+    let stopped = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let _ = crate::supervisor::pump_lines(input, &stopped, None, |line| {
+                if let Ok(DomainToKernelFrame::StreamCredit(position)) = serde_json::from_str(line)
+                    && position.message_id == message_id
+                {
+                    invocation.client.submit_frame(DomainToKernelFrame::StreamCredit(position));
+                }
+            });
+            if !stopped.load(Ordering::Acquire) {
+                invocation.client.submit_frame(DomainToKernelFrame::CancelInvocation { seq });
+            }
+        });
+        let result = (|| {
+            while !call.done {
+                write_frame(&mut stream, &call.receive()?)?;
+                stream.flush_response()?;
+            }
+            Ok(())
+        })();
+        stopped.store(true, Ordering::Release);
+        result
+    })
 }
 
 /// Connects to the running kernel's local endpoint and sends the standard IPC frame.
@@ -368,7 +361,8 @@ fn cli_call(
 ) -> Result<MessageReceipt, Box<dyn std::error::Error>> {
     let (_, handler) = crate::core::protocol::parse_target_address(target)
         .ok_or("expected a <domain>.<handler> address")?;
-    let message = outbound(target.to_owned(), handler, body.as_bytes(), envelope)?;
+    let mut message = outbound(target.to_owned(), handler, body.as_bytes(), envelope)?;
+    message.accepts_stream = consume.is_some();
     let path = ipc_path(db_path)?;
     let mut stream = endpoint::connect(&path).map_err(|error| {
         io::Error::new(
@@ -376,12 +370,7 @@ fn cli_call(
             format!("cannot connect to the running kernel at {path}: {error}"),
         )
     })?;
-    let submission = if consume.is_some() {
-        DomainToKernelFrame::SendStream(message)
-    } else {
-        DomainToKernelFrame::Send(message)
-    };
-    write_frame(&mut stream, &submission)?;
+    write_frame(&mut stream, &DomainToKernelFrame::Send(message))?;
     loop {
         let frame = read_frame(&mut stream)?;
         match frame {
@@ -399,25 +388,7 @@ fn cli_call(
 }
 
 fn serve_http(invocation: &Invocation, mut request: Request) {
-    let streaming = request.headers().iter().any(|header| {
-        header.field.equiv("Accept")
-            && header.value.as_str().split(',').any(|kind| kind.trim().eq_ignore_ascii_case(STREAM_TYPE))
-    });
     let result = http_message(&mut request);
-    if streaming && let Ok(message) = result {
-        match invocation.begin(message, true) {
-            Ok(call) => {
-                let _ = write_http_stream(request, call);
-                return;
-            }
-            Err(error) => {
-                let _ = request.respond(Response::from_string(json!({"error": error.to_string()}).to_string())
-                    .with_status_code(503)
-                    .with_header(Header::from_bytes(JSON_HEADER.0, JSON_HEADER.1).unwrap()));
-                return;
-            }
-        }
-    }
     let (status, body) = match result.and_then(|message| invocation.call(message).map_err(|error| (503, error.to_string()))) {
         Ok(receipt) => (
             200,
@@ -432,39 +403,6 @@ fn serve_http(invocation: &Invocation, mut request: Request) {
         response.add_header(Header::from_bytes("Allow", "POST").unwrap());
     }
     let _ = request.respond(response);
-}
-
-fn write_http_stream(request: Request, mut call: ActiveCall<'_>) -> io::Result<()> {
-    // tiny_http's automatic chunk encoder buffers output. Flush each increment
-    // at the HTTP boundary before returning its credit.
-    let chunked = request.http_version() >= &tiny_http::HTTPVersion(1, 1);
-    let mut writer = request.into_writer();
-    if chunked {
-        write!(writer, "HTTP/1.1 200 OK\r\nContent-Type: {STREAM_TYPE}\r\nTransfer-Encoding: chunked\r\n\r\n")?;
-    } else {
-        write!(writer, "HTTP/1.0 200 OK\r\nContent-Type: {STREAM_TYPE}\r\nConnection: close\r\n\r\n")?;
-    }
-    writer.flush()?;
-    while !call.done {
-        let frame = call.receive()?;
-        let bytes = serde_json::to_vec(&frame).map_err(io::Error::other)?;
-        if chunked {
-            write!(writer, "{:x}\r\n", bytes.len() + 1)?;
-        }
-        writer.write_all(&bytes)?;
-        writer.write_all(b"\n")?;
-        if chunked {
-            writer.write_all(b"\r\n")?;
-        }
-        writer.flush()?;
-        if let KernelToDomainFrame::StreamChunk(result) = frame {
-            call.credit(result.chunk.position);
-        }
-    }
-    if chunked {
-        writer.write_all(b"0\r\n\r\n")?;
-    }
-    writer.flush()
 }
 
 fn http_message(request: &mut Request) -> Result<OutboundMessage, (u16, String)> {

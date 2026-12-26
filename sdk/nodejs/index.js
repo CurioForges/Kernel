@@ -132,7 +132,7 @@ class AtelierDomain {
     return this._submit(targets, messageType, params, data, options.timeout ?? null);
   }
 
-  async _submit(targets, messageType, params, data, timeout, consumer = null, session = null, tracking = null) {
+  async _submit(targets, messageType, params, data, timeout, consumer = null, session = null, tracking = null, abandoned = null) {
     if (this._closed || this._transportClosed) {
       // 端到端已关闭：这条消息不可能交给内核，必须显式拒绝而不是静默丢弃后等超时。
       this._stats.local_backpressure += 1;
@@ -148,7 +148,6 @@ class AtelierDomain {
     params = this._encodeFiles(params);
     data = this._encodeFiles(data);
     const seq = this._seq++;
-    if (tracking) tracking.seq = seq;
     const promise = new Promise((resolve, reject) => {
       this._pending.set(seq, { targets: names, ids: new Map(), resolve, reject, seq });
     });
@@ -157,17 +156,19 @@ class AtelierDomain {
       this._streamConsumers.set(seq, consumer);
     }
     try {
-      const frame = { frame_type: consumer ? "send_stream" : "send", seq, targets: names, message_type: messageType, params, data };
-      if (session) Object.assign(frame, session, { frame_type: "session_send", streaming: Boolean(consumer) });
+      const frame = { frame_type: "send", seq, targets: names, message_type: messageType, params, data };
+      if (session) frame.session = session;
+      if (consumer) frame.accepts_stream = true;
       if (this._write(frame) === false) {
         this._stats.local_backpressure += 1;
         throw new DomainRequestError("local_backpressure", { submitted: false, reason: "transport closed" }, null);
       }
-      const ids = await withTimeout(promise, timeout);
+      if (tracking) tracking.seq = seq;
+      const ids = await withTimeout(abandoned ? Promise.race([promise, abandoned]) : promise, timeout);
       return typeof targets === "string" ? ids[0] : ids;
     } catch (error) {
       const entry = this._pending.get(seq);
-      if (entry && error instanceof DomainRequestError && error.status === "timeout") {
+      if (entry && error instanceof DomainRequestError && ["timeout", "invocation_abandoned"].includes(error.status)) {
         this._rememberOrphan(seq, entry);
       }
       throw error;
@@ -191,78 +192,41 @@ class AtelierDomain {
 
   // 能力 4：请求（send + 等终态 + forget）
   async request(target, messageType, params = {}, data = {}, options = {}) {
-    const timeout = options.timeout ?? null;
-    const messageId = await this.send(target, messageType, params, data, { timeout });
-    try {
-      return await this.waitResult(messageId, { timeout });
-    } finally {
-      this.forgetResult(messageId);
+    const { timeout = null, session = null, onChunk, signal } = options;
+    if (typeof target !== "string") throw new TypeError("expected one target");
+    if (onChunk !== undefined && typeof onChunk !== "function") {
+      throw new TypeError("expected an onChunk callback");
     }
-  }
-
-  async requestStream(target, messageType, params, data, { onChunk, signal }) {
-    return this._requestStream(target, messageType, params, data, onChunk, signal);
-  }
-
-  async openSession(target, messageType, params = {}, data = {}, { signal } = {}) {
-    return this._requestSession(target, messageType, params, data, { operation: "open" }, signal);
-  }
-
-  async requestSession(target, sessionId, messageType, params = {}, data = {}, { signal } = {}) {
-    return this._requestSession(target, messageType, params, data, { operation: "call", session_id: sessionId }, signal);
-  }
-
-  async requestSessionStream(target, sessionId, messageType, params, data, { onChunk, signal }) {
-    return this._requestStream(target, messageType, params, data, onChunk, signal, { operation: "call", session_id: sessionId });
-  }
-
-  async closeSession(target, sessionId) {
-    return this._requestSession(target, "SessionClose", {}, {}, { operation: "close", session_id: sessionId });
-  }
-
-  async _requestSession(target, messageType, params, data, session, signal) {
-    if (signal?.aborted) throw new DomainRequestError("invocation_abandoned", { submitted: false });
+    const consumer = onChunk === undefined ? null : { onChunk };
+    const interaction = Boolean(consumer || (session && session.operation !== "close"));
     const tracking = {};
     let reject;
-    const failure = signal ? new Promise((_, fail) => { reject = fail; }) : null;
-    failure?.catch(() => {});
-    const abort = () => {
-      if (tracking.seq !== undefined) this._write({ frame_type: "cancel_invocation", seq: tracking.seq });
-      reject(new DomainRequestError("invocation_abandoned", { submitted: tracking.seq !== undefined }));
-    };
+    const failed = signal || consumer ? new Promise((_, fail) => { reject = fail; }) : null;
+    if (consumer) consumer.reject = reject;
+    failed?.catch(() => {});
+    const abort = () => reject(new DomainRequestError("invocation_abandoned", { submitted: tracking.seq !== undefined }));
+    if (signal?.aborted) throw new DomainRequestError("invocation_abandoned", { submitted: false });
     signal?.addEventListener("abort", abort, { once: true });
     let messageId;
     try {
-      messageId = await this._submit(target, messageType, params, data, null, null, session, tracking);
-      return await this._waitResult(messageId, null, failure);
+      messageId = await this._submit(target, messageType, params, data, timeout, consumer, session, tracking, failed);
+      return await this._waitResult(messageId, timeout, failed, tracking);
     } finally {
       signal?.removeEventListener("abort", abort);
-      if (messageId !== undefined) this.forgetResult(messageId);
-    }
-  }
-
-  async _requestStream(target, messageType, params, data, onChunk, signal, session = null) {
-    if (typeof target !== "string") throw new TypeError("expected one target");
-    if (typeof onChunk !== "function") throw new TypeError("expected an onChunk callback");
-    const consumer = { onChunk };
-    const failed = new Promise((_, reject) => { consumer.reject = reject; });
-    // The first increment may reach the reader before the initial receipt is consumed.
-    failed.catch(() => {});
-    const abort = () => consumer.reject(new DomainRequestError("stream_abandoned", { submitted: consumer.seq !== undefined }));
-    if (signal?.aborted) throw new DomainRequestError("stream_abandoned", { submitted: false });
-    signal?.addEventListener("abort", abort, { once: true });
-    let messageId;
-    try {
-      messageId = await this._submit(target, messageType, params, data, null, consumer, session);
-      return await this._waitResult(messageId, null, failed);
-    } finally {
-      signal?.removeEventListener("abort", abort);
-      this._streamConsumers.delete(consumer.seq);
-      if (messageId !== undefined && !consumer.terminal) {
-        this._write({ frame_type: "cancel_invocation", seq: consumer.seq });
+      if (consumer) this._streamConsumers.delete(consumer.seq);
+      if (interaction && tracking.seq !== undefined && !tracking.terminal && !consumer?.terminal) {
+        this._write({ frame_type: "cancel_invocation", seq: tracking.seq });
       }
       if (messageId !== undefined) this.forgetResult(messageId);
     }
+  }
+
+  async openSession(target, messageType, params = {}, data = {}, options = {}) {
+    return this.request(target, messageType, params, data, { ...options, session: { operation: "open" } });
+  }
+
+  async closeSession(target, sessionId) {
+    return this.request(target, "SessionClose", {}, {}, { session: { operation: "close", session_id: sessionId } });
   }
 
   async emitStream(messageId, data) {
@@ -270,7 +234,7 @@ class AtelierDomain {
     if (!producer) throw new TypeError("message has no active result stream");
     const emission = producer.previous.then(async () => {
       const index = producer.index;
-      if (producer.cancelled) throw new DomainExecutionFailed(producer.cancelled);
+      if (producer.cancellation.signal.aborted) throw new DomainExecutionFailed(producer.cancellation.signal.reason);
       if (this._transportClosed) {
         throw new DomainRequestError("transport_closed", { submitted: true }, messageId);
       }
@@ -294,7 +258,7 @@ class AtelierDomain {
     return this._waitResult(messageId, options.timeout ?? null);
   }
 
-  async _waitResult(messageId, timeout, streamFailure = null) {
+  async _waitResult(messageId, timeout, streamFailure = null, tracking = null) {
     const entry = this._results.get(messageId);
     if (!entry) {
       throw new DomainRequestError("unknown_message", { message_id: messageId }, messageId);
@@ -304,6 +268,7 @@ class AtelierDomain {
       const result = streamFailure ? Promise.race([entry.promise, streamFailure]) : entry.promise;
       const receipt = await withTimeout(result, timeout);
       entry.observed = true;
+      if (tracking) tracking.terminal = true;
       if (receipt.status !== "completed") {
         throw new DomainRequestError(receipt.status, receipt.data, messageId);
       }
@@ -909,17 +874,19 @@ class AtelierDomain {
       if (producer?.index === frame.index) producer.credit?.resolve();
       return;
     }
+    if (frame.frame_type === "cancel_invocation") {
+      const producer = this._streamProducers.get(frame.message_id);
+      if (producer) {
+        const details = { error: "stream_cancelled", cause: frame.cause };
+        producer.cancellation.abort(details);
+        producer.credit?.reject(new DomainExecutionFailed(details));
+      }
+      return;
+    }
+    if (frame.frame_type !== "deliver") return;
     const event = SYSTEM_EVENTS.get(frame.message_type);
     if (event && frame.target === event.target) {
-      const data = frame.data || {};
-      if (event.kind === "domain_event" && data.event_type === "MessageCancelled") {
-        const producer = this._streamProducers.get(data.object.id);
-        if (producer) {
-          producer.cancelled = { error: "stream_cancelled", cause: data.cause };
-          producer.credit?.reject(new DomainExecutionFailed(producer.cancelled));
-        }
-      }
-      this._emit(event.kind, data);
+      this._emit(event.kind, frame.data || {});
       return;
     }
     this._dispatch(frame).catch(() => {});
@@ -985,8 +952,10 @@ class AtelierDomain {
     }
     this.reportReceipt(messageId, target, "received");
     this.reportReceipt(messageId, target, "started");
-    if (frame.frame_type === "deliver_stream" || (frame.frame_type === "session_delivery" && frame.streaming)) {
-      this._streamProducers.set(messageId, { index: 0, credit: null, previous: Promise.resolve() });
+    if (frame.result_mode === "stream") {
+      const cancellation = new AbortController();
+      frame.signal = cancellation.signal;
+      this._streamProducers.set(messageId, { index: 0, credit: null, previous: Promise.resolve(), cancellation });
     }
     let status = "completed";
     let result;

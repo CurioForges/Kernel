@@ -116,7 +116,9 @@ meta = await domain.get_object("out/clip.mp4")   # 文件对象：size / file_ty
 
 ## 流式结果（开发分支）
 
-`request_stream` 接收单一目标和 `on_chunk` 回调，最后返回成功终态回执。调用方可以提供异步回调，回调完成后才释放生产端下一帧额度。声明流式结果的处理器使用 `emit_stream` 并传入该次消息的 `message_id`。声明字段和交付边界见[流式结果契约](../protocol/SDK_CONTRACT.md#streaming-results-development)。
+调用 `request` 时可传入 `on_chunk`。同步回调返回或异步回调完成后，SDK 才释放下一帧额度。处理器使用 `emit_stream`，并可通过 `msg.wait_cancelled()` 等待协作停止信号。
+
+会话双方订阅后，调用方可用 `open_session` 开启，通过同一 `request` 传入 `session={"operation": "call", "session_id": session_id}`，再用 `close_session` 结束。 [会话与流式契约](../protocol/SDK_CONTRACT.md#handler-sessions-development)
 
 ## Handler discovery
 

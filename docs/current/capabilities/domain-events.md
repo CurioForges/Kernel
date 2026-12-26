@@ -27,7 +27,7 @@ committed removal and carries its cause. Both facts use the same session ID.
 A self-call reaches the single subscribed generation once. Failed opens and failed
 rolling candidates do not create an active session in the event stream.
 
-`MessageCancelled` carries an object of type `message` with the affected message ID,
+For a session invocation, `MessageCancelled` carries an object of type `message` with the affected message ID,
 source domain, target and terminal status. The execution generation receives the event
 if it still has a reachable subscription. Old subscriptions can receive cancellation
 for their own work until retirement. New generations never inherit an earlier

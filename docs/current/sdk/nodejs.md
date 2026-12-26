@@ -118,7 +118,9 @@ const meta = await domain.getObject("out/clip.mp4");  // 文件对象：size / f
 
 ## 流式结果（开发分支）
 
-`requestStream` 接收单一目标，最后一个参数是含 `onChunk` 的选项对象。SDK 会等待回调返回的 Promise，再释放生产端的下一帧额度。流式处理器用 `emitStream` 携带本次消息的 `message_id` 并等待消费确认。声明字段和终态行为见[流式结果契约](../protocol/SDK_CONTRACT.md#streaming-results-development)。
+调用 `request` 时可传入 `onChunk` 和 `AbortSignal`。SDK 等待增量回调完成后再释放下一帧额度。处理器使用 `emitStream` 并可观察 `msg.signal`。
+
+会话双方订阅后，调用方可用 `openSession` 开启，通过同一 `request` 传入 `session: { operation: "call", session_id }`，再用 `closeSession` 结束。 [会话与流式契约](../protocol/SDK_CONTRACT.md#handler-sessions-development)
 
 ## Handler discovery
 

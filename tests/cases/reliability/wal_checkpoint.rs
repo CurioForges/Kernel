@@ -148,6 +148,8 @@ fn kernel_storage_checkpoint(path: &Path) {
                 domain.domain_id(),
                 domain.instance_id(),
                 DomainToKernelFrame::Send(OutboundMessage {
+                    session: None,
+                    accepts_stream: false,
                     seq: domain.next_seq(),
                     targets: vec![KERNEL_STORAGE_TARGET.into()],
                     message_type: MSG_STORAGE_INSERT.into(),

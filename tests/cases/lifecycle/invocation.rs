@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -39,7 +39,6 @@ async def echo(msg):
 def echo_unicode(msg):
     return {"type": msg.message_type, "params": msg.params, "data": msg.data}
 
-active_streams = {}
 if "stream" in sys.argv:
     @domain.handler("stream", dict(purpose="Exercise native streaming", version=1, messages=[
         dict(message_type="stream", result_mode="stream", params_schema={"const": {}},
@@ -48,38 +47,20 @@ if "stream" in sys.argv:
     ]))
     async def values(msg):
         name = msg.data.get("name")
-        cancelled = asyncio.Event()
-        active_streams[msg.message_id] = (cancelled, name)
         try:
             if name == "cli":
                 pathlib.Path("cli.started").touch()
-                await cancelled.wait()
-                raise DomainExecutionFailed({"error": "cancelled"})
-            if name == "http":
-                pathlib.Path("http.started").touch()
-                while not pathlib.Path("http.release").exists() and not cancelled.is_set():
-                    await asyncio.sleep(0.01)
+                details = await msg.wait_cancelled()
+                pathlib.Path("cli.cancelled").write_text(details["cause"])
+                raise DomainExecutionFailed(details)
             for value in (7, 9):
                 await domain.emit_stream(msg.message_id, value)
             return 2
         finally:
             if name:
                 pathlib.Path(name + ".released").touch()
-            active_streams.pop(msg.message_id)
-
-def cancel_stream(event):
-    if event.get("event_type") == "MessageCancelled":
-        cancelled = active_streams.get(event["object"]["id"])
-        if cancelled is not None:
-            signal, name = cancelled
-            if name:
-                pathlib.Path(name + ".cancelled").touch()
-            signal.set()
 
 async def ready():
-    if "stream" in sys.argv:
-        domain.on_domain_event(cancel_stream)
-        await domain.subscribe_domain_events()
     receipts = {}
     domain.on_receipt(lambda frame: receipts.update({frame["message_id"]: frame}))
     results = []
@@ -176,8 +157,8 @@ impl Host {
 }
 
 #[test]
-fn streaming_frontends_flush_results_and_cancel_disconnected_calls() {
-    let host = Host::start_with_streams(true, true);
+fn native_cli_flushes_stream_results_and_cancels_disconnected_calls() {
+    let host = Host::start_with_streams(false, true);
     let output = Command::new(BIN).current_dir(&host.dir)
         .args(["call", "probe.stream", "{}", "--stream"])
         .output().unwrap();
@@ -196,33 +177,9 @@ fn streaming_frontends_flush_results_and_cancel_disconnected_calls() {
     }
     verify(&frames);
 
-    let address = host.address();
-    let mut socket = TcpStream::connect_timeout(&address, TIMEOUT).unwrap();
-    socket.set_read_timeout(Some(TIMEOUT)).unwrap();
-    write!(socket, "POST /atelier/probe/stream HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nAccept: application/x-ndjson\r\nContent-Length: 2\r\n\r\n{{}}").unwrap();
-    let mut response = BufReader::new(socket);
-    let mut line = String::new();
-    response.read_line(&mut line).unwrap();
-    assert!(line.starts_with("HTTP/1.1 200"));
-    loop {
-        line.clear();
-        assert_ne!(response.read_line(&mut line).unwrap(), 0);
-        if line == "\r\n" { break; }
-    }
-    let mut frames = Vec::new();
-    loop {
-        line.clear();
-        assert_ne!(response.read_line(&mut line).unwrap(), 0);
-        let length = usize::from_str_radix(line.trim(), 16).unwrap();
-        if length == 0 { break; }
-        let mut bytes = vec![0; length];
-        response.read_exact(&mut bytes).unwrap();
-        frames.push(serde_json::from_slice::<Value>(&bytes).unwrap());
-        line.clear();
-        response.read_line(&mut line).unwrap();
-        assert_eq!(line, "\r\n");
-    }
-    verify(&frames);
+    let (ok, missing_consumer) = cli(&host.dir, &["call", "probe.stream", "{}"]);
+    assert!(!ok);
+    assert_eq!(missing_consumer["data"]["error"], "stream_consumer_required");
 
     let wait_file = |name: &str| {
         let deadline = Instant::now() + TIMEOUT;
@@ -240,28 +197,7 @@ fn streaming_frontends_flush_results_and_cancel_disconnected_calls() {
     wait_file("cli.released");
     wait_file("cli.cancelled");
 
-    let reset = r#"
-import socket, struct, sys
-with socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=10) as connection:
-    body = b'{"name":"http"}'
-    connection.sendall(b'POST /atelier/probe/stream HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept: application/x-ndjson\r\nContent-Length: '
-                       + str(len(body)).encode() + b'\r\n\r\n' + body)
-    reply = b''
-    while b'\r\n\r\n' not in reply:
-        incoming = connection.recv(8192)
-        if not incoming:
-            raise RuntimeError('HTTP stream headers missing')
-        reply += incoming
-    connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
-                          struct.pack('HH' if sys.platform == 'win32' else 'ii', 1, 0))
-"#;
-    let closed = Command::new(if cfg!(windows) { "python" } else { "python3" })
-        .args(["-c", reset, &address.port().to_string()]).status().unwrap();
-    assert!(closed.success());
-    wait_file("http.started");
-    fs::write(host.dir.join("http.release"), b"").unwrap();
-    wait_file("http.released");
-    wait_file("http.cancelled");
+    assert_eq!(fs::read_to_string(host.dir.join("cli.cancelled")).unwrap(), "invocation_cancelled");
 
     let (ok, receipt) = cli(&host.dir, &["call", "probe.echo", "{}"]);
     assert!(ok);

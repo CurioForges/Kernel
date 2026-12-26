@@ -1,4 +1,5 @@
 use atelier_sdk::{AtelierDomain, DomainExecutionFailed, DomainRequestError};
+use atelier_sdk::RequestOptions;
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
@@ -68,8 +69,9 @@ pub async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             async move {
                 match name.as_str() {
                     "session_work" => {
-                        let id = msg.session_id.as_deref().unwrap();
-                        if msg.opening {
+                        let session = msg.session.as_ref().unwrap();
+                        let id = session.session_id.as_str();
+                        if session.opening {
                             session_resources.lock().unwrap().insert(id.to_owned());
                         }
                         if !session_resources.lock().unwrap().contains(id) {
@@ -97,27 +99,27 @@ pub async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                             .data["session_id"].as_str().unwrap().to_owned();
                         let values = Arc::new(Mutex::new(Vec::new()));
                         let samples = values.clone();
-                        domain.request_session_stream(
-                            target, &second, "SessionValues", json!({}), json!("keep"),
-                            move |value| {
+                        domain.request(
+                            target, "SessionValues", json!({}), json!("keep"),
+                            RequestOptions::default().in_session(&second).on_chunk(move |value| {
                                 samples.lock().unwrap().push(value);
                                 std::future::ready(())
-                            },
+                            }),
                         ).await?;
                         let close = Arc::new(Mutex::new(None));
                         let closes = close.clone();
                         let closer = domain.clone();
                         let owned_id = first.clone();
-                        let failure = domain.request_session_stream(
-                            target, &first, "SessionValues", json!({}), json!("cancel"),
-                            move |_| {
+                        let failure = domain.request(
+                            target, "SessionValues", json!({}), json!("cancel"),
+                            RequestOptions::default().in_session(&first).on_chunk(move |_| {
                                 let closer = closer.clone();
                                 let id = owned_id.clone();
                                 *closes.lock().unwrap() = Some(tokio::spawn(async move {
                                     closer.close_session(target, &id).await
                                 }));
                                 std::future::pending::<()>()
-                            },
+                            }),
                         ).await.expect_err("closing the session cancels its stream");
                         let close = close.lock().unwrap().take().unwrap();
                         close.await.unwrap()?;
@@ -128,19 +130,19 @@ pub async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                         let consumer = domain.clone();
                         let active = second.clone();
                         let task = tokio::spawn(async move {
-                            consumer.request_session_stream(
-                                target, &active, "SessionValues", json!({}), json!("abandon"),
-                                move |_| {
+                            consumer.request(
+                                target, "SessionValues", json!({}), json!("abandon"),
+                                RequestOptions::default().in_session(&active).on_chunk(move |_| {
                                     entered.notify_one();
                                     std::future::pending::<()>()
-                                },
+                                }),
                             ).await
                         });
                         observed.notified().await;
                         task.abort();
                         let abandoned = task.await.is_err_and(|error| error.is_cancelled());
                         session_released.notified().await;
-                        let other = domain.request_session(target, &second, "SessionWork", json!({}), json!({})).await?;
+                        let other = domain.request(target, "SessionWork", json!({}), json!({}), RequestOptions::default().in_session(&second)).await?;
                         let again = domain.close_session(target, &first).await?;
                         domain.close_session(target, &second).await?;
                         domain.unsubscribe_domain_events().await?;
@@ -160,7 +162,11 @@ pub async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                         if msg.data != "empty" {
                             for value in [7, 9] {
                                 stream_step.fetch_add(1, Ordering::Relaxed);
-                                domain.emit_stream(&msg.message_id, json!(value)).await?;
+                                let result = domain.emit_stream(&msg.message_id, json!(value)).await;
+                                if result.is_err() && msg.data == "abort" {
+                                    session_released.notify_one();
+                                }
+                                result?;
                                 if msg.data == "fail" {
                                     return Err(DomainExecutionFailed(json!({"error": "fixture_interrupted"})));
                                 }
@@ -170,12 +176,29 @@ pub async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     "stream_probe" => Ok(json!(stream_step.load(Ordering::Relaxed))),
                     "stream_bridge" => {
+                        if msg.data == "abort" {
+                            let entered = Arc::new(tokio::sync::Notify::new());
+                            let callback = entered.clone();
+                            let caller = domain.clone();
+                            let task = tokio::spawn(async move {
+                                let options = RequestOptions::default().on_chunk(move |_| {
+                                    callback.notify_one();
+                                    std::future::pending::<()>()
+                                });
+                                caller.request("fixture.stream_values", "Values", json!({}), json!("abort"), options).await
+                            });
+                            entered.notified().await;
+                            task.abort();
+                            assert!(task.await.is_err_and(|error| error.is_cancelled()));
+                            session_released.notified().await;
+                            return Ok(json!({"status": "abandoned"}));
+                        }
                         let values = Arc::new(Mutex::new(Vec::new()));
                         let consumer = values.clone();
                         let caller = domain.clone();
-                        let result = domain.request_stream(
+                        let result = domain.request(
                             "fixture.stream_values", "Values", json!({}), msg.data,
-                            move |value| {
+                            RequestOptions::default().on_chunk(move |value| {
                                 let caller = caller.clone();
                                 let consumer = consumer.clone();
                                 async move {
@@ -184,7 +207,7 @@ pub async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                                     ).await.expect("read stream producer step");
                                     consumer.lock().unwrap().push(json!([value, probe.data]));
                                 }
-                            },
+                            }),
                         ).await;
                         let values = values.lock().unwrap();
                         Ok(match result {

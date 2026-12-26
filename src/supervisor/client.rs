@@ -82,6 +82,8 @@ impl DomainPipeClient {
         data: Value,
     ) -> Vec<String> {
         let outbound = OutboundMessage {
+            session: None,
+            accepts_stream: false,
             seq,
             targets,
             message_type: message_type.into(),

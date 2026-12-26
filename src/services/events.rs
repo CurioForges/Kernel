@@ -184,6 +184,8 @@ impl DomainEvents {
         data["timestamp"] = json!(timestamp);
         data["recipient"] = json!({"domain_id": domain, "instance_id": instance});
         let frame = KernelToDomainFrame::Deliver(KernelMessage {
+            session: None,
+            result_mode: Default::default(),
             logical_id: String::new(),
             message_id: event_id.to_string(),
             source_domain: "kernel".into(),

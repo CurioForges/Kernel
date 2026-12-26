@@ -236,12 +236,14 @@ class AtelierDomain:
             consumer["seq"] = seq
         try:
             frame = {
-                "frame_type": "send" if consumer is None else "send_stream",
+                "frame_type": "send",
                 "seq": seq, "targets": names, "message_type": message_type,
                 "params": params, "data": data,
             }
             if session is not None:
-                frame.update(session, frame_type="session_send", streaming=consumer is not None)
+                frame["session"] = session
+            if consumer is not None:
+                frame["accepts_stream"] = True
             written = self._write(frame)
             if written is False:
                 self._stats["local_backpressure"] += 1
@@ -268,79 +270,27 @@ class AtelierDomain:
             entry["future"].cancel()
             self._orphans[seq] = entry
 
-    async def request(self, target, message_type, params=None, data=_UNSET, *, timeout=None):
-        """Submit and return the completed receipt, releasing the local result on exit.
+    async def request(self, target, message_type, params=None, data=_UNSET, *,
+                      timeout=None, session=None, on_chunk=None):
+        """Submit one message and return its completed receipt.
 
-        Consume its data directly under the processor contract.
-        Timeout is in seconds and applies separately to the initial and terminal
-        waits. None sets no local deadline. Raises the same transport, timeout
-        and terminal errors as send and wait_result.
+        The registered contract determines the result mode. An optional
+        on_chunk callback releases credit after each increment is consumed.
         """
-        message_id = await self.send(target, message_type, params, data, timeout=timeout)
-        try:
-            return await self.wait_result(message_id, timeout=timeout)
-        finally:
-            self.forget_result(message_id)
-
-    async def request_stream(self, target, message_type, params=None, data=_UNSET, *, on_chunk):
-        """Consume each increment with on_chunk, then return the completed receipt.
-
-        An awaitable callback releases the producer's credit only after it returns.
-        Each call owns one stream against one target.
-        """
-        return await self._request_stream(target, message_type, params, data, on_chunk)
-
-    async def open_session(self, target, message_type, params=None, data=_UNSET):
-        """Open a session and return a receipt whose data contains session_id and result."""
-        return await self._request_session(target, message_type, params, data, {"operation": "open"})
-
-    async def request_session(self, target, session_id, message_type, params=None, data=_UNSET):
-        """Run a single-result operation in an open session."""
-        return await self._request_session(
-            target, message_type, params, data, {"operation": "call", "session_id": session_id},
-        )
-
-    async def request_session_stream(self, target, session_id, message_type, params=None, data=_UNSET, *, on_chunk):
-        """Consume a stream in an open session with the ordinary stream credit protocol."""
-        return await self._request_stream(
-            target, message_type, params, data, on_chunk, {"operation": "call", "session_id": session_id},
-        )
-
-    async def close_session(self, target, session_id):
-        """Close a session. An already absent session returns a completed receipt."""
-        return await self._request_session(
-            target, "SessionClose", {}, {}, {"operation": "close", "session_id": session_id},
-        )
-
-    async def _request_session(self, target, message_type, params, data, session):
-        message_id = None
-        tracking = {}
-        try:
-            message_id = await self._submit(target, message_type, params, data, None, session=session, tracking=tracking)
-            return await self.wait_result(message_id)
-        except asyncio.CancelledError:
-            if "seq" in tracking and session["operation"] != "close":
-                self._abandon_invocation(tracking["seq"])
-            raise
-        finally:
-            if message_id is not None:
-                self.forget_result(message_id)
-
-    def _abandon_invocation(self, seq):
-        try:
-            self._write({"frame_type": "cancel_invocation", "seq": seq})
-        except OSError:
-            # Generation teardown settles transport loss.
-            pass
-
-    async def _request_stream(self, target, message_type, params, data, on_chunk, session=None):
         if not isinstance(target, str):
             raise ValueError("expected one target")
-        consumer = {"chunks": asyncio.Queue(maxsize=1), "seq": None}
+        if on_chunk is not None and not callable(on_chunk):
+            raise TypeError("expected a callable on_chunk")
+        consumer = None if on_chunk is None else {"chunks": asyncio.Queue(maxsize=1), "seq": None}
+        interaction = consumer is not None or (session is not None and session["operation"] != "close")
+        tracking = {}
         message_id = terminal = read_chunk = callback = None
         try:
-            message_id = await self._submit(target, message_type, params, data, None, consumer, session)
-            terminal = asyncio.create_task(self.wait_result(message_id))
+            message_id = await self._submit(target, message_type, params, data, timeout,
+                                            consumer, session, tracking if interaction else None)
+            if consumer is None:
+                return await self.wait_result(message_id, timeout=timeout)
+            terminal = asyncio.create_task(self.wait_result(message_id, timeout=timeout))
             while True:
                 read_chunk = asyncio.create_task(consumer["chunks"].get())
                 done, _ = await asyncio.wait((terminal, read_chunk), return_when=asyncio.FIRST_COMPLETED)
@@ -360,19 +310,38 @@ class AtelierDomain:
                     "frame_type": "stream_credit", "message_id": message_id, "index": frame["index"],
                 }):
                     raise DomainRequestError("transport_closed", {"submitted": True}, message_id)
+        except asyncio.CancelledError:
+            if consumer is None and "seq" in tracking:
+                self._abandon_invocation(tracking["seq"])
+            raise
         finally:
-            self._stream_consumers.pop(consumer["seq"], None)
-            if consumer["seq"] is not None and (terminal is None or not terminal.done()):
-                self._abandon_invocation(consumer["seq"])
-            if read_chunk is not None:
-                read_chunk.cancel()
-            if callback is not None and not callback.done():
-                callback.cancel()
-            if terminal is not None:
-                terminal.cancel()
-                await asyncio.gather(terminal, return_exceptions=True)
+            if consumer is not None:
+                self._stream_consumers.pop(consumer["seq"], None)
+                if consumer["seq"] is not None and (terminal is None or not terminal.done()
+                        or terminal.cancelled() or isinstance(terminal.exception(), asyncio.TimeoutError)):
+                    self._abandon_invocation(consumer["seq"])
+                if read_chunk is not None:
+                    read_chunk.cancel()
+                if callback is not None and not callback.done():
+                    callback.cancel()
+                if terminal is not None:
+                    terminal.cancel()
+                    await asyncio.gather(terminal, return_exceptions=True)
             if message_id is not None:
                 self.forget_result(message_id)
+
+    async def open_session(self, target, message_type, params=None, data=_UNSET, **options):
+        return await self.request(target, message_type, params, data, session={"operation": "open"}, **options)
+
+    async def close_session(self, target, session_id):
+        return await self.request(target, "SessionClose", session={"operation": "close", "session_id": session_id})
+
+    def _abandon_invocation(self, seq):
+        try:
+            self._write({"frame_type": "cancel_invocation", "seq": seq})
+        except OSError:
+            # Generation teardown settles transport loss.
+            pass
 
     async def emit_stream(self, message_id, data):
         """Send one increment and await the caller's consumption before sending another."""
@@ -380,8 +349,8 @@ class AtelierDomain:
         if producer is None:
             raise ValueError("message has no active result stream")
         async with producer["lock"]:
-            if producer["cancelled"] is not None:
-                raise DomainExecutionFailed(producer["cancelled"])
+            if producer["cancelled"].done():
+                raise DomainExecutionFailed(producer["cancelled"].result())
             index = producer["index"]
             credit = asyncio.get_running_loop().create_future()
             producer["credit"] = credit
@@ -1137,6 +1106,7 @@ class AtelierDomain:
         self._pending.clear()
         self._orphans.clear()
         for producer in self._stream_producers.values():
+            producer["cancelled"].cancel()
             credit = producer["credit"]
             if credit is not None and not credit.done():
                 credit.cancel()
@@ -1163,17 +1133,20 @@ class AtelierDomain:
                 if credit is not None and not credit.done():
                     credit.set_result(None)
             return
+        if frame.get("frame_type") == "cancel_invocation":
+            producer = self._stream_producers.get(frame["message_id"])
+            if producer is not None and not producer["cancelled"].done():
+                details = {"error": "stream_cancelled", "cause": frame["cause"]}
+                producer["cancelled"].set_result(details)
+                credit = producer["credit"]
+                if credit is not None and not credit.done():
+                    credit.set_exception(DomainExecutionFailed(details))
+            return
+        if frame.get("frame_type") != "deliver":
+            return
         kind = SYSTEM_EVENTS.get((frame.get("target"), frame.get("message_type")))
         if kind is not None:
-            data = frame.get("data") or {}
-            if kind == "domain_event" and data.get("event_type") == "MessageCancelled":
-                producer = self._stream_producers.get(data["object"]["id"])
-                if producer is not None:
-                    producer["cancelled"] = {"error": "stream_cancelled", "cause": data["cause"]}
-                    credit = producer["credit"]
-                    if credit is not None and not credit.done():
-                        credit.set_exception(DomainExecutionFailed(producer["cancelled"]))
-            self._emit(kind, data)
+            self._emit(kind, frame.get("data") or {})
             return
         await self._dispatch(frame)
 
@@ -1242,16 +1215,16 @@ class AtelierDomain:
             return
         self.report_receipt(message_id, target, "received")
         self.report_receipt(message_id, target, "started")
-        if frame.get("frame_type") == "deliver_stream" or (
-            frame.get("frame_type") == "session_delivery" and frame["streaming"]
-        ):
+        cancelled = None
+        if frame.get("result_mode") == "stream":
+            cancelled = asyncio.get_running_loop().create_future()
             self._stream_producers[message_id] = {
-                "index": 0, "credit": None, "lock": asyncio.Lock(), "cancelled": None,
+                "index": 0, "credit": None, "lock": asyncio.Lock(), "cancelled": cancelled,
             }
         status = "completed"
         try:
             frame["data"] = await self._decode_files(frame.get("data"))
-            result = fn(_Message(frame))
+            result = fn(_Message(frame, cancelled))
             if asyncio.iscoroutine(result):
                 result = await result
         except DomainExecutionFailed as error:
@@ -1284,8 +1257,15 @@ SYSTEM_EVENTS = {
 class _Message:
     """处理器收到的消息视图（只读）。"""
 
-    def __init__(self, frame):
+    def __init__(self, frame, cancelled=None):
         self._frame = frame
+        self._cancelled = cancelled
+
+    async def wait_cancelled(self):
+        """Wait for the kernel to cancel this streaming invocation."""
+        if self._cancelled is None:
+            raise ValueError("message has no active result stream")
+        return await asyncio.shield(self._cancelled)
 
     @property
     def message_id(self):
@@ -1294,12 +1274,12 @@ class _Message:
     @property
     def session_id(self):
         """The kernel-assigned session ID for a session operation."""
-        return self._frame.get("session_id")
+        return (self._frame.get("session") or {}).get("session_id")
 
     @property
     def opening(self):
         """Whether this operation is opening the session."""
-        return self._frame.get("opening", False)
+        return (self._frame.get("session") or {}).get("opening", False)
 
     @property
     def target(self):

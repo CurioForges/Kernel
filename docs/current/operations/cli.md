@@ -23,8 +23,7 @@ With no target, the CLI prints a directory. With a target, it prints schemas and
 
 For an ordinary handler that declares streaming results, pass `--stream` to `atelier-kernel call`.
 The command prints increment frames and then the terminal receipt as newline-delimited JSON.
-Its exit status follows the terminal receipt. The HTTP invocation endpoint selects the same
-response format with `Accept: application/x-ndjson`. See the
+Its exit status follows the terminal receipt. See the
 [streaming contract](../protocol/SDK_CONTRACT.md#streaming-results-development).
 
 ### Lifecycle diagnostics

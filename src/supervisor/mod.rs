@@ -827,10 +827,8 @@ impl DomainSupervisorInner {
                         while !stop.load(Ordering::Acquire) {
                             match inbox.recv_timeout(Duration::from_millis(50)) {
                                 Ok(frame) => {
-                                    let send = !matches!(frame,
-                                        KernelToDomainFrame::SessionDelivery(_) | KernelToDomainFrame::DeliverStream(_))
-                                        || delivery_router.upgrade()
-                                            .is_some_and(|router| router.delivery_is_live(&frame));
+                                    let send = delivery_router.upgrade()
+                                        .is_some_and(|router| router.delivery_is_live(&frame));
                                     if send && let Err(error) = write_frame(&mut tx, &frame, &stop) {
                                         if !stop.load(Ordering::Acquire) {
                                             diagnostics.record("tx_write", io_error(&error), true);

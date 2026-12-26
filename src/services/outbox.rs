@@ -1,7 +1,7 @@
 //! Per-generation transport queues. Durable payloads are spooled, never an unbounded RAM channel.
 use crate::core::protocol::{
     DeliveryPolicy, KERNEL_EVENTS_TARGET, KernelToDomainFrame, MSG_SYSTEM_DOMAIN_EVENT,
-    MAX_IPC_FRAME, SessionContext, StreamResult,
+    MAX_IPC_FRAME, StreamResult,
 };
 use parking_lot::{Condvar, Mutex};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -37,10 +37,9 @@ pub(crate) fn insert_frame(
 ) -> Result<(), crate::services::storage::StorageError> {
     let (_, lane) = classify(frame);
     let id = match frame {
-        KernelToDomainFrame::Deliver(m) | KernelToDomainFrame::DeliverStream(m) => {
+        KernelToDomainFrame::Deliver(m) => {
             Some(m.message_id.as_str())
         }
-        KernelToDomainFrame::SessionDelivery(delivery) => Some(delivery.message.message_id.as_str()),
         _ => None,
     };
     db.execute(
@@ -155,11 +154,9 @@ fn make_channel(db: Arc<Mutex<Connection>>, uses_ipc: bool) -> (PipeSender, Pipe
 fn classify(frame: &KernelToDomainFrame) -> (bool, usize) {
     match frame {
         KernelToDomainFrame::Receipt(r) => (r.policy == DeliveryPolicy::Durable, 0),
-        KernelToDomainFrame::StreamChunk(_) | KernelToDomainFrame::StreamCredit(_) => (false, 0),
-        KernelToDomainFrame::DeliverStream(m) => (m.delivery == DeliveryPolicy::Durable, 1),
-        KernelToDomainFrame::SessionDelivery(delivery) => (
-            delivery.message.delivery == DeliveryPolicy::Durable, 1,
-        ),
+        KernelToDomainFrame::StreamChunk(_)
+        | KernelToDomainFrame::StreamCredit(_)
+        | KernelToDomainFrame::CancelInvocation { .. } => (false, 0),
         KernelToDomainFrame::Deliver(m) => {
             if (m.target == KERNEL_EVENTS_TARGET && m.message_type == MSG_SYSTEM_DOMAIN_EVENT)
                 || (m.target.starts_with("kernel.")
@@ -280,17 +277,15 @@ impl PipeSender {
         seq: u64,
         contract: Arc<crate::handler_contracts::MessageContract>,
         target_instance: u64,
-        session: Option<SessionContext>,
     ) -> Result<(crate::services::ledger::DeliveryRecord, bool), QueueError> {
         let mut state = self.0.state.lock();
         if state.closed {
             return Err(QueueError("domain output disconnected".into()));
         }
         let channel_seq = state.business_seq;
-        let streaming = contract.chunk.is_some();
-        let frame = KernelToDomainFrame::business_delivery(msg.clone(), streaming, session.clone());
+        let frame = KernelToDomainFrame::Deliver(msg.clone());
         let (record, created) = ledger.record_delivery(
-            msg, seq, &self.0.channel, channel_seq, contract, target_instance, session, &frame,
+            msg, seq, &self.0.channel, channel_seq, contract, target_instance, &frame,
         );
         if created {
             state.business_seq += 1;
@@ -718,6 +713,8 @@ mod tests {
     use serde_json::json;
     fn frame(kind: &str, i: usize) -> KernelToDomainFrame {
         KernelToDomainFrame::Deliver(KernelMessage {
+            session: None,
+            result_mode: Default::default(),
             logical_id: format!("l{i}"),
             message_id: format!("m{i}"),
             source_domain: "sender".into(),
@@ -891,6 +888,8 @@ mod tests {
         let db = kernel.ledger().db_conn.as_ref().unwrap().clone();
         let (tx, rx) = channel(db.clone());
         let event = KernelToDomainFrame::Deliver(KernelMessage {
+            session: None,
+            result_mode: Default::default(),
             logical_id: String::new(),
             message_id: String::new(),
             source_domain: String::new(),
@@ -1070,6 +1069,8 @@ mod domain_state_slot_tests {
         let (tx, rx) = channel(db.clone());
         for i in 0..90 {
             let message = crate::core::protocol::KernelMessage {
+                session: None,
+                result_mode: Default::default(),
                 logical_id: String::new(),
                 message_id: format!("event_{i}"),
                 source_domain: "kernel".into(),
@@ -1090,6 +1091,8 @@ mod domain_state_slot_tests {
             value["details"]["fixture_padding"] = "x".repeat(32 * 1024).into();
             tx.send(KernelToDomainFrame::Deliver(
                 crate::core::protocol::KernelMessage {
+                    session: None,
+                    result_mode: Default::default(),
                     logical_id: String::new(),
                     message_id: String::new(),
                     source_domain: "kernel".into(),
@@ -1131,6 +1134,8 @@ mod domain_state_reservation_tests {
     use serde_json::json;
     fn event(data: serde_json::Value) -> KernelToDomainFrame {
         KernelToDomainFrame::Deliver(crate::core::protocol::KernelMessage {
+            session: None,
+            result_mode: Default::default(),
             logical_id: String::new(),
             message_id: String::new(),
             source_domain: "kernel".into(),

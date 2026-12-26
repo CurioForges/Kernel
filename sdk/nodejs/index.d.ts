@@ -95,8 +95,16 @@ export interface Message {
   source_domain: string;
   params: Json;
   data: JsonValue;
-  session_id?: string;
-  opening?: boolean;
+  session?: { session_id: string; opening: boolean };
+  result_mode?: "stream";
+  signal?: AbortSignal;
+}
+
+export interface RequestOptions {
+  timeout?: number;
+  signal?: AbortSignal;
+  onChunk?: (chunk: JsonValue) => void | Promise<void>;
+  session?: { operation: "open" } | { operation: "call" | "close"; session_id: string };
 }
 
 export type Handler = (msg: Message) => unknown | Promise<unknown>;
@@ -234,17 +242,11 @@ export declare class AtelierDomain {
    * @throws {DomainRequestError} A local timeout has status "timeout". It does not cancel
    * the request or establish its remote outcome.
    */
-  request(target: string, messageType: string, params?: Json, data?: JsonValue, options?: { timeout?: number }): Promise<MessageReceipt>;
-  /** Consume the increments in order before returning the completed receipt. The producer
-   * receives credit after the callback finishes, including an awaited callback.
-   */
-  requestStream(target: string, messageType: string, params: Json, data: JsonValue, options: { onChunk: (chunk: JsonValue) => void | Promise<void>; signal?: AbortSignal }): Promise<MessageReceipt>;
+  request(target: string, messageType: string, params?: Json, data?: JsonValue, options?: RequestOptions): Promise<MessageReceipt>;
   /** Send one increment from a streaming handler and wait for the caller to consume it. */
   emitStream(messageId: string, data: JsonValue): Promise<void>;
   /** Open a session. The completed receipt data contains session_id and result. */
-  openSession(target: string, messageType: string, params?: Json, data?: JsonValue, options?: { signal?: AbortSignal }): Promise<MessageReceipt>;
-  requestSession(target: string, sessionId: string, messageType: string, params?: Json, data?: JsonValue, options?: { signal?: AbortSignal }): Promise<MessageReceipt>;
-  requestSessionStream(target: string, sessionId: string, messageType: string, params: Json, data: JsonValue, options: { onChunk: (chunk: JsonValue) => void | Promise<void>; signal?: AbortSignal }): Promise<MessageReceipt>;
+  openSession(target: string, messageType: string, params?: Json, data?: JsonValue, options?: Omit<RequestOptions, "session">): Promise<MessageReceipt>;
   closeSession(target: string, sessionId: string): Promise<MessageReceipt>;
   /** Wait for a local result. Timeout is in seconds. Omit it for no local deadline.
    * @throws {DomainRequestError} An unknown ID or unsuccessful terminal receipt rejects the wait.

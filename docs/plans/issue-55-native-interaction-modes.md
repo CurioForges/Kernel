@@ -1,34 +1,19 @@
 # Issue #55 原生处理器会话与流式结果
 
-关联 [#55](https://github.com/CurioForges/Kernel/issues/55)、[草稿 PR #59](https://github.com/CurioForges/Kernel/pull/59) 和 [#56](https://github.com/CurioForges/Kernel/issues/56)。源码基线为 GitHub `master` 的 `1f71c12f2317da5a4dee7adf56b2e654d9ee7e2d`，含 #35 的原子发布、#57 的公共 Outbox 和 #65 的超大结果故障语义。该提交也是交接中已核验的 Gitea 主干。本页记录施工设计，运行时和验收进度以同一 PR 的提交及实测报告为准。
+关联 [#55](https://github.com/CurioForges/Kernel/issues/55)、[草稿 PR #59](https://github.com/CurioForges/Kernel/pull/59) 和 [#56](https://github.com/CurioForges/Kernel/issues/56)。本次归约基于 GitHub 与正式 Gitea 共同主干 `5147d6cc3e0f6b5327d07bd1cb5c170b69815c3b`，保留 #35 的原子发布、#57 的公共 Outbox 和 #65 的响应帧故障语义。会话事件继续使用 #60 提供的端点。#56 的跨生产者验收继续独立跟踪。
 
-## 已批准的续工边界
+## 当前施工边界
 
-[业主 19:28 决策](https://github.com/CurioForges/Kernel/issues/55#issuecomment-8091849137) 已明确双边订阅、退订、不可达与协作停止。GitHub 和正式 Gitea 的共同主干 `5147d6c` 已包含 #60，合并检查点为 `65e8509`。#55 通过同一 `kernel.events` 出口提交 `SessionCreated`、`SessionDestroyed` 和 `MessageCancelled`。#56 仍需完成跨生产者验收。
+以[会话订阅和代际决策](https://github.com/CurioForges/Kernel/issues/55#issuecomment-8091849137)、[普通流取消与 HTTP 决策](https://github.com/CurioForges/Kernel/issues/55#issuecomment-8094512774)、[正交属性决策](https://github.com/CurioForges/Kernel/issues/55#issuecomment-8094736029)和[统一帧修正](https://github.com/CurioForges/Kernel/pull/59#issuecomment-8095003308)为准。
 
-会话登记和终态竞争使用同一 Router 发布锁。TX-06 成功时，在目录发布区封住旧会话并交接销毁事实。退出 Supervisor 和目录状态锁后，仍在该会话发布顺序内提交对应消息失败和取消通知。旧代定向事件按原订阅交接，原有退休时限继续适用。候选失败保留旧会话和订阅。缺席关闭返回 `closed:false`，活会话仍需原调用代际和目标路由验证。
-
-SDK 停止等待或前端发现连接中断时，同一个来源代际可撤销本次流式或会话调用。内核终态和通知只确认内核状态，执行域收到取消后按其资源契约合作退出。界面层的普通 HTTP 流按响应写入失败检测中断。完全无输出期间的 HTTP 中断检测，以及普通流式执行方是否必须订阅，留待业主确认。
-
-## 源码审计与实施设计
-
-| 责任 | 已核对的入口与拟用机制 |
+| 责任 | 实施路径 |
 | --- | --- |
-| 契约注册和发现 | [handler_contracts.rs](../../src/handler_contracts.rs) 的 `compile` 是批次权威。业务定义按消息类型编译 `params`、`data`、`result`。[handler_discovery.rs](../../src/handler_discovery.rs) 以原定义和代际做投影。用显式交互、结果两个独立维度，遗漏时分别为普通和单次。流式消息独立声明增量 schema 和示例，成功终态继续使用 `result_schema`。同一发布代际内如果注销或替换会话处理器，需要明确已有会话的行为，禁止借重新注册把旧会话悄悄改绑。 |
-| 来源、开启、执行和关闭 | [protocol.rs](../../src/core/protocol.rs) 保留已有 `Send` / `Deliver` 和 `Receipt`，增加与业务 `params` / `data` 分开的模式元数据。一次会话只绑定一个匹配路由。开启先从经过认证的调用方代际及实际接收路由捕获双方身份，再分配运行期唯一的会话 ID。处理器按资源决定接受，只有其有效成功终态才发布会话。开启前创建的临时业务资源由提供域收敛。执行只能使用相同会话、调用方代际和所绑定的处理器。一条执行消息对应一个 `message_id`。关闭按原 ID 幂等，与开启完成、在途成功和切换竞争，须明确原拥有者重复关闭的回执与未知 ID 的区别。会话身份和业务资源状态不写盘，无数量准入、无闲置清理和无业务串行。 |
-| 代际选择与原子点 | [router.rs](../../src/router.rs) 的 `handle_pipe_line`、`handle_outbound_message_inner`、`dispatch_domain_target`、`commit_candidate_locked`。[Supervisor](../../src/supervisor/mod.rs) 的 `publish_managed_candidate_locked` 调用点。[transactions.rs](../../src/transactions.rs) 的发布字。现有普通调用选择目标管道和契约后释放目录锁，目标回执由 Ledger 限定在实际交付 channel。会话的代际选择、登记与终止竞争要与同一发布点对齐。切换成功后先在权威内存状态中封住受影响的会话及在途成功入口，再向外发布终态和事件。候选准备或发布失败保持原会话。禁止持目标目录写锁进入现有内部回执发送路径，或持来源 gate 获取另一域 gate。事件、出队和数据库 I/O 不能成为 TX-06 事务锁内的等待点。 |
-| 消息终态与传输 | [ledger.rs](../../src/services/ledger.rs) 的 `record_delivery`、`advance_status_locked`、`fail_live` 和消息发布 gate。[outbox.rs](../../src/services/outbox.rs) 的 `accept`、`next`、`acknowledge`。Ledger 为每条消息只有一个终态，同时清除未写 Durable 信封。会话失效按会话索引选择确切在途 ID。Volatile/Ephemeral 的已排队信封也须在公共出队边界撤销。已被写线程取走的帧按可能已交付处理，执行侧协作取消。终态继续定向到原来源代际，失败原因和观察沿现有路径。迟到处理器结果不可覆盖终态。普通非会话消息沿既有排空规则。 |
-| 流式数据、背压与终态 | 新增按消息身份和序号关联的增量帧，复用两条物理端点与代际 Outbox。增量不单独分配业务消息 ID，也不生成阶段回执。拟用每条流一个在途数据帧和消费者释放额度的方式施加背压。额度只在调用端消费后释放。管道写成功不足以证明消费。SDK 的生产等待独立于 IPC 读线程，慢流不阻塞同域其他调用。Ledger 绑定的原目标契约负责增量结构校验，序号及成功终态屏障与消息 gate 对齐。消费完所有增量才允许成功终态发布。流失败以同一消息的明确终态结束并解除等待。重用 #65 的物理单帧边界和同一身份失败语义。增量与额度为运行期临时状态，沿公共传输设施排队，不进入审计历史，不重放或续传。普通 Durable 消息仍保留现有生命周期审计，最终成功内容由生产者契约定义。 |
-| SDK 与启动 | [Python](../../sdk/python/atelier_sdk/__init__.py) 的 `send` / `_handle` / `_dispatch`、[Node.js](../../sdk/nodejs/index.js) 的 `send` / `request` / 入站分发、[Rust](../../sdk/rust/src/lib.rs) 的 `send_many` / `wait_result` / `handle_frame`。复用现有 seq 与子消息身份关联、写端、连接关闭和终态错误。在入站分发层分离增量、回执及 #56 事件。增量消费及处理器暂停不得阻塞读循环。三端注册、帮助和类型描述与内核同一公开契约。发布旧契约及普通调用时保持现有行为。普通 request 的本地等待超时仍只代表本地等待结束。 |
-| CLI 与 HTTP | [invocation.rs](../../src/frontend/invocation.rs) 提供共用的本机来源和消息分发。现有 IPC 会话只收一次请求并返回一个终态。HTTP 路径也返回单次 JSON。普通流式调用采用显式选用的增量响应并保留最后一条内核回执，沿同一调用入口流式消费。原单次 JSON 和退出状态保持现有行为。现有内部来源被各短连接共用，直接公开会话会使不同 HTTP/CLI 客户端共享身份。是否对这些前端开放跨请求的会话、以及独立来源如何建立和销毁需确认。当前机制可以先承载普通单次和普通流式。 |
-
-### 会话发布与在途竞争的实现约束
-
-- 会话表以不可复用的 ID 为主键，反向索引使用明确的参与域和代际。会话主体记录配对的公开路由及两侧代际。开启、执行和关闭登记各自的消息身份。成功开户前的 ID 仅用来关联本次开启和域内资源准备。只有权威开启成功才创建活会话并生成 `SessionCreated`。
-- 普通路由当前只持单侧帧 gate 和逐消息发布 gate。TX-06 不能在持目录写锁时取得逐消息 gate。会话交付和完成可在目录锁外使用代际发布许可，两个参与代际按 `instance_id` 顺序取得。TX-06 在持 Supervisor 状态及目录写锁之前取得被替换代际的独占许可。会话消息使用同一许可与 Ledger 的持久终态提交竞争。已经取得会话许可的终态先提交。已成功发布切换的旧会话从发送、执行结果到终态入口都关闭。候选准备和发布失败时不改变会话表。普通调用无须取得会话许可。
-- TX-06 成功路径在同一目录发布区内使受影响会话失效，并取走需终结的精确消息 ID。随后释放发布区，在原逐消息路径提交明确失败、处理公共出口中的待写信封并提交统一事件。不得因延迟发布或 Ledger 落库失败重新开放会话。事务准备、物理发送、回调和资源释放都在此发布区外。
-- `close` 的重复调用可用同一消息序号重放权威回执。跨新序号的幂等关闭还须决定返回形状。用 `already_absent` 表示目标为空可以零历史状态收敛。如需按 ID 区分曾经关闭与从未存在，须明确墓碑的寿命与可访问方。两种做法均先按活会话记录进行所有权校验，任何一次关闭只影响指定 ID。
-- 原生 CLI 与 HTTP 的流式输出可选用逐行 JSON，最后一行是同一消息的终态回执。其主动断开需要精确终止当前消息，因为现有宿主的共用来源仍承接其他调用。这一路径与 SDK 主动放弃使用同一待确认的取消语义。对 HTTP，宿主只能确认增量被响应体写入链路接收，无法确认远程应用已经处理。应用级消费确认若是验收要求，需要单独确定公开协议。
+| 注册和正交属性 | [契约编译](../../src/handler_contracts.rs)从实际命中的已发布代际给出交互和结果模式。调用端提供已有消费者的能力声明。默认仍为普通、单次。 |
+| 消息和会话 | [协议](../../src/core/protocol.rs)使用一个 `Send` 和一个 `Deliver`。会话操作随信封表达，成功开通后使用内核分配的运行期 ID。纯关闭由 [Router](../../src/router.rs)结算，保持现有鉴权、幂等与四阶段回执。 |
+| 提交与交付 | Router 使用现有业务准入，根据已选契约在投递上写入流式标记和经确认的会话上下文。[Ledger](../../src/services/ledger.rs)和 [Outbox](../../src/services/outbox.rs)按原消息 ID、实际代际、投递策略、信用与唯一终态结算。 |
+| 会话事件与切换 | 双方先订阅，活动或待开启会话保留订阅。TX-06 成功时与路由发布一起封住受影响会话，终结待写、执行中和流式消息。候选失败保留旧会话。普通消息沿原排空规则。`SessionCreated`、`SessionDestroyed` 和会话消息的 `MessageCancelled` 沿 `kernel.events` 原代际定向。 |
+| 流取消 | 调用端按来源代际与序号请求取消。Ledger 提交权威失败后，经目标代际现有 Outbox 发出同一消息的原生控制。SDK 从控制信号解除信用等待或让处理器合作退出。不可达旧代无补投，业务资源和副作用由执行域管理。 |
+| 三端 SDK 与前端 | 三端以 `request` 的可选会话与消费者参数调用。CLI 以 `--stream` 获取原生增量和终态。HTTP 使用共同基线的普通 JSON 调用接口，#74 单独跟踪后续工作。 |
 
 ## 验收矩阵
 
@@ -59,3 +44,44 @@ SDK 停止等待或前端发现连接中断时，同一个来源代际可撤销�
 两台机器都使用 Rust 1.97.1。Windows 的 Python 为 3.11.15，Node.js 为 24.13.0。Debian 的 Python 为 3.11.2，Node.js 为 22.22.1。Debian 以 `cargo +1.97.1` 运行表中命令，其默认 1.92.0 低于锁文件依赖的最低要求。本轮 Windows 还执行了 Python、Node.js 和 Rust SDK 单测，分别通过 31、35、13 项。既有三端严格契约真实子进程回归通过。共同基线与当前提交的 `cargo fmt --check` 均返回 1，基线能复现 `src/core/mod.rs` 的格式差异，`git diff --check` 通过。
 
 定向证据覆盖顺序、慢消费、零增量、普通调用并发、部分结果后的业务失败、单帧超限后原域继续服务、来源代际故障时的账本失败，以及迟到成功回执被吸收。CLI/HTTP 用例只验证现有普通调用。SDK 主动放弃、执行域协作取消、CLI/HTTP 流式断开、会话和 TX-06 切换，以及 S01–S08 的会话验收仍待完成。已等待消费额度的处理器需要 #56 通知才能在另一侧失效后及时离开等待。完整验收依赖已批准的统一事件端点及本页所列决策。普通流式阶段未运行完整内核测试矩阵。
+
+## 历史会话与取消阶段验收
+
+下述记录留作归约前历史取证。该阶段的运行时代码固定于 `b9cd25ebdacc2bf1fbff60ec298bad802f9718a4`。三端 SDK 均接入会话开启、单次调用、流式调用和关闭。CLI 与 HTTP 通过同一宿主调用入口提供普通单次和流式结果。会话开启和销毁事件与消息取消事件共用 `kernel.events`，仍由执行域协作停止和释放资源。引擎域迁移、#56 跨生产者整体验收、生产环境、发版与部署均在本阶段范围外。
+
+| 取证入口 | 用例检查的权威结果 |
+| --- | --- |
+| `native_sessions_require_both_subscriptions_and_cancel_only_the_closed_session` | 分别缺失调用方和执行方订阅时拒绝开启。活动参与方无法退订。同一路由上的会话具有不同 ID。关闭后另一个会话继续工作。双侧发布由同一个门闩触发，关闭旧代会话并失败正在开启及仍排队的消息。新代收到自己的订阅快照，其他订阅者收不到定向事件。旧代晚到关闭和成功回执发生后，新会话仍可执行。覆盖 S02、S03、S04、S07 和 S08 的内核路径。 |
+| `session_cutover_seals_old_work_and_preserves_ordinary_drain` | 托管 Python 候选注册失败时保留会话和在途流。候选就绪成功后旧会话不可用，背压中的会话流失败，执行域协作退出，已经开始的普通消息成功排空。调用方更换后旧 ID 无法使用，隔离执行进程异常退出后仍可达的一方收到明确终态和销毁原因。覆盖 S01、S05 和 S06 的内核路径。 |
+| `session_caller_process_exit_fails_stream_and_releases_remote_resource` | 两个托管 Python 进程以不同身份建立会话。调用进程收到第一条增量并经过测试门闩后异常退出。执行进程收到销毁及取消通知，释放测试资源。检查账本中的会话流只有一个明确失败终态。 |
+| `sdk_sessions_cancel_running_stream_and_release_resources` | 真实 Python、Node.js、Rust 子进程各自完成会话创建、顺序增量与单次结果、关闭、资源释放和重复关闭。主动放弃分别使用 Python 任务取消、Node.js `AbortSignal`、Rust future 丢弃，最终同会话可继续使用。 |
+| `stream_increments_are_consumed_before_the_durable_terminal_receipt` 与 `sdk_stream_consumption_and_terminal_results` | 验证增量顺序、消费背压、终态屏障、空流成功、部分输出后失败、超大结果处理、迟到结果和其他普通调用继续工作。 |
+| `streaming_frontends_flush_results_and_cancel_disconnected_calls` | 从真实 CLI 进程与 HTTP 套接字读取两条增量和最终回执。CLI 在执行方暂停时关闭连接。HTTP 客户端复位连接后由下一次响应写入发现中断。两者均验证执行域收到定向取消并释放测试资源。 |
+
+全套运行时验证冻结在 `b9cd25e`。随后 `7fbad4f001a75b917be9c5b8dacf810ad1afebc8` 扩充了双边订阅、待写撤销与旧代关闭用例，`f8562fd99c89b65b158541980a0e9915a74ab6f2` 增加了调用进程异常退出用例。两次补充均只修改现有的 Rust 集成测试文件，同一运行时和 SDK 源码可用 `git diff --name-only b9cd25e..f8562fd` 核对。
+
+Windows 使用原生 x64、Rust 1.97.1、Python 3.11.15 和 Node.js 24.13.0。Debian 使用原生 x64、Rust 1.97.1、Python 3.11.2 和 Node.js 22.22.1。Debian 通过公开草稿分支匿名取得固定提交，命令使用 `cargo +1.97.1`、`python3` 和隔离在 `/home` 的 `TMPDIR`。
+
+初次 Windows 扩展套件运行误用了旧 Rust SDK 示例。固定同一提交并先重建示例后重跑扩展套件。新增的调用方退出用例首跑在进程就绪前提交调用，修正为等待 Router 的实际活动状态后重跑。Debian 扩展套件首跑复用了另一检出的测试二进制，找不到其检出目录中的 Rust SDK 示例，改用独立构建目录并先重建示例。上述首跑均不计入验收。
+
+| 实跑命令 | Windows x64 | 原生 Debian x64 |
+| --- | --- | --- |
+| `cargo test --offline --locked -- --test-threads=1 --skip adversarial --skip stress` | 260 项通过 | 275 项通过 |
+| `cargo test --offline --locked --test rust_sdk_e2e -- --test-threads=1 --skip adversarial --skip stress` | 最终版本 6 项通过 | 最终版本 6 项通过 |
+| `cargo build --offline --manifest-path sdk/rust/Cargo.toml --example domain`，随后 `cargo test --offline --locked --test rust_sdk_e2e -- --ignored --test-threads=1 --skip adversarial --skip stress` | 10 组通过 | 10 组通过 |
+| `cargo test --offline --locked --test lifecycle invocation::streaming_frontends_flush_results_and_cancel_disconnected_calls -- --exact` | 适用内核套件中的前端用例通过 | 单独重跑 1 项通过 |
+| `cargo test --offline --manifest-path sdk/rust/Cargo.toml --all-targets -- --skip many_concurrent_large_frames_keep_correlation` | 12 项通过 | 12 项通过 |
+| 设置 `PYTHONPATH=sdk/python` 后执行 `python -m unittest discover -s sdk/python/tests -q` | 31 项通过 | 31 项通过 |
+| `node --test sdk/nodejs/tests/domain.test.mjs` | 35 项通过 | 35 项通过 |
+| `cargo build --offline --locked --release`，随后用生成的二进制执行 `call --help` | 构建通过，帮助显示 `--stream` | 构建通过，帮助显示 `--stream` |
+| `python scripts/check_docs.py` | 通过 | 通过 |
+
+Windows 批量日志位于 `target/issue55-b9cd25e-*.log`，最终会话套件为 `target/issue55-f8562fd-session-suite.log`。Debian 内核批量日志位于 `/home/kernel-issue55-public.KK3dlb/kernel-full.log`，最终会话套件及独立构建后的三端扩展套件日志位于 `/home/kernel-issue55-caller-exit.AXuo10/`。
+
+两端测试使用隔离的本地内核与受控进程故障，跳过命令所列的 adversarial、stress 和 Rust SDK 大帧并发项目。GitHub 的 `Kernel PR tests` 在 `f8562fd` 草稿上显示跳过。完整六平台发行矩阵、引擎域实际迁移和生产环境未运行。Windows 的 `cargo fmt --check` 在当前分支和共同基线 `5147d6c` 都返回 1，两者均有 `src/core/mod.rs` 等格式差异。本阶段保留格式检查日志，提交前的 `git diff --check` 通过。
+
+本阶段曾记录普通流取消依赖订阅、HTTP 流式断开的两个缺口。两者已由 21:45 和 22:11 正式决策覆盖，新实现以本页当前施工边界为准。
+
+## 统一业务帧验收
+
+验收使用同一固定提交的 SDK 示例和内核，测试构建目录按源码检出隔离。实际命令与结果记录于完成后的验收表。

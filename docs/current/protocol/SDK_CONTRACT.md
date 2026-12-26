@@ -96,69 +96,64 @@ own protocols.
 ### Streaming results (development)
 
 A message declaration can set `result_mode` to `stream` and supply `chunk_schema` and
-`example.chunk`. The kernel compiles the increment schema with the same profile as the other
-schemas and validates emitted increments against the contract bound to the actual delivery.
-`result_mode` defaults to `single`. The caller selects the declared mode explicitly. An
-invocation with a different mode ends with `contract_invalid` before delivery.
+`example.chunk`. The kernel validates increments against the compiled contract bound to
+the actual delivery. `result_mode` defaults to `single`.
 
-The Python SDK uses `request_stream` and `emit_stream`. Node.js uses `requestStream` and
-`emitStream`. Rust uses `request_stream` and `emit_stream`. The caller supplies a callback for
-increments. The producing handler emits against its kernel-assigned message ID and waits for
-credit before advancing. Credit returns after the callback finishes. A slow consumer applies
-backpressure to that stream while the two domain connections remain available for other calls.
+All business calls use `send` frames and all business deliveries use `deliver` frames. The
+single `request` API takes an optional increment consumer. Python uses `on_chunk`, Node.js
+uses `onChunk`, and Rust uses `RequestOptions::on_chunk`. The SDK sends `accepts_stream: true`
+after it installs a consumer. The registered contract determines the result mode. A streaming
+contract without a consumer returns `contract_invalid` with `stream_consumer_required`
+before delivery. A single-result contract returns its terminal receipt without invoking
+the increment consumer.
 
-A streaming call still has one message ID and the four-stage receipt lifecycle. Its increments
-are ordered by a zero-based index. Each increment and its credit use the same authenticated
-generation channels as the original call. Increments provide no separate business receipt,
-observation payload, history replay or resume mechanism. The terminal receipt still uses the
-message's configured delivery policy. Success requires consumption of all increments and
-returns the value defined by the existing `result_schema`. A handler can complete with zero
-increments. A failure can follow previously consumed increments and the SDK reports the
-message's terminal failure. A physical source-generation exit while consuming commits a
-stream failure, without replay to a replacement generation.
+The kernel sets `result_mode: "stream"` on a streaming delivery. The handler emits increments
+against its kernel-assigned message ID with `emit_stream` or Node.js `emitStream`. A
+zero-based index and one outstanding credit per message keep increments ordered and bounded.
+The SDK returns credit after the callback finishes. Other calls can continue during backpressure.
 
-An SDK can abandon an outstanding streaming call. Python task cancellation, Rust future
-drop, or a Node.js AbortSignal submits a cancellation for the original source generation
-and submission sequence. The kernel commits an `execution_failed` receipt if cancellation
-wins the terminal transition. A subscribed execution generation receives `MessageCancelled`
-over [directed domain events](../capabilities/domain-events.md). The SDK releases a producer
-waiting for credit. The domain owns cooperative cancellation and resource cleanup.
+Increments travel on the original authenticated generation channels. The four-stage lifecycle
+and delivery policy apply to the one message. Success requires consumption of all increments
+and returns the declared `result_schema` value. A stream can have zero increments or fail
+after partial consumption. Increments are temporary and unavailable for audit replay or resumption.
+
+A caller can abandon streaming and session operations through Python task cancellation, Rust
+future drop or Node.js `AbortSignal`. The SDK sends `cancel_invocation` with the submission
+`seq`. If cancellation wins, the kernel commits one `execution_failed` terminal and revokes
+outstanding delivery. It signals the actual stream producer with a reverse `cancel_invocation`
+carrying `message_id` and `cause` on that generation's transport. The SDK releases credit
+waiters and exposes the same cooperative signal as Python or Rust `msg.wait_cancelled()`
+and Node.js `msg.signal`. Ordinary streams use this mechanism without an event subscription.
+The execution domain owns stopping work and cleaning up resources.
 
 ### Handler sessions (development)
 
-A message declaration can set `interaction_mode` to `session`. The default `ordinary`
-and the result mode are independent. Session operations reach only the bound handler.
-Both the authenticated caller and the serving generation must subscribe to
-`kernel.events` before opening. An active session or an opening operation reserves
-both subscriptions. Close the session before unsubscribing.
+`interaction_mode` defaults to `ordinary` and is independent of `result_mode`. A session
+invocation uses optional `session` metadata in `send`, separate from business `params` and
+`data`. The lifecycle operations are `{operation: "open"}`, `{operation: "call", session_id}`
+and `{operation: "close", session_id}`. The normal `request` API handles session operations
+with or without an increment consumer. Python and Rust provide `open_session` and `close_session`
+helpers. Node.js provides `openSession` and `closeSession`.
 
-| SDK | Open | Execute | Execute with increments | Close |
-| --- | --- | --- | --- | --- |
-| Python | `open_session` | `request_session` | `request_session_stream` | `close_session` |
-| Node.js | `openSession` | `requestSession` | `requestSessionStream` | `closeSession` |
-| Rust | `open_session` | `request_session` | `request_session_stream` | `close_session` |
+Both actual participant generations must subscribe to `kernel.events` before opening.
+An active or opening session reserves both subscriptions. Open runs the declared business
+operation and delivers kernel-issued `session: {session_id, opening}` metadata. The kernel
+commits the session when the open succeeds and returns `{session_id, result}`.
+Further requests carry the session ID and use their own message identity and receipts.
+The resource owner decides admission and handles concurrency.
 
-Open runs the declared operation in the serving domain. A handler sees `session_id`
-and `opening`. The kernel validates the handler's opening result and returns
-`{session_id, result}` on success. Subsequent messages carry the same session ID.
-Each operation has its own message identity and receipt lifecycle. A caller can
-keep several sessions with one handler and make concurrent calls within a session.
-The handler manages admission, application state and any serialization it needs.
+Close is settled by the kernel in the same receipt lifecycle. It returns `{"closed":true}`
+when the session was removed and `{"closed":false}` when it was already absent. The kernel
+checks the original caller generation and target against the active record. Successful
+rolling cutover, participant exit and explicit close end the session and its in-flight
+messages. A failed candidate preserves the original sessions. Sessions are runtime-only,
+with no idle expiry or transfer. A failed stream leaves an otherwise active session available.
+Session creation, destruction and message cancellation facts use
+[directed domain events](../capabilities/domain-events.md).
 
-Explicit close completes with `{"closed":true}` when it removes the session.
-Repeating a close after it is absent completes with `{"closed":false}`. An active session
-belongs to the original caller generation and its original handler route and generation.
-Successful rolling cutover, participant exit or explicit close terminates its in-flight
-messages. A failed candidate leaves the original sessions in place. The kernel does not
-transfer or recreate sessions on generation change or restart, or expire them for inactivity.
-An individual failed stream leaves the session available until a session-level termination.
-The domain owns release of business resources and any external side effects.
-
-CLI `call --stream` and HTTP `Accept: application/x-ndjson` consume ordinary streaming
-results. Each output line is an increment frame or the final receipt frame. CLI returns
-credit after output is flushed. HTTP returns credit after the server writes the increment
-to the response transport. The kernel terminates the specific call when its frontend
-observes disconnection. For HTTP, this occurs when the response write or flush fails.
+CLI `call --stream` installs a native ordinary-stream consumer. Each output line is an
+increment frame or the terminal receipt. The CLI returns credit after output is flushed,
+and its local connection owns cancellation of that call when disconnected.
 
 ## Handler discovery
 

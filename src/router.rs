@@ -283,6 +283,8 @@ impl KernelRouter {
                                     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
                                     let now = now_millis();
                                     let msg = KernelMessage {
+                                        session: None,
+                                        result_mode: Default::default(),
                                         logical_id: format!("sys_log_{}_{}", now, id),
                                         message_id: format!("sys_log_{}_{}", now, id),
                                         source_domain: record
@@ -328,6 +330,8 @@ impl KernelRouter {
                         for subscriber in subscribers {
                             if let Some(tx) = generation_pipe(&obs_domains_worker, &subscriber) {
                                 let _ = tx.send(KernelToDomainFrame::Deliver(KernelMessage {
+                                    session: None,
+                                    result_mode: Default::default(),
                                     logical_id: String::new(),
                                     message_id: format!("state_{}", data["details"]["revision"]),
                                     source_domain: "kernel".into(),
@@ -378,6 +382,8 @@ impl KernelRouter {
                             for domain_id in subs {
                                 if let Some(tx) = generation_pipe(&obs_domains_worker, &domain_id) {
                                     let msg = KernelMessage {
+                                        session: None,
+                                        result_mode: Default::default(),
                                         logical_id: event.logical_id.clone(),
                                         message_id: format!("obs_{}", event.event_id),
                                         source_domain: "kernel".to_string(),
@@ -1145,21 +1151,7 @@ impl KernelRouter {
                 authenticated_domain,
                 instance_id,
                 outbound,
-                false,
-                None,
                 diagnostics,
-            )),
-            DomainToKernelFrame::SendStream(outbound) => Some(self.handle_outbound_message_inner(
-                authenticated_domain,
-                instance_id,
-                outbound,
-                true,
-                None,
-                diagnostics,
-            )),
-            DomainToKernelFrame::SessionSend(request) => Some(self.handle_outbound_message_inner(
-                authenticated_domain, instance_id, request.message, request.streaming,
-                Some(request.operation), diagnostics,
             )),
             DomainToKernelFrame::StreamChunk(chunk) => {
                 self.handle_stream_chunk(authenticated_domain, instance_id, chunk);
@@ -1208,12 +1200,10 @@ impl KernelRouter {
         authenticated_domain: &str,
         instance_id: u64,
         outbound: OutboundMessage,
-        streaming: bool,
-        session: Option<SessionOperation>,
         diagnostics: Option<&ProcessDiagnostics>,
     ) -> Vec<String> {
         let invalid_targets = outbound.targets.is_empty();
-        let invalid_field = if invalid_targets || (session.is_some() && outbound.targets.len() != 1) {
+        let invalid_field = if invalid_targets || ((outbound.session.is_some() || outbound.accepts_stream) && outbound.targets.len() != 1) {
             Some("targets")
         } else if outbound.message_type.trim().is_empty() {
             Some("message_type")
@@ -1328,7 +1318,10 @@ impl KernelRouter {
             let delivery = outbound.delivery.unwrap_or_else(|| {
                 crate::core::protocol::DeliveryPolicy::resolve(target, &outbound.message_type)
             });
+            let builtin = if outbound.session.is_none() { target.as_str() } else { "" };
             let kernel_msg = KernelMessage {
+                session: None,
+                result_mode: Default::default(),
                 logical_id: logical_id.clone(),
                 message_id: message_id.clone(),
                 source_domain: authenticated_domain.to_string(),
@@ -1369,28 +1362,24 @@ impl KernelRouter {
                     authenticated_domain,
                     KernelToDomainFrame::Receipt(record.to_receipt()),
                 );
-            } else if streaming || session.is_some() {
-                self.dispatch_domain_target(
-                    authenticated_domain, outbound.seq, kernel_msg, streaming, session.as_ref(),
-                );
-            } else if target == KERNEL_REGISTRY_TARGET {
+            } else if builtin == KERNEL_REGISTRY_TARGET {
                 self.dispatch_kernel_registry(
                     authenticated_domain,
                     outbound.seq,
                     &kernel_msg,
                     diagnostics,
                 );
-            } else if target == KERNEL_STORAGE_TARGET {
+            } else if builtin == KERNEL_STORAGE_TARGET {
                 self.dispatch_kernel_storage(authenticated_domain, instance_id, outbound.seq, &kernel_msg);
-            } else if target == KERNEL_LOGGER_TARGET {
+            } else if builtin == KERNEL_LOGGER_TARGET {
                 self.dispatch_kernel_logger(authenticated_domain, outbound.seq, &kernel_msg);
-            } else if target == KERNEL_RUNTIME_TARGET {
+            } else if builtin == KERNEL_RUNTIME_TARGET {
                 self.dispatch_kernel_runtime(authenticated_domain, outbound.seq, &kernel_msg);
-            } else if target == KERNEL_OBSERVER_TARGET {
+            } else if builtin == KERNEL_OBSERVER_TARGET {
                 self.dispatch_kernel_observer(authenticated_domain, outbound.seq, &kernel_msg);
-            } else if target == KERNEL_EVENTS_TARGET {
+            } else if builtin == KERNEL_EVENTS_TARGET {
                 self.dispatch_kernel_events(authenticated_domain, instance_id, outbound.seq, &kernel_msg);
-            } else if target == KERNEL_SUPERVISOR_TARGET {
+            } else if builtin == KERNEL_SUPERVISOR_TARGET {
                 // The request has been authenticated and its identities allocated under
                 // the source gate. Lifecycle work may replace that very source domain;
                 // execute it outside the gate, without weakening pipe identity checks.
@@ -1423,22 +1412,24 @@ impl KernelRouter {
                         &kernel_msg,
                     );
                 }
-            } else if target == KERNEL_TELEMETRY_TARGET
-                || target == "web_ui.metric_tick"
-                || (target.starts_with("web_ui")
+            } else if builtin == KERNEL_TELEMETRY_TARGET
+                || builtin == "web_ui.metric_tick"
+                || (builtin.starts_with("web_ui")
                     && (kernel_msg.message_type == "MetricTick"
                         || kernel_msg.message_type == "StockTelemetry"
                         || kernel_msg.message_type == "SensorTelemetry"))
             {
                 self.dispatch_kernel_telemetry(authenticated_domain, outbound.seq, &kernel_msg);
-            } else if target == KERNEL_NOTIFY_TARGET
-                || target == "web_ui.push_alert"
-                || target == "web_ui"
-                || target.starts_with("web_ui.")
+            } else if builtin == KERNEL_NOTIFY_TARGET
+                || builtin == "web_ui.push_alert"
+                || builtin == "web_ui"
+                || builtin.starts_with("web_ui.")
             {
                 self.dispatch_kernel_notify(authenticated_domain, outbound.seq, &kernel_msg);
             } else {
-                self.dispatch_domain_target(authenticated_domain, outbound.seq, kernel_msg, false, None);
+                self.dispatch_domain_target(
+                    authenticated_domain, outbound.seq, kernel_msg, outbound.accepts_stream, outbound.session.as_ref(),
+                );
             }
         }
         ids
@@ -1979,6 +1970,8 @@ impl KernelRouter {
                         let now = now_millis();
                         let sub_id = COUNTER.fetch_add(1, Ordering::Relaxed);
                         let event_msg = KernelMessage {
+                            session: None,
+                            result_mode: Default::default(),
                             logical_id: format!("sys_telem_{}_{}", now, sub_id),
                             message_id: format!("sys_telem_{}_{}", now, sub_id),
                             source_domain: source_domain.to_string(),
@@ -2084,6 +2077,8 @@ impl KernelRouter {
                         let now = now_millis();
                         let sub_id = COUNTER.fetch_add(1, Ordering::Relaxed);
                         let event_msg = KernelMessage {
+                            session: None,
+                            result_mode: Default::default(),
                             logical_id: format!("sys_notify_{}_{}", now, sub_id),
                             message_id: format!("sys_notify_{}_{}", now, sub_id),
                             source_domain: source_domain.to_string(),
@@ -2307,6 +2302,8 @@ impl KernelRouter {
                     source_domain,
                     self.ledger.source_instance(&msg.message_id),
                     KernelToDomainFrame::Deliver(KernelMessage {
+                        session: None,
+                        result_mode: Default::default(),
                         logical_id: String::new(),
                         message_id: format!(
                             "state_{}",
@@ -2814,8 +2811,8 @@ impl KernelRouter {
         &self,
         source_domain: &str,
         seq: u64,
-        msg: KernelMessage,
-        streaming: bool,
+        mut msg: KernelMessage,
+        accepts_stream: bool,
         operation: Option<&SessionOperation>,
     ) {
         let mut sessions = operation.map(|_| self.sessions.lock());
@@ -2850,8 +2847,8 @@ impl KernelRouter {
             let invalid = |code, field, path| (ContractStatus::ContractInvalid,
                 handler_contracts::error(code, &target, Some(&msg.message_type), field, path));
             let contract = contract.ok_or_else(|| invalid("unsupported_handler_message_type", "message_type", ""))?;
-            if contract.chunk.is_some() != streaming {
-                return Err(invalid("handler_result_mode_mismatch", "result_mode", ""));
+            if contract.chunk.is_some() && !accepts_stream {
+                return Err(invalid("stream_consumer_required", "accepts_stream", ""));
             }
             if contract.session != operation.is_some() {
                 return Err(invalid("handler_interaction_mode_mismatch", "interaction_mode", ""));
@@ -2918,9 +2915,12 @@ impl KernelRouter {
             }
         };
 
+        msg.result_mode = if contract.chunk.is_some() { crate::core::protocol::ResultMode::Stream } else { Default::default() };
+        msg.session = context;
+
         // Reliable admission commits the record and complete envelope in the same transaction.
         let (sent_rec, created) = match target_pipe.accept(
-            &self.ledger, &msg, seq, contract, instance, context,
+            &self.ledger, &msg, seq, contract, instance,
         ) {
             Ok(result) => result,
             Err(error) => {
@@ -3226,12 +3226,18 @@ impl KernelRouter {
 
     pub(crate) fn delivery_is_live(&self, frame: &KernelToDomainFrame) -> bool {
         match frame {
-            KernelToDomainFrame::SessionDelivery(delivery) => {
-                let sessions = self.sessions.lock();
-                sessions.contains_key(&delivery.session.session_id)
-                    && self.ledger.session_context(&delivery.message.message_id).is_some()
+            KernelToDomainFrame::Deliver(message) => {
+                if let Some(session) = &message.session {
+                    let sessions = self.sessions.lock();
+                    sessions.contains_key(&session.session_id)
+                        && self.ledger.session_context(&message.message_id).is_some()
+                } else {
+                    message.result_mode != crate::core::protocol::ResultMode::Stream
+                        || self.ledger.stream_is_live(&message.message_id)
+                }
             }
-            KernelToDomainFrame::DeliverStream(message) => self.ledger.stream_is_live(&message.message_id),
+            KernelToDomainFrame::StreamChunk(result) => self.ledger.stream_is_live(&result.chunk.position.message_id),
+            KernelToDomainFrame::StreamCredit(position) => self.ledger.stream_is_live(&position.message_id),
             _ => true,
         }
     }
@@ -3239,15 +3245,26 @@ impl KernelRouter {
     fn finish_cancellation(&self, cancelled: CancelledDelivery) {
         let receipt = cancelled.receipt;
         if let Some((target, _)) = parse_target_address(&receipt.target) {
-            if receipt.policy != DeliveryPolicy::Durable
-                && let Some(pipe) = self.pipe_for_instance(target, cancelled.target_instance)
-                && let Err(error) = pipe.discard_transient_delivery(cancelled.channel_seq)
-            {
-                pipe.fail(&error.0);
+            if let Some(pipe) = self.pipe_for_instance(target, cancelled.target_instance) {
+                if receipt.policy != DeliveryPolicy::Durable
+                    && let Err(error) = pipe.discard_transient_delivery(cancelled.channel_seq)
+                {
+                    pipe.fail(&error.0);
+                }
+                if cancelled.streaming
+                    && let Err(error) = pipe.send(KernelToDomainFrame::CancelInvocation {
+                        message_id: receipt.message_id.clone(),
+                        cause: cancelled.cause.into(),
+                    })
+                {
+                    pipe.fail(&error.0);
+                }
             }
-            self.publish_message_cancelled(
-                target, cancelled.target_instance, &cancelled.source, &receipt, cancelled.cause,
-            );
+            if cancelled.session {
+                self.publish_message_cancelled(
+                    target, cancelled.target_instance, &cancelled.source, &receipt, cancelled.cause,
+                );
+            }
         }
         self.publish_delivery_receipt(&cancelled.source, receipt);
     }
@@ -3725,6 +3742,8 @@ mod generation_acceptance_tests {
                 "worker",
                 generation,
                 DomainToKernelFrame::Send(OutboundMessage {
+                    session: None,
+                    accepts_stream: false,
                     seq: 1,
                     targets: vec![KERNEL_REGISTRY_TARGET.into()],
                     message_type: MSG_REGISTER_HANDLERS.into(),

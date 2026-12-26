@@ -167,6 +167,8 @@ pub(crate) struct CancelledDelivery {
     pub(crate) target_instance: u64,
     pub(crate) channel_seq: u64,
     pub(crate) cause: &'static str,
+    pub(crate) streaming: bool,
+    pub(crate) session: bool,
 }
 
 /// 代际绑定（路由推导，非状态机的一部分）：origin=进程代际，channel=目标管道。
@@ -355,17 +357,9 @@ impl KernelLedger {
                 } else {
                     serde_json::from_str::<crate::core::protocol::KernelToDomainFrame>(&raw).is_ok_and(
                         |frame| match frame {
-                            KernelToDomainFrame::Deliver(message)
-                            | KernelToDomainFrame::DeliverStream(message) => {
+                            KernelToDomainFrame::Deliver(message) => {
                                 priority == 1
                                     && delivery.as_deref() == Some(message.message_id.as_str())
-                            }
-                            KernelToDomainFrame::SessionDelivery(delivery_frame) => {
-                                priority == 1
-                                    && delivery.as_deref() == Some(delivery_frame.message.message_id.as_str())
-                            }
-                            KernelToDomainFrame::Receipt(_) => {
-                                priority == 0 && delivery.is_none()
                             }
                             _ => false,
                         },
@@ -637,7 +631,7 @@ impl KernelLedger {
         cause: &'static str,
         data: Value,
     ) -> Option<CancelledDelivery> {
-        let (target_instance, channel_seq) = {
+        let (target_instance, channel_seq, streaming, session) = {
             let bindings = self.bindings.lock();
             let binding = bindings.get(id)?;
             if let Some(instance) = origin {
@@ -648,7 +642,7 @@ impl KernelLedger {
             if binding.stream.is_none() && binding.session.is_none() {
                 return None;
             }
-            (binding.target_instance, binding.channel_seq)
+            (binding.target_instance, binding.channel_seq, binding.stream.is_some(), binding.session.is_some())
         };
         let record = record_from_message(self.nucleus.lock().get(id)?);
         let terminal = self.commit_advance(id, &record, ContractStatus::ExecutionFailed, Some(data), false);
@@ -658,6 +652,8 @@ impl KernelLedger {
             target_instance,
             channel_seq,
             cause,
+            streaming,
+            session,
         })
     }
 
@@ -849,7 +845,6 @@ impl KernelLedger {
         channel_seq: u64,
         contract: Arc<crate::handler_contracts::MessageContract>,
         target_instance: u64,
-        session: Option<SessionContext>,
         frame: &KernelToDomainFrame,
     ) -> (DeliveryRecord, bool) {
         let now = now_millis();
@@ -873,7 +868,7 @@ impl KernelLedger {
             binding.channel = Some(channel.to_string());
             binding.target_instance = target_instance;
             binding.channel_seq = channel_seq;
-            binding.session = session;
+            binding.session = msg.session.clone();
             binding.stream = streaming.then_some(StreamBinding {
                 next_index: 0,
                 awaiting_credit: false,

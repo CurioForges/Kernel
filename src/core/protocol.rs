@@ -397,16 +397,12 @@ pub enum DomainToKernelFrame {
     },
     /// Submit a new message for routing or storage.
     Send(OutboundMessage),
-    /// Submit a business message and consume its incremental results.
-    SendStream(OutboundMessage),
     /// Produce one incremental result for a running stream.
     StreamChunk(StreamChunk),
     /// Release the stream's send credit after consuming an increment.
     StreamCredit(StreamPosition),
     /// Stop an interaction belonging to this authenticated source generation and submission.
     CancelInvocation { seq: u64 },
-    /// Open, use or close a generation-bound handler session.
-    SessionSend(SessionRequest),
     /// Report execution progress/completion receipt for a delivered message.
     Receipt(InboundReceipt),
     /// Structured multi-state log frame or ephemeral progress telemetry.
@@ -419,13 +415,12 @@ pub enum DomainToKernelFrame {
 pub enum KernelToDomainFrame {
     /// Deliver a routed message to a target domain handler.
     Deliver(KernelMessage),
-    /// Deliver a routed message to a handler with a streaming result contract.
-    DeliverStream(KernelMessage),
-    SessionDelivery(SessionDelivery),
     /// Deliver one increment to the original calling generation.
     StreamChunk(StreamResult),
     /// Release the producing handler's send credit.
     StreamCredit(StreamPosition),
+    /// Signal that the kernel has ended the stream for this executing generation.
+    CancelInvocation { message_id: String, cause: String },
     /// Push a lifecycle receipt or contract status back to the sender domain.
     Receipt(MessageReceipt),
 }
@@ -460,47 +455,36 @@ pub enum SessionOperation {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SessionRequest {
-    #[serde(flatten)]
-    pub operation: SessionOperation,
-    #[serde(flatten)]
-    pub message: OutboundMessage,
-    #[serde(default)]
-    pub streaming: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionContext {
     pub session_id: String,
     pub opening: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SessionDelivery {
-    #[serde(flatten)]
-    pub message: KernelMessage,
-    #[serde(flatten)]
-    pub session: SessionContext,
-    pub streaming: bool,
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultMode {
+    #[default]
+    Single,
+    Stream,
 }
 
-impl KernelToDomainFrame {
-    pub(crate) fn business_delivery(
-        message: KernelMessage, streaming: bool, session: Option<SessionContext>,
-    ) -> Self {
-        if let Some(session) = session {
-            Self::SessionDelivery(SessionDelivery { message, session, streaming })
-        } else if streaming {
-            Self::DeliverStream(message)
-        } else {
-            Self::Deliver(message)
-        }
+impl ResultMode {
+    fn is_single(&self) -> bool {
+        *self == Self::Single
     }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Outbound message submitted by a Domain (no `message_id` or `source_domain` needed).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OutboundMessage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionOperation>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub accepts_stream: bool,
     /// Domain-local sequence number for pairing kernel-assigned `message_id` and submission deduplication.
     #[serde(default)]
     pub seq: u64,
@@ -522,6 +506,10 @@ pub struct OutboundMessage {
 /// Two-layer Kernel Message after the Kernel assigns `message_id` and binds `source_domain` from the pipe.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KernelMessage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionContext>,
+    #[serde(default, skip_serializing_if = "ResultMode::is_single")]
+    pub result_mode: ResultMode,
     /// Kernel submission identity shared by independently identified child messages.
     pub logical_id: String,
     // ========= Upper Layer: Kernel Contract Metadata =========
