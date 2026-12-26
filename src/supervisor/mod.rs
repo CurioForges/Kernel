@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use parking_lot::{Mutex, MutexGuard, RwLock};
 use serde_json::{Value, json};
 
-use crate::core::protocol::{KernelToDomainFrame, LogRecord};
+use crate::core::protocol::{KernelToDomainFrame, LogRecord, MAX_IPC_FRAME};
 use crate::router::KernelRouter;
 
 pub mod client;
@@ -65,7 +65,6 @@ unsafe extern "C" {
     fn fcntl(fd: std::os::raw::c_int, cmd: std::os::raw::c_int, ...) -> std::os::raw::c_int;
 }
 
-pub(crate) const MAX_IPC_FRAME: usize = 16 * 1024 * 1024;
 #[cfg(unix)]
 fn nonblocking<T: std::os::fd::AsRawFd>(io: &T) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
@@ -758,7 +757,7 @@ impl DomainSupervisorInner {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let (sender, inbox) =
-            outbox::channel(self.router.ledger().db_conn.as_ref().unwrap().clone());
+            outbox::ipc_channel(self.router.ledger().db_conn.as_ref().unwrap().clone());
         let generation = if candidate {
             self.router.attach_candidate_pipe(id, sender.clone())
         } else {

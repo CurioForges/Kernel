@@ -399,7 +399,9 @@ fn run_invocation(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             Examples (probe.echo must be registered on the selected kernel):\n\
             \x20 atelier-kernel call probe.echo '{{}}' --db ./data/atelier_kernel.db\n\
             \x20 atelier-kernel call probe.echo '{{\"message_type\":\"Probe\",\"params\":{{\"origin\":42}},\"data\":{{\"value\":17}}}}' --envelope --db ./data/atelier_kernel.db\n\n\
-            Prints the terminal receipt. Exit 0 means completed; other results are nonzero.");
+            Prints the terminal receipt. Exit 0 means completed; other results are nonzero.\n\
+            If a business handler's SDK response exceeds the IPC frame limit, the receipt\n\
+            reports execution_failed with data.error=response_too_large.");
         return Ok(());
     }
     let target = args.first().ok_or("expected a <domain>.<handler> address; see 'atelier-kernel call --help'")?;

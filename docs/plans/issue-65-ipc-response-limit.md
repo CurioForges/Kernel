@@ -1,7 +1,7 @@
 # Issue #65 · IPC 响应容量边界与域生命周期隔离
 
 - 工单：[Issue #65](https://github.com/CurioForges/Kernel/issues/65)。
-- 本计划未实施、未验收。施工基线：`ba473832976c21c068add1be60c82913d066b1af`（GitHub / 正式 Gitea 主干一致）。开工前再核对最新两端主干与工单正式决定。
+- 施工基线为 `ba473832976c21c068add1be60c82913d066b1af`（开工时已核对 GitHub 与正式 Gitea 主干）。实施和验收记录见 [PR #68](https://github.com/CurioForges/Kernel/pull/68)。
 - 生产事实：Web 日志查询引擎域的 1421 条审计记录时，封装 IPC 帧 17,124,915 字节超过 16 MiB（16,777,216）；传输断开，域被回收并重启，查询重试重复引发重启。现场分页缺陷已经另在引擎域修复，不属于本工单。
 
 ## 已确认架构与边界
