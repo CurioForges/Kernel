@@ -21,3 +21,39 @@
 ## 阶段边界
 
 本阶段交付通用入口、三套 SDK、帮助和现有端口生产路径。关联、会话和取消九项的接入与验收仍在 #56，依赖 #48 和 #55 的生产者。草稿 PR 保持开放，阶段合并由业主另行决定。
+
+## 本地验收记录
+
+实现提交为 `c8521f2f09fc1ef3c1bbcac6b3e5f232112a5eb3`，沿现有分支普通合入主干。GitHub 和 Gitea 的 `master` 读回均为 `1f71c12f2317da5a4dee7adf56b2e654d9ee7e2d`。GitHub fetch 成功，Gitea 的指定账号在 fetch 时无法取得可用凭据，主干读回使用 `ls-remote`。#55 的独立流式提交不在本 PR 祖先中。
+
+`ca7093f483973d5b7058eb6c379b94f46fb739b4` 只修正帮助回归的断言。处理器发现返回整份契约，测试按消息名选择 `DomainEvent` 后再检查协议类型。两份源码包的哈希在 Windows 生成并在 Debian 现场校验。
+
+| 源码包 | SHA-256 |
+| --- | --- |
+| `issue56-c8521f2.tar` | `f2f968b91efdbd889752baa698300da3c0bc8a5f654f4ad975a78d6438a29a25` |
+| `issue56-ca7093f.tar` | `ed4cf06893d66ecb8d13ff9540d33257a653530eb853b149b874c23318243db7` |
+
+| 环境 | Rust | Python | Node.js |
+| --- | --- | --- | --- |
+| HUR 原生 Windows x64，10.0.26300 | 1.97.1 | 3.11.15 | 24.13.0 |
+| 原生 Debian 12 x64，Linux 6.1.0-28-amd64 | 1.97.1 | 3.11.2 | 22.22.1 |
+
+真实进程验收使用公开 SDK 和控制入口、两路环回端口和真实 relay。每种 SDK 验证了首次快照与提交后增量、重复订阅、退订后快照重建、启动就绪与订阅同时开始、无关订阅者隔离、失败候选、旧连接排空前后的代际隔离、实际子进程退出和重新接入。回调门闩证明后续两个增量可以在第一个回调结束前完成，且回调可通过同一 SDK 发起普通请求。普通调用和 Observer 快照与状态事件也经真实入口验收。公共 Outbox 回归覆盖混合系统事件跨内存和临时盘依次取出。
+
+| 实跑命令（Debian 的 Cargo 使用 `+1.97.1`） | Windows | Debian |
+| --- | --- | --- |
+| `cargo build --offline --manifest-path sdk/rust/Cargo.toml --example domain` | 通过 | 通过 |
+| `cargo test --offline --locked --test rust_sdk_e2e domain_events::domain_events_reach_the_owning_generation_in_all_sdks -- --ignored --exact --nocapture` | 三套 SDK 子进程通过 | 三套 SDK 子进程通过 |
+| `cargo test --offline --locked`（Windows 追加 `--no-fail-fast`） | 262 项通过 | 279 项通过 |
+| `cargo test --offline --locked --test rust_sdk_e2e -- --ignored --test-threads=1 --skip domain_events::domain_events_reach_the_owning_generation_in_all_sdks` | 6 项通过，帮助断言另见复测 | 6 项通过，帮助断言另见复测 |
+| `cargo test --offline --locked --test rust_sdk_e2e strict_contracts::strict_contracts_across_three_sdk_processes -- --ignored --exact`（`ca7093f`） | 通过，覆盖三套 SDK | 通过，覆盖三套 SDK |
+| `cargo build --offline --locked --release` | 通过 | 通过 |
+| `cargo test --offline --manifest-path sdk/rust/Cargo.toml` | 13 项通过 | 13 项通过 |
+| `python -m unittest discover -s sdk/python/tests`（Debian 用 `python3`，`PYTHONPATH=sdk/python`） | 31 项通过 | 31 项通过 |
+| `node --test sdk/nodejs/tests/domain.test.mjs` | 35 项通过 | 35 项通过 |
+| `python scripts/check_docs.py`（Debian 用 `python3`） | 通过 | 通过 |
+| `cargo fmt --check`（Debian 另用已安装 rustfmt 的 `+stable`） | 返回 1，基线可复现 | 返回 1，见相同基线文件 |
+
+两端验证了 release 二进制的 `handlers --builtin --target kernel.events --json`，目录包含两个订阅请求和一项无回复的内核事件。Windows 站点用 `npm ci --ignore-scripts`、`npm run build`、`node verify.mjs` 验证了 120 个 HTML 页面和本地链接。格式检查的基线差异见 `src/core/mod.rs`、`src/core/nucleus.rs`。新增 Rust 文件的单独格式检查及 `git diff --check` 均通过。Windows 第一次全量在受限环境里无法结束 Observer 用例自行启动的子进程，原生重跑两项均通过。
+
+源码包、哈希和 Windows 核心验收原日志保存在工作树的 `target/issue56-evidence/`。Debian 原始记录保存在 `/home/kernel-issue56.hda9M9/logs/`，并已复制到 `target/issue56-evidence/debian/logs/`。验收范围是上述两台隔离测试机，正式六平台工作流、其他系统与生产环境未运行。其余与本阶段无关的默认忽略用例沿用仓库测试选择。
