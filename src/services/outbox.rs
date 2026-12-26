@@ -1,5 +1,5 @@
 //! Per-generation transport queues. Durable payloads are spooled, never an unbounded RAM channel.
-use crate::core::protocol::{DeliveryPolicy, KernelToDomainFrame};
+use crate::core::protocol::{DeliveryPolicy, KernelToDomainFrame, MAX_IPC_FRAME, StreamResult};
 use parking_lot::{Condvar, Mutex};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::VecDeque;
@@ -34,7 +34,9 @@ pub(crate) fn insert_frame(
 ) -> Result<(), crate::services::storage::StorageError> {
     let (_, lane) = classify(frame);
     let id = match frame {
-        KernelToDomainFrame::Deliver(m) => Some(m.message_id.as_str()),
+        KernelToDomainFrame::Deliver(m) | KernelToDomainFrame::DeliverStream(m) => {
+            Some(m.message_id.as_str())
+        }
         _ => None,
     };
     db.execute(
@@ -46,6 +48,12 @@ pub(crate) fn insert_frame(
 
 #[derive(Debug)]
 pub struct QueueError(pub String);
+
+pub(crate) enum StreamQueueError {
+    Oversized(usize),
+    Queue(QueueError),
+}
+
 struct MemoryItem {
     frame: KernelToDomainFrame,
     bytes: usize,
@@ -143,6 +151,8 @@ fn make_channel(db: Arc<Mutex<Connection>>, uses_ipc: bool) -> (PipeSender, Pipe
 fn classify(frame: &KernelToDomainFrame) -> (bool, usize) {
     match frame {
         KernelToDomainFrame::Receipt(r) => (r.policy == DeliveryPolicy::Durable, 0),
+        KernelToDomainFrame::StreamChunk(_) | KernelToDomainFrame::StreamCredit(_) => (false, 0),
+        KernelToDomainFrame::DeliverStream(m) => (m.delivery == DeliveryPolicy::Durable, 1),
         KernelToDomainFrame::Deliver(m) => {
             if m.target.starts_with("kernel.")
                 && matches!(
@@ -261,20 +271,24 @@ impl PipeSender {
         msg: &crate::core::protocol::KernelMessage,
         seq: u64,
         contract: Arc<crate::handler_contracts::MessageContract>,
+        target_instance: u64,
     ) -> Result<(crate::services::ledger::DeliveryRecord, bool), QueueError> {
         let mut state = self.0.state.lock();
         if state.closed {
             return Err(QueueError("domain output disconnected".into()));
         }
         let channel_seq = state.business_seq;
-        let (record, created) = ledger.record_delivery(msg, seq, &self.0.channel, channel_seq, contract);
+        let streaming = contract.chunk.is_some();
+        let (record, created) = ledger.record_delivery(
+            msg, seq, &self.0.channel, channel_seq, contract, target_instance,
+        );
         if created {
             state.business_seq += 1;
             if msg.delivery == DeliveryPolicy::Durable {
                 state.pending += 1;
                 self.0.wake.notify_one();
             } else {
-                let frame = KernelToDomainFrame::Deliver(msg.clone());
+                let frame = KernelToDomainFrame::business_delivery(msg.clone(), streaming);
                 let encoded = serde_json::to_string(&frame)
                     .map_err(|e| QueueError(e.to_string()))?;
                 enqueue_transient(&mut state, frame, encoded, 1, channel_seq)?;
@@ -286,6 +300,18 @@ impl PipeSender {
     pub fn send(&self, frame: KernelToDomainFrame) -> Result<(), QueueError> {
         self.send_inner(frame, false)
     }
+
+    pub(crate) fn send_stream_result(&self, result: StreamResult) -> Result<(), StreamQueueError> {
+        let frame = KernelToDomainFrame::StreamChunk(result);
+        let encoded = serde_json::to_string(&frame)
+            .map_err(|error| StreamQueueError::Queue(QueueError(error.to_string())))?;
+        let bytes = encoded.len() + 1;
+        if self.uses_ipc() && bytes > MAX_IPC_FRAME {
+            return Err(StreamQueueError::Oversized(bytes));
+        }
+        self.send_encoded(frame, false, encoded).map_err(StreamQueueError::Queue)
+    }
+
     pub(crate) fn send_unpersisted_failure(
         &self,
         frame: KernelToDomainFrame,
@@ -293,9 +319,18 @@ impl PipeSender {
         self.send_inner(frame, true)
     }
     fn send_inner(&self, frame: KernelToDomainFrame, unpersisted: bool) -> Result<(), QueueError> {
+        let encoded = serde_json::to_string(&frame).map_err(|e| QueueError(e.to_string()))?;
+        self.send_encoded(frame, unpersisted, encoded)
+    }
+
+    fn send_encoded(
+        &self,
+        frame: KernelToDomainFrame,
+        unpersisted: bool,
+        encoded: String,
+    ) -> Result<(), QueueError> {
         let (mut durable, lane) = classify(&frame);
         durable &= !unpersisted;
-        let encoded = serde_json::to_string(&frame).map_err(|e| QueueError(e.to_string()))?;
         let mut s = self.0.state.lock();
         if s.closed {
             return Err(QueueError(

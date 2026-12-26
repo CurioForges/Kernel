@@ -93,6 +93,35 @@ Name-only registration and inferred descriptions are unsupported. Migrate produc
 as part of the same deployment. Built-in operations and kernel event subscriptions retain their
 own protocols.
 
+### Streaming results (development)
+
+A message declaration can set `result_mode` to `stream` and supply `chunk_schema` and
+`example.chunk`. The kernel compiles the increment schema with the same profile as the other
+schemas and validates emitted increments against the contract bound to the actual delivery.
+`result_mode` defaults to `single`. The caller selects the declared mode explicitly. An
+invocation with a different mode ends with `contract_invalid` before delivery.
+
+The Python SDK uses `request_stream` and `emit_stream`. Node.js uses `requestStream` and
+`emitStream`. Rust uses `request_stream` and `emit_stream`. The caller supplies a callback for
+increments. The producing handler emits against its kernel-assigned message ID and waits for
+credit before advancing. Credit returns after the callback finishes. A slow consumer applies
+backpressure to that stream while the two domain connections remain available for other calls.
+
+A streaming call still has one message ID and the four-stage receipt lifecycle. Its increments
+are ordered by a zero-based index. Each increment and its credit use the same authenticated
+generation channels as the original call. Increments provide no separate business receipt,
+observation payload, history replay or resume mechanism. The terminal receipt still uses the
+message's configured delivery policy. Success requires consumption of all increments and
+returns the value defined by the existing `result_schema`. A handler can complete with zero
+increments. A failure can follow previously consumed increments and the SDK reports the
+message's terminal failure. A physical source-generation exit while consuming commits a
+stream failure, without replay to a replacement generation.
+
+This development stage covers ordinary streaming delivery. The
+[#55 implementation design](../../plans/issue-55-native-interaction-modes.md) tracks caller
+abandonment, cooperative execution cancellation, session lifecycle and the #56 notification
+dependency before complete acceptance.
+
 ## Handler discovery
 
 Send `QueryHandlers` to `kernel.registry` using authenticated domain IPC, local `atelier-kernel call` with `--envelope`, or the HTTP invocation endpoint with a message envelope. The authenticated local control pipe also provides a `handlers` operation. Python `query_handlers`, Node.js `queryHandlers` and Rust `query_handlers` forward the same parameters. All paths default to `view=full` and `scope=business`.
@@ -108,6 +137,8 @@ Send `QueryHandlers` to `kernel.registry` using authenticated domain IPC, local 
 The body has `count`, `routes`, `handlers` and `description`. Results sort by target; `routes` contains the selected target names and `description` contains the purpose of the sole match or null. An empty match has count zero. Each row has `target`, `domain`, `handler` and `description`. Business rows carry `status` and `instance_id`. Directory and mixed full rows identify `kind`; the full/business response preserves the historical business row shape. A full built-in row has `kind: "builtin"` and carries no generation or process state.
 
 Directory rows keep literal types in `message_types`. Built-in rows also report `frame_types` when they accept native frames, `caller_defined_message_types: true` when callers can publish under their own type, and `accepts_other_message_types: true` when other types use a dispatcher fallback. These optional fields describe capabilities. The literal `message_type` filter still matches only `message_types`.
+Business directory rows with streaming operations also list their types in
+`streaming_message_types`. Full rows include their increment schemas and examples.
 
 Built-in messages identify their native protocol and whether they return a completed receipt. Caller-defined message types are marked explicitly, and one-way frames or events have no result. These schemas describe the native protocol. Business schema admission still applies only to business handlers. Discovery displays examples as data and never invokes them. Local `atelier-kernel call` and HTTP invocation both send messages through the existing dispatchers and wait for a terminal receipt.
 

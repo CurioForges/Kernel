@@ -391,6 +391,12 @@ pub enum DomainToKernelFrame {
     },
     /// Submit a new message for routing or storage.
     Send(OutboundMessage),
+    /// Submit a business message and consume its incremental results.
+    SendStream(OutboundMessage),
+    /// Produce one incremental result for a running stream.
+    StreamChunk(StreamChunk),
+    /// Release the stream's send credit after consuming an increment.
+    StreamCredit(StreamPosition),
     /// Report execution progress/completion receipt for a delivered message.
     Receipt(InboundReceipt),
     /// Structured multi-state log frame or ephemeral progress telemetry.
@@ -403,8 +409,65 @@ pub enum DomainToKernelFrame {
 pub enum KernelToDomainFrame {
     /// Deliver a routed message to a target domain handler.
     Deliver(KernelMessage),
+    /// Deliver a routed message to a handler with a streaming result contract.
+    DeliverStream(KernelMessage),
+    /// Deliver one increment to the original calling generation.
+    StreamChunk(StreamResult),
+    /// Release the producing handler's send credit.
+    StreamCredit(StreamPosition),
     /// Push a lifecycle receipt or contract status back to the sender domain.
     Receipt(MessageReceipt),
+}
+
+/// Coordinates of a stream increment within one kernel-assigned message.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamPosition {
+    pub message_id: String,
+    pub index: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamChunk {
+    #[serde(flatten)]
+    pub position: StreamPosition,
+    pub data: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamResult {
+    #[serde(flatten)]
+    pub chunk: StreamChunk,
+    pub seq: u64,
+}
+
+impl KernelToDomainFrame {
+    pub(crate) fn business_delivery(message: KernelMessage, streaming: bool) -> Self {
+        if streaming {
+            Self::DeliverStream(message)
+        } else {
+            Self::Deliver(message)
+        }
+    }
+
+    /// Count the actual wire envelope, including the newline, without buffering a copy.
+    fn ipc_bytes(&self) -> usize {
+        struct ByteCount(usize);
+
+        impl std::io::Write for ByteCount {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0 += bytes.len();
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut bytes = ByteCount(1);
+        serde_json::to_writer(&mut bytes, self).expect("serialize IPC frame");
+        bytes.0
+    }
 }
 
 /// Outbound message submitted by a Domain (no `message_id` or `source_domain` needed).
@@ -496,31 +559,16 @@ pub struct MessageReceipt {
 
 impl MessageReceipt {
     pub(crate) fn fit_ipc_frame(self) -> Self {
-        struct ByteCount(usize);
-        impl std::io::Write for ByteCount {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0 += bytes.len();
-                Ok(bytes.len())
-            }
-
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        // Count the actual kernel envelope, including the newline, without buffering a second copy.
         let frame = KernelToDomainFrame::Receipt(self);
-        let mut bytes = ByteCount(1);
-        let oversized =
-            serde_json::to_writer(&mut bytes, &frame).is_ok() && bytes.0 > MAX_IPC_FRAME;
+        let bytes = frame.ipc_bytes();
         let KernelToDomainFrame::Receipt(mut receipt) = frame else {
             unreachable!();
         };
-        if oversized {
+        if bytes > MAX_IPC_FRAME {
             receipt.status = ContractStatus::ExecutionFailed;
             receipt.data = Some(serde_json::json!({
                 "error": "response_too_large",
-                "actual_bytes": bytes.0,
+                "actual_bytes": bytes,
                 "limit_bytes": MAX_IPC_FRAME,
             }));
         }

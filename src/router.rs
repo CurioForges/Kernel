@@ -1,5 +1,5 @@
 use crate::diag::process_diagnostics::ProcessDiagnostics;
-use crate::services::outbox::PipeSender;
+use crate::services::outbox::{PipeSender, StreamQueueError};
 use crate::handler_contracts::{self, Handlers};
 use crate::handler_discovery;
 use std::collections::{HashMap, HashSet};
@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 
-use crate::services::ledger::{KernelLedger, ReceiptTransition};
+use crate::services::ledger::{KernelLedger, ReceiptTransition, StreamChunkTransition};
 use crate::services::logs::logging::{KernelLogHub, LogQuery};
 use crate::core::protocol::LogRecord;
 use crate::services::objects::{DeleteOutcome, FileObject, GetOutcome, ObjectHub};
@@ -29,7 +29,8 @@ use crate::core::protocol::{
     MSG_SYSTEM_LOG_EVENT, MSG_SYSTEM_NOTIFY_EVENT, MSG_SYSTEM_OBSERVER_EVENT,
     MSG_SYSTEM_TELEMETRY_EVENT, MSG_UNREGISTER_HANDLERS, MSG_UNSUBSCRIBE_LOGS,
     MSG_UNSUBSCRIBE_NOTIFY, MSG_UNSUBSCRIBE_OBSERVER, MSG_UNSUBSCRIBE_TELEMETRY, MSG_UPDATE_DOMAIN,
-    MessageReceipt, ObservationEvent, OutboundMessage, now_millis, parse_target_address,
+    MAX_IPC_FRAME, MessageReceipt, ObservationEvent, OutboundMessage, StreamChunk, StreamPosition,
+    StreamResult, now_millis, parse_target_address,
 };
 use crate::services::storage::{DomainStorageEngine, StorageError};
 use crate::services::storage::associations::{AssociationWriteContext, PreparedAssociationDeclaration};
@@ -794,8 +795,9 @@ impl KernelRouter {
         };
         if let Some(old) = old {
             old.pipe_tx.close();
-            for (source, receipt) in self.ledger.fail_inflight_for_channel(
+            for (source, receipt) in self.ledger.fail_inflight_for_generation(
                 domain_id,
+                instance_id,
                 old.pipe_tx.channel_id(),
                 "retired process generation",
             ) {
@@ -1088,8 +1090,24 @@ impl KernelRouter {
                 authenticated_domain,
                 instance_id,
                 outbound,
+                false,
                 diagnostics,
             )),
+            DomainToKernelFrame::SendStream(outbound) => Some(self.handle_outbound_message_inner(
+                authenticated_domain,
+                instance_id,
+                outbound,
+                true,
+                diagnostics,
+            )),
+            DomainToKernelFrame::StreamChunk(chunk) => {
+                self.handle_stream_chunk(authenticated_domain, instance_id, chunk);
+                None
+            }
+            DomainToKernelFrame::StreamCredit(position) => {
+                self.handle_stream_credit(authenticated_domain, instance_id, position);
+                None
+            }
             DomainToKernelFrame::Receipt(inbound) => {
                 self.handle_inbound_receipt_inner(authenticated_domain, Some(instance_id), inbound);
                 None
@@ -1125,6 +1143,7 @@ impl KernelRouter {
         authenticated_domain: &str,
         instance_id: u64,
         outbound: OutboundMessage,
+        streaming: bool,
         diagnostics: Option<&ProcessDiagnostics>,
     ) -> Vec<String> {
         let invalid_targets = outbound.targets.is_empty();
@@ -1284,6 +1303,8 @@ impl KernelRouter {
                     authenticated_domain,
                     KernelToDomainFrame::Receipt(record.to_receipt()),
                 );
+            } else if streaming {
+                self.dispatch_domain_target(authenticated_domain, outbound.seq, kernel_msg, true);
             } else if target == KERNEL_REGISTRY_TARGET {
                 self.dispatch_kernel_registry(
                     authenticated_domain,
@@ -1347,7 +1368,7 @@ impl KernelRouter {
             {
                 self.dispatch_kernel_notify(authenticated_domain, outbound.seq, &kernel_msg);
             } else {
-                self.dispatch_domain_target(authenticated_domain, outbound.seq, kernel_msg);
+                self.dispatch_domain_target(authenticated_domain, outbound.seq, kernel_msg, false);
             }
         }
         ids
@@ -2652,7 +2673,13 @@ impl KernelRouter {
 
     /// Validates and routes a message targeting a business domain handler (`"<domain>.<handler>"`).
     /// If the target does not exist or is not Active, does NOT send the message and immediately returns `TargetInvalid`.
-    fn dispatch_domain_target(&self, source_domain: &str, seq: u64, msg: KernelMessage) {
+    fn dispatch_domain_target(
+        &self,
+        source_domain: &str,
+        seq: u64,
+        msg: KernelMessage,
+        streaming: bool,
+    ) {
         let gate = self.ledger.message_gate(&msg.message_id);
         let _publication = gate.lock();
         let target = msg.target.clone();
@@ -2668,11 +2695,11 @@ impl KernelRouter {
                     return None;
                 }
                 let contract = entry.handlers.get(handler)?.messages.get(&msg.message_type).cloned();
-                Some((entry.pipe_tx.clone()?, contract))
+                Some((entry.pipe_tx.clone()?, contract, entry.instance_id))
             })
         };
         let validate = || {
-            let Some((pipe, contract)) = route else {
+            let Some((pipe, contract, instance)) = route else {
                 return Err((ContractStatus::TargetInvalid, json!({
                     "error": "target_not_found_or_inactive", "target": target,
                 })));
@@ -2680,6 +2707,9 @@ impl KernelRouter {
             let invalid = |code, field, path| (ContractStatus::ContractInvalid,
                 handler_contracts::error(code, &target, Some(&msg.message_type), field, path));
             let contract = contract.ok_or_else(|| invalid("unsupported_handler_message_type", "message_type", ""))?;
+            if contract.chunk.is_some() != streaming {
+                return Err(invalid("handler_result_mode_mismatch", "result_mode", ""));
+            }
             for (field, validator, payload) in [
                 ("params", &contract.params, &msg.params), ("data", &contract.data, &msg.data),
             ] {
@@ -2687,9 +2717,9 @@ impl KernelRouter {
                     return Err(invalid("invalid_handler_input", field, &e.schema_path().to_string()));
                 }
             }
-            Ok((pipe, contract))
+            Ok((pipe, contract, instance))
         };
-        let (target_pipe, contract) = match validate() {
+        let (target_pipe, contract, instance) = match validate() {
             Ok(route) => route,
             Err((status, error)) => {
                 let (rec, created) = self.ledger.record_initial_target_state_locked(
@@ -2708,7 +2738,7 @@ impl KernelRouter {
         };
 
         // Reliable admission commits the record and complete envelope in the same transaction.
-        let (sent_rec, created) = match target_pipe.accept(&self.ledger, &msg, seq, contract) {
+        let (sent_rec, created) = match target_pipe.accept(&self.ledger, &msg, seq, contract, instance) {
             Ok(result) => result,
             Err(error) => {
                 let (mut failed, _) = self.ledger.record_initial_target_state_locked(
@@ -2821,7 +2851,10 @@ impl KernelRouter {
 
         let gate = self.ledger.message_gate(&inbound.message_id);
         let _publication = gate.lock();
+        self.publish_inbound_receipt_locked(reporting_domain, inbound);
+    }
 
+    fn publish_inbound_receipt_locked(&self, reporting_domain: &str, inbound: InboundReceipt) {
         match self.ledger.advance_status_locked(
             reporting_domain,
             &inbound.message_id,
@@ -2856,6 +2889,73 @@ impl KernelRouter {
             | ReceiptTransition::UnauthorizedTarget => {
                 // Absorbed or rejected by kernel idempotency & physical identity guard.
             }
+        }
+    }
+
+    fn handle_stream_chunk(&self, domain: &str, generation: u64, chunk: StreamChunk) {
+        let Some(sender) = self.pipe_for_instance(domain, generation) else {
+            return;
+        };
+        let gate = self.ledger.message_gate(&chunk.position.message_id);
+        let _publication = gate.lock();
+        let Some(transition) = self.ledger.accept_stream_chunk_locked(sender.channel_id(), &chunk) else {
+            return;
+        };
+        let (source, source_instance, seq, target) = match transition {
+            StreamChunkTransition::Invalid(receipt) => {
+                self.publish_inbound_receipt_locked(domain, receipt);
+                return;
+            }
+            StreamChunkTransition::Forward { source, source_instance, seq, target } => {
+                (source, source_instance, seq, target)
+            }
+        };
+        let message_id = chunk.position.message_id.clone();
+        let failure = if let Some(pipe) = self.pipe_for_instance(&source, source_instance) {
+            pipe.send_stream_result(StreamResult { chunk, seq }).err().map(|error| match error {
+                StreamQueueError::Oversized(bytes) => json!({
+                    "error": "response_too_large", "actual_bytes": bytes, "limit_bytes": MAX_IPC_FRAME
+                }),
+                StreamQueueError::Queue(error) => {
+                    json!({"error": "stream_output_unavailable", "reason": error.0})
+                }
+            })
+        } else {
+            Some(json!({"error": "stream_source_disconnected"}))
+        };
+        if let Some(data) = failure {
+            self.publish_inbound_receipt_locked(domain, InboundReceipt {
+                message_id,
+                target,
+                status: ContractStatus::ExecutionFailed,
+                data: Some(data),
+            });
+        }
+    }
+
+    fn handle_stream_credit(&self, domain: &str, generation: u64, position: StreamPosition) {
+        let gate = self.ledger.message_gate(&position.message_id);
+        let _publication = gate.lock();
+        let Some((target, target_instance)) = self.ledger.release_stream_credit_locked(
+            domain, generation, &position,
+        ) else {
+            return;
+        };
+        let Some((owner, _)) = parse_target_address(&target) else {
+            return;
+        };
+        let message_id = position.message_id.clone();
+        let frame = KernelToDomainFrame::StreamCredit(position);
+        let result = self.pipe_for_instance(owner, target_instance)
+            .ok_or_else(|| "stream target disconnected".to_owned())
+            .and_then(|pipe| pipe.send(frame).map_err(|error| error.0));
+        if let Err(reason) = result {
+            self.publish_inbound_receipt_locked(owner, InboundReceipt {
+                message_id,
+                target: target.clone(),
+                status: ContractStatus::ExecutionFailed,
+                data: Some(json!({"error": "stream_target_disconnected", "reason": reason})),
+            });
         }
     }
 
@@ -3003,7 +3103,7 @@ impl KernelRouter {
                 self.remove_subscriptions(domain_id, expected);
                 for (source, receipt) in
                     self.ledger
-                        .fail_inflight_for_channel(domain_id, pipe.channel_id(), reason)
+                        .fail_inflight_for_generation(domain_id, expected, pipe.channel_id(), reason)
                 {
                     self.observer.emit(
                         &source,
@@ -3061,7 +3161,7 @@ impl KernelRouter {
         let failed_deliveries = if let Some(tx) = old_pipe {
             tx.close();
             self.ledger
-                .fail_inflight_for_channel(domain_id, tx.channel_id(), reason)
+                .fail_inflight_for_generation(domain_id, generation, tx.channel_id(), reason)
         } else {
             Vec::new()
         };

@@ -17,27 +17,39 @@ use tokio::{
 const MAX_IPC_FRAME: usize = 16 * 1024 * 1024;
 // One serialized transport buffer; no business admission quota or drop-on-full policy.
 const WRITE_BUFFER: usize = 1;
-struct Outbound { frame: Value, written: Option<oneshot::Sender<()>> }
+enum OutboundFrame {
+    Json(Value),
+    Encoded(Vec<u8>),
+}
+
+struct Outbound {
+    frame: OutboundFrame,
+    written: Option<oneshot::Sender<()>>,
+}
 
 impl Outbound {
     fn encode(&mut self) -> serde_json::Result<Vec<u8>> {
-        let mut bytes = serde_json::to_vec(&self.frame)?;
+        let frame = match &mut self.frame {
+            OutboundFrame::Json(frame) => frame,
+            OutboundFrame::Encoded(bytes) => return Ok(std::mem::take(bytes)),
+        };
+        let mut bytes = serde_json::to_vec(&*frame)?;
         let actual_bytes = bytes.len() + 1;
         if actual_bytes > MAX_IPC_FRAME
-            && self.frame["frame_type"] == "receipt"
+            && frame["frame_type"] == "receipt"
             && matches!(
-                self.frame["status"].as_str(),
+                frame["status"].as_str(),
                 Some("completed" | "execution_failed")
             )
         {
-            self.frame["status"] = json!("execution_failed");
-            self.frame["data"] = json!({
+            frame["status"] = json!("execution_failed");
+            frame["data"] = json!({
                 "error": "response_too_large",
                 "actual_bytes": actual_bytes,
                 "limit_bytes": MAX_IPC_FRAME,
             });
             bytes.clear();
-            serde_json::to_writer(&mut bytes, &self.frame)?;
+            serde_json::to_writer(&mut bytes, frame)?;
         }
         bytes.push(b'\n');
         Ok(bytes)
@@ -127,6 +139,19 @@ struct Entry {
     consumed: bool,
     orphan: bool,
 }
+
+#[derive(Deserialize)]
+struct StreamItem {
+    index: u64,
+    data: Value,
+}
+
+#[derive(Default)]
+struct StreamProducer {
+    next_index: tokio::sync::Mutex<u64>,
+    credit: Mutex<Option<(u64, oneshot::Sender<()>)>>,
+}
+
 #[derive(Default)]
 struct State {
     next_seq: u64,
@@ -136,6 +161,8 @@ struct State {
     pending: HashMap<u64, Submission>,
     orphans: usize,
     results: HashMap<String, Entry>,
+    stream_consumers: HashMap<u64, mpsc::Sender<StreamItem>>,
+    stream_producers: HashMap<String, Arc<StreamProducer>>,
     stats: TransportStats,
 }
 #[derive(Default)]
@@ -190,6 +217,26 @@ impl Drop for WaitGuard {
 struct RunGuard(AtelierDomain);
 impl Drop for RunGuard {
     fn drop(&mut self) { self.0.close_transport("run ended", false); }
+}
+
+struct RequestGuard(AtelierDomain, String);
+impl Drop for RequestGuard {
+    fn drop(&mut self) {
+        let _ = self.0.forget_result(&self.1);
+    }
+}
+
+struct StreamConsumerGuard {
+    domain: AtelierDomain,
+    seq: Option<u64>,
+}
+
+impl Drop for StreamConsumerGuard {
+    fn drop(&mut self) {
+        if let Some(seq) = self.seq {
+            self.domain.0.state.lock().unwrap().stream_consumers.remove(&seq);
+        }
+    }
 }
 async fn wait_value<T: Clone>(mut rx: watch::Receiver<Option<Result<T>>>, timeout: Option<Duration>) -> Result<T> {
     let wait = async {
@@ -289,6 +336,10 @@ impl AtelierDomain {
         permit.map_err(|_|Self::reject_write(&mut self.0.state.lock().unwrap()))
     }
     async fn write_frame(&self, frame: Value) -> Result<()> {
+        self.write_outbound(OutboundFrame::Json(frame)).await
+    }
+
+    async fn write_outbound(&self, frame: OutboundFrame) -> Result<()> {
         let permit = self.write_permit(None).await?;
         let (tx,rx)=oneshot::channel();
         {
@@ -307,6 +358,18 @@ impl AtelierDomain {
     /// Return message IDs in deduplicated target order. An empty target list is invalid_request.
     /// The timeout covers both enqueue and initial receipts. None sets no deadline.
     pub async fn send_many(&self, targets: &[&str], message_type: &str, params: Value, data: Value, timeout: Option<Duration>) -> Result<Vec<String>> {
+        self.submit(targets, message_type, params, data, timeout, None).await
+    }
+
+    async fn submit(
+        &self,
+        targets: &[&str],
+        message_type: &str,
+        params: Value,
+        data: Value,
+        timeout: Option<Duration>,
+        consumer: Option<(mpsc::Sender<StreamItem>, &mut Option<u64>)>,
+    ) -> Result<Vec<String>> {
         let mut seen = HashSet::new();
         let names: Vec<_> = targets.iter().copied().filter(|target| seen.insert(*target))
             .map(str::to_owned).collect();
@@ -321,9 +384,19 @@ impl AtelierDomain {
             if s.closed { return Err(Self::reject_write(&mut s)); }
             let seq = s.next_seq;
             s.next_seq += 1;
-            let frame=json!({"frame_type":"send","seq":seq,"targets":names,"message_type":message_type,"params":params,"data":data});
+            let frame_type = if let Some((chunks, stream_seq)) = consumer {
+                s.stream_consumers.insert(seq, chunks);
+                *stream_seq = Some(seq);
+                "send_stream"
+            } else {
+                "send"
+            };
+            let frame = json!({
+                "frame_type": frame_type, "seq": seq, "targets": names,
+                "message_type": message_type, "params": params, "data": data,
+            });
             s.pending.insert(seq, Submission { targets:names, ids:HashMap::new(), tx:Some(tx) });
-            permit.send(Outbound{frame,written:None});
+            permit.send(Outbound { frame: OutboundFrame::Json(frame), written: None });
             seq
         };
         let mut guard = SubmissionGuard { domain:self.clone(), seq, returned_ids:false };
@@ -377,16 +450,74 @@ impl AtelierDomain {
         let id = self.send(target,message_type,params,data,timeout).await?;
         // request owns its result. As in Python/Node, callers who need late receipts
         // should use send + wait_result instead.
-        struct RequestGuard(AtelierDomain,String);
-        impl Drop for RequestGuard {
-            fn drop(&mut self) { let _=self.0.forget_result(&self.1); }
-        }
         let _guard=RequestGuard(self.clone(),id.clone());
         self.wait_result(&id,timeout).await.map_err(|mut e|{
             if e.message_id.is_none(){ e.message_id=Some(id); }
             e
         })
     }
+
+    /// Consume each increment before returning the completed receipt.
+    /// The next increment is released only after the asynchronous callback completes.
+    pub async fn request_stream<F, Fut>(
+        &self, target: &str, message_type: &str, params: Value, data: Value, mut on_chunk: F,
+    ) -> Result<Receipt>
+    where
+        F: FnMut(Value) -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut consumer = StreamConsumerGuard { domain: self.clone(), seq: None };
+        let id = self.submit(&[target], message_type, params, data, None, Some((tx, &mut consumer.seq)))
+            .await?.remove(0);
+        let _request = RequestGuard(self.clone(), id.clone());
+        let terminal = self.wait_result(&id, None);
+        tokio::pin!(terminal);
+        loop {
+            let item = tokio::select! {
+                biased;
+                result = &mut terminal => return result,
+                item = rx.recv() => match item {
+                    Some(item) => item,
+                    None => return terminal.await,
+                },
+            };
+            tokio::select! {
+                biased;
+                result = &mut terminal => return result,
+                () = on_chunk(item.data) => {}
+            }
+            self.write_frame(json!({
+                "frame_type": "stream_credit", "message_id": id, "index": item.index,
+            })).await?;
+        }
+    }
+
+    /// Emit an increment from a streaming handler and wait for the caller to consume it.
+    pub async fn emit_stream(
+        &self, message_id: &str, data: Value,
+    ) -> std::result::Result<(), DomainExecutionFailed> {
+        let producer = self.0.state.lock().unwrap().stream_producers.get(message_id).cloned()
+            .ok_or_else(|| DomainExecutionFailed(json!({"error": "no_active_result_stream"})))?;
+        let mut index = producer.next_index.lock().await;
+        let frame = json!({
+            "frame_type": "stream_chunk", "message_id": message_id, "index": *index, "data": data,
+        });
+        let mut bytes = serde_json::to_vec(&frame).expect("serialize JSON stream item");
+        bytes.push(b'\n');
+        if bytes.len() > MAX_IPC_FRAME {
+            return Err(DomainExecutionFailed(json!({
+                "error": "response_too_large", "actual_bytes": bytes.len(), "limit_bytes": MAX_IPC_FRAME,
+            })));
+        }
+        let (tx, rx) = oneshot::channel();
+        *producer.credit.lock().unwrap() = Some((*index, tx));
+        self.write_outbound(OutboundFrame::Encoded(bytes)).await?;
+        rx.await.map_err(|_| DomainExecutionFailed(json!({"error": "stream_transport_closed"})))?;
+        *index += 1;
+        Ok(())
+    }
+
     /// Write a receipt frame and await transport write confirmation. Returns a transport error if the frame cannot be written.
     pub async fn report_receipt(&self, id: &str, target: &str, status: &str, data: Value) -> Result<()> {
         self.write_frame(json!({"frame_type":"receipt","message_id":id,"target":target,"status":status,"data":data})).await
@@ -449,6 +580,10 @@ impl AtelierDomain {
             }
         }
         s.orphans = 0;
+        s.stream_consumers.clear();
+        for (_, producer) in s.stream_producers.drain() {
+            producer.credit.lock().unwrap().take();
+        }
         for (_,e) in s.results.drain() {
             if e.tx.borrow().is_none() { e.tx.send_replace(Some(Err(err.clone()))); }
         }
@@ -464,6 +599,29 @@ impl AtelierDomain {
             }
             return;
         }
+        if frame["frame_type"] == "stream_chunk" {
+            let Some(seq) = frame["seq"].as_u64() else { return; };
+            let mut state = self.0.state.lock().unwrap();
+            if let Some(consumer) = state.stream_consumers.get(&seq) {
+                match serde_json::from_value(frame) {
+                    Ok(item) => { let _ = consumer.try_send(item); }
+                    Err(_) => state.stats.malformed_frames += 1,
+                }
+            }
+            return;
+        }
+        if frame["frame_type"] == "stream_credit" {
+            let state = self.0.state.lock().unwrap();
+            if let Some(producer) = frame["message_id"].as_str().and_then(|id| state.stream_producers.get(id)) {
+                let mut credit = producer.credit.lock().unwrap();
+                if credit.as_ref().is_some_and(|(index, _)| Some(*index) == frame["index"].as_u64()) {
+                    if let Some((_, tx)) = credit.take() {
+                        let _ = tx.send(());
+                    }
+                }
+            }
+            return;
+        }
         let kind = match (frame["target"].as_str(), frame["message_type"].as_str()) {
             (Some("kernel.logger"), Some("LogEvent")) => Some("log"),
             (Some("kernel.notify"), Some("NotifyEvent")) => Some("notify"),
@@ -472,6 +630,7 @@ impl AtelierDomain {
             _ => None,
         };
         if let Some(kind) = kind { self.emit(kind, frame["data"].clone()); return; }
+        let streaming = frame["frame_type"] == "deliver_stream";
         let msg: Message = match serde_json::from_value(frame) {
             Ok(m) => m,
             Err(_) => { self.0.state.lock().unwrap().stats.malformed_frames += 1; return; }
@@ -488,11 +647,17 @@ impl AtelierDomain {
             let (id,target) = (msg.message_id.clone(),msg.target.clone());
             if domain.report_receipt(&id,&target,"received",json!({})).await.is_err() { return; }
             if domain.report_receipt(&id,&target,"started",json!({})).await.is_err() { return; }
+            if streaming {
+                domain.0.state.lock().unwrap().stream_producers.insert(id.clone(), Arc::new(StreamProducer::default()));
+            }
             let (status,data) = match tokio::spawn(async move { h(msg).await }).await {
                 Ok(Ok(data)) => ("completed",data),
                 Ok(Err(DomainExecutionFailed(data))) => ("execution_failed",data),
                 Err(e) => ("execution_failed",json!({"error":"handler_exception","reason":e.to_string()})),
             };
+            if streaming {
+                domain.0.state.lock().unwrap().stream_producers.remove(&id);
+            }
             let _ = domain.report_receipt(&id,&target,status,data).await;
         });
     }

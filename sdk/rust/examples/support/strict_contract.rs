@@ -14,6 +14,7 @@ pub async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     let prefix = &args[1];
     let domain = AtelierDomain::new("fixture");
     let count = Arc::new(AtomicUsize::new(0));
+    let stream_step = Arc::new(AtomicUsize::new(0));
     let events = Arc::new(Mutex::new(Vec::<Value>::new()));
     let record = |kind| {
         let events = events.clone();
@@ -26,18 +27,57 @@ pub async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     for definition in config["handlers"].as_array().unwrap() {
         let name = definition["name"].as_str().unwrap();
         let count = count.clone();
+        let stream_step = stream_step.clone();
         let domain_ref = domain.clone();
         let events = events.clone();
         let reply_gate = format!("{prefix}.reply");
         let name_for_call = name.to_owned();
         domain.handler(name, definition.clone(), move |msg| {
             let count = count.clone();
+            let stream_step = stream_step.clone();
             let domain = domain_ref.clone();
             let events = events.clone();
             let reply_gate = reply_gate.clone();
             let name = name_for_call.clone();
             async move {
                 match name.as_str() {
+                    "stream_values" => {
+                        stream_step.store(0, Ordering::Relaxed);
+                        if msg.data != "empty" {
+                            for value in [7, 9] {
+                                stream_step.fetch_add(1, Ordering::Relaxed);
+                                domain.emit_stream(&msg.message_id, json!(value)).await?;
+                                if msg.data == "fail" {
+                                    return Err(DomainExecutionFailed(json!({"error": "fixture_interrupted"})));
+                                }
+                            }
+                        }
+                        Ok(json!(stream_step.load(Ordering::Relaxed)))
+                    }
+                    "stream_probe" => Ok(json!(stream_step.load(Ordering::Relaxed))),
+                    "stream_bridge" => {
+                        let values = Arc::new(Mutex::new(Vec::new()));
+                        let consumer = values.clone();
+                        let caller = domain.clone();
+                        let result = domain.request_stream(
+                            "fixture.stream_values", "Values", json!({}), msg.data,
+                            move |value| {
+                                let caller = caller.clone();
+                                let consumer = consumer.clone();
+                                async move {
+                                    let probe = caller.request(
+                                        "fixture.stream_probe", "Probe", json!({}), json!({}), None,
+                                    ).await.expect("read stream producer step");
+                                    consumer.lock().unwrap().push(json!([value, probe.data]));
+                                }
+                            },
+                        ).await;
+                        let values = values.lock().unwrap();
+                        Ok(match result {
+                            Ok(receipt) => json!({"values": *values, "status": receipt.status, "terminal": receipt.data}),
+                            Err(error) => json!({"values": *values, "status": error.status, "terminal": error.data}),
+                        })
+                    }
                     "terminal_encoding" => match msg.data["kind"].as_str() {
                         Some("legal") => Err(DomainExecutionFailed(
                             json!({"code": "expected", "details": [null, false, 4]}),

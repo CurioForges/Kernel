@@ -66,11 +66,10 @@ impl Output {
         let ok = reply["ok"] == true;
         if let Some(kind) = self.message_type.as_deref().filter(|_| ok) {
             for handler in reply["data"]["handlers"].as_array_mut().unwrap() {
-                if let Some(types) = handler
-                    .get_mut("message_types")
-                    .and_then(Value::as_array_mut)
-                {
-                    types.retain(|name| name == kind);
+                for field in ["message_types", "streaming_message_types"] {
+                    if let Some(values) = handler.get_mut(field).and_then(Value::as_array_mut) {
+                        values.retain(|name| name == kind);
+                    }
                 }
                 if let Some(messages) = handler
                     .get_mut("contract")
@@ -209,6 +208,12 @@ fn print_text(data: &Value) -> Result<(), serde_json::Error> {
                 let frames: Vec<_> = frames.iter().filter_map(Value::as_str).collect();
                 println!("  Frame types {}", frames.join(", "));
             }
+            if let Some(types) = handler["streaming_message_types"].as_array() {
+                let types: Vec<_> = types.iter().filter_map(Value::as_str).collect();
+                if !types.is_empty() {
+                    println!("  Streaming message types {}", types.join(", "));
+                }
+            }
             if handler["caller_defined_message_types"] == true {
                 println!("  Caller-defined message types");
             }
@@ -230,6 +235,7 @@ fn print_text(data: &Value) -> Result<(), serde_json::Error> {
                 for (field, label) in [
                     ("params_schema", "Params"),
                     ("data_schema", "Data"),
+                    ("chunk_schema", "Stream increment"),
                     ("result_schema", "Result"),
                 ] {
                     if let Some(schema) = message.get(field) {
@@ -242,7 +248,7 @@ fn print_text(data: &Value) -> Result<(), serde_json::Error> {
                 }
                 if let Some(example) = message.get("example") {
                     print_json("    Example", example)?;
-                    if !builtin {
+                    if !builtin && message["result_mode"] != "stream" {
                         print_invocation(handler["target"].as_str().unwrap(), name, example)?;
                     }
                 }
@@ -254,6 +260,7 @@ fn print_text(data: &Value) -> Result<(), serde_json::Error> {
                             | "purpose"
                             | "params_schema"
                             | "data_schema"
+                            | "chunk_schema"
                             | "result_schema"
                             | "example"
                     ) {

@@ -69,7 +69,7 @@ export type HandlerDirectoryEntry = HandlerAddress & { version: number; message_
     frame_types?: string[];
     caller_defined_message_types?: true;
     accepts_other_message_types?: true;
-  } | ({ kind: "business" } & BusinessHandlerGeneration)
+  } | ({ kind: "business"; streaming_message_types?: string[] } & BusinessHandlerGeneration)
 );
 
 export interface HandlerQueryResult<Row = HandlerDirectoryEntry | BusinessHandlerDetails | BuiltinHandlerDetails> {
@@ -102,13 +102,19 @@ export type Handler = (msg: Message) => unknown | Promise<unknown>;
 export interface HandlerContract {
   purpose: string;
   version: number;
-  messages: {
+  messages: ({
     message_type: string;
     params_schema: Json | boolean;
     data_schema: Json | boolean;
     result_schema: Json | boolean;
+  } & ({
+    result_mode?: "single";
     example: { params: Json; data: unknown; result: unknown };
-  }[];
+  } | {
+    result_mode: "stream";
+    chunk_schema: Json | boolean;
+    example: { params: Json; data: unknown; result: unknown; chunk: unknown };
+  }))[];
 }
 
 /** SDK 不提供任何策略开关：超时与结果寿命由调用方显式决定。 */
@@ -226,6 +232,12 @@ export declare class AtelierDomain {
    * the request or establish its remote outcome.
    */
   request(target: string, messageType: string, params?: Json, data?: JsonValue, options?: { timeout?: number }): Promise<MessageReceipt>;
+  /** Consume the increments in order before returning the completed receipt. The producer
+   * receives credit after the callback finishes, including an awaited callback.
+   */
+  requestStream(target: string, messageType: string, params: Json, data: JsonValue, options: { onChunk: (chunk: JsonValue) => void | Promise<void> }): Promise<MessageReceipt>;
+  /** Send one increment from a streaming handler and wait for the caller to consume it. */
+  emitStream(messageId: string, data: JsonValue): Promise<void>;
   /** Wait for a local result. Timeout is in seconds. Omit it for no local deadline.
    * @throws {DomainRequestError} An unknown ID or unsuccessful terminal receipt rejects the wait.
    * A local timeout has status "timeout" and leaves the result available for a later wait.

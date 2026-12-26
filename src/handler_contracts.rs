@@ -22,6 +22,7 @@ pub(crate) struct MessageContract {
     pub(crate) params: Validator,
     pub(crate) data: Validator,
     pub(crate) result: Validator,
+    pub(crate) chunk: Option<Validator>,
 }
 
 pub(crate) fn error(
@@ -197,16 +198,34 @@ pub(crate) fn compile(domain: &str, handlers: &Value) -> Result<Handlers, Value>
                 })?;
                 validator(schema, &target, message_type, field)
             };
+            let chunk = match spec.get("result_mode").map(Value::as_str) {
+                None | Some(Some("single")) => None,
+                Some(Some("stream")) => Some(compile_field("chunk_schema")?),
+                _ => {
+                    return Err(error(
+                        "invalid_handler_result_mode",
+                        &target,
+                        Some(message_type),
+                        "result_mode",
+                        "",
+                    ));
+                }
+            };
             let contract = MessageContract {
                 params: compile_field("params_schema")?,
                 data: compile_field("data_schema")?,
                 result: compile_field("result_schema")?,
+                chunk,
             };
-            for (field, validator) in [
+            let examples = [
                 ("params", &contract.params),
                 ("data", &contract.data),
                 ("result", &contract.result),
-            ] {
+            ];
+            for (field, validator) in examples
+                .into_iter()
+                .chain(contract.chunk.as_ref().map(|schema| ("chunk", schema)))
+            {
                 let path = format!("example/{field}");
                 let example = spec["example"]
                     .get(field)

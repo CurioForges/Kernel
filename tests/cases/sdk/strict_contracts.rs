@@ -19,6 +19,7 @@ config = json.loads(Path(sys.argv[1]).read_text())
 prefix = sys.argv[2]
 domain = AtelierDomain("fixture")
 calls = 0
+stream_step = 0
 events = []
 
 async def exercise(msg):
@@ -105,6 +106,28 @@ async def bridge(msg):
     except DomainRequestError as error:
         return {"status": error.status, "result": error.data, "version": version}
 
+async def stream_values(msg):
+    global stream_step
+    stream_step = 0
+    if msg.data != "empty":
+        for value in (7, 9):
+            stream_step += 1
+            await domain.emit_stream(msg.message_id, value)
+            if msg.data == "fail":
+                raise DomainExecutionFailed({"error": "fixture_interrupted"})
+    return stream_step
+
+async def stream_bridge(msg):
+    values = []
+    async def consume(value):
+        probe = await domain.request("fixture.stream_probe", "Probe")
+        values.append([value, probe["data"]])
+    try:
+        result = await domain.request_stream("fixture.stream_values", "Values", {}, msg.data, on_chunk=consume)
+        return {"values": values, "status": result["status"], "terminal": result["data"]}
+    except DomainRequestError as error:
+        return {"values": values, "status": error.status, "terminal": error.data}
+
 async def start():
     if any(definition["name"] == "events" for definition in config["handlers"]):
         for kind, on, subscribe in [
@@ -126,6 +149,8 @@ for definition in config["handlers"]:
         "read": lambda msg: {"calls": calls}, "bridge": bridge, "discover": discover, "scalar": lambda msg: msg.data,
         "collision": lambda msg: msg.data, "events": lambda msg: list(events),
         "terminal_encoding": terminal_encoding, "sized_response": sized_response, "sized_bridge": sized_bridge,
+        "stream_values": stream_values, "stream_bridge": stream_bridge,
+        "stream_probe": lambda msg: stream_step,
     }.get(name, exercise))
 asyncio.run(domain.run_async(on_start=start))
 "#;
@@ -138,6 +163,7 @@ const prefix = process.argv[3];
 const domain = new AtelierDomain("fixture");
 const delay = () => new Promise(resolve => setTimeout(resolve, 5));
 let calls = 0;
+let streamStep = 0;
 const events = [];
 async function exercise(msg) {
     calls++;
@@ -232,10 +258,36 @@ async function bridge(msg) {
         return { status: error.status, result: error.data, version };
     }
 }
+async function streamValues(msg) {
+    streamStep = 0;
+    if (msg.data !== "empty") {
+        for (const value of [7, 9]) {
+            streamStep++;
+            await domain.emitStream(msg.message_id, value);
+            if (msg.data === "fail") throw new DomainExecutionFailed({ error: "fixture_interrupted" });
+        }
+    }
+    return streamStep;
+}
+async function streamBridge(msg) {
+    const values = [];
+    const onChunk = async (value) => {
+        const probe = await domain.request("fixture.stream_probe", "Probe");
+        values.push([value, probe.data]);
+    };
+    try {
+        const result = await domain.requestStream("fixture.stream_values", "Values", {}, msg.data, { onChunk });
+        return { values, status: result.status, terminal: result.data };
+    } catch (error) {
+        if (!(error instanceof DomainRequestError)) throw error;
+        return { values, status: error.status, terminal: error.data };
+    }
+}
 const callbacks = {
     read: () => ({ calls }), bridge, discover, scalar: msg => msg.data,
     collision: msg => msg.data, events: () => events.slice(), terminal_encoding: terminalEncoding,
     sized_response: sizedResponse, sized_bridge: sizedBridge,
+    stream_values: streamValues, stream_bridge: streamBridge, stream_probe: () => streamStep,
 };
 for (const definition of config.handlers) {
     domain.handler(definition.name, callbacks[definition.name] || exercise, definition);
@@ -385,6 +437,131 @@ fn receipt_with_timeout(
 fn call(client: &DomainPipeClient, target: &str, kind: &str, data: Value) -> MessageReceipt {
     let id = client.send_one(vec![target.into()], kind, json!({}), data);
     receipt(client, &id, None)
+}
+
+#[test]
+fn stream_increments_are_consumed_before_the_durable_terminal_receipt() {
+    use atelier_kernel::core::protocol::{StreamChunk, StreamPosition};
+    use atelier_kernel::{DomainToKernelFrame, OutboundMessage};
+
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let caller = kernel.attach_domain("caller");
+    let producer = kernel.attach_domain("producer");
+    let id = producer.register_handlers(&[json!({
+        "name": "values",
+        "purpose": "Generate ordered fixture values",
+        "version": 1,
+        "messages": [{
+            "message_type": "Values",
+            "params_schema": {"const": {}},
+            "data_schema": {"const": {}},
+            "result_mode": "stream",
+            "chunk_schema": {"type": "integer"},
+            "result_schema": {"type": "integer"},
+            "example": {"params": {}, "data": {}, "chunk": 7, "result": 2}
+        }, {
+            "message_type": "Ping",
+            "params_schema": {"const": {}},
+            "data_schema": {"const": {}},
+            "result_schema": {"const": "pong"},
+            "example": {"params": {}, "data": {}, "result": "pong"}
+        }]
+    })]);
+    assert_eq!(receipt(&producer, &id, None).status, Status::Completed);
+    let directory = kernel.router().query_handlers(&json!({
+        "target": "producer.values", "view": "directory",
+    })).unwrap();
+    assert_eq!(directory["handlers"][0]["streaming_message_types"], json!(["Values"]));
+
+    let incompatible = call(&caller, "producer.values", "Values", json!({}));
+    assert_eq!(incompatible.status, Status::ContractInvalid);
+    assert_eq!(incompatible.data.unwrap()["error"], "handler_result_mode_mismatch");
+
+    let route_frame = |client: &DomainPipeClient, frame| {
+        kernel.router().handle_frame_for_instance(client.domain_id(), client.instance_id(), frame)
+    };
+    let open = || {
+        let seq = caller.next_seq();
+        let id = route_frame(&caller, DomainToKernelFrame::SendStream(OutboundMessage {
+            seq,
+            targets: vec!["producer.values".into()],
+            message_type: "Values".into(),
+            delivery: None,
+            params: json!({}),
+            data: json!({}),
+        }))
+        .unwrap()
+        .remove(0);
+        (seq, id)
+    };
+    let (seq, id) = open();
+    let read = |client: &DomainPipeClient| client.recv_frame_timeout(Duration::from_secs(2));
+    let KernelToDomainFrame::DeliverStream(delivery) = read(&producer).unwrap() else {
+        panic!("streaming call should arrive as a stream delivery");
+    };
+    assert_eq!(delivery.message_id, id);
+    assert_eq!(receipt(&caller, &id, Some(Status::Sent)).seq, seq);
+    for status in [Status::Received, Status::Started] {
+        producer.report_receipt(&id, "producer.values", status, None);
+        assert_eq!(receipt(&caller, &id, Some(status)).status, status);
+    }
+
+    for (index, value) in [7, 9].into_iter().enumerate() {
+        let position = StreamPosition { message_id: id.clone(), index: index as u64 };
+        route_frame(&producer, DomainToKernelFrame::StreamChunk(StreamChunk {
+            position: position.clone(),
+            data: json!(value),
+        }));
+        let KernelToDomainFrame::StreamChunk(result) = read(&caller).unwrap() else {
+            panic!("expected one increment");
+        };
+        assert_eq!(result.seq, seq);
+        assert_eq!(result.chunk.position.message_id, id);
+        assert_eq!(result.chunk.position.index, position.index);
+        assert_eq!(result.chunk.data, value);
+        assert!(producer.drain_frames().is_empty());
+
+        if index == 0 {
+            let ping = caller.send_one(vec!["producer.values".into()], "Ping", json!({}), json!({}));
+            let KernelToDomainFrame::Deliver(ordinary) = read(&producer).unwrap() else {
+                panic!("ordinary work should reach a producer while a stream awaits credit");
+            };
+            assert_eq!(ordinary.message_id, ping);
+            producer.report_receipt(&ping, "producer.values", Status::Completed, Some(json!("pong")));
+            assert_eq!(receipt(&caller, &ping, None).data.unwrap(), "pong");
+        }
+
+        route_frame(&caller, DomainToKernelFrame::StreamCredit(position.clone()));
+        let KernelToDomainFrame::StreamCredit(credit) = read(&producer).unwrap() else {
+            panic!("expected credit after consumption");
+        };
+        assert_eq!(credit.message_id, id);
+        assert_eq!(credit.index, position.index);
+    }
+    producer.report_receipt(&id, "producer.values", Status::Completed, Some(json!(2)));
+    let completed = receipt(&caller, &id, None);
+    assert_eq!(completed.status, Status::Completed);
+    assert_eq!(completed.data, Some(json!(2)));
+    assert_eq!(kernel.ledger().get_persisted_record(&id).unwrap().data, Some(json!(2)));
+    assert!(caller.drain_frames().is_empty());
+
+    let (_, interrupted) = open();
+    assert!(matches!(read(&producer).unwrap(), KernelToDomainFrame::DeliverStream(_)));
+    producer.report_receipt(&interrupted, "producer.values", Status::Started, None);
+    route_frame(&producer, DomainToKernelFrame::StreamChunk(StreamChunk {
+        position: StreamPosition { message_id: interrupted.clone(), index: 0 },
+        data: json!(7),
+    }));
+    assert!(caller.drain_frames().into_iter().any(|frame| {
+        matches!(frame, KernelToDomainFrame::StreamChunk(chunk) if chunk.chunk.position.message_id == interrupted)
+    }));
+    assert!(kernel.router().mark_domain_faulted_for_instance(
+        "caller", Some(caller.instance_id()), "fixture caller exited",
+    ));
+    let failure = kernel.ledger().get_persisted_record(&interrupted).unwrap();
+    assert_eq!(failure.status, Status::ExecutionFailed);
+    assert_eq!(failure.data.unwrap()["error"], "stream_source_disconnected");
+    assert!(producer.drain_frames().is_empty());
 }
 
 fn discovery_definitions(version: u64) -> Value {
@@ -856,6 +1033,53 @@ fn near_limit_contracts_roll_over_through_hosted_ipc() {
 fn strict_contracts_across_three_sdk_processes() {
     for sdk in [Sdk::Python, Sdk::Node, Sdk::Rust] {
         conformance(sdk);
+    }
+}
+
+#[test]
+#[ignore = "requires built Rust SDK example and Python/Node runtimes; invoked by Rust SDK CI"]
+fn sdk_stream_consumption_and_terminal_results() {
+    let handlers = json!([
+        {"name": "stream_values", "purpose": "Stream fixture values", "version": 1, "messages": [{
+            "message_type": "Values", "params_schema": {"const": {}},
+            "data_schema": {"enum": ["pair", "empty", "fail"]},
+            "result_mode": "stream", "chunk_schema": {"type": "integer"},
+            "result_schema": {"type": "integer"},
+            "example": {"params": {}, "data": "pair", "chunk": 7, "result": 2}
+        }]},
+        {"name": "stream_probe", "purpose": "Read the producer's progress", "version": 1, "messages": [{
+            "message_type": "Probe", "params_schema": {"const": {}}, "data_schema": {"const": {}},
+            "result_schema": {"type": "integer"},
+            "example": {"params": {}, "data": {}, "result": 1}
+        }]},
+        {"name": "stream_bridge", "purpose": "Consume a fixture stream", "version": 1, "messages": [{
+            "message_type": "Consume", "params_schema": {"const": {}},
+            "data_schema": {"enum": ["pair", "empty", "fail"]}, "result_schema": {"type": "object"},
+            "example": {"params": {}, "data": "pair", "result": {"status": "completed"}}
+        }]}
+    ]);
+    for sdk in [Sdk::Python, Sdk::Node, Sdk::Rust] {
+        let dir = tempfile::tempdir().unwrap();
+        let kernel = AtelierKernel::open_with_db_and_root(
+            dir.path().join("test.db"), dir.path().join("files"),
+        ).unwrap();
+        let target = "fixture.stream_bridge";
+        kernel.supervisor()
+            .spawn_process_domain(spec(sdk, dir.path(), "stream", handlers.clone(), false))
+            .unwrap();
+        wait(|| kernel.router().active_routes().iter().any(|route| route == target));
+        let client = kernel.attach_domain("caller");
+        for (input, expected) in [
+            ("pair", json!({"values": [[7, 1], [9, 2]], "status": "completed", "terminal": 2})),
+            ("empty", json!({"values": [], "status": "completed", "terminal": 0})),
+            ("fail", json!({"values": [[7, 1]], "status": "execution_failed",
+                "terminal": {"error": "fixture_interrupted"}})),
+            ("pair", json!({"values": [[7, 1], [9, 2]], "status": "completed", "terminal": 2})),
+        ] {
+            let result = call(&client, target, "Consume", json!(input));
+            assert_eq!(result.status, Status::Completed, "{sdk:?} {input}: {result:?}");
+            assert_eq!(result.data, Some(expected), "{sdk:?} {input}");
+        }
     }
 }
 

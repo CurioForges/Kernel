@@ -20,7 +20,8 @@ use serde_json::{Value, json};
 
 use crate::core::nucleus::{Allocation, AuditRecord, Message, Nucleus};
 use crate::core::protocol::{
-    ContractStatus, DeliveryPolicy, KernelMessage, MessageReceipt, now_millis, parse_target_address,
+    ContractStatus, DeliveryPolicy, InboundReceipt, KernelMessage, KernelToDomainFrame,
+    MessageReceipt, StreamChunk, StreamPosition, now_millis, parse_target_address,
 };
 use crate::services::storage::{StorageError, verify_sqlite_table_columns};
 
@@ -145,6 +146,23 @@ pub enum ReceiptTransition {
     UnauthorizedTarget,
 }
 
+pub(crate) enum StreamChunkTransition {
+    Forward {
+        source: String,
+        source_instance: u64,
+        seq: u64,
+        target: String,
+    },
+    Invalid(InboundReceipt),
+}
+
+#[derive(Clone)]
+struct StreamBinding {
+    target_instance: u64,
+    next_index: u64,
+    awaiting_credit: bool,
+}
+
 /// 代际绑定（路由推导，非状态机的一部分）：origin=进程代际，channel=目标管道。
 #[derive(Default, Clone)]
 struct Binding {
@@ -152,6 +170,7 @@ struct Binding {
     origin: u64,
     channel: Option<String>,
     contract: Option<Arc<crate::handler_contracts::MessageContract>>,
+    stream: Option<StreamBinding>,
     persistence_failed: bool,
     /// 该 id 已提交终态。写入时标记，代际退役据此清理，不需要回查历史。
     terminal: bool,
@@ -327,13 +346,15 @@ impl KernelLedger {
                 } else {
                     serde_json::from_str::<crate::core::protocol::KernelToDomainFrame>(&raw).is_ok_and(
                         |frame| match frame {
-                            crate::core::protocol::KernelToDomainFrame::Deliver(message) => {
+                            KernelToDomainFrame::Deliver(message)
+                            | KernelToDomainFrame::DeliverStream(message) => {
                                 priority == 1
                                     && delivery.as_deref() == Some(message.message_id.as_str())
                             }
-                            crate::core::protocol::KernelToDomainFrame::Receipt(_) => {
+                            KernelToDomainFrame::Receipt(_) => {
                                 priority == 0 && delivery.is_none()
                             }
+                            _ => false,
                         },
                     )
                 };
@@ -501,6 +522,77 @@ impl KernelLedger {
             .lock()
             .get(id)
             .is_some_and(|b| b.channel.as_deref() == Some(channel))
+    }
+
+    /// Admit the next increment under the same per-message gate as terminal publication.
+    pub(crate) fn accept_stream_chunk_locked(
+        &self,
+        channel: &str,
+        chunk: &StreamChunk,
+    ) -> Option<StreamChunkTransition> {
+        let id = &chunk.position.message_id;
+        let (source_instance, contract, has_credit) = {
+            let bindings = self.bindings.lock();
+            let binding = bindings.get(id)?;
+            let stream = binding.stream.as_ref()?;
+            if binding.channel.as_deref() != Some(channel) {
+                return None;
+            }
+            (
+                binding.origin,
+                binding.contract.as_ref()?.clone(),
+                !stream.awaiting_credit && stream.next_index == chunk.position.index,
+            )
+        };
+        let (source, seq, target, message_type) = {
+            let nucleus = self.nucleus.lock();
+            let live = nucleus.get(id)?;
+            (live.source.clone(), live.seq, live.target.clone(), live.message_type.clone())
+        };
+        let invalid = |code, path: &str| StreamChunkTransition::Invalid(InboundReceipt {
+            message_id: id.clone(),
+            target: target.clone(),
+            status: ContractStatus::ExecutionFailed,
+            data: Some(crate::handler_contracts::error(
+                code, &target, Some(&message_type), "chunk", path,
+            )),
+        });
+        if !has_credit {
+            return Some(invalid("invalid_stream_position", ""));
+        }
+        if let Err(error) = contract.chunk.as_ref()?.validate(&chunk.data) {
+            return Some(invalid("invalid_stream_chunk", &error.schema_path().to_string()));
+        }
+        self.bindings.lock().get_mut(id)?.stream.as_mut()?.awaiting_credit = true;
+        Some(StreamChunkTransition::Forward { source, source_instance, seq, target })
+    }
+
+    pub(crate) fn release_stream_credit_locked(
+        &self,
+        source: &str,
+        source_instance: u64,
+        position: &StreamPosition,
+    ) -> Option<(String, u64)> {
+        let target = {
+            let nucleus = self.nucleus.lock();
+            let live = nucleus.get(&position.message_id)?;
+            if live.source != source {
+                return None;
+            }
+            live.target.clone()
+        };
+        let mut bindings = self.bindings.lock();
+        let binding = bindings.get_mut(&position.message_id)?;
+        if binding.origin != source_instance {
+            return None;
+        }
+        let stream = binding.stream.as_mut()?;
+        if !stream.awaiting_credit || stream.next_index != position.index {
+            return None;
+        }
+        stream.awaiting_credit = false;
+        stream.next_index += 1;
+        Some((target, stream.target_instance))
     }
 
     pub(crate) fn has_unpersisted_failure(&self, id: &str) -> bool {
@@ -690,6 +782,7 @@ impl KernelLedger {
         channel: &str,
         channel_seq: u64,
         contract: Arc<crate::handler_contracts::MessageContract>,
+        target_instance: u64,
     ) -> (DeliveryRecord, bool) {
         let now = now_millis();
         let r = DeliveryRecord {
@@ -705,10 +798,16 @@ impl KernelLedger {
             created_at: now,
             updated_at: now,
         };
+        let streaming = contract.chunk.is_some();
         {
             let mut b = self.bindings.lock();
             let binding = b.entry(msg.message_id.clone()).or_default();
             binding.channel = Some(channel.to_string());
+            binding.stream = streaming.then_some(StreamBinding {
+                target_instance,
+                next_index: 0,
+                awaiting_credit: false,
+            });
             binding.contract = Some(contract);
             binding.logical_id = msg.logical_id.clone();
         }
@@ -739,7 +838,7 @@ impl KernelLedger {
                     &tx,
                     channel,
                     channel_seq,
-                    &crate::core::protocol::KernelToDomainFrame::Deliver(msg.clone()),
+                    &KernelToDomainFrame::business_delivery(msg.clone(), streaming),
                 )?;
                 tx.commit()?;
                 Ok(())
@@ -788,8 +887,16 @@ impl KernelLedger {
             return ReceiptTransition::DuplicateOrStale;
         }
         let (status, data) = if status == ContractStatus::Completed {
-            let contract = self.bindings.lock().get(id).and_then(|b| b.contract.clone());
-            if let Some(contract) = contract {
+            let (contract, awaiting_credit) = self.bindings.lock().get(id).map_or(
+                (None, false),
+                |binding| (
+                    binding.contract.clone(),
+                    binding.stream.as_ref().is_some_and(|stream| stream.awaiting_credit),
+                ),
+            );
+            if awaiting_credit {
+                (ContractStatus::ExecutionFailed, Some(json!({"error": "stream_completed_before_consumption"})))
+            } else if let Some(contract) = contract {
                 let value = data.unwrap_or(Value::Null);
                 match contract.result.validate(&value) {
                     Ok(()) => (status, Some(value)),
@@ -865,6 +972,7 @@ impl KernelLedger {
         if let Some(b) = self.bindings.lock().get_mut(id) {
             b.terminal = true;
             b.contract = None;
+            b.stream = None;
         }
     }
 
@@ -948,45 +1056,53 @@ impl KernelLedger {
         domain: &str,
         reason: &str,
     ) -> Vec<(String, MessageReceipt)> {
-        self.fail_live(domain, None, reason)
+        self.fail_live(domain, None, None, reason)
     }
 
-    pub(crate) fn fail_inflight_for_channel(
+    pub(crate) fn fail_inflight_for_generation(
         &self,
         domain: &str,
+        generation: u64,
         channel: &str,
         reason: &str,
     ) -> Vec<(String, MessageReceipt)> {
-        self.fail_live(domain, Some(channel), reason)
+        self.fail_live(domain, Some(channel), Some(generation), reason)
     }
 
     fn fail_live(
         &self,
         domain: &str,
         channel: Option<&str>,
+        source_generation: Option<u64>,
         reason: &str,
     ) -> Vec<(String, MessageReceipt)> {
-        let ids: Vec<String> = {
+        let ids: Vec<_> = {
             let b = self.bindings.lock();
-            b.iter()
-                .filter(|(_, b)| channel.is_none_or(|c| b.channel.as_deref() == Some(c)))
-                .map(|(id, _)| id.clone())
-                .collect()
+            b.iter().filter_map(|(id, binding)| {
+                let lost_stream_source = binding.stream.is_some() && source_generation == Some(binding.origin);
+                let target_matches = channel.is_none_or(|c| binding.channel.as_deref() == Some(c));
+                (lost_stream_source || target_matches).then(|| (id.clone(), lost_stream_source))
+            }).collect()
         };
         let mut notifications = Vec::new();
-        for id in ids {
+        for (id, lost_stream_source) in ids {
             let gate = self.message_gate(&id);
             let _guard = gate.lock();
             let Some(old) = self.record_for_message(&id) else {
                 continue;
             };
-            if old.status.is_terminal()
-                || parse_target_address(&old.target).is_none_or(|(d, _)| d != domain)
-            {
+            if old.status.is_terminal() {
                 continue;
             }
+            let error = if lost_stream_source {
+                "stream_source_disconnected"
+            } else if parse_target_address(&old.target).is_some_and(|(owner, _)| owner == domain) {
+                "target_domain_faulted"
+            } else {
+                continue;
+            };
             let data = Some(json!({
-                "error": "target_domain_faulted",
+                "error": error,
                 "domain": domain,
                 "reason": reason,
                 "execution_outcome": "unknown"
@@ -1087,6 +1203,7 @@ impl KernelLedger {
     fn set_persistence_failed(&self, id: &str) {
         if let Some(b) = self.bindings.lock().get_mut(id) {
             b.persistence_failed = true;
+            b.stream = None;
         }
     }
 
