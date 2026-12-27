@@ -1218,7 +1218,8 @@ fn conformance(sdk: Sdk) {
     k.supervisor()
         .spawn_process_domain(spec(sdk, &dir, "old", discovery_definitions(1), false))
         .unwrap();
-    wait(|| dir.join("old.started").exists());
+    wait(|| dir.join("old.started").exists()
+        && k.router().active_routes().iter().any(|route| route == "fixture.exercise"));
     let get = || {
         k.router()
             .query_handlers(&json!({"target": "fixture.exercise"}))
@@ -1737,7 +1738,8 @@ fn sdk_sessions_cancel_running_stream_and_release_resources() {
                 "sdk_sessions_cancel_running_stream_and_release_resources", dir.path(),
             ))
             .unwrap();
-        wait(|| dir.path().join("session.started").exists());
+        wait(|| dir.path().join("session.started").exists()
+            && kernel.router().active_routes().iter().any(|route| route == "fixture.session_bridge"));
         let caller = kernel.attach_domain("caller");
         let receipt = call(&caller, "fixture.session_bridge", "Run", json!({}));
         assert_eq!(receipt.status, Status::Completed, "{sdk:?}: {receipt:?}");

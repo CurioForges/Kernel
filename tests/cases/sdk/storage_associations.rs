@@ -596,8 +596,6 @@ fn publication_with_database_writer(
         .env
         .insert("ATELIER_FIXTURE_DOMAIN".into(), PLAIN.into());
     plain.env.remove("ATELIER_FIXTURE_ASSOCIATIONS");
-    kernel.spawn_process_domain(plain.clone()).unwrap();
-
     let set_gate = |spec: &mut DomainProcessSpec, name| {
         let path = dir.join(name);
         spec.env.insert(
@@ -610,6 +608,18 @@ fn publication_with_database_writer(
     associated.env.remove("ATELIER_FIXTURE_ASSOCIATIONS");
     let associated_gate = set_gate(&mut associated, "associated");
     let plain_gate = set_gate(&mut plain, "plain");
+    // Establish the plain specification before taking the writer. Its later
+    // no-spec update can republish the same assembly without a second write.
+    std::fs::write(plain_gate.with_extension("go"), "").unwrap();
+    kernel.spawn_process_domain(plain.clone()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !kernel.router().active_routes().iter().any(|route| route == &format!("{PLAIN}.echo")) {
+        assert!(Instant::now() < deadline, "plain domain did not become ready");
+        thread::sleep(Duration::from_millis(5));
+    }
+    for suffix in ["ready", "go", "finishing"] {
+        std::fs::remove_file(plain_gate.with_extension(suffix)).unwrap();
+    }
     let wait_file = |file: &Path| {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !file.is_file() {
@@ -634,9 +644,10 @@ fn publication_with_database_writer(
             done_associated.send(update(NODE, associated)).unwrap();
         });
         let (done, plain_reply) = mpsc::channel();
-        let plain_candidate = plain.clone();
         let updating_plain = scope.spawn(move || {
-            done.send(update(PLAIN, plain_candidate)).unwrap();
+            done.send(kernel.supervisor().update_process_domain(
+                PLAIN, None, None, Duration::from_secs(10),
+            )).unwrap();
         });
         wait_file(&associated_gate.with_extension("ready"));
         wait_file(&plain_gate.with_extension("ready"));
@@ -673,17 +684,10 @@ fn publication_with_database_writer(
         });
         let probe_result = unrelated.recv_timeout(Duration::from_secs(2));
         let blocked_at_probe = !blocked.is_finished();
-        let deadline = Instant::now() + Duration::from_secs(8);
-        while kernel.router().domain_instance_id(NODE) == old_associated_generation
-            && Instant::now() < deadline
-        {
-            thread::sleep(Duration::from_millis(5));
-        }
-        let associated_switched =
-            kernel.router().domain_instance_id(NODE) != old_associated_generation;
-        assert!(
-            associated_switched,
-            "route must switch before the database writer is released"
+        assert_eq!(
+            kernel.router().domain_instance_id(NODE),
+            old_associated_generation,
+            "an explicit new specification cannot publish while its durable write is blocked",
         );
         // With the write transaction still held, the association cannot have committed a release.
         assert_eq!(snapshot(db), (52, 52, 52));
