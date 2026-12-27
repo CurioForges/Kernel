@@ -55,13 +55,17 @@ pub(crate) struct LogSpool {
 }
 impl LogSpool {
     pub fn open(path: Option<&Path>, target: &Connection) -> Result<Arc<Self>, StorageError> {
-        let db = match path {
+        let mut db = match path {
             Some(p) => Connection::open(spool_path(p))?,
             None => Connection::open_in_memory()?,
         };
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;
-            CREATE TABLE IF NOT EXISTS log_spool_metadata(id INTEGER PRIMARY KEY,source_id TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS pending_logs(seq INTEGER PRIMARY KEY AUTOINCREMENT,record TEXT NOT NULL);")?;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;")?;
+        let schema = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        schema.execute_batch(
+            "CREATE TABLE IF NOT EXISTS log_spool_metadata(id INTEGER PRIMARY KEY,source_id TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS pending_logs(seq INTEGER PRIMARY KEY AUTOINCREMENT,record TEXT NOT NULL);",
+        )?;
+        schema.commit()?;
         let existing: Option<String> = db
             .query_row(
                 "SELECT source_id FROM log_spool_metadata WHERE id=1",

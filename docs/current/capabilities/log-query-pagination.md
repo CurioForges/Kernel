@@ -54,7 +54,7 @@ Page JSON has a 2 MiB budget including space for metadata. Reaching the byte bud
 
 ## Message and period observations
 
-Pass `message_id` as illustrated by the following QueryLogs request.
+Pass `message_id` to read the evidence associated with one message.
 
     {"message_id":"MSG_ID","limit":200}
 
@@ -62,6 +62,6 @@ This view returns persisted observations for the message, including committed st
 
 To page relationships, use the same handler with `relation` set to `parent`, `children`, `ancestors` or `subtree` and a `message_id` anchor. Each page returns `nodes`, `total`, `has_more`, `next_relation_cursor`, `anchor_missing` and `evidence_incomplete`. Pass `next_relation_cursor` as `relation_cursor` to continue with identical relation and anchor. The cursor fixes an imported row upper bound. Traversal can return an empty page with a continuation when it is moving back up a deep branch. Select each node's `message_id` separately for its detailed timeline. A verified edge can point to a missing parent. The relation “root” is evidence from an explicit unscoped sender, while “unverified” includes absent SDK metadata and expired scope.
 
-Stable row IDs control history paging. The causal object also contains the internal observation sequence and event ID for ordering facts from one kernel instance, plus their observed timestamps. Outbox Sent, application handler entry and an actual terminal receipt are separate facts. A terminal receipt can precede the exit of an already running handler or the completion of its already accepted child. A new kernel instance cannot supply precise closing evidence for old scopes that never recorded their exit.
+Stable row IDs control history paging. The causal object also contains the internal observation sequence and event ID for ordering facts from one kernel instance, plus their observed timestamps. Outbox Sent, application handler entry and an actual terminal receipt are separate facts. A terminal receipt can precede the exit of an already running handler or the completion of its already accepted child. A new kernel instance reports old period starts without closing evidence in `period_ends_unknown`. The old scope has no inferred execution outcome or exact end time.
 
 The persistence boundary is the independent journal commit. Runtime Logger health reports `records_missed` and the latest persistence error. Before the journal accepts a record, a process exit or facility failure can leave a gap. A completed page describes the imported evidence available within its cursor bound.
