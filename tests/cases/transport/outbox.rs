@@ -56,6 +56,7 @@ fn business_read_fault_endpoint_fixture() {
             },"data":{}})
     )
     .unwrap();
+    writeln!(output, "{}", json!({"frame_type":"ready"})).unwrap();
     output.flush().unwrap();
     std::thread::sleep(Duration::from_secs(60));
 }
@@ -168,7 +169,7 @@ fn business_read_fault_ends_only_the_affected_real_transport() {
 }
 
 #[cfg(target_os = "linux")]
-fn slow_domain(k: &AtelierKernel, id: &str, message_type: &str) {
+fn slow_domain(k: &AtelierKernel, id: &str, message_type: &str, endpoint_file: Option<&std::path::Path>) {
     let register = serde_json::to_string(
         &json!({"frame_type":"send","seq":1,"targets":["kernel.registry"],
         "message_type":"RegisterHandlers","params":{"handlers":[crate::handler_fixture::handler("run", &[message_type])]},"data":{}}),
@@ -176,14 +177,24 @@ fn slow_domain(k: &AtelierKernel, id: &str, message_type: &str) {
     .unwrap();
     let script = r#"
 import os,sys,socket,time
+from pathlib import Path
 s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ['ATELIER_IPC_OUT'])
 s.sendall((sys.argv[1]+'\n').encode())
+s.sendall(b'{"frame_type":"ready"}\n')
+if endpoint := os.environ.get("ATELIER_OUTBOX_RECEIVE_ENDPOINT"):
+    path=Path(endpoint)
+    temporary=path.with_suffix(".pending")
+    temporary.write_text(os.environ["ATELIER_IPC_IN"])
+    temporary.replace(path)
 time.sleep(60)
 "#;
-    let spec: DomainProcessSpec = serde_json::from_value(
+    let mut spec: DomainProcessSpec = serde_json::from_value(
         json!({"domain_id":id,"command":"python3","args":["-c",script,register],"auto_restart":false}),
     )
     .unwrap();
+    if let Some(path) = endpoint_file {
+        spec.env.insert("ATELIER_OUTBOX_RECEIVE_ENDPOINT".into(), path.to_string_lossy().into_owned());
+    }
     k.supervisor().spawn_process_domain(spec).unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     while k.router().domain_status(id) != Some(DomainStatus::Active) && Instant::now() < deadline {
@@ -199,7 +210,7 @@ fn unread_real_process_spools_durable_work_without_blocking_other_domains() {
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join(format!("{}.db", uuid::Uuid::new_v4()));
     let k = AtelierKernel::open_with_db(&path).unwrap();
-    slow_domain(&k, "slow", "Durable");
+    slow_domain(&k, "slow", "Durable", None);
     struct Stop<'a>(&'a AtelierKernel);
     impl Drop for Stop<'_> {
         fn drop(&mut self) {
@@ -304,7 +315,7 @@ fn transient_backlog_preserves_delivery_without_persistent_ledger_upgrade() {
 #[test]
 fn real_transient_backlog_keeps_generation_alive() {
     let k = AtelierKernel::new_in_memory().unwrap();
-    slow_domain(&k, "slow_budget", "Volatile");
+    slow_domain(&k, "slow_budget", "Volatile", None);
     struct Stop<'a>(&'a AtelierKernel);
     impl Drop for Stop<'_> {
         fn drop(&mut self) {
@@ -346,7 +357,7 @@ fn abrupt_exit_fixture() {
     let path = std::env::var("ATELIER_OUTBOX_CRASH_FIXTURE").unwrap();
     let k = AtelierKernel::open_with_db(&path).unwrap();
     #[cfg(target_os = "linux")]
-    slow_domain(&k, "worker", "Durable");
+    slow_domain(&k, "worker", "Durable", Some(&std::path::PathBuf::from(&path).with_extension("endpoint")));
     #[cfg(not(target_os = "linux"))]
     let _worker = {
         let worker = k.attach_domain("worker");
@@ -459,6 +470,12 @@ fn actual_host_restart_preserves_failure_record_without_replaying_old_generation
     db.execute_batch("DROP TRIGGER refuse_outbox_delete;")
         .unwrap();
 
+    #[cfg(target_os = "linux")]
+    let endpoint = path.with_extension("endpoint");
+    #[cfg(target_os = "linux")]
+    if endpoint.exists() {
+        std::fs::remove_file(&endpoint).unwrap();
+    }
     let k = AtelierKernel::open_with_db(&path).unwrap();
     let record = k.ledger().get_persisted_record(id).unwrap();
     assert_eq!(record.status, ContractStatus::ExecutionFailed);
@@ -475,25 +492,37 @@ fn actual_host_restart_preserves_failure_record_without_replaying_old_generation
         count("SELECT count(*) FROM audit WHERE status='execution_failed'"),
         2
     );
-    assert_eq!(count("SELECT count(*) FROM messages"), 0);
-    let worker = k.attach_domain("worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-    assert!(
-        !worker
-            .drain_frames()
-            .iter()
-            .any(|f| matches!(f, Frame::Deliver(_)))
-    );
     let sender = k.attach_domain("sender");
-    let fresh = sender.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));
-    assert!(
-        worker
-            .drain_frames()
-            .iter()
-            .any(|f| matches!(f, Frame::Deliver(m) if m.message_id == fresh))
-    );
+    #[cfg(target_os = "linux")]
+    {
+        use std::{io::{BufRead, BufReader}, os::unix::net::UnixStream};
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while k.router().domain_status("worker") != Some(DomainStatus::Active) || !endpoint.exists() {
+            assert!(Instant::now() < deadline, "worker did not restore its route");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(count("SELECT count(*) FROM messages"), 0);
+        let receive = UnixStream::connect(std::fs::read_to_string(endpoint).unwrap()).unwrap();
+        receive.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let fresh = sender.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));
+        let first = BufReader::new(receive).lines().find_map(|line| {
+            match serde_json::from_str::<Frame>(&line.unwrap()).unwrap() {
+                Frame::Deliver(delivery) => Some(delivery.message_id),
+                _ => None,
+            }
+        }).expect("restored process did not receive the new message");
+        assert_eq!(first, fresh);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        assert_eq!(count("SELECT count(*) FROM messages"), 0);
+        let worker = k.attach_domain("worker");
+        worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
+        assert!(!worker.drain_frames().iter().any(|f| matches!(f, Frame::Deliver(_))));
+        let fresh = sender.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));
+        assert!(worker.drain_frames().iter().any(|f| matches!(f, Frame::Deliver(m) if m.message_id == fresh)));
+    }
     drop(sender);
-    drop(worker);
     drop(k);
     let _again = AtelierKernel::open_with_db(&path).unwrap();
     let after_second = count_old();

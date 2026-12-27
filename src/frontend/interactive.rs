@@ -3,10 +3,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::{
-    AtelierKernel, ContractStatus, DomainPipeClient, DomainProcessSpec, DomainStatus,
-    KernelToDomainFrame,
-};
+use crate::{AtelierKernel, ContractStatus, DomainPipeClient, KernelToDomainFrame};
 
 /// Temporary Interactive Test Frontend Domain (`frontend`).
 ///
@@ -19,9 +16,8 @@ pub struct InteractiveFrontendDomain<'a> {
 }
 
 impl<'a> InteractiveFrontendDomain<'a> {
-    /// Attaches the `frontend` domain to `kernel`, registers `frontend.notify`,
-    /// and boots the external Python (`order`) and Node.js (`inventory`) domains.
-    pub fn attach_and_boot(kernel: &'a AtelierKernel) -> Self {
+    /// Attaches the interactive frontend to the selected instance.
+    pub fn attach(kernel: &'a AtelierKernel) -> Self {
         let client = kernel.attach_domain("frontend");
         let handlers = [
             ("notify", "Display a callback notification", "UiCallback"),
@@ -37,40 +33,7 @@ impl<'a> InteractiveFrontendDomain<'a> {
         client.register_handlers(&handlers);
         let _ = client.drain_frames();
 
-        let slf = Self { kernel, client };
-        slf.spawn_external_domains();
-        slf
-    }
-
-    /// Spawns the external Python (`order`) and Node.js (`inventory`) child-process domains via `Stdio` pipes.
-    pub fn spawn_external_domains(&self) {
-        let _ = self.kernel.spawn_process_domain(DomainProcessSpec {
-            domain_id: "order".to_string(),
-            command: "python3".to_string(),
-            args: vec!["./domains/order_domain.py".to_string()],
-            working_dir: None,
-            ..Default::default()
-        });
-
-        let _ = self.kernel.spawn_process_domain(DomainProcessSpec {
-            domain_id: "inventory".to_string(),
-            command: "node".to_string(),
-            args: vec!["./domains/inventory_domain.js".to_string()],
-            working_dir: None,
-            ..Default::default()
-        });
-
-        // Wait up to 800ms for both child processes to register their handlers over Stdio pipes
-        for _ in 0..40 {
-            let order_ok =
-                self.kernel.router().domain_status("order") == Some(DomainStatus::Active);
-            let inv_ok =
-                self.kernel.router().domain_status("inventory") == Some(DomainStatus::Active);
-            if order_ok && inv_ok {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        Self { kernel, client }
     }
 
     /// Runs the interactive terminal menu loop.
@@ -409,19 +372,7 @@ impl<'a> InteractiveFrontendDomain<'a> {
         println!(
             "  3) 内核 Supervisor 重新拉起 `inventory` (Node.js) 子进程并等待其发送注册消息..."
         );
-        let _ = self.kernel.spawn_process_domain(DomainProcessSpec {
-            domain_id: "inventory".to_string(),
-            command: "node".to_string(),
-            args: vec!["./domains/inventory_domain.js".to_string()],
-            working_dir: None,
-            ..Default::default()
-        });
-        for _ in 0..40 {
-            if self.kernel.router().domain_status("inventory") == Some(DomainStatus::Active) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let _ = self.kernel.supervisor().respawn_domain("inventory");
         println!(
             "     恢复后 `inventory` 域状态: {:?}",
             self.kernel.router().domain_status("inventory")

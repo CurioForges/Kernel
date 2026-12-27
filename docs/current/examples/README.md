@@ -2,7 +2,7 @@
 
 ## Run a two-domain application
 
-Use the v0.0.9 runtime and matching Python SDK from the release, or build both from the same v0.0.9 source. From one working directory, create the two scripts and boot configuration below. Keep the SDK's virtual environment first on PATH.
+Use the current development runtime and matching Python SDK. From one working directory, create the two scripts and process specifications below. Keep the SDK's virtual environment first on PATH.
 
 ### worker.py
 
@@ -57,19 +57,29 @@ if __name__ == "__main__":
     asyncio.run(client.run_async())
 ```
 
-### kernel_boot.json
+### Attach the two domains
+
+Create two separate spec files in the example directory:
+
+`worker.json`
 
 ```json
-{
-  "db_path": "./data/atelier_kernel.db",
-  "domains": [
-    {"domain_id": "worker", "command": "python3", "args": ["-u", "worker.py"]},
-    {"domain_id": "client", "command": "python3", "args": ["-u", "client.py"]}
-  ]
-}
+{"domain_id":"worker","command":"python3","args":["-u","worker.py"]}
 ```
 
-Start `atelier-kernel --config ./kernel_boot.json` and leave it running. On Windows, use `atelier-kernel.exe` and set both `command` fields to `python` if that is the virtual environment's executable name. In a second terminal in the same directory, run:
+`client.json`
+
+```json
+{"domain_id":"client","command":"python3","args":["-u","client.py"]}
+```
+
+From this directory start `atelier-kernel --db ./data/atelier_kernel.db --root ./data --control-pipe two-domains`. On Windows use `atelier-kernel.exe`. From another terminal in the same directory, attach the specs and wait for both domains to show `active` in the control snapshot.
+
+```sh
+atelier-kernel control attach --pipe two-domains --spec ./worker.json
+atelier-kernel control attach --pipe two-domains --spec ./client.json
+atelier-kernel control snapshot --pipe two-domains
+```
 
 ```sh
 atelier-kernel call worker.echo '{"text":"hello"}' --db ./data/atelier_kernel.db

@@ -311,7 +311,7 @@ fn print_invocation(
     println!("    CLI request envelope");
     println!("      {envelope}");
     println!(
-        "    Replace KERNEL_DB with the running instance's ledger path, or use --config with its boot config."
+        "    Replace KERNEL_DB with the running instance's database path."
     );
     let mode = if streaming { " --stream" } else { "" };
     println!("    POSIX shell");

@@ -113,7 +113,7 @@ impl AtelierDomain {
     /// Read currently active progress records as progress and count.
     pub async fn query_progress(&self)->Result<Value>{self.call("kernel.logger","QueryProgress",json!({}),json!({})).await}
     /// Start the requested domain from params.spec or use the saved spec when omitted.
-    /// Returns the PID and started status. Invalid specs and spawn errors are returned as DomainRequestError.
+    /// Returns the PID and started status. Spec-bearing starts on persistent hosts report assembly_status pending.
     pub async fn supervisor_start(&self,params:Value)->Result<Value>{self.call("kernel.supervisor","StartDomain",params,json!({})).await}
     /// Stop the managed process and keep its spec. The result includes was_running.
     pub async fn supervisor_stop(&self,domain:&str)->Result<Value>{self.call("kernel.supervisor","StopDomain",json!({"domain":domain}),json!({})).await}
@@ -121,13 +121,12 @@ impl AtelierDomain {
     pub async fn supervisor_restart(&self,domain:&str)->Result<Value>{self.call("kernel.supervisor","RestartDomain",json!({"domain":domain}),json!({})).await}
     /// Update a domain using params.spec when supplied. The spec must include
     /// domain_id and command. params.domain or params.domain_id supplies the
-    /// effective identity. Without spec, file-backed domains reread the boot
-    /// config and dynamic domains use their saved spec.
+    /// effective identity. Without spec, the kernel uses the saved specification.
     /// Params are forwarded unchanged. The kernel ignores probe_handler and uses
     /// candidate readiness, with a default timeout_ms of 5000.
     /// Changing an active public port binding returns an error. Success includes
     /// status, new_pid, old_pid and instance_id, plus association_warnings when
-    /// present. A stopped domain can return started. A failed candidate returns
+    /// present. Persistent updates wait for commit. A stopped domain can return started. A failed candidate returns
     /// an error and leaves the active process in place.
     pub async fn supervisor_update(&self,params:Value)->Result<Value>{self.call("kernel.supervisor","UpdateDomain",params,json!({})).await}
     /// Deliver a notification and return the kernel's delivery result. Pass

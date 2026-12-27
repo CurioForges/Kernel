@@ -450,6 +450,23 @@ impl KernelRouter {
             thread::sleep(Duration::from_millis(1));
         }
     }
+
+    pub(crate) fn spawn_lifecycle(
+        &self,
+        action: impl FnOnce() + Send + 'static,
+    ) -> std::io::Result<()> {
+        self.control_inflight.fetch_add(1, Ordering::AcqRel);
+        let permit = ControlPermit {
+            count: Arc::clone(&self.control_inflight),
+        };
+        thread::Builder::new()
+            .name("kernel-lifecycle-control".into())
+            .spawn(move || {
+                let _permit = permit;
+                action();
+            })
+            .map(|_| ())
+    }
     pub fn set_supervisor(&self, supervisor: Weak<crate::supervisor::DomainSupervisor>) {
         let closing = supervisor.upgrade().map_or_else(
             || Arc::new(AtomicBool::new(true)),
@@ -1413,20 +1430,13 @@ impl KernelRouter {
                 // the source gate. Lifecycle work may replace that very source domain;
                 // execute it outside the gate, without weakening pipe identity checks.
                 if let Some(supervisor) = self.supervisor() {
-                    self.control_inflight.fetch_add(1, Ordering::AcqRel);
-                    let permit = ControlPermit {
-                        count: Arc::clone(&self.control_inflight),
-                    };
                     let router = Arc::clone(supervisor.router());
                     let source = authenticated_domain.to_string();
                     let seq = outbound.seq;
                     let request = kernel_msg.clone();
-                    if let Err(error) = thread::Builder::new()
-                        .name("kernel-lifecycle-control".into())
-                        .spawn(move || {
-                            let _permit = permit;
-                            router.dispatch_kernel_supervisor(&source, seq, &request);
-                        })
+                    if let Err(error) = self.spawn_lifecycle(move || {
+                        router.dispatch_kernel_supervisor(&source, seq, &request);
+                    })
                     {
                         if self.emit_kernel_internal_stages(authenticated_domain, seq, &kernel_msg)
                         {
@@ -2494,14 +2504,14 @@ impl KernelRouter {
                             spec.domain_id = domain_id.to_string();
                             sup.start_operation(spec, &diagnostics)
                         }
-                        Err(e) => {
+                        Err(_) => {
                             self.complete_kernel_internal_target(
                                 source_domain,
                                 msg,
                                 ContractStatus::ExecutionFailed,
                                 Some({
-                                    diagnostics.record_error("validation", &e, true);
-                                    json!({"error":"invalid_spec","reason":e.to_string(),"diagnostics":diagnostics.receipt(false)})
+                                    diagnostics.record("validation", json!({"message":"invalid process specification"}), true);
+                                    json!({"error":"invalid_spec","reason":"invalid process specification","diagnostics":diagnostics.receipt(false)})
                                 }),
                             );
                             return;
@@ -2513,13 +2523,15 @@ impl KernelRouter {
 
                 match res {
                     Ok(pid) => {
+                        let mut data = json!({ "domain_id": domain_id, "pid": pid, "status": "started", "operation_id":diagnostics.id });
+                        if spec_val.is_some() && sup.persists_assembly() {
+                            data["assembly_status"] = json!("pending");
+                        }
                         self.complete_kernel_internal_target(
                             source_domain,
                             msg,
                             ContractStatus::Completed,
-                            Some(
-                                json!({ "domain_id": domain_id, "pid": pid, "status": "started", "operation_id":diagnostics.id }),
-                            ),
+                            Some(data),
                         );
                     }
                     Err(e) => {
@@ -2527,7 +2539,7 @@ impl KernelRouter {
                             source_domain,
                             msg,
                             ContractStatus::ExecutionFailed,
-                            Some(json!({ "error": "spawn_failed", "reason": e.to_string(), "diagnostics":failure("start", &e) })),
+                            Some(json!({ "error": e.assembly_code().unwrap_or("spawn_failed"), "reason": e.to_string(), "diagnostics":failure("start", &e) })),
                         );
                     }
                 }
@@ -2591,7 +2603,7 @@ impl KernelRouter {
                             source_domain,
                             msg,
                             ContractStatus::ExecutionFailed,
-                            Some(json!({ "error": "restart_failed", "reason": e.to_string(), "diagnostics":failure("restart", &e) })),
+                            Some(json!({ "error": e.assembly_code().unwrap_or("restart_failed"), "reason": e.to_string(), "diagnostics":failure("restart", &e) })),
                         );
                     }
                 }
@@ -2621,14 +2633,14 @@ impl KernelRouter {
                             spec.domain_id = domain_id.to_string();
                             Some(spec)
                         }
-                        Err(e) => {
+                        Err(_) => {
                             self.complete_kernel_internal_target(
                                 source_domain,
                                 msg,
                                 ContractStatus::ExecutionFailed,
                                 Some({
-                                    diagnostics.record_error("validation", &e, true);
-                                    json!({"error":"invalid_spec","reason":e.to_string(),"diagnostics":diagnostics.receipt(false)})
+                                    diagnostics.record("validation", json!({"message":"invalid process specification"}), true);
+                                    json!({"error":"invalid_spec","reason":"invalid process specification","diagnostics":diagnostics.receipt(false)})
                                 }),
                             );
                             return;
@@ -2676,8 +2688,8 @@ impl KernelRouter {
                             ContractStatus::ExecutionFailed,
                             Some(json!({
                                 "domain_id": domain_id,
-                                "status": "rolled_back",
-                                "error": "update_failed",
+                                "status": if e.requires_recovery() { "recovery_required" } else { "rolled_back" },
+                                "error": e.assembly_code().unwrap_or("update_failed"),
                                 "reason": e.to_string(),
                                 "diagnostics": failure("update_validation", &e),
                             })),

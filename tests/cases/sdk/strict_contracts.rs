@@ -1218,7 +1218,8 @@ fn conformance(sdk: Sdk) {
     k.supervisor()
         .spawn_process_domain(spec(sdk, &dir, "old", discovery_definitions(1), false))
         .unwrap();
-    wait(|| dir.join("old.started").exists());
+    wait(|| dir.join("old.started").exists()
+        && k.router().active_routes().iter().any(|route| route == "fixture.exercise"));
     let get = || {
         k.router()
             .query_handlers(&json!({"target": "fixture.exercise"}))
@@ -1737,7 +1738,8 @@ fn sdk_sessions_cancel_running_stream_and_release_resources() {
                 "sdk_sessions_cancel_running_stream_and_release_resources", dir.path(),
             ))
             .unwrap();
-        wait(|| dir.path().join("session.started").exists());
+        wait(|| dir.path().join("session.started").exists()
+            && kernel.router().active_routes().iter().any(|route| route == "fixture.session_bridge"));
         let caller = kernel.attach_domain("caller");
         let receipt = call(&caller, "fixture.session_bridge", "Run", json!({}));
         assert_eq!(receipt.status, Status::Completed, "{sdk:?}: {receipt:?}");
@@ -1761,7 +1763,7 @@ fn session_cutover_seals_old_work_and_preserves_ordinary_drain() {
     let mut handlers = definitions(1);
     handlers.as_array_mut().unwrap().extend(session_contracts().as_array().unwrap().iter().cloned());
     kernel.supervisor().spawn_process_domain(spec(Sdk::Python, root, "old", handlers.clone(), false)).unwrap();
-    wait(|| root.join("old.started").exists());
+    wait(|| kernel.router().active_routes().iter().any(|route| route == "fixture.session_work"));
     let client = kernel.attach_domain("caller");
     assert_eq!(call(&client, "kernel.events", "SubscribeDomainEvents", json!({})).status, Status::Completed);
     let submit = |client: &DomainPipeClient, operation, kind: &str, data, streaming| {
@@ -1882,7 +1884,7 @@ fn session_caller_process_exit_fails_stream_and_releases_remote_resource() {
     kernel.supervisor()
         .spawn_process_domain(spec(Sdk::Python, root, "worker", contracts.clone(), false))
         .unwrap();
-    wait(|| root.join("worker.started").exists());
+    wait(|| kernel.router().active_routes().iter().any(|route| route == "fixture.session_work"));
 
     let caller_program = r#"
 import asyncio, json, os, sys
@@ -1918,7 +1920,7 @@ asyncio.run(domain.run_async(on_start=start))
     caller_spec.domain_id = "session_caller".into();
     caller_spec.args[1] = caller_program.into();
     kernel.supervisor().spawn_process_domain(caller_spec).unwrap();
-    wait(|| root.join("caller.started").exists());
+    wait(|| kernel.router().active_routes().iter().any(|route| route == "session_caller.session_bridge"));
     let driver = kernel.attach_domain("driver");
     let invocation = driver.send_one(
         vec!["session_caller.session_bridge".into()], "Run", json!({}), json!({}),

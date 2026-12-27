@@ -2,14 +2,14 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 
 use crate::services::ledger::{
     AUDIT_COLUMNS, AUDIT_TABLE, KERNEL_LEDGER_COLUMNS, KERNEL_LEDGER_TABLE,
 };
 use crate::services::storage::{DOMAIN_TABLE_COLUMNS, verify_sqlite_table_columns};
-use crate::supervisor::config::{KernelBootConfig, SupervisorError};
+use crate::supervisor::{assembly, DomainProcessSpec};
 
 #[path = "js_discipline.rs"]
 mod js_discipline;
@@ -51,9 +51,15 @@ impl ConstitutionReport {
     }
 }
 
-/// Runs the Atelier Kernel Machine Constitution (M1–M7) static and pre-boot check
-/// against a `kernel_boot.json` file, a variant root directory, or a domain directory/file.
+/// Checks a source tree or a single domain process specification without starting an instance.
 pub fn check_constitution(target: impl AsRef<Path>) -> ConstitutionReport {
+    check_constitution_with_db(target, None)
+}
+
+pub fn check_constitution_with_db(
+    target: impl AsRef<Path>,
+    db: Option<&Path>,
+) -> ConstitutionReport {
     let target_path = target.as_ref();
     let mut report = ConstitutionReport {
         target: target_path.display().to_string(),
@@ -78,88 +84,45 @@ pub fn check_constitution(target: impl AsRef<Path>) -> ConstitutionReport {
             .map(|e| e.eq_ignore_ascii_case("json"))
             .unwrap_or(false);
         if is_json {
-            check_boot_config_file(target_path, &mut report, &mut files_to_scan);
-            if let Some(parent) = target_path.parent() {
-                let domains_dir = parent.join("domains");
-                if domains_dir.is_dir() {
-                    collect_domain_source_files(&domains_dir, &mut files_to_scan);
-                }
-            }
+            check_spec_file(target_path, &mut report, &mut files_to_scan);
         } else {
             files_to_scan.insert(target_path.to_path_buf());
         }
     } else if target_path.is_dir() {
-        let boot_json = target_path.join("kernel_boot.json");
-        if boot_json.is_file() {
-            check_boot_config_file(&boot_json, &mut report, &mut files_to_scan);
-            let domains_dir = target_path.join("domains");
-            if domains_dir.is_dir() {
-                collect_domain_source_files(&domains_dir, &mut files_to_scan);
-            }
-        } else {
-            collect_domain_source_files(target_path, &mut files_to_scan);
-        }
+        collect_domain_source_files(target_path, &mut files_to_scan);
     }
 
     for file_path in files_to_scan {
         scan_domain_source_file(&file_path, &mut report);
     }
 
+    if let Some(db) = db.filter(|db| db.exists()) {
+        check_sqlite_schema_drift(db, &mut report);
+    }
     report
 }
 
-fn check_boot_config_file(
-    cfg_path: &Path,
+fn check_spec_file(
+    path: &Path,
     report: &mut ConstitutionReport,
     files_to_scan: &mut BTreeSet<PathBuf>,
 ) {
     report.checked_configs += 1;
-    let loc = cfg_path.display().to_string();
-
-    let cfg = match KernelBootConfig::load_from_file(cfg_path) {
-        Ok(c) => c,
-        Err(SupervisorError::ConfigValidationFailed { reason, .. }) => {
-            let rule = if reason.starts_with("[M1]") {
-                "M1"
-            } else {
-                "M6"
-            };
-            report.violations.push(ConstitutionViolation {
-                rule: rule.to_string(),
-                location: loc,
-                detail: reason,
-            });
-            return;
-        }
-        Err(err) => {
-            report.violations.push(ConstitutionViolation {
-                rule: "M6".to_string(),
-                location: loc,
-                detail: err.to_string(),
-            });
-            return;
-        }
+    let location = path.display().to_string();
+    let spec = fs::read_to_string(path).ok()
+        .and_then(|raw| serde_json::from_str::<DomainProcessSpec>(&raw).ok());
+    let Some(spec) = spec else {
+        report.violations.push(ConstitutionViolation {
+            rule: "M6".into(), location, detail: "expected a readable domain process specification".into(),
+        });
+        return;
     };
-
-    let base_dir = cfg_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-
-    for spec in &cfg.domains {
-        let work_dir = spec
-            .working_dir
-            .as_deref()
-            .map(Path::new)
-            .unwrap_or(base_dir);
-        if !work_dir.exists() {
-            report.violations.push(ConstitutionViolation {
-                rule: "M6".to_string(),
-                location: format!("{} (domain '{}')", loc, spec.domain_id),
-                detail: format!("working_dir '{}' does not exist", work_dir.display()),
-            });
-            continue;
-        }
+    if let Err(detail) = spec.validate() {
+        let rule = if detail.starts_with("[M1]") { "M1" } else { "M6" };
+        report.violations.push(ConstitutionViolation { rule: rule.into(), location, detail });
+        return;
+    }
+    let work_dir = spec.working_dir.as_deref().map(Path::new).unwrap_or_else(|| Path::new("."));
 
         let mut skip_next = false;
         for arg in &spec.args {
@@ -189,7 +152,7 @@ fn check_boot_config_file(
                 if !script_path.is_file() {
                     report.violations.push(ConstitutionViolation {
                         rule: "M6".to_string(),
-                        location: format!("{} (domain '{}')", loc, spec.domain_id),
+                        location: format!("{} (domain '{}')", location, spec.domain_id),
                         detail: format!("entry script '{}' does not exist", script_path.display()),
                     });
                 } else {
@@ -197,24 +160,26 @@ fn check_boot_config_file(
                 }
             }
         }
-    }
-
-    // M7: If the SQLite database file already exists, verify that core tables and domain tables have no schema drift.
-    let db_path = Path::new(&cfg.db_path);
-    if db_path.is_file() {
-        check_sqlite_schema_drift(db_path, &cfg, report);
-    }
 }
 
-fn check_sqlite_schema_drift(
-    db_path: &Path,
-    cfg: &KernelBootConfig,
-    report: &mut ConstitutionReport,
-) {
-    let Ok(conn) = Connection::open(db_path) else {
-        return;
+fn check_sqlite_schema_drift(db_path: &Path, report: &mut ConstitutionReport) {
+    let conn = match Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        Ok(conn) => conn,
+        Err(error) => {
+            report.violations.push(ConstitutionViolation {
+                rule: "M7".into(), location: db_path.display().to_string(), detail: error.to_string(),
+            });
+            return;
+        }
     };
-
+    if table_exists(&conn, assembly::TABLE) {
+        report.checked_tables += 1;
+        if let Err(error) = verify_sqlite_table_columns(&conn, assembly::TABLE, assembly::COLUMNS) {
+            report.violations.push(ConstitutionViolation {
+                rule: "M7".into(), location: db_path.display().to_string(), detail: error.to_string(),
+            });
+        }
+    }
     if table_exists(&conn, AUDIT_TABLE) {
         report.checked_tables += 1;
         if let Err(err) = verify_sqlite_table_columns(&conn, AUDIT_TABLE, AUDIT_COLUMNS) {
@@ -280,19 +245,25 @@ fn check_sqlite_schema_drift(
         }
     }
 
-    // Check `store_<domain>` tables if they exist
-    for spec in &cfg.domains {
-        let table = format!("store_{}", spec.domain_id);
-        if table_exists(&conn, &table) {
-            report.checked_tables += 1;
-            if let Err(err) = verify_sqlite_table_columns(&conn, &table, DOMAIN_TABLE_COLUMNS) {
-                report.violations.push(ConstitutionViolation {
-                    rule: "M7".to_string(),
-                    location: format!("{}::{}", db_path.display(), table),
-                    detail: err.to_string(),
-                });
+    let tables = (|| -> rusqlite::Result<Vec<String>> {
+        let mut query = conn.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name GLOB 'store_*'")?;
+        query.query_map([], |row| row.get(0))?.collect()
+    })();
+    match tables {
+        Ok(tables) => for table in tables {
+            if table.strip_prefix("store_").is_some_and(DomainProcessSpec::valid_id) {
+                report.checked_tables += 1;
+                if let Err(error) = verify_sqlite_table_columns(&conn, &table, DOMAIN_TABLE_COLUMNS) {
+                    report.violations.push(ConstitutionViolation {
+                        rule: "M7".into(), location: format!("{}::{table}", db_path.display()),
+                        detail: error.to_string(),
+                    });
+                }
             }
-        }
+        },
+        Err(error) => report.violations.push(ConstitutionViolation {
+            rule: "M7".into(), location: db_path.display().to_string(), detail: error.to_string(),
+        }),
     }
 
     // M7 行级：坏行必须显式暴露，不能被静默重解释。

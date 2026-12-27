@@ -202,7 +202,7 @@ else:
     bundle = next((b for b in blocks if any("atelier-kernel-runtime" in l for l in b)), None)
     script_text = read(SCRIPT)
     produced = set(re.findall(r'\$\{RUNTIME_OUT\}/([A-Za-z0-9_.*-]+)', script_text))
-    produced |= {"atelier-kernel", "kernel_boot.template.json", "README.md"}
+    produced |= {"atelier-kernel", "README.md"}
     if bundle:
         for line in bundle:
             # 行尾可能没有注释、直接换行（如 `└── sdk/`），所以不能用 `\s` 收尾。

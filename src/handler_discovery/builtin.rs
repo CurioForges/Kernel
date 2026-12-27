@@ -830,10 +830,10 @@ fn supervisor() -> Vec<Value> {
             "max_restarts":{"type":["integer","null"],"minimum":0},"restart_delay_ms":count()},
     });
     [
-        (MSG_START_DOMAIN,"Start a managed domain with a supplied spec or its saved spec.","started"),
+        (MSG_START_DOMAIN,"Start a managed process with a supplied spec or its saved spec. A spec-bearing start may report pending durable assembly.","started"),
         (MSG_STOP_DOMAIN,"Stop the domain and retain its saved spec.","stopped"),
         (MSG_RESTART_DOMAIN,"Respawn a managed domain using its saved spec.","restarted"),
-        (MSG_UPDATE_DOMAIN,"Roll to a ready candidate generation; preserve the active generation on failure. Without spec, file-backed domains reread their configuration. probe_handler is accepted for compatibility and ignored.","updated"),
+        (MSG_UPDATE_DOMAIN,"Roll to a ready candidate and commit its process spec. Without spec, reuse the saved spec. probe_handler is accepted for compatibility and ignored.","updated"),
     ].into_iter().map(|(name,purpose,status)| {
         let mut fields = json!({"domain":string(),"domain_id":string()});
         if matches!(name, MSG_START_DOMAIN | MSG_UPDATE_DOMAIN) {
@@ -853,6 +853,10 @@ fn supervisor() -> Vec<Value> {
                     "association_warnings":array(object(&["domain","reason","state"],
                         json!({"domain":string(),"group_id":string(),"reason":string(),"state":string()})))})),
                 json!({"domain_id":"worker","status":status,"new_pid":7001,"old_pid":7000,"instance_id":2})),
+            MSG_START_DOMAIN => (
+                object(&["domain_id","status","pid"],json!({"domain_id":string(),"status":{"const":status},
+                    "pid":count(),"operation_id":string(),"assembly_status":{"const":"pending"}})),
+                json!({"domain_id":"worker","status":status,"pid":7000})),
             _ => (object(&["domain_id","status","pid"],json!({"domain_id":string(),"status":{"const":status},"pid":count(),"operation_id":string()})),
                 json!({"domain_id":"worker","status":status,"pid":7000})),
         };

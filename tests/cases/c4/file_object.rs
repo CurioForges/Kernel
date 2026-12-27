@@ -1,6 +1,6 @@
 //! C4 文件对象消息 e2e：生产方写 `vfs://` 并把**文件对象**放进消息，消费方收到原生文件对象。
 
-use atelier_kernel::{AtelierKernel, DomainProcessSpec, KernelBootConfig, KernelToDomainFrame as F};
+use atelier_kernel::{AtelierKernel, DomainProcessSpec, KernelToDomainFrame as F};
 use serde_json::json;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -88,15 +88,8 @@ fn c4_file_object_round_trip() {
         s.auto_restart = false;
         s
     };
-    let cfg = KernelBootConfig {
-        source_path: None,
-        db_path: db.to_string_lossy().to_string(),
-        project_root: project_root.to_string_lossy().to_string(),
-        web_ui_bind: "127.0.0.1:0".into(),
-        web_ui_enabled: false,
-        domains: vec![spec("producer", PRODUCER), spec("consumer", CONSUMER)],
-    };
-    k.supervisor().boot_from_config(&cfg);
+    k.spawn_process_domain(spec("producer", PRODUCER)).unwrap();
+    k.spawn_process_domain(spec("consumer", CONSUMER)).unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {

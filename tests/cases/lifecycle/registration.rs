@@ -44,20 +44,24 @@ asyncio.run(domain.run_async(on_start=start))
 "#,
     )
     .unwrap();
-    let config = dir.join("kernel_boot.json");
-    std::fs::write(
-        &config,
-        json!({"domains": [{
-            "domain_id": "fixture", "command": if cfg!(windows) { "python" } else { "python3" },
-            "args": ["domain.py"], "auto_restart": false,
-        }]})
-        .to_string(),
-    )
-    .unwrap();
+    let db = dir.join("kernel.db");
+    let root = dir.join("files");
+    let fixture = AtelierKernel::open_with_db_and_root(&db, &root).unwrap();
+    let mut spec = atelier_kernel::DomainProcessSpec::new("fixture", "python3", vec!["domain.py".into()]);
+    spec.working_dir = Some(dir.to_string_lossy().into_owned());
+    spec.auto_restart = false;
+    spec.env.insert("PYTHONPATH".into(), format!("{}/sdk/python", env!("CARGO_MANIFEST_DIR")));
+    fixture.spawn_process_domain(spec).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !fixture.router().active_routes().iter().any(|route| route == "fixture.probe") {
+        assert!(std::time::Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(15));
+    }
+    drop(fixture);
     let smoke = |args: &[&str]| {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_atelier-kernel"))
-            .args(["--smoke-test", "--config"])
-            .arg(&config)
+            .args(["--smoke-test", "--db"]).arg(&db)
+            .arg("--root").arg(&root)
             .args(args)
             .env(
                 "PYTHONPATH",

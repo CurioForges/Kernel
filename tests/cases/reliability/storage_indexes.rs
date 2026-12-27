@@ -9,14 +9,13 @@ fn fixture() -> (PathBuf, PathBuf) {
     let folder =
         std::env::temp_dir().join(format!("atelier-storage-index-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&folder).unwrap();
-    let config = folder.join("kernel_boot.json");
-    std::fs::write(&config, r#"{"db_path":"kernel.db","domains":[]}"#).unwrap();
-    (folder.join("kernel.db"), config)
+    let path = folder.join("kernel.db");
+    (path.clone(), path)
 }
 
 fn rebuild(config: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_atelier-kernel"))
-        .arg("--config")
+        .arg("--db")
         .arg(config)
         .arg("--rebuild-storage-indexes")
         .output()

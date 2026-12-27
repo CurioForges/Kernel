@@ -47,6 +47,8 @@ pub enum StorageError {
     Io(#[from] std::io::Error),
     #[error("corrupt kernel ledger record '{0}': invalid status or JSON payload")]
     CorruptLedgerRecord(String),
+    #[error("invalid record in kernel domain assembly")]
+    CorruptAssemblyRecord,
     #[error("invalid domain identifier for table creation: {0}")]
     InvalidDomainName(String),
     #[error("sqlite error: {0}")]

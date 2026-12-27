@@ -6,7 +6,7 @@ mod storage_associations;
 #[path = "cases/sdk/domain_events.rs"]
 mod domain_events;
 
-use atelier_kernel::{AtelierKernel, ContractStatus, DomainPipeClient, DomainProcessSpec, KernelBootConfig, KernelToDomainFrame as F};
+use atelier_kernel::{AtelierKernel, ContractStatus, DomainPipeClient, DomainProcessSpec, KernelToDomainFrame as F};
 use serde_json::{json,Value};
 use std::{path::PathBuf,time::{Duration,Instant}};
 fn terminal(client:&DomainPipeClient)->atelier_kernel::MessageReceipt{
@@ -151,10 +151,7 @@ d.run({{
     let node_spec = node.clone();
     let python_spec = python.clone();
     let mut domains=vec![rust,python,node];for d in &mut domains{d.auto_restart=false;}
-    kernel.supervisor().boot_from_config(&KernelBootConfig{
-        source_path:None,db_path:db.to_string_lossy().to_string(),project_root:root.to_string_lossy().to_string(),
-        web_ui_bind:"127.0.0.1:0".into(),web_ui_enabled:false,domains,
-    });
+    for spec in domains { kernel.spawn_process_domain(spec).unwrap(); }
     let deadline=Instant::now()+Duration::from_secs(20);
     loop{
         let routes=kernel.router().active_routes();
