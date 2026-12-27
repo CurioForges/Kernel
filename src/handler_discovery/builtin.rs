@@ -543,7 +543,7 @@ fn logger() -> Vec<Value> {
     vec![
         query(
             MSG_QUERY_LOGS,
-            "Read persisted logs newest-first. Select message_id for message and period observations. Select relation for a separate node and parent-edge page. Both modes require explicit continuation.",
+            "Read persisted logs newest-first. Select message_id for message and period observations. A relation page distinguishes recorded rejections from missing evidence. Follow the continuation when has_more is true.",
             object(
                 &[],
                 json!({"limit":{"type":"integer","minimum":1,"default":200,

@@ -216,7 +216,8 @@ impl RelationRead<'_> {
             .query_row(
                 "SELECT id,causal FROM hub_logs
              WHERE causal IS NOT NULL AND json_extract(causal,'$.message_id')=?1
-             AND json_extract(causal,'$.event')='submission' AND id<=?2 ORDER BY id LIMIT 1",
+             AND json_extract(causal,'$.event') IN ('submission','submission_rejected')
+             AND id<=?2 ORDER BY id LIMIT 1",
                 rusqlite::params![message, self.snapshot],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
             )
@@ -254,6 +255,13 @@ impl RelationRead<'_> {
 
     fn view(&self, mut node: RelationNode) -> Result<Value, crate::StorageError> {
         use rusqlite::OptionalExtension;
+        if node.fact["event"] == "submission_rejected" {
+            // The rejection is itself the conclusion. No delivery lifecycle
+            // or relationship was established for this correlation ID.
+            node.fact["missing_parent"] = json!(false);
+            node.fact["evidence_incomplete"] = json!(false);
+            return Ok(node.fact);
+        }
         let id = node.fact["message_id"].as_str().unwrap_or_default();
         let status = self
             .db
@@ -419,9 +427,9 @@ pub(super) fn query_relations(
     };
     let anchor_node = read.node(anchor)?;
     let mut incomplete = missed != 0
-        || anchor_node
-            .as_ref()
-            .is_none_or(|node| node.fact["attribution"] == "unverified");
+        || anchor_node.as_ref().is_none_or(|node| {
+            node.fact["event"] != "submission_rejected" && node.fact["attribution"] == "unverified"
+        });
     let mut nodes = Vec::new();
     let mut bytes = 512;
     for _ in 0..LOG_PAGE_MAX_ROWS {

@@ -260,3 +260,80 @@ fn verified_parent_edges_survive_parent_terminal_and_page_past_the_row_limit() {
             .any(|log| log["causal"]["event"] == "period_finish")
     );
 }
+
+#[test]
+fn relation_displays_a_recorded_ingress_rejection_as_a_known_node() {
+    use atelier_kernel::LogQuery;
+    use serde_json::Value;
+
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let client = kernel.attach_domain("rejection_test");
+    kernel.router().handle_raw_pipe_line_for_instance(
+        client.domain_id(),
+        client.instance_id(),
+        "{",
+    );
+    let rejected = client
+        .drain_frames()
+        .into_iter()
+        .find_map(|frame| match frame {
+            KernelToDomainFrame::Receipt(receipt) => Some(receipt),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(rejected.status, ContractStatus::ContractInvalid);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while kernel
+        .logger()
+        .query_logs_page(&LogQuery {
+            message_id: Some(&rejected.message_id),
+            ..LogQuery::default()
+        })
+        .unwrap()
+        .logs
+        .is_empty()
+    {
+        assert!(Instant::now() < deadline, "rejection was not imported");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let query = |id: &str, relation: &str| -> Value {
+        let query_id = client.send_one(
+            vec!["kernel.logger".into()],
+            "QueryLogs",
+            json!({"message_id":id,"relation":relation}),
+            json!({}),
+        );
+        client
+            .drain_frames()
+            .into_iter()
+            .find_map(|frame| match frame {
+                KernelToDomainFrame::Receipt(receipt)
+                    if receipt.message_id == query_id
+                        && receipt.status == ContractStatus::Completed =>
+                {
+                    receipt.data
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let known = query(&rejected.message_id, "subtree");
+    assert_eq!(known["anchor_missing"], false);
+    assert_eq!(known["evidence_incomplete"], false);
+    let node = &known["nodes"][0];
+    assert_eq!(node["message_id"], rejected.message_id);
+    assert_eq!(node["event"], "submission_rejected");
+    assert_eq!(node["status"], "contract_invalid");
+    assert_eq!(node["cause"], "invalid_json_frame");
+    assert!(node["source_message_id"].is_null() && node["lifecycle"].is_null());
+
+    for relation in ["parent", "ancestors", "children"] {
+        let related = query(&rejected.message_id, relation);
+        assert_eq!(related["anchor_missing"], false);
+        assert_eq!(related["nodes"], json!([]));
+    }
+    let missing = query("not-observed", "subtree");
+    assert_eq!(missing["anchor_missing"], true);
+    assert_eq!(missing["nodes"][0]["missing"], true);
+    assert_eq!(missing["nodes"][0]["evidence_incomplete"], true);
+}
