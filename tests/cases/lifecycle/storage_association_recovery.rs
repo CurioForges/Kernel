@@ -78,9 +78,36 @@ fn start(dir: &Path, pipe: Option<&str>) -> Child {
         .unwrap()
 }
 
-fn wait_ready(host: &mut Host) {
+fn wait_start_hooks(host: &mut Host) {
     for name in ["origin.ready", "replica.ready"] {
         wait_file(&host.dir, &mut host.child, name);
+    }
+}
+
+fn wait_published(host: &mut Host, expected: &[&str]) -> Vec<Value> {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let (ok, reply) = cli(
+            &host.dir,
+            &[
+                "call",
+                "kernel.registry",
+                r#"{"message_type":"QueryHandlers","params":{"scope":"business","view":"directory"}}"#,
+                "--envelope",
+            ],
+        );
+        assert!(ok, "{reply}");
+        let routes = reply["data"]["routes"].as_array().unwrap();
+        if expected.iter().all(|target| routes.contains(&json!(target))) {
+            return routes.clone();
+        }
+        assert!(
+            host.child.try_wait().unwrap().is_none() && Instant::now() < deadline,
+            "waiting for publication of {expected:?}: {reply}\n{}\n{}",
+            fs::read_to_string(host.dir.join("kernel.log")).unwrap_or_default(),
+            fs::read_to_string(host.dir.join("kernel.err")).unwrap_or_default(),
+        );
+        thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -173,7 +200,8 @@ fn boot_associations_recover_across_native_process_exit() {
         assert_eq!(control.call("attach", json!({"spec":spec}))["ok"], true);
     }
     drop(control);
-    wait_ready(&mut host);
+    wait_start_hooks(&mut host);
+    wait_published(&mut host, &["origin.storage", "replica.storage"]);
     let deadline = Instant::now() + TIMEOUT;
     loop {
         let (ok, reply) = cli(
@@ -199,23 +227,10 @@ fn boot_associations_recover_across_native_process_exit() {
         std::thread::sleep(Duration::from_millis(10));
     }
     for domain in ["origin", "replica"] {
-        let deadline = Instant::now() + TIMEOUT;
-        loop {
-            let (ok, reply) = cli(
-                &host.dir,
-                &[
-                    "call",
-                    &format!("{domain}.storage"),
-                    &body(json!({"op":"insert"})),
-                    "--envelope",
-                ],
-            );
-            if ok {
-                assert_eq!(reply["data"]["inserted"], true);
-                break;
-            }
-            assert!(Instant::now() < deadline, "{reply}");
-        }
+        assert_eq!(
+            request(&host.dir, domain, json!({"op":"insert"}))["inserted"],
+            true
+        );
     }
     let group = request(&host.dir, "origin", json!({"op":"query"}));
     assert_eq!(group["state"], "active");
@@ -242,7 +257,10 @@ fn boot_associations_recover_across_native_process_exit() {
     db.execute_batch("ROLLBACK;").unwrap();
     fs::write(host.dir.join("delay-replica"), "").unwrap();
     host.child = start(&host.dir, None);
-    wait_ready(&mut host);
+    // The replica has entered on_start, but the gate still holds back its Ready.
+    wait_start_hooks(&mut host);
+    let routes = wait_published(&mut host, &["origin.storage"]);
+    assert!(!routes.contains(&json!("replica.storage")), "{routes:?}");
     let suspended = request(&host.dir, "origin", json!({"op":"query"}));
     assert_ne!(suspended["state"], "active");
     assert!(
@@ -289,7 +307,8 @@ fn boot_associations_recover_across_native_process_exit() {
     kill_process(&mut host.child);
     kill_process(&mut after);
     host.child = start(&host.dir, None);
-    wait_ready(&mut host);
+    wait_start_hooks(&mut host);
+    wait_published(&mut host, &["origin.storage", "replica.storage"]);
     let deadline = Instant::now() + TIMEOUT;
     let latest = loop {
         let group = request(&host.dir, "replica", json!({"op":"query"}));
