@@ -212,21 +212,24 @@ fn enqueue_transient(
 }
 
 /// 临时溢出区某 lane 的队首 seq（用于业务帧按 seq 出队比较）。
-fn peek_temp_seq(s: &State, lane: usize) -> Option<u64> {
+fn peek_temp_seq(s: &State, lane: usize) -> Result<Option<u64>, QueueError> {
     if s.temporary_pending[lane] == 0 {
-        return None;
+        return Ok(None);
     }
-    s.temporary
-        .as_ref()
-        .unwrap()
-        .query_row(
-            "SELECT seq FROM frames WHERE lane=?1 ORDER BY seq,id LIMIT 1",
-            [lane as i64],
-            |r| r.get::<_, i64>(0).map(|v| v as u64),
-        )
-        .optional()
-        .ok()
-        .flatten()
+    let db = s.temporary.as_ref().ok_or_else(|| {
+        QueueError("temporary transport read failed: pending rows without a connection".into())
+    })?;
+    match db.query_row(
+        "SELECT seq FROM frames WHERE lane=?1 ORDER BY seq,id LIMIT 1",
+        [lane as i64],
+        |r| r.get::<_, i64>(0).map(|v| v as u64),
+    ) {
+        Ok(seq) => Ok(Some(seq)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Err(QueueError(
+            "temporary transport read failed: pending row missing".into(),
+        )),
+        Err(e) => Err(QueueError(format!("temporary transport read failed: {e}"))),
+    }
 }
 
 fn take_temporary(
@@ -556,9 +559,15 @@ impl PipeReceiver {
         &self,
         s: &mut State,
     ) -> Result<Option<KernelToDomainFrame>, RecvTimeoutError> {
-        let mem_seq = s.memory[1].front().map(|i| i.seq);
-        let temp_seq = peek_temp_seq(s, 1);
-        let disk: Option<(u64, i64, String)> = {
+        let temp_seq = match peek_temp_seq(s, 1) {
+            Ok(seq) => seq,
+            Err(QueueError(error)) => {
+                s.failure = Some(error);
+                s.closed = true;
+                return Err(RecvTimeoutError::Disconnected);
+            }
+        };
+        let disk = {
             let db = self.0.db.lock();
             db.query_row(
                 "SELECT seq,id,frame FROM kernel_outbox WHERE channel=?1 AND priority=1 AND seq>?2 ORDER BY seq,id LIMIT 1",
@@ -566,9 +575,16 @@ impl PipeReceiver {
                 |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)),
             )
             .optional()
-            .ok()
-            .flatten()
         };
+        let disk = match disk {
+            Ok(row) => row,
+            Err(e) => {
+                s.failure = Some(format!("outbox read failed: {e}"));
+                s.closed = true;
+                return Err(RecvTimeoutError::Disconnected);
+            }
+        };
+        let mem_seq = s.memory[1].front().map(|i| i.seq);
         let disk_seq = disk.as_ref().map(|(seq, _, _)| *seq);
         let mut candidates: Vec<(u64, u8)> = Vec::new();
         if let Some(seq) = mem_seq {
@@ -759,6 +775,134 @@ mod tests {
             rx.acknowledge().unwrap();
         }
         assert_eq!(seen, vec![0, 1, 2, 3, 4], "跨策略业务帧必须按投递顺序（A2）");
+    }
+
+    fn overflowing_business_frame(i: usize) -> KernelToDomainFrame {
+        let KernelToDomainFrame::Deliver(mut message) = frame("Ephemeral", i) else {
+            unreachable!();
+        };
+        message.data = json!({"text": "x".repeat(MEMORY_BYTES)});
+        KernelToDomainFrame::Deliver(message)
+    }
+
+    #[test]
+    fn business_candidate_fault_disconnects_without_selecting_or_acknowledging() {
+        for (fault, reason) in [
+            ("temporary SQL", "no such table: frames"),
+            ("temporary row", "pending row missing"),
+            ("temporary connection", "pending rows without a connection"),
+            ("persistent SQL", "no such table: kernel_outbox"),
+        ] {
+            let kernel = AtelierKernel::new_in_memory().unwrap();
+            let db = kernel.ledger().db_conn.as_ref().unwrap().clone();
+            let (tx, rx) = channel(db.clone());
+            tx.send(frame("Ephemeral", 0)).unwrap();
+            rx.try_recv().unwrap();
+            rx.acknowledge().unwrap();
+            tx.send(frame("Durable", 1)).unwrap();
+            tx.send(frame("Ephemeral", 2)).unwrap();
+            tx.send(overflowing_business_frame(3)).unwrap();
+
+            let mut persistent_rows = "SELECT count(*) FROM kernel_outbox";
+            let mut temporary_rows = "SELECT count(*) FROM frames";
+            {
+                let mut state = tx.0.state.lock();
+                let temp = state.temporary.as_ref().unwrap();
+                match fault {
+                    "temporary SQL" => {
+                        temp.execute("ALTER TABLE frames RENAME TO hidden_frames", [])
+                            .unwrap();
+                        temporary_rows = "SELECT count(*) FROM hidden_frames";
+                    }
+                    "temporary row" => {
+                        assert_eq!(
+                            temp.execute("DELETE FROM frames WHERE lane=1", []).unwrap(),
+                            1
+                        );
+                    }
+                    "temporary connection" => drop(state.temporary.take()),
+                    "persistent SQL" => {
+                        db.lock()
+                            .execute("ALTER TABLE kernel_outbox RENAME TO hidden_outbox", [])
+                            .unwrap();
+                        persistent_rows = "SELECT count(*) FROM hidden_outbox";
+                    }
+                    _ => unreachable!(),
+                }
+            }
+
+            let observe = || {
+                let state = tx.0.state.lock();
+                assert!(state.lease.is_none(), "{fault}: unexpected lease");
+                let disk_rows: i64 = db
+                    .lock()
+                    .query_row(persistent_rows, [], |r| r.get(0))
+                    .unwrap();
+                let temp_rows: Option<i64> = state
+                    .temporary
+                    .as_ref()
+                    .map(|temp| temp.query_row(temporary_rows, [], |r| r.get(0)).unwrap());
+                (
+                    state.sent_business_seq,
+                    state.sent,
+                    state.pending,
+                    state.temporary_pending,
+                    state.memory[1].front().map(|item| item.seq),
+                    disk_rows,
+                    temp_rows,
+                )
+            };
+            let before = observe();
+            assert!(
+                matches!(rx.try_recv(), Err(TryRecvError::Disconnected)),
+                "{fault}"
+            );
+            assert!(tx.failure().unwrap().contains(reason), "{fault}");
+            // Observe before Drop/close can legitimately discard this generation's rows.
+            assert_eq!(observe(), before, "{fault}");
+            if fault == "persistent SQL" {
+                db.lock()
+                    .execute("ALTER TABLE hidden_outbox RENAME TO kernel_outbox", [])
+                    .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn business_fifo_merges_memory_temporary_and_persistent_candidates() {
+        let kernel = AtelierKernel::new_in_memory().unwrap();
+        let (tx, rx) = channel(kernel.ledger().db_conn.as_ref().unwrap().clone());
+        for frame in [
+            frame("Ephemeral", 0),
+            overflowing_business_frame(1),
+            frame("Durable", 2),
+            frame("Volatile", 3),
+            frame("Durable", 4),
+        ] {
+            tx.send(frame).unwrap();
+        }
+        {
+            let state = tx.0.state.lock();
+            assert_eq!(
+                (
+                    state.memory[1].len(),
+                    state.temporary_pending[1],
+                    state.pending
+                ),
+                (1, 2, 2)
+            );
+        }
+        for expected in 0..5_u64 {
+            let KernelToDomainFrame::Deliver(message) = rx.try_recv().unwrap() else {
+                panic!("expected business frame");
+            };
+            assert_eq!(message.params["index"], expected);
+            assert_eq!(tx.0.state.lock().sent_business_seq, expected);
+            rx.acknowledge().unwrap();
+            assert_eq!(tx.0.state.lock().sent_business_seq, expected + 1);
+        }
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+        assert!(tx.failure().is_none());
     }
 
     #[test]
