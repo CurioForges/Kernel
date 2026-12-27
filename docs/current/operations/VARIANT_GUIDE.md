@@ -13,7 +13,6 @@ Windows 无界面内核为宿主提供 `Local\\AtelierKernelShutdown-<PID>` 命�
 ```text
 atelier-kernel-runtime-<os>-<arch>/
 ├── atelier-kernel                        # 1. 预编译 Rust 微内核可执行程序（Windows 下为 atelier-kernel.exe）
-├── kernel_boot.template.json             # 2. 默认多域启动配置模板
 ├── README.md                             # 3. 内核介绍与最高准则
 ├── docs/                                 # 4. 宪法、架构、能力与 SDK 文档（入口 docs/INDEX.md），含 kernel.svg 图标
 └── sdk/
@@ -28,7 +27,7 @@ atelier-kernel-runtime-<os>-<arch>/
 
 ### 第 1 步：一键初始化变体目录脚手架
 
-使用内核自带的 `--init` 命令，可在任意位置生成一套干净的变体工程目录（包含 `kernel_boot.json` 与示例域脚本）：
+使用内核自带的 `--init` 命令，可在任意位置生成一套干净的变体工程目录（包含 `sample_py.json` 与示例域脚本）：
 
 ```bash
 ./atelier-kernel --init ./my-product-variant
@@ -37,7 +36,7 @@ atelier-kernel-runtime-<os>-<arch>/
 生成的目录结构如下：
 ```text
 my-product-variant/
-├── kernel_boot.json          # 该变体的域编排与启动配置
+├── sample_py.json            # 可传给 control attach 的单域规格
 └── domains/
     └── sample_domain.py      # 示例业务域脚本
 ```
@@ -48,7 +47,7 @@ my-product-variant/
 
 #### 方式 A：开发 Python 业务域
 
-使用与内核同版本的 wheel。先按 [Python SDK](../sdk/python.md#安装) 安装，再用 [两域示例](../examples/README.md#run-a-two-domain-application) 运行真实处理器直调与跨域转发，示例已给出所需的两个域和完整启动配置。
+使用与内核同版本的 wheel。先按 [Python SDK](../sdk/python.md#安装) 安装，再用 [两域示例](../examples/README.md#run-a-two-domain-application) 运行真实处理器直调与跨域转发，示例已给出所需的两个域和所需的单域规格。
 
 #### 方式 B：开发 Node.js / TypeScript 业务域
 
@@ -56,13 +55,11 @@ my-product-variant/
 
 使用 Rust 时按 [Rust SDK](../sdk/rust.md) 安装同版本 crate，编译域并把可执行文件设为启动配置中的 `command`。三语言差异见 [API 对照](../protocol/SDK_CONTRACT.md#api-semantics-and-naming-python-nodejs-and-rust)。
 
-### 第 3 步：在 `kernel_boot.json` 中装配域并启动内核
+### 第 3 步：启动实例并装配域
 
-将域的入口、工作目录和运行参数写入变体根目录的 `kernel_boot.json`；发现有前置依赖时一并装配，不假定其他域已存在。可从 [两域示例的完整配置](../examples/README.md#kernel_bootjson) 起步。按 [快速开始](QUICKSTART.md) 检查并启动你的配置。
+用 `--db` 选择实例、用 `--root` 指定 C4 根。启动一个带控制管道的内核，以 `control attach --spec FILE` 逐条提交单域规格。应用通过注册和启动握手后，内核保存规格并发布路由。内核重启后根据同一数据库恢复。参见 [快速开始](QUICKSTART.md) 与 [两域示例](../examples/README.md#attach-the-two-domains)。
 
-`send` 返回消息 ID，不代表目标处理器已经执行或远端业务成功；要读终态回执，使用 `request`，或按同一 ID 等待结果。详见 [消息与回执](../protocol/MESSAGE_IDENTITY.md) 和下方 SDK 契约入口。
-
-> 内核内置的网页观察台已移除：`--web-ui` / `--dashboard` 不再有任何作用。既有配置里的 `web_ui_bind` / `web_ui_enabled` 仍会被接受但被忽略（仅为兼容 `deny_unknown_fields`，不要写进新配置）。
+`send` 返回消息 ID。需要处理器执行结果时用 `request` 或按同一 ID 等待终态。详见 [消息与回执](../protocol/MESSAGE_IDENTITY.md)。
 
 ---
 
@@ -70,14 +67,13 @@ my-product-variant/
 
 | 参数 | 说明 |
 | :--- | :--- |
-| `--config <path>` | 指定变体启动配置文件路径（默认：`./kernel_boot.json`） |
-| `--control-pipe <name>` | **运行期装配模式**：以零域启动，在命名管道上等启动方逐条 `attach` 业务域。给出该参数时 `--config` 被忽略 |
+| `--control-pipe <name>` | 启用本机控制通道，供启动方逐条 `attach` 业务域 |
 | `--control-token <token>` | 控制通道握手令牌（在 `hello` 里比对）；省略则不校验 |
 | `--db <path>` | 控制通道模式下的账本路径（**必填**），也可用于单次 CLI 调用选择账本对应的内核。相对路径按当前进程的工作目录解析 |
 | `--root <path>` | 控制通道模式下的 C4 项目根（**必填**）；同上 |
 | `--init <dir>` | 在目标目录一键生成新变体配置模板与示例域脚手架 |
 | `--check <path>` | 机器宪法静态检查（M1–M7）+ 账本行级完整性；退出码非 0 表示有违规 |
-| `--smoke-test` | 启动配置中的域，等所有域就绪并注册处理器后退出 |
+| `--smoke-test` | 恢复实例已装配的域，等应用和处理器就绪后退出 |
 | `--smoke-probe <domain.handler> <message-type> <expected-log>` | 配合 `--smoke-test`，执行指定消息的契约示例，校验四阶段回执和该域在探针发出后写入 `hub_logs` 的指定日志，不接受无关启动日志 |
 | `--web-ui` / `--dashboard` | 已移除：内核不再内置网页观察台，传入这两个参数没有任何效果 |
 | `call <domain>.<handler> '<JSON>'` | 向正在运行的内核发起一次本机调用，输出终态回执。旧写法可省略 `call` |
@@ -87,25 +83,19 @@ my-product-variant/
 | `--version` / `-v` | 查看内核版本号 |
 | `--help` / `-h` | 查看命令行帮助 |
 
-### 两种装配方式
-
-| 方式 | 域清单来自 | 适用 |
-| :--- | :--- | :--- |
-| `--config <json>` | 启动文件里的 `domains` 数组，内核启动时一次性拉起 | 变体开发、`--check` / `--smoke-test`、CI |
-| `--control-pipe <name>` | **没有清单**。内核零域启动，启动方在运行期逐条 `attach` | 产品装机：安装树是唯一真相，更新不再重写配置 |
-
-控制通道的协议、错误码与连接语义见 [capabilities/control-plane.md](control-plane.md)。
+控制通道的协议、回执和错误码见 [控制面](control-plane.md)。
 
 ### 调用业务处理器
 
-域在内核中注册处理器，原生域 IPC 和本机 CLI 都按 `<domain>.<handler>` 地址投递。CLI 使用本机命名端点，默认通过当前目录的 `kernel_boot.json` 选择运行中的内核，也可在 JSON 参数之后指定 `--config <path>` 或 `--db <path>`。
+域在内核中注册处理器，原生域 IPC 和本机 CLI 都按 `<domain>.<handler>` 地址投递。CLI 使用本机命名端点，默认使用 `./data/atelier_kernel.db`，也可用 `--db <path>` 选择实例。
 
 本机 `call` 经内核常规路由向业务和内置处理器提交消息。内置处理器使用各自的消息契约，可用下文的消息信封指定消息类型和参数。
 
 ```bash
-./atelier-kernel --config ./my-product-variant/kernel_boot.json
-# 在另一个终端调用
-./atelier-kernel call sample_py.ping '{"text":"hello"}' --config ./my-product-variant/kernel_boot.json
+./atelier-kernel --db ./demo/kernel.db --root ./demo/data --control-pipe demo-kernel
+# 在另一个终端接入，待 snapshot 显示 active 后调用
+./atelier-kernel control attach --pipe demo-kernel --spec ./demo/sample_py.json
+./atelier-kernel call sample_py.ping '{"text":"hello"}' --db ./demo/kernel.db
 ```
 
 普通 JSON 作为消息的 `data`，处理器名作为默认 `message_type`，`params` 默认为 `{}`。需要显式填写消息类型或参数时，CLI 加 `--envelope`。例如 `{"message_type":"Echo","params":{"trace":true},"data":{"text":"hello"}}`。
@@ -151,7 +141,7 @@ Atelier Kernel 内建了与 `atelier-core` 一脉相承的黑匣子日志基础�
 这些值按字面传入进程，不做 `$VAR`、`~`、shell 或相对路径展开；相对值由业务进程自行解释。
 手动启动、保存配置的重启、自动重启和候选域更新使用同一套进程启动逻辑；
 传入新 spec 的更新以新 spec 的完整 `env` 为准，省略 `env` 代表空覆盖映射而非合并旧 spec。
-无 spec 的启动、重启和滚动更新不是同一项操作；按[控制面的规格来源规则](control-plane.md#33-update-不带-spec)判断滚动更新使用文件规格还是动态域保存的规格。失败候选不替换旧规格。
+无 spec 的启动、重启和滚动更新均采用已提交规格。失败候选保留旧规格。
 
 `ATELIER_IPC_*`（不区分 ASCII 大小写）保留给内核，配置拒绝覆盖它。
 环境键不能是空字符串、不能含 `=` 或 NUL；值不能含 NUL；仅大小写不同的键同时出现会被拒绝。
@@ -235,9 +225,9 @@ domain.logger.info(`库存 ${sku} 扣减完毕`, { phase: "finish" });
 
 需要在一次本地等待超时后继续读取同一个结果时，按 [SDK 的发送、等待与结果所有权](../protocol/SDK_CONTRACT.md#api-semantics-and-naming-python-nodejs-and-rust) 选用接口。不要因超时换一个操作身份重发。
 
-### 滚动更新重读启动配置
+### 滚动更新复用已提交规格
 
-以[控制面无 spec 更新](control-plane.md#33-update-不带-spec)为准：文件装配域重读来源文件，动态装配域复用内核保存的规格，显式 spec 优先。失败保留旧代际。
+显式规格用于本次候选，省略规格则复用上次提交结果。普通候选失败保留旧规格和健康旧代际。
 
 域端口托管配置与SDK启动示例见 [端口绑定](../capabilities/port-bindings.md)。公开端口只在启动配置的ports绑定中声明，域使用SDK分配的内部端点。
 

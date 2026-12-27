@@ -57,7 +57,9 @@ if "stream" in sys.argv:
             if name:
                 pathlib.Path(name + ".released").touch()
 
-async def ready():
+async def run_probe():
+    while not pathlib.Path("invoke.ready").exists():
+        await asyncio.sleep(0.01)
     receipts = {}
     domain.on_receipt(lambda frame: receipts.update({frame["message_id"]: frame}))
     results = []
@@ -78,6 +80,9 @@ async def ready():
     temporary.write_text(json.dumps(results), encoding="utf-8")
     temporary.replace(result)
 
+async def ready():
+    asyncio.create_task(run_probe())
+
 asyncio.run(domain.run_async(on_start=ready))
 "#;
 
@@ -93,28 +98,33 @@ impl Host {
         fs::write(dir.join("probe.py"), FIXTURE).unwrap();
         let args = if streaming { vec!["-u", "probe.py", "ipc.json", "stream"] }
             else { vec!["-u", "probe.py", "ipc.json"] };
-        let config = json!({
-            "db_path": "./kernel.db",
-            "project_root": "./data",
-            "domains": [{
-                "domain_id": "probe",
+        let spec = json!({
+            "domain_id": "probe",
                 "command": if cfg!(windows) { "python" } else { "python3" },
                 "args": args,
                 "auto_restart": false,
                 "env": {
                     "PYTHONPATH": Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python")
                 }
-            }]
         });
-        fs::write(dir.join("kernel_boot.json"), config.to_string()).unwrap();
+        let pipe = format!("invoke-{}", uuid::Uuid::new_v4().simple());
         let child = Command::new(BIN)
+            .args(["--control-pipe", &pipe, "--db", "./data/atelier_kernel.db", "--root", "./data"])
             .current_dir(&dir)
             .stdin(Stdio::null())
             .stdout(fs::File::create(dir.join("stdout.log")).unwrap())
             .stderr(fs::File::create(dir.join("stderr.log")).unwrap())
             .spawn()
             .unwrap();
+        let mut control = super::control_detach::ControlClient::for_host(&pipe);
+        assert_eq!(control.call("attach", json!({"spec":spec}))["ok"], true);
         let mut host = Self { child, dir };
+        let deadline = Instant::now() + TIMEOUT;
+        while control.call("snapshot", json!({"domain":"probe"}))["data"]["status"] != "active" {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        fs::write(host.dir.join("invoke.ready"), "").unwrap();
         host.wait_for_ipc_fixture();
         host
     }
@@ -274,7 +284,7 @@ fn concurrent_cli_calls_keep_receipts_associated_with_each_request() {
             scope.spawn(move || {
                 let data = json!({"id": request_id, "delay": f64::from(15 - request_id) / 100.0});
                 let body = data.to_string();
-                let (success, receipt) = cli(dir, &["probe.echo", &body, "--db", "kernel.db"]);
+                let (success, receipt) = cli(dir, &["probe.echo", &body, "--db", "data/atelier_kernel.db"]);
                 assert!(success);
                 assert_eq!(receipt["status"], "completed");
                 assert_eq!(
@@ -289,11 +299,6 @@ fn concurrent_cli_calls_keep_receipts_associated_with_each_request() {
 #[test]
 fn removed_http_option_is_rejected_before_either_host_opens_its_database() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(
-        dir.path().join("boot.json"),
-        r#"{"db_path":"config.db","project_root":"data","domains":[]}"#,
-    )
-    .unwrap();
     let help = cli_output(dir.path(), &["--help"]);
     assert!(help.status.success());
     let help = String::from_utf8(help.stdout).unwrap();
@@ -302,7 +307,7 @@ fn removed_http_option_is_rejected_before_either_host_opens_its_database() {
 
     let pipe = format!("invoke-reject-{}", uuid::Uuid::new_v4().simple());
     for (mut args, db) in [
-        (vec!["--config", "boot.json"], "config.db"),
+        (vec!["--db", "ordinary.db", "--root", "data"], "ordinary.db"),
         (
             vec![
                 "--control-pipe",

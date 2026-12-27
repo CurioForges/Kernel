@@ -579,7 +579,7 @@ fn tx06_final_publish_does_not_wait_for_sqlite_or_observer_history() {
     let (resume, wait_resume) = mpsc::channel();
     let (installed, wait_installed) = mpsc::channel();
     *supervisor.inner.cutover_fixture.lock() = Some(CutoverFixture {
-        at_publish: Some(Box::new(move |candidate| {
+        after_durable_decision: Some(Box::new(move |candidate| {
             ready.send(candidate.pid).unwrap();
             wait_resume.recv_timeout(Duration::from_secs(8)).unwrap();
         })),

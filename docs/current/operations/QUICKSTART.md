@@ -1,6 +1,6 @@
 # Quickstart
 
-The installation commands below use the published v0.0.9 bundle as a worked example. For a different release, download its matching bundle and use the wheel filename and version from that bundle. For the behavior documented on current development, build the kernel and SDKs from the same checkout.
+These instructions use the current development runtime and its matching SDK. For a released runtime, follow the instructions in its versioned documentation.
 
 [中文](#中文) · [Distribution and checksums](GITHUB_DISTRIBUTION.md)
 
@@ -22,44 +22,36 @@ When running the binary from the bundle directory on Windows, use
 are independent of the runtime smoke test below. See the [SDK CLI reference](cli.md#sdk-project-commands)
 for Node, Rust, local packages and explicit toolchains.
 
-Download the runtime archive for your OS/architecture from [v0.0.9](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9). Save its `.sha256` file next to it. Compare `Get-FileHash <archive> -Algorithm SHA256` (PowerShell) or `shasum -a 256 <archive>` (macOS/Linux) against the checksum before extracting. Open a terminal in the extracted runtime directory. The `sdk/` directory contains all three SDKs.
+## Start an instance and attach the generated domain
 
-**Windows PowerShell** (with Python on PATH):
-
-```powershell
-python -m venv .venv
-$env:PATH = "$PWD\.venv\Scripts;$env:PATH"
-python -m pip install .\sdk\atelier_sdk-0.0.9-py3-none-any.whl
-.\atelier-kernel.exe --version
-.\atelier-kernel.exe --init .\demo
-$kernel = (Resolve-Path .\atelier-kernel.exe).Path
-Push-Location .\demo
-& $kernel --check .\kernel_boot.json
-& $kernel --config .\kernel_boot.json --smoke-test
-Pop-Location
-```
-
-**Linux/macOS** (with Python 3 and venv):
-
-```sh
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install ./sdk/atelier_sdk-0.0.9-py3-none-any.whl
-./atelier-kernel --version
-./atelier-kernel --init ./demo
-(cd demo && ../atelier-kernel --check kernel_boot.json && ../atelier-kernel --config kernel_boot.json --smoke-test)
-```
-
-Expect `atelier-kernel 0.0.9`, zero constitution violations and `[SmokeTest] Variant smoke test PASSED`. The last command boots the generated Python domain and verifies readiness and handler registration without invoking a business handler by default. For a real request and its four receipts, append `--smoke-probe sample_py.ping ping "Received ping"` to that command while using this generated demo. It exits when done. Run the same config without `--smoke-test` to keep the kernel running.
-
-To build from source, use a Rust toolchain that supports edition 2024 and a native C toolchain for bundled SQLite:
+Build the kernel with a Rust toolchain that supports edition 2024 and a native C toolchain for bundled SQLite. Install the matching SDK into your activated Python virtual environment:
 
 ```sh
 cargo build --locked --release
-cargo test --locked
+python -m pip install ./sdk/python
 ```
 
-Use `target/release/atelier-kernel` (or `atelier-kernel.exe` on Windows) and install the checkout's SDK with `python -m pip install ./sdk/python`. Repeat the init and check steps. `--smoke-test` boots the configured domains and verifies registration. With the generated demo, add `--smoke-probe sample_py.ping ping "Received ping"` to verify all four receipts and the exact probe message persisted by the sample domain. Use a separate demo directory or select a probe whose example is safe for the configured environment. Use the [Python](../sdk/python.md), [Node.js](../sdk/nodejs.md) and [Rust](../sdk/rust.md) guides to write your own domain.
+With the kernel on PATH, initialize and check the demo, then leave the host running:
+
+```sh
+atelier-kernel --init ./demo
+atelier-kernel --check ./demo/sample_py.json
+atelier-kernel --db ./demo/kernel.db --root ./demo/data --control-pipe demo-kernel
+```
+
+In a second terminal in the same directory, with the same Python environment:
+
+```sh
+atelier-kernel control attach --pipe demo-kernel --spec ./demo/sample_py.json
+atelier-kernel control snapshot sample_py --pipe demo-kernel
+atelier-kernel call sample_py.ping '{"text":"hello"}' --db ./demo/kernel.db
+```
+
+Wait for `active` before invoking the handler. The attach receipt acknowledges process attachment and gives an operation ID for diagnostics. To verify recovery, stop the host and restart with the same database and root. The domain is restored without another attach.
+
+For an offline smoke test, stop the host and run `atelier-kernel --db ./demo/kernel.db --root ./demo/data --smoke-test`. It restores the registered domains and verifies readiness and registration. Adding `--smoke-probe sample_py.ping ping "Received ping"` to the same command executes the example, verifies all four receipts, and checks the exact persisted log. Run the probe in the demo instance.
+
+On Windows use `atelier-kernel.exe`. Read the [control plane](control-plane.md) and the [Python](../sdk/python.md), [Node.js](../sdk/nodejs.md) and [Rust](../sdk/rust.md) guides for application code.
 
 ## 中文
 

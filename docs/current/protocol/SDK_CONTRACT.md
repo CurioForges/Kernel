@@ -366,14 +366,10 @@ The Rust SDK is published as a version-matched crate in [v0.0.9](../release/READ
 The release workflow packages the Rust crate alongside the wheel and tgz, checks version alignment, and runs the same four-platform matrix as the kernel.
 ## Application startup handshake
 
-The kernel sets `ATELIER_MANAGED_READY=1` for rolling-update candidates and
-processes with managed ports. After handler registration, the Python, Node.js
+The kernel sets `ATELIER_MANAGED_READY=1` for managed assembly and recovery,
+rolling-update candidates, and processes with managed ports. After handler registration, the Python, Node.js
 and Rust SDKs run the startup hook, if supplied, then send
 `{"frame_type":"ready"}` on the domain's IPC output. If the hook fails, the SDK
 sends a `ready` frame with an `error` string and returns the startup failure.
 
-Rolling candidates must register handlers and finish the handshake. SDKs or
-custom clients that only register handlers can still start as ordinary domains
-without managed ports. As rolling candidates they time out and the previous
-generation continues serving. Custom clients can send the same frame after
-initialization completes.
+Managed assembly requires successful contract registration and the application Ready frame before publication. Custom clients send the same Ready frame after initialization completes. A handler in a domain that is still starting is unavailable to startup hooks. Initial attach and spec-bearing StartDomain report process attachment asynchronously. A successful update waits for durable assembly.

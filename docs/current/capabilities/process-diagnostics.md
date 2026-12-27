@@ -1,6 +1,6 @@
 # 域生命周期诊断
 
-控制面的成功回执包含 `data.operation_id`，失败回执保留 `id`、`ok`、`error`、`message` 并附 `diagnostics.operation_id` 和已观察到的故障事实。进程创建前失败时 PID 和代际为空。`attach` 在进程挂接后返回，应用就绪依赖既有启动流程。候选更新失败时旧代际继续服务。已返回的回执保持原样。
+控制面的成功回执包含 `data.operation_id`，失败回执保留 `id`、`ok`、`error`、`message` 并附 `diagnostics.operation_id` 和已观察到的故障事实。进程创建前失败时 PID 和代际为空。`attach` 和带规格的 `StartDomain` 返回挂接时的 `assembly_status: "pending"`。使用同一个操作 ID 查询 `assembly_committed`、`assembly_failed`、`assembly_cancelled` 或相应的持久化错误。候选更新失败时旧代际继续服务。已返回的回执保持原样。
 
 用既有 `kernel.logger.QueryLogs` 按 `operation_id` 查询同步与异步证据。例如，通过本机调用端点查询：
 

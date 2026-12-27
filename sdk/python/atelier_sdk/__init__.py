@@ -572,7 +572,9 @@ class AtelierDomain:
     async def supervisor_start(self, domain, spec=None):
         """Start with the supplied spec or use the saved spec when spec is None.
 
-        Returns the PID and started status. Invalid specs and spawn failures
+        Returns the PID and started status. A supplied spec in a persistent
+        instance returns assembly_status pending until readiness and commit.
+        Invalid specs and spawn failures
         raise DomainRequestError.
         """
         params = {"domain": domain}
@@ -592,12 +594,12 @@ class AtelierDomain:
         """Roll out a candidate under the requested domain identity.
 
         A supplied spec must include domain_id and command. The domain argument
-        supplies the effective identity. With spec=None, file-backed domains reread
-        the boot config and dynamic domains use their saved spec. The SDK forwards
+        supplies the effective identity. With spec=None, the kernel uses the saved
+        specification. The SDK forwards
         a supplied probe_handler for compatibility. The kernel ignores it and
         checks candidate readiness directly.
 
-        A running domain switches only after candidate readiness, with a kernel
+        Durable updates finish after candidate readiness and persistence, with a kernel
         deadline of 5000 ms. Changing an active public port binding rejects the
         update. Success returns status, new_pid, old_pid and instance_id, with
         association_warnings when present. A stopped domain can return started.

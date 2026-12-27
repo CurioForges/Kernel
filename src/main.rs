@@ -2,6 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
+use serde_json::json;
 
 mod discovery_cli;
 mod control_cli;
@@ -13,21 +14,11 @@ use atelier_kernel::frontend::invocation::{self, InvocationHost};
 use atelier_kernel::services::logs::logging::LogQuery;
 use atelier_kernel::{
     AtelierKernel, ContractStatus, DomainStatus, DomainStorageEngine, InteractiveFrontendDomain,
-    KernelBootConfig, KernelToDomainFrame, check_constitution,
+    KernelToDomainFrame, check_constitution_with_db,
 };
 
-const DEFAULT_TEMPLATE_JSON: &str = r#"{
-  "db_path": "./data/atelier_kernel.db",
-  "domains": [
-    {
-      "domain_id": "sample_py",
-      "command": "python3",
-      "args": ["-u", "domains/sample_domain.py"],
-      "working_dir": null
-    }
-  ]
-}
-"#;
+const DEFAULT_DATABASE: &str = "./data/atelier_kernel.db";
+const DEFAULT_ROOT: &str = "./data";
 
 const SAMPLE_PY_DOMAIN: &str = r#"#!/usr/bin/env python3
 import asyncio
@@ -65,9 +56,15 @@ fn init_variant_skeleton(target_dir: &str) -> Result<(), Box<dyn std::error::Err
     let domains_dir = root.join("domains");
     fs::create_dir_all(&domains_dir)?;
 
-    let cfg_path = root.join("kernel_boot.json");
-    if !cfg_path.exists() {
-        fs::write(&cfg_path, DEFAULT_TEMPLATE_JSON)?;
+    let spec_path = root.join("sample_py.json");
+    if !spec_path.exists() {
+        let spec = json!({
+            "domain_id": "sample_py",
+            "command": "python3",
+            "args": ["-u", "domains/sample_domain.py"],
+            "working_dir": dunce::canonicalize(root)?,
+        });
+        fs::write(&spec_path, serde_json::to_vec_pretty(&spec)?)?;
     }
 
     let sample_py_path = domains_dir.join("sample_domain.py");
@@ -79,40 +76,29 @@ fn init_variant_skeleton(target_dir: &str) -> Result<(), Box<dyn std::error::Err
         "Initialized Atelier Kernel variant skeleton at: {}",
         root.display()
     );
-    println!("  - Config:  {}", cfg_path.display());
+    println!("  - Spec:    {}", spec_path.display());
     println!("  - Domain:  {}", sample_py_path.display());
-    println!("Run with: atelier-kernel --config {}", cfg_path.display());
+    println!("Start a kernel with a control pipe, then use control attach --spec {}", spec_path.display());
     Ok(())
 }
 
 /// Boots a variant and waits for registration. Dispatches only an explicitly selected probe.
 fn run_variant_smoke_test(
-    config_path: &str,
-    boot_config: &KernelBootConfig,
+    db_path: &str,
+    project_root: &str,
     probe: Option<(&str, &str, &str)>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    println!("[SmokeTest] Booting variant from config: {}", config_path);
-    let kernel =
-        AtelierKernel::open_cli_host(&boot_config.db_path, &boot_config.project_root)?;
-
-    if boot_config.domains.is_empty() {
-        return Err("No domains declared in boot configuration".into());
-    }
-
-    let spawn_results = kernel.supervisor().boot_from_config(boot_config);
-    for (domain_id, res) in spawn_results {
-        match res {
-            Ok(pid) => println!("[SmokeTest] Spawned domain '{}' (pid={})", domain_id, pid),
-            Err(err) => {
-                return Err(format!("Failed to spawn domain '{}': {}", domain_id, err).into());
-            }
-        }
+    println!("[SmokeTest] Restoring domain assembly from {}", db_path);
+    let kernel = AtelierKernel::open_cli_host(db_path, project_root)?;
+    let specs = kernel.supervisor().list_specs();
+    if specs.is_empty() {
+        return Err("No domains registered in the selected instance".into());
     }
 
     // 1. Wait for all configured domains to register handlers and become Active
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let all_active = boot_config.domains.iter().all(|spec| {
+        let all_active = specs.iter().all(|spec| {
             kernel.router().domain_status(&spec.domain_id) == Some(DomainStatus::Active)
                 && kernel
                     .router()
@@ -143,9 +129,6 @@ fn run_variant_smoke_test(
         run_smoke_probe(&kernel, target, message_type, expected_log)?;
     }
 
-    for spec in &boot_config.domains {
-        kernel.supervisor().stop_process_domain(&spec.domain_id);
-    }
     let checks = if probe.is_some() {
         "registration + 4-stage messaging + hub_logs verified"
     } else {
@@ -260,28 +243,23 @@ fn print_help() {
     println!("  atelier-kernel sdk --help");
     println!("  atelier-kernel handlers --builtin {}", discovery_cli::OPTIONS);
     println!("  {}", discovery_cli::TRUST_HELP);
-    println!("  atelier-kernel call <domain>.<handler> '<JSON>' [--config <path> | --db <path>] [--envelope]");
-    println!("  atelier-kernel <domain>.<handler> '<JSON>' [--config <path> | --db <path>] [--envelope]");
+    println!("  atelier-kernel call <domain>.<handler> '<JSON>' [--db <path>] [--envelope]");
+    println!("  atelier-kernel <domain>.<handler> '<JSON>' [--db <path>] [--envelope]");
     println!();
     println!("Run control --help, call --help or handlers --help for command-specific help.");
     println!();
     println!("OPTIONS:");
-    println!("  --config <path>   Path to boot configuration JSON (default: ./kernel_boot.json)");
     println!(
         "  --rebuild-storage-indexes  Backfill domain storage and build missing indexes, then exit"
     );
     println!(
-        "  --control-pipe <name>  Listen on a named control pipe and boot with ZERO domains;"
+        "  --control-pipe <name>  Enable the local control pipe for lifecycle operations"
     );
-    println!(
-        "                    the launcher attaches every business domain at runtime."
-    );
-    println!("                    When given, --config is ignored.");
     println!("  --control-token <token>  Handshake token compared by the `hello` control op");
-    println!("  --db <path>       Ledger path (required with --control-pipe; selects the host for a CLI call)");
-    println!("  --root <path>     C4 file root / project root (required with --control-pipe)");
+    println!("  --db <path>       Instance database (default: ./data/atelier_kernel.db; required with --control-pipe)");
+    println!("  --root <path>     Instance file root (default: ./data; required with --control-pipe)");
     println!("  --envelope        Send explicit message_type, params and data in a CLI call");
-    println!("  --smoke-test      Boot variant, verify domain registration, and exit");
+    println!("  --smoke-test      Restore an instance, verify domain readiness, and exit");
     println!("  --smoke-probe <domain.handler> <message-type> <expected-log>");
     println!(
         "                    With --smoke-test, invoke the selected example and verify receipts and the exact expected log"
@@ -289,9 +267,9 @@ fn print_help() {
     println!("  --cli             Run interactive CLI REPL frontend domain");
     println!("  --auto, -a        Run automated 7-stage kernel verification suite and exit");
     println!(
-        "  --check [path]    Run Machine Constitution (M1-M7) check on config or domain directory"
+        "  --check [path]    Check domain sources or a process spec; add --db to inspect an existing database"
     );
-    println!("  --init <dir>      Initialize a new product variant directory with config template");
+    println!("  --init <dir>      Generate a sample domain and its process spec");
     println!("  --version, -v     Print version information");
     println!("  --help, -h        Print this help message");
 }
@@ -319,47 +297,34 @@ fn absolute_path(path: &str) -> String {
 ///
 /// 这是"内核不解析域清单"的那条路：装配责任整体移交给启动器，
 /// 域在运行期通过控制通道逐条 `attach` 进来。
-fn run_control_host(
-    args: &[String],
-    pipe_name: &str,
+fn run_host(
+    db_path: &str,
+    project_root: &str,
+    control: Option<(&str, Option<String>)>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let Some(db_path) = flag_value(args, "--db") else {
-        return Err("--control-pipe requires an explicit --db <path>".into());
-    };
-    let Some(project_root) = flag_value(args, "--root") else {
-        return Err("--control-pipe requires an explicit --root <path>".into());
-    };
-    let token = flag_value(args, "--control-token").filter(|token| !token.is_empty());
     let shutdown_event = shutdown::ShutdownEvent::new()?;
+    let kernel = std::sync::Arc::new(AtelierKernel::open_cli_host(db_path, project_root)?);
+    let _invocation = InvocationHost::start(&kernel, db_path).map_err(std::io::Error::other)?;
+    let channel = match control {
+        Some((pipe, token)) => Some(atelier_kernel::frontend::control::spawn(&kernel, pipe, token)?),
+        None => None,
+    };
 
-    let boot_config = KernelBootConfig::for_control_host(
-        absolute_path(&db_path),
-        absolute_path(&project_root),
-    );
-    let kernel = std::sync::Arc::new(AtelierKernel::open_cli_host(
-        &boot_config.db_path,
-        &boot_config.project_root,
-    )?);
-    let _invocation = InvocationHost::start(&kernel, &boot_config.db_path)
-        .map_err(std::io::Error::other)?;
-
-    // 空 `domains` 也必须调用：`boot_from_config` 是 `files_root` 的唯一写入点，
-    // 而 `files_root` 决定 `ATELIER_FILES_ROOT` 的注入。少了这一步，
-    // 之后 attach 进来的**每一个**域做 vfs 操作都会直接失败。
-    kernel.supervisor().boot_from_config(&boot_config);
-
-    let channel = atelier_kernel::frontend::control::spawn(&kernel, pipe_name, token)?;
-    println!(
-        "[AtelierKernel] Control plane listening on {} (0 bootstrap domains; db={}, root={})",
-        channel.path(),
-        boot_config.db_path,
-        boot_config.project_root
-    );
-
+    if let Some(channel) = &channel {
+        println!("[AtelierKernel] Control plane listening on {} (db={}, root={})",
+                 channel.path(), db_path, project_root);
+    } else {
+        println!("[AtelierKernel] Microkernel runtime active ({} domain(s) supervised)",
+                 kernel.supervisor().list_specs().len());
+    }
     let result = shutdown_event.wait();
-    channel.stop();
-    drop(kernel); // Signal the supervisor before joining workers with in-flight lifecycle calls.
-    channel.close();
+    if let Some(channel) = &channel {
+        channel.stop();
+    }
+    drop(kernel);
+    if let Some(channel) = channel {
+        channel.close();
+    }
     result?;
     Ok(())
 }
@@ -376,7 +341,6 @@ fn run_invocation(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             Targets use the kernel's normal routing, including built-in handlers.\n\n\
             Options:\n\
             \x20 --db <PATH>      Select the running kernel by its ledger path.\n\
-            \x20 --config <PATH>  Read the ledger path from a boot config (default: ./kernel_boot.json).\n\
             \x20 --envelope       Use JSON with explicit message_type, params and data.\n\
             \x20 --stream         Consume a streaming handler and print newline-delimited frames.\n\
             \x20 -h, --help      Print this help without connecting.\n\n\
@@ -395,13 +359,10 @@ fn run_invocation(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let target = args.first().ok_or("expected a <domain>.<handler> address; see 'atelier-kernel call --help'")?;
     let body = args.get(1).ok_or("expected a JSON argument after the handler address")?;
     let options = &args[2..];
-    let db_path = match flag_value(options, "--db") {
-        Some(path) => path,
-        None => {
-            let path = flag_value(options, "--config").unwrap_or_else(|| "./kernel_boot.json".into());
-            KernelBootConfig::load_from_file(path)?.db_path
-        }
-    };
+    if options.iter().any(|arg| arg == "--config") {
+        return Err("--config has been removed; use --db to select the instance".into());
+    }
+    let db_path = flag_value(options, "--db").unwrap_or_else(|| DEFAULT_DATABASE.into());
     let envelope = options.iter().any(|arg| arg == "--envelope");
     let streaming = options.iter().any(|arg| arg == "--stream");
     let receipt = if streaming {
@@ -485,26 +446,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.iter().any(|arg| arg == "--http-listen") {
         return Err("--http-listen has been removed".into());
     }
-    // Load external startup configuration (`kernel_boot.json`)
-    let config_path = args
-        .windows(2)
-        .find(|w| w[0] == "--config")
-        .map(|w| w[1].as_str())
-        .unwrap_or("./kernel_boot.json");
-
-    // 控制通道模式：内核不再解析域清单，以**零域**启动，业务域由启动器逐条 attach。
-    // 该分支刻意不读 `--config`（没有引导域），也不参与 `--smoke-test` / `--check`。
-    if let Some(pipe_name) = flag_value(&args, "--control-pipe") {
-        return run_control_host(&args, &pipe_name);
+    if args.iter().any(|arg| arg == "--config") {
+        return Err("--config has been removed; use --db, --root and control attach".into());
     }
 
+    let selected_db = flag_value(&args, "--db");
+    let selected_root = flag_value(&args, "--root");
+    let pipe = flag_value(&args, "--control-pipe");
+    if pipe.is_some() && (selected_db.is_none() || selected_root.is_none()) {
+        return Err("--control-pipe requires explicit --db <path> and --root <path>".into());
+    }
+    let db_path = absolute_path(selected_db.as_deref().unwrap_or(DEFAULT_DATABASE));
+    let project_root = absolute_path(selected_root.as_deref().unwrap_or(DEFAULT_ROOT));
     if let Some(check_pos) = args.iter().position(|a| a == "--check") {
         let check_target = args
             .get(check_pos + 1)
             .filter(|a| !a.starts_with('-'))
             .map(|s| s.as_str())
-            .unwrap_or(config_path);
-        let report = check_constitution(check_target);
+            .unwrap_or(".");
+        let report = check_constitution_with_db(check_target, selected_db.as_deref().map(Path::new));
         println!(
             "[ConstitutionCheck] Target: {} (configs={}, files={}, tables={})",
             report.target, report.checked_configs, report.checked_files, report.checked_tables
@@ -524,10 +484,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let boot_config = KernelBootConfig::load_from_file(config_path)?;
-
     if args.iter().any(|a| a == "--rebuild-storage-indexes") {
-        let created = DomainStorageEngine::rebuild_file_indexes(&boot_config.db_path)?;
+        let created = DomainStorageEngine::rebuild_file_indexes(&db_path)?;
         println!("[StorageIndexes] Built {created} missing indexes.");
         return Ok(());
     }
@@ -552,42 +510,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             None
         };
-        return run_variant_smoke_test(config_path, &boot_config, probe);
+        return run_variant_smoke_test(&db_path, &project_root, probe);
     }
     if smoke_probe.is_some() {
         return Err("--smoke-probe requires --smoke-test".into());
     }
 
     if args.iter().any(|a| a == "--auto" || a == "-a") {
-        let kernel = AtelierKernel::open_cli_host(&boot_config.db_path, &boot_config.project_root)?;
-        let frontend = InteractiveFrontendDomain::attach_and_boot(&kernel);
+        let kernel = AtelierKernel::open_cli_host(&db_path, &project_root)?;
+        let frontend = InteractiveFrontendDomain::attach(&kernel);
         frontend.run_all_automated_demos();
         return Ok(());
     }
 
     if args.iter().any(|a| a == "--cli") {
-        let kernel = AtelierKernel::open_cli_host(&boot_config.db_path, &boot_config.project_root)?;
-        let frontend = InteractiveFrontendDomain::attach_and_boot(&kernel);
+        let kernel = AtelierKernel::open_cli_host(&db_path, &project_root)?;
+        let frontend = InteractiveFrontendDomain::attach(&kernel);
         frontend.run_repl();
         return Ok(());
     }
 
-    #[cfg(windows)]
-    let shutdown_event = shutdown::ShutdownEvent::new()?;
-    let kernel = AtelierKernel::open_cli_host(&boot_config.db_path, &boot_config.project_root)?;
-    let _invocation = InvocationHost::start(&kernel, &boot_config.db_path)
-        .map_err(std::io::Error::other)?;
-    let spawned = kernel.supervisor().boot_from_config(&boot_config);
-    println!(
-        "[AtelierKernel] Microkernel runtime active ({} domain(s) supervised from {})",
-        spawned.len(),
-        config_path
-    );
-    #[cfg(windows)]
-    {
-        shutdown_event.wait()?;
-        Ok(()) // Dropping the kernel runs the existing supervisor shutdown and reclamation.
-    }
-    #[cfg(not(windows))]
-    loop { thread::sleep(Duration::from_secs(3600)); }
+    let token = flag_value(&args, "--control-token").filter(|token| !token.is_empty());
+    run_host(&db_path, &project_root, pipe.as_deref().map(|pipe| (pipe, token)))
 }

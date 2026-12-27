@@ -14,7 +14,7 @@ on:
       - 'sdk/**'
       - 'tests/**'
       - 'domains/**'
-      - 'kernel_boot.json'
+      - 'scripts/smoke_runtime.py'
       - '!**/*.md'
 
 permissions:

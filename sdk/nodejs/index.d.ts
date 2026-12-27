@@ -343,7 +343,7 @@ export declare class AtelierDomain {
 
   // 10. supervisor
   /** Start a process with the supplied specification, or use its saved specification when omitted.
-   * Returns the process ID and started status. Invalid specs and spawn failures reject the call.
+   * Returns the process ID and started status. Spec-bearing starts on persistent hosts report assembly_status pending.
    */
   supervisorStart(domain: string, spec?: Json): Promise<Json>;
   /** Stop the managed process and retain its spec. Returns was_running to distinguish a completed stop from no running process. */
@@ -351,10 +351,10 @@ export declare class AtelierDomain {
   /** Respawn the process with its saved spec. Returns the new process ID and restarted status or rejects on failure. */
   supervisorRestart(domain: string): Promise<Json>;
   /** Update using the supplied spec, which must include domain_id and command. The domain argument
-   * supplies the effective identity. When spec is omitted, file-backed domains reread their boot
-   * config and dynamic domains use the saved spec. probeHandler is forwarded as probe_handler
+   * supplies the effective identity. When spec is omitted, the kernel uses the saved spec.
+   * probeHandler is forwarded as probe_handler
    * for compatibility and ignored by the kernel.
-   * A running domain switches after its candidate is ready, with a kernel readiness deadline
+   * A persistent update finishes after its candidate is ready and committed, with a kernel readiness deadline
    * of 5000 ms. Changing an active public port binding rejects the update. Success returns
    * status, new_pid, old_pid and instance_id, with association_warnings when present. A stopped
    * domain can return started. Candidate failure rejects the call and preserves the active process.

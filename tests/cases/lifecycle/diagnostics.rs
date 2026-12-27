@@ -166,6 +166,15 @@ fn oversized_rx_records_original_error_before_cleanup() {
 
 #[test]
 fn lifecycle_receipts_and_logger_correlate_faults_after_detach() {
+    const READY: &str = r#"
+import json
+contract = dict(name="ping",purpose="Exercise managed readiness",version=1,messages=[
+    dict(message_type="ping",params_schema=True,data_schema=True,result_schema=True,
+         example=dict(params={},data={},result={}))])
+w.write((json.dumps(dict(frame_type="send",seq=1,targets=["kernel.registry"],
+                          message_type="RegisterHandlers",params=dict(handlers=[contract]),data={}))+"\n").encode())
+w.write(b'{"frame_type":"ready"}\n')
+"#;
     let root = tempfile::tempdir().unwrap();
     let db = root.path().join("kernel.db");
     let objects = root.path().join("objects");
@@ -310,8 +319,9 @@ sys.exit(31)
 
     let old = attach(spec(
         "candidate_probe",
-        &format!("{IPC_OPEN}\nimport time\nprint('old-only',file=sys.stderr);time.sleep(60)"),
+        &format!("{IPC_OPEN}{READY}\nimport time\nprint('old-only',file=sys.stderr);time.sleep(60)"),
     ));
+    operation_row(&host, &old["data"]["operation_id"], "assembly_committed");
     let startup_error = format!("fixture startup error {}", "x".repeat(1700));
     let startup_frame = json!({"frame_type":"ready","error":startup_error}).to_string();
     let candidate_code = format!(
@@ -354,19 +364,22 @@ sys.exit(31)
     fs::create_dir(&dir).unwrap();
     let mut restarting = spec(
         "restart_probe",
-        &format!("{IPC_OPEN}\nimport time\ntime.sleep(.3);sys.exit(32)"),
+        &format!("{IPC_OPEN}{READY}\nimport time,pathlib\nwhile not pathlib.Path('exit').exists(): time.sleep(.01)\nsys.exit(32)"),
     );
     restarting["auto_restart"] = json!(true);
     restarting["restart_delay_ms"] = json!(2500);
     restarting["max_restarts"] = json!(1);
-    restarting["working_dir"] = json!(dir);
+    restarting["working_dir"] = json!(&dir);
     let started = attach(restarting);
+    operation_row(&host, &started["data"]["operation_id"], "assembly_committed");
+    fs::write(dir.join("exit"), "").unwrap();
     operation_row(&host, &started["data"]["operation_id"], "child_exit");
     let deadline = Instant::now() + Duration::from_secs(5);
     while snapshot("restart_probe")["data"]["pid"].is_number() {
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(20));
     }
+    fs::remove_file(dir.join("exit")).unwrap();
     fs::remove_dir(dir).unwrap();
     let is_restart_error = |row: &LogRecord| {
         row.lifecycle

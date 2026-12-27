@@ -2,7 +2,7 @@
 独立 Cargo crate，单层 AtelierDomain、snake_case、Tokio 异步；不链接内核私有实现。
 
 ## 安装
-从 [v0.0.9 发行页](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9) 下载 `atelier-sdk-0.0.9.crate` 并核对 SHA-256。在域的 Cargo 项目中执行 `tar -xzf atelier-sdk-0.0.9.crate`，再声明 `atelier-sdk = { path = "atelier-sdk-0.0.9" }`。路径相对于使用方的 Cargo.toml。这不是 crates.io 安装项。开发时需要 Rust/Cargo，运行编译后的业务域无需额外语言运行时；kernel_boot.json 的 command 指向可执行文件。
+从 [v0.0.9 发行页](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9) 下载 `atelier-sdk-0.0.9.crate` 并核对 SHA-256。在域的 Cargo 项目中执行 `tar -xzf atelier-sdk-0.0.9.crate`，再声明 `atelier-sdk = { path = "atelier-sdk-0.0.9" }`。路径相对于使用方的 Cargo.toml。这不是 crates.io 安装项。开发时需要 Rust/Cargo，运行编译后的业务域无需额外语言运行时；单域进程规格的 `command` 指向可执行文件。
 
 以下示例使用包含处理器契约的内核和 SDK，另需 `serde_json = "1"` 和 `tokio = { version = "1", features = ["macros", "rt-multi-thread"] }`。
 
