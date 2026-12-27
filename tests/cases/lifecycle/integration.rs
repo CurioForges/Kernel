@@ -716,6 +716,7 @@ fn test_unified_multi_state_logging_and_hub_logs_persistence() {
         done: false,
         state: None,
         source_instance: None,
+        lifecycle: None,
     });
 
     // 3. Log ephemeral progress: downloading weights
@@ -1471,14 +1472,13 @@ fn test_concurrent_multidomain_stress() {
 fn test_machine_constitution_checker_m1_to_m7() {
     let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
 
-    // 1. Repository's own `kernel_boot.json` and `domains/` must be 100% M1–M7 compliant
-    let repo_report = check_constitution(repo_root.join("kernel_boot.json"));
+    // 1. Repository domain sources must pass the static checks
+    let repo_report = check_constitution(repo_root.join("domains"));
     assert!(
         repo_report.is_ok(),
         "Expected 0 constitutional violations in repo, got: {:?}",
         repo_report.violations
     );
-    assert!(repo_report.checked_configs >= 1);
     assert!(repo_report.checked_files >= 4);
 
     // 2. Test M1, M4, M5, M6, M7 violations on synthetic broken variant
@@ -1488,11 +1488,11 @@ fn test_machine_constitution_checker_m1_to_m7() {
     let domains_dir = dir.join("domains");
     std::fs::create_dir_all(&domains_dir).unwrap();
 
-    // M6 violation: unknown field in `kernel_boot.json`
+    // M6 violation: unknown field in the process specification
     let unknown_field_cfg = dir.join("unknown_field.json");
     std::fs::write(
         &unknown_field_cfg,
-        r#"{"db_path": "./test.db", "unknown_option": 123, "domains": []}"#,
+        r#"{"domain_id":"order","command":"python3","unknown_option":123}"#,
     )
     .unwrap();
     let rep_m6 = check_constitution(&unknown_field_cfg);
@@ -1503,7 +1503,7 @@ fn test_machine_constitution_checker_m1_to_m7() {
     let bad_id_cfg = dir.join("bad_id.json");
     std::fs::write(
         &bad_id_cfg,
-        r#"{"db_path": "./test.db", "domains": [{"domain_id": "bad-domain", "command": "python3", "args": []}]}"#,
+        r#"{"domain_id":"bad-domain","command":"python3","args":[]}"#,
     )
     .unwrap();
     let rep_m1 = check_constitution(&bad_id_cfg);
@@ -1568,23 +1568,7 @@ const rawFd = process.env.ATELIER_IPC_READ_FD;
     )
     .unwrap();
 
-    let drift_cfg = dir.join("kernel_boot.json");
-    std::fs::write(
-        &drift_cfg,
-        r#"{
-            "db_path": "./drifted.db",
-            "domains": [
-                {
-                    "domain_id": "order",
-                    "command": "python3",
-                    "args": ["./domains/valid_order.py"]
-                }
-            ]
-        }"#,
-    )
-    .unwrap();
-
-    let rep_m7 = check_constitution(&drift_cfg);
+    let rep_m7 = atelier_kernel::check_constitution_with_db(&domains_dir, Some(&drifted_db));
     assert!(!rep_m7.is_ok());
     assert!(rep_m7.violations.iter().any(|v| v.rule == "M7"));
 
@@ -1602,22 +1586,7 @@ const rawFd = process.env.ATELIER_IPC_READ_FD;
         )
         .unwrap();
     }
-    let rows_cfg = dir.join("kernel_boot_rows.json");
-    std::fs::write(
-        &rows_cfg,
-        r#"{
-            "db_path": "./corrupt_rows.db",
-            "domains": [
-                {
-                    "domain_id": "order",
-                    "command": "python3",
-                    "args": ["./domains/valid_order.py"]
-                }
-            ]
-        }"#,
-    )
-    .unwrap();
-    let rep_rows = check_constitution(&rows_cfg);
+    let rep_rows = atelier_kernel::check_constitution_with_db(&domains_dir, Some(&rows_db));
     assert!(!rep_rows.is_ok(), "corrupt audit row must fail --check");
     assert!(
         rep_rows
@@ -1633,7 +1602,7 @@ const rawFd = process.env.ATELIER_IPC_READ_FD;
         conn.execute("UPDATE audit SET status='completed' WHERE message_id='bad'", [])
             .unwrap();
     }
-    let rep_rows_ok = check_constitution(&rows_cfg);
+    let rep_rows_ok = atelier_kernel::check_constitution_with_db(&domains_dir, Some(&rows_db));
     assert!(
         !rep_rows_ok
             .violations

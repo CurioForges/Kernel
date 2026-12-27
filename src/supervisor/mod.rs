@@ -1,7 +1,7 @@
 use crate::services::outbox;
 use crate::services::ports::{Forwarder, PortBinding, PrepareRelay};
 use crate::transactions::{Prepare, Publisher, TransactionError};
-use crate::diag::process_diagnostics::{ProcessDiagnostics, bounded, io_error};
+use crate::diag::process_diagnostics::{ProcessDiagnostics, io_error};
 use job::DomainTree;
 use std::collections::HashMap;
 use std::net::{SocketAddr, TcpListener};
@@ -15,11 +15,13 @@ use std::time::{Duration, Instant};
 use parking_lot::{Mutex, MutexGuard, RwLock};
 use serde_json::{Value, json};
 
-use crate::core::protocol::{KernelToDomainFrame, LogRecord};
+use crate::core::protocol::{KernelToDomainFrame, LogRecord, MAX_IPC_FRAME};
+use crate::services::events::{Fact, ObjectState};
 use crate::router::KernelRouter;
 
 pub mod client;
 pub mod config;
+pub(crate) mod assembly;
 pub(crate) mod job;
 #[cfg(target_os = "linux")]
 mod linux_guard;
@@ -39,6 +41,9 @@ struct CutoverFixture {
     terminate_relay: Option<SocketAddr>,
     before_publish: Option<BeforeCutover>,
     at_publish: Option<BeforeCutover>,
+    before_assembly_commit: Option<BeforeCutover>,
+    after_durable_decision: Option<BeforeCutover>,
+    reject_publication: bool,
     before_observation: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -57,7 +62,7 @@ pub(crate) fn configure_process_group(_command: &mut Command) {
 
 use crate::supervisor::client::DomainPipeClient;
 pub use crate::supervisor::config::{
-    DomainProcessSpec, DomainUpdateResult, KernelBootConfig, SupervisorError,
+    DomainProcessSpec, DomainUpdateResult, SupervisorError,
 };
 
 #[cfg(unix)]
@@ -65,7 +70,6 @@ unsafe extern "C" {
     fn fcntl(fd: std::os::raw::c_int, cmd: std::os::raw::c_int, ...) -> std::os::raw::c_int;
 }
 
-pub(crate) const MAX_IPC_FRAME: usize = 16 * 1024 * 1024;
 #[cfg(unix)]
 fn nonblocking<T: std::os::fd::AsRawFd>(io: &T) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
@@ -91,6 +95,10 @@ fn cancel_worker(handle: &thread::JoinHandle<()>) {
         CancelSynchronousIo(handle.as_raw_handle());
     }
 }
+fn bind_process_endpoint(path: &str, diagnostics: &ProcessDiagnostics) -> std::io::Result<crate::edge::endpoint::EndpointListener> {
+    crate::edge::endpoint::bind(path).inspect_err(|error| diagnostics.record_error("ipc_bind", error, true))
+}
+
 /// 在工作线程里接受端点并取出内核侧的一半（`in` 取写端、`out` 取读端）。
 /// accept 放在这里而不是 spawn 路径，避免「域没连上」阻塞 supervisor。
 ///
@@ -100,6 +108,7 @@ fn cancel_worker(handle: &thread::JoinHandle<()>) {
 fn accept_stream(
     mut listener: crate::edge::endpoint::EndpointListener,
     stop: &AtomicBool,
+    drain: Option<&AtomicBool>,
 ) -> std::io::Result<Option<crate::edge::endpoint::EndpointStream>> {
     #[cfg(unix)]
     listener.set_nonblocking(true)?;
@@ -109,8 +118,17 @@ fn accept_stream(
         }
         match listener.accept() {
             Ok(stream) => return Ok(Some(stream)),
+            #[cfg(windows)]
+            Err(error) if error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_OPERATION_ABORTED as i32)
+                && drain.is_some_and(|flag| flag.load(Ordering::Acquire)) =>
+            {
+                return Ok(None);
+            }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if drain.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                    return Ok(None);
+                }
                 thread::sleep(Duration::from_millis(5));
             }
             Err(error) => return Err(error),
@@ -122,7 +140,7 @@ fn accept_writer(
     listener: crate::edge::endpoint::EndpointListener,
     stop: &AtomicBool,
 ) -> std::io::Result<Option<crate::edge::endpoint::EndpointWriter>> {
-    let Some(stream) = accept_stream(listener, stop)? else {
+    let Some(stream) = accept_stream(listener, stop, None)? else {
         return Ok(None);
     };
     let (_reader, writer) = stream.into_split();
@@ -134,8 +152,9 @@ fn accept_writer(
 fn accept_reader(
     listener: crate::edge::endpoint::EndpointListener,
     stop: &AtomicBool,
+    drain: Option<&AtomicBool>,
 ) -> std::io::Result<Option<crate::edge::endpoint::EndpointReader>> {
-    let Some(stream) = accept_stream(listener, stop)? else {
+    let Some(stream) = accept_stream(listener, stop, drain)? else {
         return Ok(None);
     };
     let (reader, _writer) = stream.into_split();
@@ -144,7 +163,7 @@ fn accept_reader(
     Ok(Some(reader))
 }
 
-fn pump_lines<R: std::io::Read>(
+pub(crate) fn pump_lines<R: std::io::Read>(
     input: R,
     stop: &AtomicBool,
     drain: Option<&AtomicBool>,
@@ -282,12 +301,18 @@ struct ManagedProcess {
     /// 整棵进程树的边界。孙进程不会随 `Child::kill` 消失，也不会松开继承的输出管道。
     tree: DomainTree,
     diagnostics: Arc<ProcessDiagnostics>,
+    #[cfg(test)]
+    wait_failure: Option<std::io::Error>,
     exit_status: Option<std::process::ExitStatus>,
+    cleanup_requested: Option<Arc<ProcessDiagnostics>>,
     stop: Arc<AtomicBool>,
     drain: Arc<AtomicBool>,
     output: crate::services::outbox::PipeSender,
     workers: Vec<thread::JoinHandle<()>>,
+    output_workers: Vec<thread::JoinHandle<()>>,
+    output_stop: Arc<AtomicBool>,
     app_ready: Arc<AtomicBool>,
+    pending_assembly: Option<(DomainProcessSpec, bool)>,
     bindings: Vec<(Arc<Forwarder>, SocketAddr)>,
     ingress_active: bool,
 }
@@ -299,13 +324,21 @@ impl ManagedProcess {
         let output_failure = self.output.failure();
         if let Some(reason) = &output_failure {
             self.diagnostics
-                .record("outbox", json!({"message":bounded(reason)}), true);
+                .record_once("outbox", json!({"message":reason}), true);
         }
         if self.workers.first().is_some_and(|w| w.is_finished())
             || output_failure.is_some()
             || exited
         {
             self.drain.store(true, Ordering::Release);
+        }
+        // The startup can fail before connecting its reader. No buffered
+        // frames can drain through a listener that is still waiting for it.
+        #[cfg(windows)]
+        if self.exit_status.is_some() && self.pending_assembly.is_some() && !self.diagnostics.rx_connected()
+            && let Some(worker) = self.workers.get(1)
+        {
+            cancel_worker(worker);
         }
         self.workers.get(1).is_some_and(|w| w.is_finished())
     }
@@ -323,7 +356,11 @@ impl ManagedProcess {
                 #[cfg(target_os = "linux")]
                 self.tree.release();
                 self.exit_status = Some(status);
-                self.diagnostics.exit(status, false);
+                if let Some(cleanup) = &self.cleanup_requested {
+                    cleanup.exit(status, true);
+                } else {
+                    self.diagnostics.exit(status, false);
+                }
                 true
             }
             Some(Ok(None)) => false,
@@ -331,14 +368,19 @@ impl ManagedProcess {
                 #[cfg(target_os = "linux")]
                 self.tree.release();
                 self.diagnostics
-                    .record("child_poll", io_error(&error), true);
+                    .record_once("child_poll", io_error(&error), true);
                 true
             }
             None => true,
         }
     }
 
-    fn terminate(&mut self) {
+    fn terminate(&mut self) -> Option<std::io::Error> {
+        self.terminate_for(None)
+    }
+
+    fn terminate_for(&mut self, attempt: Option<&Arc<ProcessDiagnostics>>) -> Option<std::io::Error> {
+        let mut wait_error = None;
         // Observe natural exit before any administrative kill; cleanup is not the cause.
         self.observe_exit();
         // 端点断开与进程退出不同步：域关闭端点后立刻 exit 时，上面这一次 `try_wait`
@@ -357,45 +399,70 @@ impl ManagedProcess {
         for worker in &self.workers {
             cancel_worker(worker);
         }
+        let diagnostics = attempt.unwrap_or(&self.diagnostics);
         if let Some(child) = self.child.as_mut() {
             let cleanup = self.exit_status.is_none();
             if cleanup {
-                self.diagnostics
+                self.cleanup_requested.get_or_insert_with(|| diagnostics.clone());
+                diagnostics
                     .record("cleanup_requested", json!({"action":"terminate_tree"}), false);
                 // 先拆整棵树：孙进程继承着 stdout/stderr 写端，只杀直系子进程的话
                 // 下面的 worker.join() 会永远等不到 EOF，停了域却停不下来。
-                self.tree.terminate();
+                if let Err(error) = self.tree.terminate() {
+                    diagnostics.record_error("tree_terminate", &error, false);
+                }
                 #[cfg(not(target_os = "linux"))]
                 if let Err(error) = child.kill() {
-                    self.diagnostics
+                    diagnostics
                         .record("child_kill", io_error(&error), false);
                 }
             }
             loop {
-                match child.wait() {
+                #[cfg(test)]
+                let result = self.wait_failure.take().map_or_else(|| child.wait(), Err);
+                #[cfg(not(test))]
+                let result = child.wait();
+                match result {
                     Ok(status) => {
                         self.exit_status = Some(status);
-                        self.diagnostics.exit(status, cleanup);
+                        if cleanup && let Some(owner) = &self.cleanup_requested {
+                            owner.exit(status, true);
+                        }
                         self.child = None;
+                        #[cfg(windows)]
+                        self.tree.release();
                         break;
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(error) => {
-                        self.diagnostics
-                            .record("child_wait", io_error(&error), false);
+                        diagnostics
+                            .record_error("child_wait", &error, attempt.is_some());
+                        wait_error = Some(error);
                         break; // Preserve ownership for the supervisor's next cleanup attempt.
                     }
                 }
             }
         }
         for worker in self.workers.drain(..) {
-            join_worker_bounded(worker, self.pid);
+            if let Some(message) = join_worker_bounded(worker, self.pid) {
+                diagnostics
+                    .record("worker_join", json!({"message": message}), false);
+            }
         }
+        // Log readers reach EOF after the child/tree exits. They do not share the
+        // transport stop signal, which would discard output already in their pipes.
+        for worker in self.output_workers.drain(..) {
+            if let Some(message) = join_worker_bounded(worker, self.pid) {
+                self.output_stop.store(true, Ordering::Release);
+                diagnostics.record("worker_join", json!({"message": message}), false);
+            }
+        }
+        wait_error
     }
 }
 /// 有界 join：进程树拆掉后管道理应很快 EOF，但万一还有别处继承的句柄，
 /// 也不允许把「停域」永久卡死——超时只记录，线程留到句柄关闭时自然结束。
-fn join_worker_bounded(worker: thread::JoinHandle<()>, pid: u32) {
+fn join_worker_bounded(worker: thread::JoinHandle<()>, pid: u32) -> Option<&'static str> {
     let (done, wait) = mpsc::channel();
     let _ = thread::Builder::new()
         .name(format!("kernel-join-{pid}"))
@@ -404,9 +471,9 @@ fn join_worker_bounded(worker: thread::JoinHandle<()>, pid: u32) {
             let _ = done.send(panicked);
         });
     match wait.recv_timeout(Duration::from_secs(5)) {
-        Ok(true) => eprintln!("kernel worker panicked for pid {pid}"),
-        Ok(false) => {}
-        Err(_) => eprintln!("kernel worker for pid {pid} did not finish after tree termination"),
+        Ok(true) => Some("worker panicked"),
+        Ok(false) => None,
+        Err(_) => Some("worker did not finish after tree termination"),
     }
 }
 
@@ -417,6 +484,9 @@ impl Drop for ManagedProcess {
 }
 pub(crate) struct DomainState {
     spec: DomainProcessSpec,
+    assembled: bool,
+    assembly_blocked: bool,
+    assembly_operation: Option<uuid::Uuid>,
     process: Option<ManagedProcess>,
     forwarders: HashMap<String, (PortBinding, Arc<Forwarder>)>,
     retiring: Vec<RetiringProcess>,
@@ -428,6 +498,10 @@ pub(crate) struct DomainState {
     restart_at: Option<Instant>,
 }
 impl DomainState {
+    pub(crate) fn operation_id(&self) -> Option<uuid::Uuid> {
+        self.process.as_ref().map(|process| process.diagnostics.id).or(self.assembly_operation)
+    }
+
     fn take_for_cleanup(&mut self) -> Option<ManagedProcess> {
         let process = self.process.take()?;
         self.cleanup_pid = Some(process.pid);
@@ -459,14 +533,28 @@ impl DomainState {
         // launch stores bindings in the order of the installed spec.
         self.spec.ports.iter().zip(&process.bindings)
             .filter(|(_, (relay, backend))| process.ingress_active || relay.forwards_to(*backend))
-            .map(|(binding, (_, backend))| json!({
-                "name": binding.name,
-                "service_listen": binding.listen,
-                "internal_bind": backend,
-            }))
+            .map(|(binding, (_, backend))| managed_port(binding, *backend))
+            .collect()
+    }
+
+    pub(crate) fn port_event_snapshot(&self, domain: &str, instance: u64) -> Vec<ObjectState> {
+        self.active_managed_ports(instance)
+            .into_iter()
+            .map(|port| port_event_object(domain, instance, port))
             .collect()
     }
 }
+
+fn managed_port(binding: &PortBinding, backend: std::net::SocketAddr) -> Value {
+    json!({"name": binding.name, "service_listen": binding.listen, "internal_bind": backend})
+}
+
+fn port_event_object(domain: &str, instance: u64, mut port: Value) -> ObjectState {
+    let id = json!({"domain_id": domain, "name": port["name"]});
+    port["instance_id"] = json!(instance);
+    ObjectState { object_type: "port_binding", id, state: port }
+}
+
 struct DomainControl {
     operation: Mutex<Option<Publisher>>,
     state: Mutex<DomainState>,
@@ -476,11 +564,14 @@ struct DomainControl {
 pub(crate) enum DetachOutcome {
     UnknownDomain,
     CleanupIncomplete,
+    AssemblyPersistenceFailed,
+    AssemblyOutcomeUnknown,
     Detached { was_running: bool },
 }
 
 struct RetiringProcess {
     process: ManagedProcess,
+    diagnostics: Arc<ProcessDiagnostics>,
     deadline: Instant,
 }
 struct DomainSupervisorInner {
@@ -488,15 +579,8 @@ struct DomainSupervisorInner {
     cutover_fixture: Mutex<Option<CutoverFixture>>,
     #[cfg(target_os = "linux")]
     launcher: linux_launcher::DomainLauncher,
-    boot_config_path: RwLock<Option<std::path::PathBuf>>,
-    /// **文件装配**的域 id（`boot_from_config` 里登记）。
-    ///
-    /// 它决定无 spec 更新的规格来源：文件装配的域必须重读启动文件（宪法要求，
-    /// 文件里删掉该域 = 明确失败并保留旧代际）；运行期动态接入的域不在文件里，
-    /// 只能落回内存规格。没有这个集合就无法区分"被删掉了"和"本来就不在文件里"。
-    boot_domains: RwLock<std::collections::HashSet<String>>,
-    /// C4 项目根；spawn 时给域注入 `ATELIER_FILES_ROOT=<root>/<domain>`。
-    files_root: RwLock<Option<std::path::PathBuf>>,
+    files_root: Option<std::path::PathBuf>,
+    assembly: Option<assembly::AssemblyStore>,
     router: Arc<KernelRouter>,
     domains: RwLock<HashMap<String, Arc<DomainControl>>>,
     shutdown: Arc<AtomicBool>,
@@ -528,20 +612,21 @@ impl DomainSupervisorInner {
     }
     fn ensure(&self, spec: &DomainProcessSpec) -> Result<Arc<DomainControl>, SupervisorError> {
         Self::validate_spec(spec)?;
+        Ok(self.ensure_control(spec))
+    }
+
+    fn ensure_control(&self, spec: &DomainProcessSpec) -> Arc<DomainControl> {
         let mut domains = self.domains.write();
-        if domains.len() >= 1024 && !domains.contains_key(&spec.domain_id) {
-            return Err(SupervisorError::SpawnFailed {
-                domain: spec.domain_id.clone(),
-                source: std::io::Error::other("kernel managed domain registry capacity exhausted"),
-            });
-        }
-        Ok(domains
+        domains
             .entry(spec.domain_id.clone())
             .or_insert_with(|| {
                 Arc::new(DomainControl {
                     operation: Mutex::new(None),
                     state: Mutex::new(DomainState {
                         spec: spec.clone(),
+                        assembled: false,
+                        assembly_blocked: false,
+                        assembly_operation: None,
                         process: None,
                         forwarders: HashMap::new(),
                         retiring: Vec::new(),
@@ -553,7 +638,7 @@ impl DomainSupervisorInner {
                     }),
                 })
             })
-            .clone())
+            .clone()
     }
     /// 命名端点版 spawn：两条单向管道，`in`（内核→域，域只读）、`out`（域→内核，域只写）。
     /// 单向管道避免 Windows 上「同一句柄并发阻塞读 + 写」的串行化死锁。
@@ -561,6 +646,7 @@ impl DomainSupervisorInner {
         &self,
         domain_id: &str,
         spec: &DomainProcessSpec,
+        diagnostics: &ProcessDiagnostics,
     ) -> Result<
         (
             Child,
@@ -574,14 +660,11 @@ impl DomainSupervisorInner {
         let nonce = &nonce[..8];
         let in_path = crate::edge::endpoint::endpoint_path(domain_id, &format!("{nonce}-in"));
         let out_path = crate::edge::endpoint::endpoint_path(domain_id, &format!("{nonce}-out"));
-        let in_listener = crate::edge::endpoint::bind(&in_path).map_err(|source| SupervisorError::SpawnFailed {
-            domain: domain_id.to_string(),
-            source,
-        })?;
-        let out_listener = crate::edge::endpoint::bind(&out_path).map_err(|source| SupervisorError::SpawnFailed {
-            domain: domain_id.to_string(),
-            source,
-        })?;
+        let bind = |path| bind_process_endpoint(path, diagnostics).map_err(|source| {
+            SupervisorError::SpawnFailed { domain: domain_id.to_string(), source }
+        });
+        let in_listener = bind(&in_path)?;
+        let out_listener = bind(&out_path)?;
 
         let configure_cmd = |cmd: &mut Command| {
             cmd.args(&spec.args)
@@ -602,7 +685,7 @@ impl DomainSupervisorInner {
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
-            if let Some(root) = self.files_root.read().as_ref() {
+            if let Some(root) = self.files_root.as_ref() {
                 let domain_root = root.join(&spec.domain_id);
                 let _ = std::fs::create_dir_all(&domain_root);
                 cmd.env("ATELIER_FILES_ROOT", domain_root.to_string_lossy().to_string());
@@ -627,9 +710,12 @@ impl DomainSupervisorInner {
             let tree = DomainTree::attach(&child, spec.windows_job);
             (child, tree)
         });
-        let (child, tree) = spawned.map_err(|source| SupervisorError::SpawnFailed {
-            domain: domain_id.to_string(),
-            source,
+        let (child, tree) = spawned.map_err(|source| {
+            diagnostics.record_error("process_spawn", &source, true);
+            SupervisorError::SpawnFailed {
+                domain: domain_id.to_string(),
+                source,
+            }
         })?;
 
         // 端点接受下沉到工作线程：spawn 只做生命周期挂接，不等域连上来。
@@ -642,8 +728,21 @@ impl DomainSupervisorInner {
         control: &DomainControl,
         spec: &DomainProcessSpec,
         candidate: bool,
+        diagnostics: &Arc<ProcessDiagnostics>,
+    ) -> Result<ManagedProcess, SupervisorError> {
+        self.launch_process(control, spec, candidate, false, diagnostics)
+    }
+
+    fn launch_process(
+        &self,
+        control: &DomainControl,
+        spec: &DomainProcessSpec,
+        candidate: bool,
+        notify_assembly: bool,
+        diagnostics: &Arc<ProcessDiagnostics>,
     ) -> Result<ManagedProcess, SupervisorError> {
         let id = &spec.domain_id;
+
         let mut child_spec = spec.clone();
         child_spec.env.remove("ATELIER_PORT_BINDINGS");
         child_spec.env.remove("ATELIER_MANAGED_READY");
@@ -701,29 +800,37 @@ impl DomainSupervisorInner {
                 .env
                 .insert("ATELIER_MANAGED_READY".into(), "1".into());
         }
-        let (mut child, tree, in_listener, out_listener) = self.spawn_child_endpoint(id, &child_spec)?;
+        let (mut child, tree, in_listener, out_listener) =
+            self.spawn_child_endpoint(id, &child_spec, diagnostics)?;
         let pid = child.id();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let (sender, inbox) =
-            outbox::channel(self.router.ledger().db_conn.as_ref().unwrap().clone());
+            outbox::ipc_channel(self.router.ledger().db_conn.as_ref().unwrap().clone());
         let generation = if candidate {
             self.router.attach_candidate_pipe(id, sender.clone())
         } else {
             self.router.attach_domain_pipe(id, sender.clone())
         };
+        diagnostics.bind(pid, generation);
         let mut process = ManagedProcess {
             instance_id: generation,
             pid,
             child: Some(child),
             tree,
-            diagnostics: Arc::new(ProcessDiagnostics::new(id, pid, generation)),
+            diagnostics: diagnostics.clone(),
+            #[cfg(test)]
+            wait_failure: None,
             exit_status: None,
+            cleanup_requested: None,
             stop: Arc::new(AtomicBool::new(false)),
             drain: Arc::new(AtomicBool::new(false)),
             output: sender,
             workers: Vec::new(),
+            output_workers: Vec::new(),
+            output_stop: Arc::new(AtomicBool::new(false)),
             app_ready: Arc::new(AtomicBool::new(false)),
+            pending_assembly: None,
             bindings,
             ingress_active: false,
         };
@@ -741,6 +848,7 @@ impl DomainSupervisorInner {
             let drain = process.drain.clone();
             let diagnostics = process.diagnostics.clone();
             let output = process.output.clone();
+            let delivery_router = Arc::downgrade(&self.router);
             process.workers.push(
                 thread::Builder::new()
                     .name(format!("kernel-tx-{id}-{generation}"))
@@ -749,29 +857,34 @@ impl DomainSupervisorInner {
                             Ok(Some(writer)) => writer,
                             Ok(None) => return,
                             Err(error) => {
-                                diagnostics.record("tx_accept", io_error(&error), true);
+                                if !stop.load(Ordering::Acquire) {
+                                    diagnostics.record("tx_accept", io_error(&error), true);
+                                }
                                 drain.store(true, Ordering::Release);
                                 return;
                             }
                         };
+                        diagnostics.connected(true);
                         while !stop.load(Ordering::Acquire) {
                             match inbox.recv_timeout(Duration::from_millis(50)) {
                                 Ok(frame) => {
-                                    if let Err(error) = write_frame(&mut tx, &frame, &stop) {
+                                    let send = delivery_router.upgrade()
+                                        .is_some_and(|router| router.delivery_is_live(&frame));
+                                    if send && let Err(error) = write_frame(&mut tx, &frame, &stop) {
                                         if !stop.load(Ordering::Acquire) {
                                             diagnostics.record("tx_write", io_error(&error), true);
                                         }
                                         break;
                                     }
                                     if let Err(error) = inbox.acknowledge() {
-                                        diagnostics.record("tx_acknowledge", json!({"message":bounded(error.0)}), true);
+                                        diagnostics.record("tx_acknowledge", json!({"message":error.0}), true);
                                         break;
                                     }
                                 }
                                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                                 Err(_) => {
                                     if !stop.load(Ordering::Acquire) {
-                                        diagnostics.record("outbox", json!({"message":bounded(output.failure().unwrap_or_else(|| "output queue disconnected".into()))}), true);
+                                        diagnostics.record_once("outbox", json!({"message":output.failure().unwrap_or_else(|| "output queue disconnected".into())}), true);
                                     }
                                     break;
                                 }
@@ -792,15 +905,39 @@ impl DomainSupervisorInner {
                 thread::Builder::new()
                     .name(format!("kernel-rx-{id}-{generation}"))
                     .spawn(move || {
-                        let rx = match accept_reader(out_listener, &stop) {
+                        let mut scheduled = false;
+                        let mut schedule_assembly = || {
+                            if !notify_assembly || scheduled || !app_ready.load(Ordering::Acquire) {
+                                return;
+                            }
+                            let Some(router) = weak.upgrade() else { return };
+                            if !router.is_candidate_ready(&domain, generation) {
+                                return;
+                            }
+                            let owner = Arc::downgrade(&router);
+                            let domain = domain.clone();
+                            scheduled = true;
+                            if let Err(error) = router.spawn_lifecycle(move || {
+                                if let Some(supervisor) = owner.upgrade().and_then(|router| router.supervisor()) {
+                                    supervisor.finish_pending_assembly(&domain, generation);
+                                }
+                            }) {
+                                diagnostics.record_error("assembly_worker", &error, true);
+                                drain.store(true, Ordering::Release);
+                            }
+                        };
+                        let rx = match accept_reader(out_listener, &stop, notify_assembly.then_some(drain.as_ref())) {
                             Ok(Some(reader)) => reader,
                             Ok(None) => return,
                             Err(error) => {
-                                diagnostics.record("rx_accept", io_error(&error), true);
+                                if !stop.load(Ordering::Acquire) {
+                                    diagnostics.record("rx_accept", io_error(&error), true);
+                                }
                                 drain.store(true, Ordering::Release);
                                 return;
                             }
                         };
+                        diagnostics.connected(false);
                         let result = pump_lines(rx, &stop, Some(&drain), |line| {
                             if line.len() < 8192 || (!app_ready.load(Ordering::Acquire)
                                 && line.contains("\"storage_associations\"")) {
@@ -809,7 +946,7 @@ impl DomainSupervisorInner {
                                         && (line.len() < 8192 || (value.get("storage_associations").is_some()
                                             && value.get("error").and_then(Value::as_str).is_none())) {
                                         if let Some(error)=value.get("error").and_then(Value::as_str) {
-                                            diagnostics.record("application_startup",json!({"message":bounded(error)}),true);
+                                            diagnostics.record("application_startup",json!({"message":error}),true);
                                             drain.store(true,Ordering::Release);
                                         } else if !app_ready.load(Ordering::Acquire) {
                                             let declaration = if line.len() <= 256 * 1024 {
@@ -822,7 +959,10 @@ impl DomainSupervisorInner {
                                             if !has_declaration {
                                                 app_ready.store(true, Ordering::Release);
                                                 // A managed handoff treats an empty candidate slot as omission.
-                                                if candidate { return; }
+                                                if candidate {
+                                                    schedule_assembly();
+                                                    return;
+                                                }
                                             }
                                             let Some(router) = weak.upgrade() else {
                                                 app_ready.store(true, Ordering::Release);
@@ -846,16 +986,19 @@ impl DomainSupervisorInner {
                                                     }).to_string());
                                                 }
                                             }
+                                            schedule_assembly();
                                         }
                                         return;
                                     }
                                 }
                             }
                             if let Some(router) = weak.upgrade() {
-                                router.handle_raw_pipe_line_for_instance(&domain, generation, line);
+                                router.handle_managed_pipe_line(&domain, generation, line, &diagnostics);
                             }
+                            schedule_assembly();
                         });
                         if !stop.load(Ordering::Acquire) {
+                            drain.store(true, Ordering::Release);
                             // Only the synthesized drain marker is secondary; retain real
                             // read/decoding errors even when a concurrent drain has begun.
                             let draining = matches!(&result, Err(error) if error.to_string() == "domain transport ended after draining buffered frames");
@@ -890,32 +1033,47 @@ impl DomainSupervisorInner {
             ] {
                 if let Some(input) = input {
                     let weak = Arc::downgrade(&self.router);
-                    let stop = process.stop.clone();
+                    let stop = process.output_stop.clone();
                     let domain = id.clone();
-                    process.workers.push(
+                    let diagnostics = process.diagnostics.clone();
+                    process.output_workers.push(
                         thread::Builder::new()
                             .name(format!("kernel-{label}-{id}-{generation}"))
                             .spawn(move || {
                                 let result = pump_lines_lossy(input, &stop, None, |text| {
+                                    let text = text.trim_end();
+
                                     if let Some(router) = weak.upgrade() {
-                                        router.logger().reinject(LogRecord {
-                                            source_domain: Some(domain.clone()),
-                                            component: domain.clone(),
-                                            layer: "SUBPROCESS".into(),
-                                            level: if label == "stderr" {
-                                                "WARNING"
-                                            } else {
-                                                "INFO"
-                                            }
-                                            .into(),
-                                            message: text.trim_end().into(),
-                                            ..LogRecord::default()
-                                        });
+                                        router.logger().reinject_from(
+                                            LogRecord {
+                                                source_domain: Some(domain.clone()),
+                                                component: domain.clone(),
+                                                layer: "SUBPROCESS".into(),
+                                                level: if label == "stderr" {
+                                                    "WARNING"
+                                                } else {
+                                                    "INFO"
+                                                }
+                                                .into(),
+                                                message: text.into(),
+                                                lifecycle: Some(diagnostics.lifecycle(label)),
+                                                ..LogRecord::default()
+                                            },
+                                            Some(generation),
+                                        );
                                     }
                                 });
                                 if let Err(error) = result {
                                     if !stop.load(Ordering::Acquire) {
-                                        eprintln!("kernel {domain} {label} reader failed: {error}");
+                                        diagnostics.record(
+                                            if label == "stderr" {
+                                                "stderr_read"
+                                            } else {
+                                                "stdout_read"
+                                            },
+                                            io_error(&error),
+                                            false,
+                                        );
                                     }
                                 }
                             })?,
@@ -925,6 +1083,7 @@ impl DomainSupervisorInner {
             Ok(())
         })();
         if let Err(source) = result {
+            diagnostics.record_error("worker_start", &source, true);
             if candidate {
                 self.router.abort_candidate(id, generation);
             } else {
@@ -939,6 +1098,7 @@ impl DomainSupervisorInner {
                 source,
             });
         }
+        diagnostics.record("process_spawned", json!({}), false);
         Ok(process)
     }
     fn stop_owned(
@@ -947,32 +1107,87 @@ impl DomainSupervisorInner {
         control: &DomainControl,
         mut process: ManagedProcess,
         reason: &str,
+        operation: Option<&ProcessDiagnostics>,
     ) -> bool {
+        let attempt = operation.map(|op| op.for_process(process.pid, process.instance_id));
+        let pending = process.pending_assembly.take();
+        if pending.is_some() {
+            self.router.abort_candidate(id, process.instance_id);
+        }
         for (relay, _) in &process.bindings {
-            let _ = relay.switch(None);
+            if let Err(error) = relay.switch(None) {
+                attempt.as_ref().unwrap_or(&process.diagnostics)
+                    .record_error("ingress_cleanup", &error, false);
+            }
         }
         if control.state.lock().stopped {
             self.router
-                .mark_domain_stopped_for_instance(id, Some(process.instance_id), reason);
+                .mark_domain_stopped_for_instance(id, pending.is_none().then_some(process.instance_id), reason);
+            if pending.is_some() {
+                process.diagnostics.record("assembly_cancelled", json!({}), false);
+            }
+        } else if pending.is_some() {
+            process.diagnostics.record("assembly_failed", json!({"reason":reason}), true);
+            self.router.record_spawn_failure(id, reason);
         } else {
             self.router
                 .mark_domain_faulted_for_instance(id, Some(process.instance_id), reason);
         }
-        process.terminate();
+        process.terminate_for(attempt.as_ref());
         self.router
             .logger()
             .clear_instance_progress(id, process.instance_id);
         // No state/router locks are held while killing, waiting, or joining workers.
-        let mut state = control.state.lock();
         if process.child.is_some() {
-            state.process = Some(process);
+            if let (Some(operation), Some(attempt)) = (operation, attempt.as_ref()) {
+                operation.adopt_cleanup_failure(attempt);
+            }
+            control.state.lock().process = Some(process);
             false
         } else {
-            state.cleanup_pid = None;
+            control.state.lock().cleanup_pid = None;
             true
         }
     }
-    fn reap_retiring(&self, id: &str, control: &DomainControl, force: bool) {
+
+    fn discard_candidate(&self, id: &str, control: &DomainControl, mut candidate: ManagedProcess) {
+        let generation = candidate.instance_id;
+        self.router.abort_candidate(id, generation);
+        candidate.terminate();
+        self.router.logger().clear_instance_progress(id, generation);
+        if candidate.child.is_some() {
+            let diagnostics = candidate.diagnostics.clone();
+            control.state.lock().retiring.push(RetiringProcess {
+                process: candidate,
+                diagnostics,
+                deadline: Instant::now(),
+            });
+        }
+        let unused = {
+            let mut state = control.state.lock();
+            let mut unused = Vec::new();
+            if state.process.is_none() {
+                let keep = state.assembled.then(|| state.spec.ports.clone()).unwrap_or_default();
+                state.forwarders.retain(|_, (binding, forwarder)| {
+                    if keep.contains(binding) {
+                        true
+                    } else {
+                        unused.push(forwarder.clone());
+                        false
+                    }
+                });
+            }
+            unused
+        };
+        drop(unused);
+    }
+    fn reap_retiring(
+        &self,
+        id: &str,
+        control: &DomainControl,
+        force: bool,
+        operation: Option<&ProcessDiagnostics>,
+    ) {
         let mut retiring = std::mem::take(&mut control.state.lock().retiring);
         if retiring.is_empty() {
             return;
@@ -990,7 +1205,13 @@ impl DomainSupervisorInner {
             }
             let instance = old.process.instance_id;
             self.router.cleanup_draining_instance(id, instance);
-            old.process.terminate();
+            let attempt = operation.map(|op| op.for_process(old.process.pid, instance));
+            old.process.terminate_for(Some(attempt.as_ref().unwrap_or(&old.diagnostics)));
+            if old.process.child.is_some()
+                && let (Some(operation), Some(attempt)) = (operation, attempt.as_ref())
+            {
+                operation.adopt_cleanup_failure(attempt);
+            }
             self.router.logger().clear_instance_progress(id, instance);
             old.process.child.is_some()
         });
@@ -1030,8 +1251,10 @@ impl DomainSupervisorInner {
                 // The installed process owns ingress activation, including while a
                 // candidate waits for readiness. Detach takes that process under this lock.
                 let mut state = control.state.lock();
-                if let Some(process) = state.process.as_mut() {
+                let DomainState { spec, process, .. } = &mut *state;
+                if let Some(process) = process {
                     if !process.ingress_active
+                        && process.pending_assembly.is_none()
                         && !process.bindings.is_empty()
                         && process.app_ready.load(Ordering::Acquire)
                         && self.router.domain_status(&id) == Some(crate::core::protocol::DomainStatus::Active)
@@ -1039,7 +1262,22 @@ impl DomainSupervisorInner {
                         let switched = process
                             .bindings
                             .iter()
-                            .all(|(relay, backend)| relay.switch(Some(*backend)).is_ok());
+                            .zip(&spec.ports)
+                            .all(|((relay, backend), binding)| {
+                                let changed = !relay.forwards_to(*backend);
+                                if relay.switch(Some(*backend)).is_err() {
+                                    return false;
+                                }
+                                if changed {
+                                    let instance = process.instance_id;
+                                    self.router.domain_events().publish(&[(&id, instance)], Fact {
+                                        event_type: "PortBindingChanged",
+                                        cause: "backend_activated",
+                                        object: port_event_object(&id, instance, managed_port(binding, *backend)),
+                                    });
+                                }
+                                true
+                            });
                         process.ingress_active = switched;
                     }
                 }
@@ -1058,7 +1296,7 @@ impl DomainSupervisorInner {
                 .and_then(|owner| owner.view().pin().map(|version| (version, owner)));
             let forwarders: Vec<_> = {
                 let state = control.state.lock();
-                state.forwarders.values().map(|(_, relay)| {
+                state.forwarders.values().filter(|_| !state.stopped).map(|(_, relay)| {
                     let backend = if let Some(process) = state.process.as_ref().filter(|process| process.ingress_active) {
                         process.bindings.iter().find(|(binding, _)| Arc::ptr_eq(binding, relay)).map(|(_, backend)| *backend)
                     } else if publication.is_some() && state.process.is_none() {
@@ -1071,10 +1309,12 @@ impl DomainSupervisorInner {
             };
             for (relay, backend) in forwarders {
                 if let Err(error) = relay.ensure_alive(publication, backend) {
-                    eprintln!("kernel port forwarder recovery failed: {error}");
+                    let diagnostics = control.state.lock().process.as_ref().map(|p| p.diagnostics.clone())
+                        .unwrap_or_else(|| ProcessDiagnostics::operation(self.router.logger(), "port_recovery", Some(&id)));
+                    diagnostics.record_error("port_recovery", &error, false);
                 }
             }
-            self.reap_retiring(&id, &control, false);
+            self.reap_retiring(&id, &control, false, None);
             let failed = {
                 let mut state = control.state.lock();
                 let faulted =
@@ -1082,15 +1322,21 @@ impl DomainSupervisorInner {
                 if state
                     .process
                     .as_mut()
-                    .is_some_and(|p| faulted || p.exited())
+                    .is_some_and(|p| (faulted && p.pending_assembly.is_none()) || p.exited())
                 {
                     state.take_for_cleanup()
                 } else {
                     None
                 }
             };
-            if let Some(process) = failed {
-                if !self.stop_owned(&id, &control, process, "domain disconnected") {
+            if let Some(mut process) = failed {
+                process.observe_exit();
+                if !process.diagnostics.has_fault() {
+                    process
+                        .diagnostics
+                        .record("process_disconnected", json!({}), true);
+                }
+                if !self.stop_owned(&id, &control, process, "domain disconnected", None) {
                     continue;
                 }
                 let mut state = control.state.lock();
@@ -1100,7 +1346,9 @@ impl DomainSupervisorInner {
                 {
                     state.restart_count = 0;
                 }
-                if !state.stopped && state.spec.auto_restart {
+                if !state.stopped && state.spec.auto_restart
+                    && (self.assembly.is_none() || state.assembled)
+                {
                     // Public counter includes the final denied restart attempt, as before.
                     state.restart_count = state.restart_count.saturating_add(1);
                     if state
@@ -1124,15 +1372,19 @@ impl DomainSupervisorInner {
                 }
             };
             if let Some(spec) = restart {
-                match self.launch(&control, &spec, false) {
-                    Ok(process) => {
+                let diagnostics = ProcessDiagnostics::operation(self.router.logger(), "auto_restart", Some(&id));
+                match self.launch_supervised(&control, &spec, false, &diagnostics) {
+
+        Ok(process) => {
                         let mut s = control.state.lock();
                         s.process = Some(process);
                         s.last_spawn = Some(Instant::now());
                     }
                     Err(error) => {
-                        eprintln!("kernel auto-restart {id} failed: {error}");
                         self.router.record_spawn_failure(&id, &error.to_string());
+                        if !diagnostics.has_fault() {
+                            diagnostics.record_error("launch", &error, true);
+                        }
                         let mut s = control.state.lock();
                         s.restart_count = s.restart_count.saturating_add(1);
                         if s.spec.max_restarts.is_none_or(|max| s.restart_count <= max) {
@@ -1145,6 +1397,21 @@ impl DomainSupervisorInner {
             }
         }
     }
+
+    fn launch_supervised(
+        &self,
+        control: &DomainControl,
+        spec: &DomainProcessSpec,
+        save: bool,
+        diagnostics: &Arc<ProcessDiagnostics>,
+    ) -> Result<ManagedProcess, SupervisorError> {
+        let staged = self.assembly.is_some();
+        let mut process = self.launch_process(control, spec, staged, staged, diagnostics)?;
+        if staged {
+            process.pending_assembly = Some((spec.clone(), save));
+        }
+        Ok(process)
+    }
 }
 /// Owns its monitor. The monitor holds only a Weak reference and exits before process teardown.
 pub struct DomainSupervisor {
@@ -1153,14 +1420,21 @@ pub struct DomainSupervisor {
 }
 impl DomainSupervisor {
     pub fn new(router: Arc<KernelRouter>) -> Self {
+        Self::with_assembly(router, None, None)
+    }
+
+    pub(crate) fn with_assembly(
+        router: Arc<KernelRouter>,
+        files_root: Option<std::path::PathBuf>,
+        assembly: Option<assembly::AssemblyStore>,
+    ) -> Self {
         let inner = Arc::new(DomainSupervisorInner {
             #[cfg(test)]
             cutover_fixture: Mutex::new(None),
             #[cfg(target_os = "linux")]
             launcher: linux_launcher::DomainLauncher::default(),
-            boot_config_path: RwLock::new(None),
-            boot_domains: RwLock::new(std::collections::HashSet::new()),
-            files_root: RwLock::new(None),
+            files_root,
+            assembly,
             router,
             domains: RwLock::new(HashMap::new()),
             shutdown: Arc::new(AtomicBool::new(false)),
@@ -1191,6 +1465,10 @@ impl DomainSupervisor {
     pub(crate) fn is_shutting_down(&self) -> bool {
         self.inner.shutdown.load(Ordering::Acquire)
     }
+
+    pub(crate) fn persists_assembly(&self) -> bool {
+        self.inner.assembly.is_some()
+    }
     pub(crate) fn shutdown(&self) {
         self.inner.shutdown.store(true, Ordering::Release);
         if let Some(worker) = self.monitor.lock().take() {
@@ -1204,8 +1482,9 @@ impl DomainSupervisor {
             let Some(_operation) = self.inner.lock_operation(&id, &control) else {
                 continue;
             };
-            self.stop_locked(&id, &control, "domain stopped by kernel supervisor");
-            self.inner.reap_retiring(&id, &control, true);
+            let diagnostics = ProcessDiagnostics::operation(self.router().logger(), "shutdown", Some(&id));
+            self.stop_locked(&id, &control, "domain stopped by kernel supervisor", Some(&diagnostics));
+            self.inner.reap_retiring(&id, &control, true, Some(&diagnostics));
             let forwarders = std::mem::take(&mut control.state.lock().forwarders);
             drop(forwarders);
         }
@@ -1218,6 +1497,68 @@ impl DomainSupervisor {
             });
         }
         Ok(())
+    }
+
+    fn require_assembly_access(
+        &self,
+        domain: &str,
+        control: &DomainControl,
+        needs_spec: bool,
+    ) -> Result<(), SupervisorError> {
+        let state = control.state.lock();
+        if state.assembly_blocked {
+            return Err(SupervisorError::AssemblyOutcomeUnknown { sqlite_code: None });
+        }
+        if needs_spec && self.inner.assembly.is_some() && !state.assembled {
+            return Err(SupervisorError::UnknownDomainSpec(domain.into()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn recover_assembly(&self) -> Result<(), crate::StorageError> {
+        let Some(assembly) = &self.inner.assembly else { return Ok(()) };
+        let specs = assembly.load()?;
+        let domains: Vec<_> = specs.into_iter().map(|spec| {
+            let control = self.inner.ensure_control(&spec);
+            control.state.lock().assembled = true;
+            (spec, control)
+        }).collect();
+        for (spec, control) in domains {
+            let id = spec.domain_id.clone();
+            let _operation = control.operation.lock();
+            let diagnostics = ProcessDiagnostics::operation(self.router().logger(), "restore", Some(&id));
+            let result = DomainSupervisorInner::validate_spec(&spec)
+                .and_then(|()| self.spawn_locked(&control, spec, false, &diagnostics));
+            if let Err(error) = result {
+                diagnostics.record_error("restore_failed", &error, true);
+                self.inner.router.record_spawn_failure(&id, "domain recovery failed");
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_pending_assembly(&self, id: &str, generation: u64) {
+        let Some(control) = self.inner.control(id) else { return };
+        let Some(mut operation) = self.inner.lock_operation(id, &control) else { return };
+        if self.is_shutting_down() {
+            return;
+        }
+        let (process, spec, save) = {
+            let mut state = control.state.lock();
+            let Some(process) = state.process.as_mut().filter(|process| process.instance_id == generation) else {
+                return;
+            };
+            let Some((spec, save)) = process.pending_assembly.take() else { return };
+            (state.take_for_cleanup().unwrap(), spec, save)
+        };
+        let _ = self.commit_candidate(&control, &mut operation, spec, process, save);
+        control.state.lock().cleanup_pid = None;
+    }
+
+    fn fence_assembly(&self, id: &str, control: &DomainControl, diagnostics: &ProcessDiagnostics) {
+        control.state.lock().assembly_blocked = true;
+        self.stop_locked(id, control, "assembly outcome requires reopening the database", Some(diagnostics));
+        self.inner.reap_retiring(id, control, true, Some(diagnostics));
     }
     pub fn router(&self) -> &Arc<KernelRouter> {
         &self.inner.router
@@ -1232,24 +1573,20 @@ impl DomainSupervisor {
             .control(id)
             .map_or(0, |c| c.state.lock().restart_count)
     }
-    pub fn boot_from_config(
-        &self,
-        config: &KernelBootConfig,
-    ) -> Vec<(String, Result<u32, SupervisorError>)> {
-        *self.inner.boot_config_path.write() = config.source_path.clone();
-        *self.inner.files_root.write() = Some(std::path::PathBuf::from(&config.project_root));
-        *self.inner.boot_domains.write() = config
-            .domains
-            .iter()
-            .map(|spec| spec.domain_id.clone())
-            .collect();
-        config
-            .domains
-            .iter()
-            .map(|s| (s.domain_id.clone(), self.spawn_process_domain(s.clone())))
-            .collect()
-    }
     pub fn respawn_domain(&self, id: &str) -> Result<u32, SupervisorError> {
+        let diagnostics = ProcessDiagnostics::operation(self.router().logger(), "restart", Some(id));
+        self.respawn_operation(id, &diagnostics).inspect_err(|error| {
+            if !diagnostics.has_fault() {
+                diagnostics.record_error("restart", error, true);
+            }
+        })
+    }
+
+    pub(crate) fn respawn_operation(
+        &self,
+        id: &str,
+        diagnostics: &Arc<ProcessDiagnostics>,
+    ) -> Result<u32, SupervisorError> {
         self.require_running(id)?;
         let control = self
             .inner
@@ -1260,9 +1597,12 @@ impl DomainSupervisor {
             .lock_operation(id, &control)
             .ok_or_else(|| SupervisorError::UnknownDomainSpec(id.into()))?;
         self.require_running(id)?;
+        self.require_assembly_access(id, &control, true)?;
         let spec = control.state.lock().spec.clone();
-        DomainSupervisorInner::validate_spec(&spec)?;
-        self.spawn_locked(&control, spec)
+        DomainSupervisorInner::validate_spec(&spec).inspect_err(|error| {
+            diagnostics.record_error("validation", error, true);
+        })?;
+        self.spawn_locked(&control, spec, false, diagnostics)
     }
     pub fn get_spec(&self, id: &str) -> Option<DomainProcessSpec> {
         self.inner.control(id).map(|c| c.state.lock().spec.clone())
@@ -1291,11 +1631,28 @@ impl DomainSupervisor {
         specs
     }
     pub fn spawn_process_domain(&self, spec: DomainProcessSpec) -> Result<u32, SupervisorError> {
-        self.with_spawn_operation(spec, |control, spec| self.spawn_locked(control, spec))
+        let diagnostics = ProcessDiagnostics::operation(self.router().logger(), "start", Some(&spec.domain_id));
+        self.start_operation(spec, &diagnostics).inspect_err(|error| {
+            if !diagnostics.has_fault() {
+                diagnostics.record_error("start", error, true);
+            }
+        })
     }
+
+    pub(crate) fn start_operation(
+        &self,
+        spec: DomainProcessSpec,
+        diagnostics: &Arc<ProcessDiagnostics>,
+    ) -> Result<u32, SupervisorError> {
+        self.with_spawn_operation(spec, |control, spec| {
+            self.spawn_locked(control, spec, true, diagnostics)
+        })
+    }
+
     pub(crate) fn attach_process_domain(
         &self,
         spec: DomainProcessSpec,
+        diagnostics: &Arc<ProcessDiagnostics>,
     ) -> Result<Option<u32>, SupervisorError> {
         self.with_spawn_operation(spec, |control, spec| {
             let state = control.state.lock();
@@ -1304,7 +1661,7 @@ impl DomainSupervisor {
             if already_attached {
                 return Ok(None);
             }
-            self.spawn_locked(control, spec).map(Some)
+            self.spawn_locked(control, spec, true, diagnostics).map(Some)
         })
     }
     fn with_spawn_operation<T>(
@@ -1320,12 +1677,15 @@ impl DomainSupervisor {
             .lock_operation(id, &control)
             .ok_or_else(|| SupervisorError::UnknownDomainSpec(id.clone()))?;
         self.require_running(id)?;
+        self.require_assembly_access(id, &control, false)?;
         action(&control, spec)
     }
     fn spawn_locked(
         &self,
         control: &DomainControl,
         spec: DomainProcessSpec,
+        save: bool,
+        diagnostics: &Arc<ProcessDiagnostics>,
     ) -> Result<u32, SupervisorError> {
         let id = &spec.domain_id;
         let previous = {
@@ -1338,7 +1698,7 @@ impl DomainSupervisor {
         if let Some(process) = previous {
             if !self
                 .inner
-                .stop_owned(id, control, process, "domain restarted")
+                .stop_owned(id, control, process, "domain restarted", Some(diagnostics))
             {
                 return Err(SupervisorError::SpawnFailed {
                     domain: id.clone(),
@@ -1346,9 +1706,13 @@ impl DomainSupervisor {
                 });
             }
         }
-        let process = match self.inner.launch(control, &spec, false) {
-            Ok(process) => process,
+        let process = match self.inner.launch_supervised(control, &spec, save, diagnostics) {
+
+        Ok(process) => process,
             Err(error) => {
+                if !diagnostics.has_fault() {
+                    diagnostics.record_error("launch", &error, true);
+                }
                 self.inner
                     .router
                     .record_spawn_failure(id, &error.to_string());
@@ -1357,21 +1721,40 @@ impl DomainSupervisor {
         };
         let pid = process.pid;
         let mut state = control.state.lock();
-        state.spec = spec;
+        if self.inner.assembly.is_none() {
+            state.spec = spec;
+        } else {
+            state.assembly_operation = Some(diagnostics.id);
+        }
         state.process = Some(process);
         state.last_spawn = Some(Instant::now());
         Ok(pid)
     }
     pub fn stop_process_domain(&self, id: &str) -> bool {
+        self.stop_operation(id, &ProcessDiagnostics::operation(self.router().logger(), "stop", Some(id)))
+    }
+
+    pub(crate) fn stop_operation(&self, id: &str, diagnostics: &Arc<ProcessDiagnostics>) -> bool {
         let Some(control) = self.inner.control(id) else {
             return false;
         };
         let Some(_operation) = self.inner.lock_operation(id, &control) else {
             return false;
         };
-        self.stop_locked(id, &control, "domain stopped by kernel supervisor")
+        self.stop_locked(
+            id,
+            &control,
+            "domain stopped by kernel supervisor",
+            Some(diagnostics),
+        )
     }
-    fn stop_locked(&self, id: &str, control: &DomainControl, reason: &str) -> bool {
+    fn stop_locked(
+        &self,
+        id: &str,
+        control: &DomainControl,
+        reason: &str,
+        diagnostics: Option<&ProcessDiagnostics>,
+    ) -> bool {
         let process = {
             let mut state = control.state.lock();
             state.stopped = true;
@@ -1379,7 +1762,8 @@ impl DomainSupervisor {
             state.take_for_cleanup()
         };
         if let Some(process) = process {
-            self.inner.stop_owned(id, control, process, reason)
+            self.inner
+                .stop_owned(id, control, process, reason, diagnostics)
         } else {
             self.inner
                 .router
@@ -1393,33 +1777,65 @@ impl DomainSupervisor {
     /// from both supervisor and router/observer. Returns true when a running process
     /// was stopped and the domain was unloaded.
     pub fn detach_process_domain(&self, id: &str) -> bool {
+        let diagnostics = ProcessDiagnostics::operation(self.router().logger(), "detach", Some(id));
         matches!(
-            self.detach_process_domain_result(id),
+            self.detach_process_domain_result(id, &diagnostics),
             DetachOutcome::Detached { was_running: true }
         )
     }
 
-    pub(crate) fn detach_process_domain_result(&self, id: &str) -> DetachOutcome {
+    pub(crate) fn detach_process_domain_result(
+        &self,
+        id: &str,
+        diagnostics: &Arc<ProcessDiagnostics>,
+    ) -> DetachOutcome {
         let Some(control) = self.inner.control(id) else {
             return DetachOutcome::UnknownDomain;
         };
         let Some(_operation) = self.inner.lock_operation(id, &control) else {
             return DetachOutcome::UnknownDomain;
         };
-        let was_running = self.stop_locked(id, &control, "domain detached by kernel supervisor");
-        self.inner.reap_retiring(id, &control, true);
-        let forwarders = {
-            let mut state = control.state.lock();
+        if self.require_assembly_access(id, &control, false).is_err() {
+            return DetachOutcome::AssemblyOutcomeUnknown;
+        }
+        let was_running = self.stop_locked(
+            id,
+            &control,
+            "domain detached by kernel supervisor",
+            Some(diagnostics),
+        );
+        self.inner
+            .reap_retiring(id, &control, true, Some(diagnostics));
+        let forwarders: Vec<_> = {
+            let state = control.state.lock();
             if state.process.is_some() || !state.retiring.is_empty() {
                 return DetachOutcome::CleanupIncomplete;
             }
-            std::mem::take(&mut state.forwarders)
+            state.forwarders.values().map(|(_, relay)| relay.clone()).collect()
         };
+        for relay in &forwarders {
+            if let Err(error) = relay.close() {
+                diagnostics.record_error("ingress_cleanup", &error, true);
+                return DetachOutcome::CleanupIncomplete;
+            }
+        }
+        control.state.lock().forwarders.clear();
         drop(forwarders);
-        self.inner.boot_domains.write().remove(id);
+        let assembled = control.state.lock().assembled;
+        if let Some(assembly) = self.inner.assembly.as_ref().filter(|_| assembled) {
+            if let Err(error) = assembly.change(id, None, || Ok(())) {
+                diagnostics.record_error(error.assembly_code().unwrap(), &error, true);
+                if error.requires_recovery() {
+                    self.fence_assembly(id, &control, diagnostics);
+                    return DetachOutcome::AssemblyOutcomeUnknown;
+                }
+                return DetachOutcome::AssemblyPersistenceFailed;
+            }
+        }
         self.inner.router.remove_domain(id);
         // Publish absence only after all name-based cleanup has completed.
         self.inner.domains.write().remove(id);
+        diagnostics.record("detached", json!({"was_running":was_running}), false);
         DetachOutcome::Detached { was_running }
     }
     pub fn attach_in_process_domain(&self, id: &str) -> DomainPipeClient {
@@ -1431,30 +1847,9 @@ impl DomainSupervisor {
     pub fn get_pid(&self, id: &str) -> Option<u32> {
         self.inner.control(id).and_then(|c| c.state.lock().pid())
     }
-    /// 从启动文件里取目标域的最新规格。
-    ///
-    /// - 文件装配的域：必须重读启动文件取最新规格（宪法「启动配置与滚动更新」）。
-    ///   文件里**删掉了**这个域属于明确失败，保留旧代际——不能悄悄退回内存规格。
-    /// - 运行期动态接入的域：文件里本来就没有它们，返回 `Ok(None)` 让调用方用内存规格。
-    /// - 没有启动文件（控制通道模式的零域启动）：直接 `Ok(None)`。
+    /// Updates a managed domain using an explicit or previously assembled specification.
     ///
     /// 读取/解析失败一律冒泡，避免"文件坏了却静默成功"。
-    fn spec_from_boot_file(
-        &self,
-        id: &str,
-    ) -> Result<Option<DomainProcessSpec>, SupervisorError> {
-        let Some(path) = self.inner.boot_config_path.read().clone() else {
-            return Ok(None);
-        };
-        let from_file = KernelBootConfig::load_from_file(path)?
-            .domains
-            .into_iter()
-            .find(|spec| spec.domain_id == id);
-        if from_file.is_none() && self.inner.boot_domains.read().contains(id) {
-            return Err(SupervisorError::UnknownDomainSpec(id.into()));
-        }
-        Ok(from_file)
-    }
     pub fn update_process_domain(
         &self,
         id: &str,
@@ -1462,7 +1857,23 @@ impl DomainSupervisor {
         _probe_handler: Option<&str>,
         timeout: Duration,
     ) -> Result<DomainUpdateResult, SupervisorError> {
+        let diagnostics = ProcessDiagnostics::operation(self.router().logger(), "update", Some(id));
+        self.update_operation(id, new_spec, timeout, &diagnostics).inspect_err(|error| {
+            if !diagnostics.has_fault() {
+                diagnostics.record_error("update_validation", error, true);
+            }
+        })
+    }
+
+    pub(crate) fn update_operation(
+        &self,
+        id: &str,
+        new_spec: Option<DomainProcessSpec>,
+        timeout: Duration,
+        diagnostics: &Arc<ProcessDiagnostics>,
+    ) -> Result<DomainUpdateResult, SupervisorError> {
         self.require_running(id)?;
+        let explicit_spec = new_spec.is_some();
         let (control, spec) = if let Some(spec) = new_spec {
             if spec.domain_id != id {
                 return Err(SupervisorError::UpdateValidationFailed {
@@ -1474,22 +1885,18 @@ impl DomainSupervisor {
         } else if let Some(control) = self.inner.control(id) {
             (control, None)
         } else {
-            let spec = self
-                .spec_from_boot_file(id)?
-                .ok_or_else(|| SupervisorError::UnknownDomainSpec(id.into()))?;
-            (self.inner.ensure(&spec)?, Some(spec))
+            return Err(SupervisorError::UnknownDomainSpec(id.into()));
         };
         let mut operation = self
             .inner
             .lock_operation(id, &control)
             .ok_or_else(|| SupervisorError::UnknownDomainSpec(id.into()))?;
         self.require_running(id)?;
+        self.require_assembly_access(id, &control, !explicit_spec)?;
         let spec = match spec {
             Some(spec) => spec,
             None => {
-                let spec = self
-                    .spec_from_boot_file(id)?
-                    .unwrap_or_else(|| control.state.lock().spec.clone());
+                let spec = control.state.lock().spec.clone();
                 DomainSupervisorInner::validate_spec(&spec)?;
                 spec
             }
@@ -1501,9 +1908,26 @@ impl DomainSupervisor {
         if binding_changed {
             return Err(SupervisorError::UpdateValidationFailed{domain:id.into(),reason:"public binding changes require host binding migration; existing process retained".into()});
         }
-        let old_pid = control.state.lock().process.as_ref().map(|p| p.pid);
-        if old_pid.is_none() {
-            let pid = self.spawn_locked(&control, spec)?;
+        let pending = {
+            let mut state = control.state.lock();
+            if state.process.as_ref().is_some_and(|p| p.pending_assembly.is_some()) {
+                state.take_for_cleanup()
+            } else {
+                None
+            }
+        };
+        if let Some(process) = pending {
+            control.state.lock().stopped = true;
+            if !self.inner.stop_owned(id, &control, process, "assembly replaced by update", None) {
+                return Err(SupervisorError::UpdateValidationFailed {
+                    domain: id.into(),
+                    reason: "pending process could not be reaped".into(),
+                });
+            }
+        }
+        let has_process = control.state.lock().process.is_some();
+        if !has_process && self.inner.assembly.is_none() {
+            let pid = self.spawn_locked(&control, spec, false, diagnostics)?;
             return Ok(DomainUpdateResult {
                 domain_id: id.into(),
                 new_pid: pid,
@@ -1513,7 +1937,8 @@ impl DomainSupervisor {
                 association_warnings: Vec::new(),
             });
         }
-        let mut candidate = self.inner.launch(&control, &spec, true)?;
+        let save_spec = self.inner.assembly.is_some() && explicit_spec;
+        let mut candidate = self.inner.launch(&control, &spec, true, diagnostics)?;
         let generation = candidate.instance_id;
         let ready = |process: &ManagedProcess| {
             process.app_ready.load(Ordering::Acquire)
@@ -1538,7 +1963,19 @@ impl DomainSupervisor {
             || !ready_before_deadline
             || !ready(&candidate)
         {
-            self.inner.router.abort_candidate(id, generation);
+            let stage = if self.is_shutting_down() {
+                "shutdown"
+            } else if candidate.exit_status.is_some() || candidate.drain.load(Ordering::Acquire) {
+                "candidate_disconnected"
+            } else if !self.inner.router.is_candidate_ready(id, generation) {
+                "registration_timeout"
+            } else {
+                "application_readiness_timeout"
+            };
+            // Classify readiness before rollback removes the candidate and closes its outbox.
+            if stage != "candidate_disconnected" {
+                diagnostics.record(stage, json!({}), true);
+            }
             // Process exit may be observed before the receive worker has consumed
             // the final application-startup error frame already in its pipe.
             // Give that worker a bounded chance to finish before reporting the
@@ -1554,38 +1991,50 @@ impl DomainSupervisor {
                     thread::sleep(Duration::from_millis(5));
                 }
             }
-            let failure = format!(
-                "pid={}, exit={:?}, first_fault={}, transport={:?}",
-                candidate.pid,
-                candidate.exit_status,
-                candidate.diagnostics.first_fault().unwrap_or(Value::Null),
-                candidate.output.failure()
-            );
-            candidate.terminate();
-            self.inner
-                .router
-                .logger()
-                .clear_instance_progress(id, generation);
+            if stage == "candidate_disconnected" {
+                diagnostics.record(stage, json!({}), true);
+            }
+            let failure = diagnostics.failure_summary();
+            self.inner.discard_candidate(id, &control, candidate);
             return Err(SupervisorError::UpdateValidationFailed {
                 domain: id.into(),
                 reason: format!("candidate exited or failed application readiness: {failure}"),
             });
         }
+        self.commit_candidate(&control, &mut operation, spec, candidate, save_spec)
+    }
+
+    fn commit_candidate(
+        &self,
+        control: &DomainControl,
+        operation: &mut Option<Publisher>,
+        spec: DomainProcessSpec,
+        candidate: ManagedProcess,
+        save_spec: bool,
+    ) -> Result<DomainUpdateResult, SupervisorError> {
+        let id = spec.domain_id.clone();
+        let id = id.as_str();
         let pid = candidate.pid;
+        let generation = candidate.instance_id;
+        let diagnostics = candidate.diagnostics.clone();
+        let failure = |reason: String| SupervisorError::UpdateValidationFailed {
+            domain: id.into(),
+            reason,
+        };
         let mut candidate = Some(candidate);
         #[cfg(test)]
         let mut fixture = self.inner.cutover_fixture.lock().take().unwrap_or_default();
-        let cutover = (|| -> Result<_, String> {
+        let cutover = (|| -> Result<_, SupervisorError> {
             let bindings = candidate.as_ref().unwrap().bindings.clone();
             #[cfg(test)]
             if fixture.reject_session {
-                return Err("fixture: session preparation rejected".into());
+                return Err(failure("fixture: session preparation rejected".into()));
             }
             if operation.as_ref().is_none_or(|owner| !bindings.is_empty() && !owner.is_shared()) {
                 *operation = Some(if bindings.is_empty() {
                     Publisher::local()
                 } else {
-                    Publisher::new().map_err(|error| error.to_string())?
+                    Publisher::new().map_err(|error| failure(error.to_string()))?
                 });
             }
             let publisher = operation.as_mut().unwrap();
@@ -1600,10 +2049,10 @@ impl DomainSupervisor {
             let mut steps: Vec<&mut dyn Prepare<Error = std::io::Error>> = relays.iter_mut()
                 .map(|relay| relay as &mut dyn Prepare<Error = std::io::Error>).collect();
             let mut prepared = publisher.prepare(current, &mut steps).map_err(|error| {
-                match error {
+                failure(match error {
                     TransactionError::Prepare { error, .. } => format!("ingress prepare failed: {error}"),
                     other => format!("cannot prepare publication: {other:?}"),
-                }
+                })
             })?;
 
             #[cfg(test)]
@@ -1611,50 +2060,99 @@ impl DomainSupervisor {
                 before_publish(candidate.as_mut().unwrap());
             }
 
-            // Follow frame gate -> Supervisor state -> Router directory locks.
-            // No relay or database work is performed while these locks are held.
+            // Freeze only the target's frame and generation changes during the
+            // durable decision. The runtime publication keeps the existing lock order.
             let gate = self.inner.router.domain_gate(id);
             let _frames = gate.lock();
-            let mut state = control.state.lock();
             let process = candidate.as_mut().unwrap();
             #[cfg(test)]
             if let Some(at_publish) = fixture.at_publish.take() {
                 at_publish(process);
             }
-            if self.is_shutting_down() || process.exited() || process.drain.load(Ordering::Acquire) {
-                return Err("candidate lost readiness before commit".into());
+            let mut eligible = || {
+                #[cfg(test)]
+                if let Some(before_commit) = fixture.before_assembly_commit.take() {
+                    before_commit(process);
+                }
+                if self.is_shutting_down()
+                    || process.exited()
+                    || process.drain.load(Ordering::Acquire)
+                    || !self.inner.router.is_candidate_ready(id, generation)
+                {
+                    return Err(failure("candidate lost readiness before commit".into()));
+                }
+                Ok(())
+            };
+            if save_spec {
+                self.inner.assembly.as_ref().unwrap().change(id, Some(&spec), eligible)?;
+            } else {
+                eligible()?;
             }
-            let (declaration, observation) = self
+            #[cfg(test)]
+            if let Some(after_decision) = fixture.after_durable_decision.take() {
+                after_decision(process);
+            }
+            if save_spec && process.drain.load(Ordering::Acquire) {
+                return Err(SupervisorError::AssemblyCommittedNotPublished);
+            }
+            let mut state = control.state.lock();
+            #[cfg(test)]
+            let rejected = fixture.reject_publication;
+            #[cfg(not(test))]
+            let rejected = false;
+            let (declaration, observation, invalidated) = self
                 .inner
                 .router
-                .publish_managed_candidate_locked(id, generation, || prepared.publish())
-                .ok_or_else(|| "candidate lost readiness before commit".to_owned())?;
+                .publish_managed_candidate_locked(id, generation, || !rejected && prepared.publish())
+                .ok_or_else(|| {
+                    if save_spec {
+                        SupervisorError::AssemblyCommittedNotPublished
+                    } else {
+                        failure("candidate lost readiness before commit".into())
+                    }
+                })?;
+            let published_at = Instant::now();
             process.ingress_active = true;
             state.spec = spec;
+            state.assembled |= save_spec;
             state.stopped = false;
             state.restart_count = 0;
             state.last_spawn = Some(Instant::now());
             let previous = state.process.take();
             state.process = candidate.take();
-            Ok((previous, declaration, observation))
+            // A candidate subscription starts at the binding state installed by
+            // this transaction. No snapshot or change is sent before publication.
+            self.inner.router.activate_domain_events(id, generation, &invalidated, || {
+                state.port_event_snapshot(id, generation)
+            });
+            Ok((previous, declaration, observation, invalidated, published_at))
         })();
-        let (previous, association_declaration, observation) = match cutover {
+        let (previous, association_declaration, observation, invalidated, published_at) = match cutover {
             Ok(committed) => committed,
-            Err(reason) => {
-                self.inner.router.abort_candidate(id, generation);
-                candidate.as_mut().unwrap().terminate();
-                self.inner.router.logger().clear_instance_progress(id, generation);
-                return Err(SupervisorError::UpdateValidationFailed { domain: id.into(), reason });
+            Err(error) => {
+                let stage = error.assembly_code().unwrap_or("candidate_cutover");
+                diagnostics.record_error(stage, &error, true);
+                self.inner.discard_candidate(id, control, candidate.take().unwrap());
+                if error.requires_recovery() {
+                    self.fence_assembly(id, control, &diagnostics);
+                } else if control.state.lock().process.is_none() {
+                    self.inner.router.record_spawn_failure(id, stage);
+                }
+                return Err(error);
             }
         };
+        self.inner.router.finish_cutover_sessions(invalidated);
+        let old_pid = previous.as_ref().map(|process| process.pid);
         if let Some(mut old) = previous {
             let old_instance = old.instance_id;
             if old.bindings.is_empty() {
-                thread::sleep(Duration::from_millis(600));
+                let deadline = published_at + Duration::from_millis(600);
+                thread::sleep(deadline.saturating_duration_since(Instant::now()));
                 self.inner
                     .router
                     .cleanup_draining_instance(id, old.instance_id);
-                old.terminate();
+                let retirement = diagnostics.retirement(old.pid, old_instance);
+                old.terminate_for(Some(&retirement));
                 self.inner
                     .router
                     .logger()
@@ -1665,8 +2163,9 @@ impl DomainSupervisor {
                     .logger()
                     .clear_instance_progress(id, old_instance);
                 control.state.lock().retiring.push(RetiringProcess {
+                    diagnostics: diagnostics.retirement(old.pid, old_instance),
                     process: old,
-                    deadline: Instant::now() + Duration::from_secs(30),
+                    deadline: published_at + Duration::from_secs(30),
                 });
             }
         }
@@ -1680,12 +2179,15 @@ impl DomainSupervisor {
             .router
             .observe_candidate_publication(id, generation, &observation);
         let association_warnings = self.inner.router.confirm_association_declaration(id, &association_declaration);
+        if save_spec {
+            diagnostics.record("assembly_committed", json!({}), false);
+        }
         Ok(DomainUpdateResult {
             domain_id: id.into(),
             new_pid: pid,
             old_pid,
             instance_id: generation,
-            status: "updated".into(),
+            status: if old_pid.is_some() { "updated" } else { "started" }.into(),
             association_warnings,
         })
     }
@@ -1774,12 +2276,17 @@ mod exit_drain_regression {
             child: Some(child),
             tree: DomainTree::detached(pid),
             diagnostics: Arc::new(ProcessDiagnostics::new("probe", pid, 1)),
+            wait_failure: None,
             exit_status: None,
+            cleanup_requested: None,
             stop,
             drain: Arc::new(AtomicBool::new(false)),
             output,
             workers: vec![thread::spawn(|| {}), rx],
+            output_workers: Vec::new(),
+            output_stop: Arc::new(AtomicBool::new(false)),
             app_ready: Arc::new(AtomicBool::new(false)),
+            pending_assembly: None,
             bindings: Vec::new(),
             ingress_active: false,
         };
@@ -1834,6 +2341,19 @@ mod bounded_transport_drain_test {
 #[cfg(test)]
 mod log_decode_tests {
     use super::*;
+
+    #[test]
+    fn log_pump_keeps_its_existing_line_limit() {
+        let mut input = vec![b'x'; MAX_IPC_FRAME];
+        input[MAX_IPC_FRAME - 1] = b'\n';
+        input.extend(std::iter::repeat_n(b'x', MAX_IPC_FRAME + 1));
+        let mut lines = Vec::new();
+        let result = pump_lines_lossy(&input[..], &AtomicBool::new(false), None, |line| {
+            lines.push(line.len());
+        });
+        assert_eq!(lines, [MAX_IPC_FRAME]);
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    }
 
     #[test]
     fn log_pump_keeps_lines_with_invalid_utf8_but_ipc_pump_rejects_them() {
@@ -1892,6 +2412,61 @@ mod process_reaping_tests {
     use super::*;
 
     #[test]
+    fn registry_accepts_more_than_1024_managed_specs_without_spawning() {
+        let kernel = crate::AtelierKernel::new_in_memory().unwrap();
+        let supervisor = kernel.supervisor();
+        for index in 0..1025 {
+            let name = format!("fixture{index}");
+            let spec = DomainProcessSpec::new(&name, "unused", Vec::new());
+            supervisor.with_spawn_operation(spec, |control, _| {
+                assert!(control.state.lock().process.is_none());
+                Ok(())
+            }).unwrap();
+        }
+        assert_eq!(supervisor.managed_domain_ids().len(), 1025);
+        assert!(supervisor.inner.control("fixture1024").is_some());
+    }
+
+    #[test]
+    fn lifecycle_workers_cross_old_admission_limit_and_wait_on_the_domain_lock() {
+        use crate::core::protocol::ContractStatus;
+        let kernel = crate::AtelierKernel::new_in_memory().unwrap();
+        kernel.logger().set_console_enabled(false);
+        let supervisor = kernel.supervisor();
+        let caller = kernel.attach_domain("caller");
+        let spec = DomainProcessSpec::new("fixture", "unused", Vec::new());
+        let count = 35;
+        let mut ids = std::collections::HashSet::new();
+        supervisor.with_spawn_operation(spec, |_, _| {
+            for _ in 0..count {
+                ids.insert(caller.send_one(vec!["kernel.supervisor".into()], "StopDomain",
+                    json!({"domain":"fixture"}), json!({})));
+            }
+            let mut started = std::collections::HashSet::new();
+            while started.len() < count {
+                let KernelToDomainFrame::Receipt(receipt) = caller.recv_frame_timeout(Duration::from_secs(5)).unwrap()
+                else { panic!("expected lifecycle receipt") };
+                assert!(ids.contains(&receipt.message_id));
+                assert!(!receipt.status.is_terminal());
+                if receipt.status == ContractStatus::Started { started.insert(receipt.message_id); }
+            }
+            assert_eq!(kernel.ledger().retention_counts()["resident_records"], count);
+            Ok(())
+        }).unwrap();
+        kernel.router().finish_shutdown();
+        let completions: std::collections::HashSet<_> = caller.drain_frames().into_iter()
+            .map(|frame| match frame {
+                KernelToDomainFrame::Receipt(receipt) => {
+                    assert_eq!(receipt.status, ContractStatus::Completed);
+                    receipt.message_id
+                }
+                _ => panic!("expected lifecycle completion"),
+            }).collect();
+        assert_eq!(completions, ids);
+        assert_eq!(kernel.ledger().retention_counts()["resident_records"], 0);
+    }
+
+    #[test]
     fn domain_operation_requires_current_registry_ownership() {
         let kernel = crate::AtelierKernel::new_in_memory().unwrap();
         let supervisor = kernel.supervisor();
@@ -1919,11 +2494,17 @@ mod process_reaping_tests {
         });
 
         assert_eq!(
-            supervisor.detach_process_domain_result("fixture"),
+            supervisor.detach_process_domain_result(
+                "fixture",
+                &ProcessDiagnostics::operation(supervisor.router().logger(), "detach", Some("fixture"))
+            ),
             DetachOutcome::Detached { was_running: false }
         );
         assert_eq!(
-            supervisor.detach_process_domain_result("fixture"),
+            supervisor.detach_process_domain_result(
+                "fixture",
+                &ProcessDiagnostics::operation(supervisor.router().logger(), "detach", Some("fixture"))
+            ),
             DetachOutcome::UnknownDomain
         );
         assert!(supervisor.inner.control("fixture").is_none());
@@ -2066,6 +2647,72 @@ time.sleep(30)
         #[cfg(target_os = "linux")]
         assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
     }
+    #[test]
+    fn endpoint_bind_failure_is_queryable_before_process_creation() {
+        let kernel = crate::AtelierKernel::new_in_memory().unwrap();
+        kernel.logger().set_console_enabled(false);
+        let diagnostics = ProcessDiagnostics::operation(kernel.logger(), "attach", Some("fixture"));
+        // Both OS adapters reject this address without allocating a process.
+        let error = bind_process_endpoint("", &diagnostics).err().expect("invalid endpoint");
+        kernel.logger().flush(Duration::from_secs(5)).unwrap();
+        let id = diagnostics.id.to_string();
+        let page = kernel.logger().query_logs_page(&crate::services::logs::logging::LogQuery {
+            operation_id: Some(&id),
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(page.total, 1);
+        let row = &page.logs[0];
+        let identity = row.lifecycle.as_ref().unwrap();
+        assert_eq!(identity.stage, "ipc_bind");
+        assert_eq!((identity.pid, identity.generation), (None, None));
+        assert_eq!(serde_json::from_str::<Value>(&row.message).unwrap()["error_chain"][0]["message"], error.to_string());
+        println!("endpoint binding failure {}", serde_json::to_string(row).unwrap());
+    }
+
+    #[test]
+    fn cleanup_wait_failure_returns_correlated_detach_receipt() {
+        let kernel = Arc::new(crate::AtelierKernel::new_in_memory().unwrap());
+        let supervisor = kernel.supervisor();
+        let name = format!("diag-cleanup-{}", uuid::Uuid::new_v4().simple());
+        let channel = crate::frontend::control::spawn(&kernel, &name, None).unwrap();
+        let request = |body| crate::frontend::control::client::request(&name, None, body).unwrap();
+        let started = request(json!({"op":"attach","spec":{
+            "domain_id":"cleanup_probe","command":"python3","args":["-c", IPC_HOLD],
+            "auto_restart":false
+        }}));
+        assert_eq!(started["ok"], true, "{started}");
+        let control = supervisor.inner.control("cleanup_probe").unwrap();
+        let generation = {
+            let mut state = control.state.lock();
+            let process = state.process.as_mut().unwrap();
+            process.wait_failure = Some(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+            process.instance_id
+        };
+        let failure = request(json!({"op":"detach","domain":"cleanup_probe"}));
+        println!("detach cleanup failure {failure}");
+        assert_eq!(failure["error"], "detach_failed");
+        let diagnostics = &failure["diagnostics"];
+        assert_eq!(diagnostics["pid"], started["data"]["pid"]);
+        assert_eq!(diagnostics["generation"], generation);
+        assert_ne!(diagnostics["operation_id"], started["data"]["operation_id"]);
+        assert_eq!(diagnostics["stage"], "child_wait");
+        assert_eq!(
+            diagnostics["first_fault"]["details"]["error_chain"][0]["kind"],
+            "PermissionDenied"
+        );
+        kernel.logger().flush(Duration::from_secs(5)).unwrap();
+        let logs = kernel.logger().query_logs_page(&crate::services::logs::logging::LogQuery {
+            operation_id: diagnostics["operation_id"].as_str(),
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(logs.logs.iter().filter(|row| row.lifecycle.as_ref().unwrap().stage == "child_wait").count(), 1);
+        assert_eq!(
+            request(json!({"op":"detach","domain":"cleanup_probe"}))["ok"],
+            true
+        );
+        channel.close();
+    }
+
     #[test]
     fn stopped_pid_remains_visible_until_cleanup_completes() {
         check_cleanup("stop");

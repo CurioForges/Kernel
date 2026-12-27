@@ -212,11 +212,8 @@ fn completed_durable_history_keeps_results_on_disk_without_live_identity_growth(
     let after = k.ledger().retention_counts();
     assert_eq!(after["durable_records"], 0);
     assert_eq!(after["child_links"], before["child_links"]);
-    // Durable/Volatile 保留有界去重窗口（宪法 C3:56），不无限增长即可。
-    assert!(
-        after["submissions"].as_u64().unwrap() <= 2_048,
-        "{after}"
-    );
+    // Durable/Volatile 已结束的提交身份转入代际临时历史。
+    assert_eq!(after["submissions"].as_u64().unwrap(), 0);
     assert_eq!(after["resident_records"], before["resident_records"]);
     assert_eq!(
         k.ledger().get_persisted_record(&last).unwrap().data,

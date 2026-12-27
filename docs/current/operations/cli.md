@@ -21,6 +21,20 @@ atelier-kernel handlers --builtin --target kernel.storage
 
 With no target, the CLI prints a directory. With a target, it prints schemas and examples. Scripts that parsed the former JSON default can append `--view full --json --scope business`. The offline catalog works without a kernel or token. Online queries use the existing control handshake. Help displays examples without running them. Run the installed binary's handler help for its supported filters and output options.
 
+For an ordinary handler that declares streaming results, pass `--stream` to `atelier-kernel call`.
+The command prints increment frames and then the terminal receipt as newline-delimited JSON.
+Its exit status follows the terminal receipt. See the
+[streaming contract](../protocol/SDK_CONTRACT.md#streaming-results-development).
+
+### Lifecycle diagnostics
+
+```text
+atelier-kernel control snapshot DOMAIN --pipe NAME
+atelier-kernel call kernel.logger '{"message_type":"QueryLogs","params":{"operation_id":"OPERATION_UUID"}}' --envelope --db ./data/atelier_kernel.db
+```
+
+A domain snapshot includes the current process operation ID. Use the operation ID from control receipts or a snapshot with the existing Logger query. Synchronous lifecycle failures can include `diagnostics` with the existing error fields. CLI failures before sending a request have no Kernel receipt. See [process diagnostics](../capabilities/process-diagnostics.md).
+
 ### Runtime Trust Contract
 
 ```text
@@ -34,7 +48,7 @@ Check the control reply's `ok` flag; read its error information when false. For 
 
 ## 域源码静态检查（开发分支，未随 v0.0.9 发布）
 
-`atelier-kernel --check <路径>` 接受启动配置、变体目录、域目录或单个域源码文件。内核内置三种解析器，检查源码时无需启动域进程或安装 Node.js、Python。目录扫描沿用现有范围，跳过 SDK 副本、依赖、构建和测试目录及已有测试文件命名。扫描扩展名为 `.py`、`.js`、`.mjs`、`.cjs` 和 `.rs`。Node SDK 随包提供的 TypeScript 类型声明和业务 `.ts` 源码均不属于此扫描范围。
+`atelier-kernel --check <路径>` 接受单域进程规格、源码目录或单个域源码文件，缺省检查当前目录。附加 `--db <路径>` 可只读检查已有的实例库。内核内置三种解析器，检查源码时无需启动域进程或安装 Node.js、Python。目录扫描沿用现有范围，跳过 SDK 副本、依赖、构建和测试目录及已有测试文件命名。扫描扩展名为 `.py`、`.js`、`.mjs`、`.cjs` 和 `.rs`。Node SDK 随包提供的 TypeScript 类型声明和业务 `.ts` 源码均不属于此扫描范围。
 
 | 规则 | Python（Ruff） | Node.js（Oxc） | Rust（syn） |
 | --- | --- | --- | --- |

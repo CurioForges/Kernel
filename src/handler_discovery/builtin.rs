@@ -47,6 +47,11 @@ pub(super) fn catalog() -> &'static [(&'static str, Value, usize)] {
                 observer(),
             ),
             (
+                KERNEL_EVENTS_TARGET,
+                "Directed events from committed runtime state",
+                domain_events(),
+            ),
+            (
                 KERNEL_SUPERVISOR_TARGET,
                 "Managed process lifecycle",
                 supervisor(),
@@ -135,6 +140,73 @@ fn subscription(target: &str, name: &str, status: &str, purpose: &str, params: V
         json!({}),
         result,
     )
+}
+
+fn domain_events() -> Vec<Value> {
+    let subscribed = json!({
+        "status": "subscribed",
+        "target": KERNEL_EVENTS_TARGET,
+        "subscription_id": "7a43d524-ec8e-4b51-af75-820b23dbc28e",
+    });
+    let data = json!({
+        "type": "object",
+        "required": ["kind", "event_id", "subscription_id", "sequence", "timestamp", "recipient"],
+        "properties": {
+            "kind": {"enum": ["snapshot_item", "snapshot_complete", "change"]},
+            "event_id": string(),
+            "subscription_id": string(),
+            "sequence": {"type":"integer", "minimum":1},
+            "timestamp": integer(),
+            "recipient": object(&["domain_id", "instance_id"],
+                json!({"domain_id": string(), "instance_id": count()})),
+            "object": object(&["type", "id"], json!({"type": string(), "id": true})),
+            "state": true,
+            "event_type": string(),
+            "cause": string(),
+        },
+        "allOf": [
+            {"if":{"properties":{"kind":{"const":"snapshot_item"}}},
+             "then":{"required":["object","state"]}},
+            {"if":{"properties":{"kind":{"const":"change"}}},
+             "then":{"required":["object","state","event_type","cause"]}},
+        ],
+    });
+    vec![
+        query(
+            MSG_SUBSCRIBE_DOMAIN_EVENTS,
+            "Subscribe this generation to its current objects and subsequent committed changes.",
+            json!(true),
+            object(&["target", "status", "subscription_id"], json!({
+                "target": exact(json!(KERNEL_EVENTS_TARGET)),
+                "status": exact(json!("subscribed")),
+                "subscription_id": string(),
+            })),
+            json!({}),
+            subscribed,
+        ),
+        subscription(
+            KERNEL_EVENTS_TARGET,
+            MSG_UNSUBSCRIBE_DOMAIN_EVENTS,
+            "unsubscribed",
+            "Stop accepting new events for this generation's subscription.",
+            json!(true),
+        ),
+        event(
+            MSG_SYSTEM_DOMAIN_EVENT,
+            "An ordered snapshot item, snapshot completion marker, or committed change.",
+            exact(json!({})),
+            data,
+            json!({}),
+            json!({
+                "kind": "snapshot_complete",
+                "event_id": "1d28b1fa-fd4c-40fe-b4d7-21d5ff29976c",
+                "subscription_id": "7a43d524-ec8e-4b51-af75-820b23dbc28e",
+                "sequence": 1,
+                "timestamp": 1700000000000_i64,
+                "recipient": {"domain_id": "worker", "instance_id": 42},
+            }),
+        ),
+    ]
 }
 
 fn event(
@@ -437,7 +509,11 @@ fn logger() -> Vec<Value> {
         "message":string(),"phase":string(),"console_only":boolean(),"ephemeral":boolean(),
         "key":{"type":["string","null"]},"frac":{"type":["number","null"]},
         "waiting":boolean(),"done":boolean(),
-        "state":{"enum":["running","completed","failed","cancelled",null]},
+                "state":{"enum":["running","completed","failed","cancelled",null]},
+        "lifecycle":object(&["operation_id","operation","generation","pid","stage"],json!({
+            "operation_id":string(),"operation":string(),"generation":{"type":["integer","null"]},
+            "pid":{"type":["integer","null"]},"stage":string()
+        })),
     });
     let record = object(
         &[
@@ -471,7 +547,7 @@ fn logger() -> Vec<Value> {
                 "description":format!("Clamped to {LOG_PAGE_MAX_ROWS}")},
                 "before_id":{"type":["integer","null"],"minimum":1},"layer":string(),"level":string(),
                 "component":string(),"phase":string(),"since_ts":{"type":["number","null"]},
-                "domain_id":string(),"domain":string(),"source_domain":string(),"keyword":string(),"query":string()}),
+                "domain_id":string(),"domain":string(),"source_domain":string(),"keyword":string(),"query":string(),"operation_id":{"type":["string","null"],"minLength":1}}),
             ),
             object(
                 &["logs", "total", "has_more", "next_before_id"],
@@ -668,7 +744,7 @@ fn runtime() -> Vec<Value> {
     let output = json!({"count":0,"domains":[],"domain":null,"ledger":{
         "sent_total":1,"terminal_total":0,"resident_records":1,"record_capacity":1,
         "durable_records":0,"volatile_records":0,"ephemeral_inflight":1,"nonpersistent_evicted":0,
-        "submissions":1,"submission_capacity":65536,"logical_groups":1,"logical_capacity":1,
+        "submissions":1,"submission_capacity":null,"logical_groups":1,"logical_capacity":1,
         "child_links":1,"child_capacity":1
     },"observations":{"dropped_total":0},
         "logging":{"persistence_error":null}});
@@ -754,10 +830,10 @@ fn supervisor() -> Vec<Value> {
             "max_restarts":{"type":["integer","null"],"minimum":0},"restart_delay_ms":count()},
     });
     [
-        (MSG_START_DOMAIN,"Start a managed domain with a supplied spec or its saved spec.","started"),
+        (MSG_START_DOMAIN,"Start a managed process with a supplied spec or its saved spec. A spec-bearing start may report pending durable assembly.","started"),
         (MSG_STOP_DOMAIN,"Stop the domain and retain its saved spec.","stopped"),
         (MSG_RESTART_DOMAIN,"Respawn a managed domain using its saved spec.","restarted"),
-        (MSG_UPDATE_DOMAIN,"Roll to a ready candidate generation; preserve the active generation on failure. Without spec, file-backed domains reread their configuration. probe_handler is accepted for compatibility and ignored.","updated"),
+        (MSG_UPDATE_DOMAIN,"Roll to a ready candidate and commit its process spec. Without spec, reuse the saved spec. probe_handler is accepted for compatibility and ignored.","updated"),
     ].into_iter().map(|(name,purpose,status)| {
         let mut fields = json!({"domain":string(),"domain_id":string()});
         if matches!(name, MSG_START_DOMAIN | MSG_UPDATE_DOMAIN) {
@@ -769,15 +845,19 @@ fn supervisor() -> Vec<Value> {
         }
         let (result, output) = match name {
             MSG_STOP_DOMAIN => (
-                object(&["domain_id","status","was_running"],json!({"domain_id":string(),"status":{"const":status},"was_running":boolean()})),
+                object(&["domain_id","status","was_running"],json!({"domain_id":string(),"status":{"const":status},"was_running":boolean(),"operation_id":string(),"diagnostics":{"type":"object"}})),
                 json!({"domain_id":"worker","status":status,"was_running":true})),
             MSG_UPDATE_DOMAIN => (
                 object(&["domain_id","status","new_pid","old_pid","instance_id"],json!({"domain_id":string(),
-                    "status":{"const":status},"new_pid":count(),"old_pid":{"type":["integer","null"]},"instance_id":count(),
+                    "status":{"enum":["started","updated"]},"operation_id":string(),"new_pid":count(),"old_pid":{"type":["integer","null"]},"instance_id":count(),
                     "association_warnings":array(object(&["domain","reason","state"],
                         json!({"domain":string(),"group_id":string(),"reason":string(),"state":string()})))})),
                 json!({"domain_id":"worker","status":status,"new_pid":7001,"old_pid":7000,"instance_id":2})),
-            _ => (object(&["domain_id","status","pid"],json!({"domain_id":string(),"status":{"const":status},"pid":count()})),
+            MSG_START_DOMAIN => (
+                object(&["domain_id","status","pid"],json!({"domain_id":string(),"status":{"const":status},
+                    "pid":count(),"operation_id":string(),"assembly_status":{"const":"pending"}})),
+                json!({"domain_id":"worker","status":status,"pid":7000})),
+            _ => (object(&["domain_id","status","pid"],json!({"domain_id":string(),"status":{"const":status},"pid":count(),"operation_id":string()})),
                 json!({"domain_id":"worker","status":status,"pid":7000})),
         };
         let mut description = message(name,purpose,object(&[],fields.clone()),object(&[],fields),result,

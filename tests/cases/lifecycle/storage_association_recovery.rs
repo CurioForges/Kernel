@@ -1,5 +1,11 @@
 use super::*;
 
+fn cli(dir: &Path, flags: &[&str]) -> (bool, Value) {
+    let mut args = flags.to_vec();
+    args.extend(["--db", "kernel.db"]);
+    super::cli(dir, &args)
+}
+
 const SCRIPT: &str = r#"
 import asyncio
 import pathlib
@@ -57,11 +63,13 @@ fn command() -> Command {
     command
 }
 
-fn start(dir: &Path) -> Child {
+fn start(dir: &Path, pipe: Option<&str>) -> Child {
     for domain in ["origin", "replica"] {
         let _ = fs::remove_file(dir.join(format!("{domain}.ready")));
     }
-    command()
+    let mut host = command();
+    if let Some(pipe) = pipe { host.args(["--control-pipe", pipe]); }
+    host.args(["--db", "kernel.db", "--root", "data"])
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(fs::File::create(dir.join("kernel.log")).unwrap())
@@ -70,9 +78,36 @@ fn start(dir: &Path) -> Child {
         .unwrap()
 }
 
-fn wait_ready(host: &mut Host) {
+fn wait_start_hooks(host: &mut Host) {
     for name in ["origin.ready", "replica.ready"] {
         wait_file(&host.dir, &mut host.child, name);
+    }
+}
+
+fn wait_published(host: &mut Host, expected: &[&str]) -> Vec<Value> {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let (ok, reply) = cli(
+            &host.dir,
+            &[
+                "call",
+                "kernel.registry",
+                r#"{"message_type":"QueryHandlers","params":{"scope":"business","view":"directory"}}"#,
+                "--envelope",
+            ],
+        );
+        assert!(ok, "{reply}");
+        let routes = reply["data"]["routes"].as_array().unwrap();
+        if expected.iter().all(|target| routes.contains(&json!(target))) {
+            return routes.clone();
+        }
+        assert!(
+            host.child.try_wait().unwrap().is_none() && Instant::now() < deadline,
+            "waiting for publication of {expected:?}: {reply}\n{}\n{}",
+            fs::read_to_string(host.dir.join("kernel.log")).unwrap_or_default(),
+            fs::read_to_string(host.dir.join("kernel.err")).unwrap_or_default(),
+        );
+        thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -110,7 +145,7 @@ fn request(dir: &Path, domain: &str, data: Value) -> Value {
 fn hold(dir: &Path, data: Value) -> Child {
     command()
         .current_dir(dir)
-        .args(["call", "origin.storage", &body(data), "--envelope"])
+        .args(["call", "origin.storage", &body(data), "--envelope", "--db", "kernel.db"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -140,14 +175,6 @@ fn boot_associations_recover_across_native_process_exit() {
             })
         })
         .collect();
-    fs::write(
-        dir.join("kernel_boot.json"),
-        json!({
-            "db_path":"kernel.db","project_root":"./data","domains":domains,
-        })
-        .to_string(),
-    )
-    .unwrap();
     let catalog = command()
         .args(["handlers", "--builtin", "--target", "kernel.storage"])
         .output()
@@ -163,11 +190,18 @@ fn boot_associations_recover_across_native_process_exit() {
             data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);",
     )
     .unwrap();
+    let pipe = format!("assoc-recovery-{}", uuid::Uuid::new_v4().simple());
     let mut host = Host {
-        child: start(&dir),
+        child: start(&dir, Some(&pipe)),
         dir,
     };
-    wait_ready(&mut host);
+    let mut control = super::super::control_detach::ControlClient::for_host(&pipe);
+    for spec in domains {
+        assert_eq!(control.call("attach", json!({"spec":spec}))["ok"], true);
+    }
+    drop(control);
+    wait_start_hooks(&mut host);
+    wait_published(&mut host, &["origin.storage", "replica.storage"]);
     let deadline = Instant::now() + TIMEOUT;
     loop {
         let (ok, reply) = cli(
@@ -193,23 +227,10 @@ fn boot_associations_recover_across_native_process_exit() {
         std::thread::sleep(Duration::from_millis(10));
     }
     for domain in ["origin", "replica"] {
-        let deadline = Instant::now() + TIMEOUT;
-        loop {
-            let (ok, reply) = cli(
-                &host.dir,
-                &[
-                    "call",
-                    &format!("{domain}.storage"),
-                    &body(json!({"op":"insert"})),
-                    "--envelope",
-                ],
-            );
-            if ok {
-                assert_eq!(reply["data"]["inserted"], true);
-                break;
-            }
-            assert!(Instant::now() < deadline, "{reply}");
-        }
+        assert_eq!(
+            request(&host.dir, domain, json!({"op":"insert"}))["inserted"],
+            true
+        );
     }
     let group = request(&host.dir, "origin", json!({"op":"query"}));
     assert_eq!(group["state"], "active");
@@ -235,8 +256,11 @@ fn boot_associations_recover_across_native_process_exit() {
     kill_process(&mut before);
     db.execute_batch("ROLLBACK;").unwrap();
     fs::write(host.dir.join("delay-replica"), "").unwrap();
-    host.child = start(&host.dir);
-    wait_ready(&mut host);
+    host.child = start(&host.dir, None);
+    // The replica has entered on_start, but the gate still holds back its Ready.
+    wait_start_hooks(&mut host);
+    let routes = wait_published(&mut host, &["origin.storage"]);
+    assert!(!routes.contains(&json!("replica.storage")), "{routes:?}");
     let suspended = request(&host.dir, "origin", json!({"op":"query"}));
     assert_ne!(suspended["state"], "active");
     assert!(
@@ -282,8 +306,9 @@ fn boot_associations_recover_across_native_process_exit() {
     wait_file(&host.dir, &mut host.child, "committed");
     kill_process(&mut host.child);
     kill_process(&mut after);
-    host.child = start(&host.dir);
-    wait_ready(&mut host);
+    host.child = start(&host.dir, None);
+    wait_start_hooks(&mut host);
+    wait_published(&mut host, &["origin.storage", "replica.storage"]);
     let deadline = Instant::now() + TIMEOUT;
     let latest = loop {
         let group = request(&host.dir, "replica", json!({"op":"query"}));
@@ -328,6 +353,7 @@ fn boot_associations_recover_across_native_process_exit() {
         let output = command()
             .current_dir(&host.dir)
             .args(flags)
+            .args(["--db", "kernel.db", "--root", "data"])
             .output()
             .unwrap();
         let report = format!(

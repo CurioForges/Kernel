@@ -1,5 +1,5 @@
 //! SDK v2 Node 真实内核 e2e：注册处理器、send/request 主链路、四阶段回执。
-use atelier_kernel::{AtelierKernel, DomainProcessSpec, KernelBootConfig, KernelToDomainFrame as F};
+use atelier_kernel::{AtelierKernel, DomainProcessSpec, KernelToDomainFrame as F};
 use serde_json::json;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -181,15 +181,7 @@ domain.run();
     let mut spec = DomainProcessSpec::new("v2node", "node", vec!["-e".into(), script]);
     spec.env.insert("PYTHONIOENCODING".into(), "utf-8".into());
     spec.auto_restart = false;
-    let cfg = KernelBootConfig {
-        source_path: None,
-        db_path: db.to_string_lossy().to_string(),
-        project_root: project_root.to_string_lossy().to_string(),
-        web_ui_bind: "127.0.0.1:0".into(),
-        web_ui_enabled: false,
-        domains: vec![spec],
-    };
-    k.supervisor().boot_from_config(&cfg);
+    k.spawn_process_domain(spec).unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {

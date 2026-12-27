@@ -36,10 +36,10 @@ fn durable_ingress_must_not_claim_success_after_sqlite_write_failure() {
 }
 
 #[test]
-fn idle_observer_consumer_must_not_retain_every_event_outside_history_limit() {
+fn idle_observer_consumer_receives_events_that_age_out_of_history() {
     let observer = KernelObserver::new(64);
     let rx = observer.subscribe();
-    for i in 0..20_000 {
+    for i in 0..130 {
         observer.emit(
             "sender",
             "worker.run",
@@ -52,15 +52,7 @@ fn idle_observer_consumer_must_not_retain_every_event_outside_history_limit() {
         );
     }
     assert_eq!(observer.snapshot().len(), 64);
-    let queued = rx.try_iter().count();
-    eprintln!(
-        "history_limit=64 slow_subscriber_queued={queued} payload_bytes_at_least={}",
-        queued * 1024
-    );
-    assert!(
-        queued <= 64,
-        "Slow observer subscriber has an unbounded backlog despite bounded history"
-    );
+    assert_eq!(rx.try_iter().map(|event| event.seq).collect::<Vec<_>>(), (0..130).collect::<Vec<_>>());
 }
 
 #[cfg(unix)]
@@ -257,7 +249,7 @@ fn durable_storage_faults_are_standard_failures_without_delivering_or_replaying_
 }
 
 #[test]
-fn slow_observer_pipe_is_bounded_while_business_deliveries_continue() {
+fn slow_observer_spills_while_business_deliveries_continue() {
     use atelier_kernel::{AtelierKernel, KernelToDomainFrame as Frame};
     let kernel = AtelierKernel::new_in_memory().unwrap();
     let slow = kernel.attach_domain("slow");
@@ -273,7 +265,8 @@ fn slow_observer_pipe_is_bounded_while_business_deliveries_continue() {
     worker.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]);
     worker.drain_frames();
     let start = Instant::now();
-    for i in 0..20_000 {
+    let event_count = 320;
+    for i in 0..event_count {
         kernel.observer().emit(
             "sender",
             "worker.run",
@@ -298,45 +291,39 @@ fn slow_observer_pipe_is_bounded_while_business_deliveries_continue() {
             .any(|f| matches!(f,Frame::Deliver(msg) if msg.data["still"]=="running"))
     );
     assert!(start.elapsed() < std::time::Duration::from_secs(10));
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    let frames = slow.drain_frames();
-    let bytes: usize = frames
-        .iter()
-        .filter(|frame| matches!(frame,Frame::Deliver(msg) if msg.message_type=="ObservationEvent"))
-        .map(|frame| serde_json::to_vec(frame).unwrap().len())
-        .sum();
-    assert!(
-        bytes > 0 && bytes <= 262_144,
-        "unbounded downstream observer queue: {bytes}"
-    );
     kernel.observer().emit(
         "sender",
         "worker.run",
-        "after-drain",
+        "after-burst",
         "logical",
-        30_000,
+        event_count,
         "Ephemeral",
         ContractStatus::Completed,
         None,
     );
-    let deadline = Instant::now() + std::time::Duration::from_secs(2);
-    let mut recovered = false;
-    while Instant::now() < deadline && !recovered {
-        recovered = slow
-            .drain_frames()
-            .iter()
-            .any(|f| matches!(f,Frame::Deliver(msg) if msg.data["message_id"]=="after-drain"));
-        std::thread::sleep(std::time::Duration::from_millis(5));
+    let deadline = Instant::now() + std::time::Duration::from_secs(12);
+    let mut observed = Vec::new();
+    loop {
+        let frame = slow.recv_frame_timeout(deadline.saturating_duration_since(Instant::now())).unwrap();
+        if let Frame::Deliver(msg) = frame
+            && msg.message_type == "ObservationEvent"
+            && msg.logical_id == "logical"
+        {
+            if msg.data["message_id"] == "after-burst" { break; }
+            observed.push(msg.data["seq"].as_u64().unwrap());
+        }
     }
-    assert!(recovered, "observer did not recover after draining");
+    assert_eq!(observed, (0..event_count).collect::<Vec<_>>());
 }
 
 #[test]
-fn oversized_observation_can_be_lost_without_truncating_business_result() {
+fn observation_larger_than_history_budget_reaches_the_live_subscriber() {
     use atelier_kernel::{AtelierKernel, KernelToDomainFrame as Frame};
     let kernel = AtelierKernel::new_in_memory().unwrap();
     let sender = kernel.attach_domain("sender");
     let worker = kernel.attach_domain("worker");
+    let observer = kernel.attach_domain("observer");
+    observer.send(vec!["kernel.observer".into()], "SubscribeObserver", json!({}), json!({}));
     worker.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]);
     worker.drain_frames();
     let ids = sender.send(vec!["worker.run".into()], "Ephemeral", json!({}), json!({}));
@@ -350,6 +337,18 @@ fn oversized_observation_can_be_lost_without_truncating_business_result() {
         Some(payload.clone()),
     );
     assert!(sender.drain_frames().iter().any(|f|matches!(f,Frame::Receipt(r) if r.status==ContractStatus::Completed && r.data.as_ref()==Some(&payload))));
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let frame = observer.recv_frame_timeout(deadline.saturating_duration_since(Instant::now())).unwrap();
+        if let Frame::Deliver(msg) = frame
+            && msg.message_type == "ObservationEvent"
+            && msg.data["message_id"] == ids[0]
+            && msg.data["status"] == "completed"
+        {
+            assert_eq!(msg.data["details"], payload);
+            break;
+        }
+    }
     assert!(
         !kernel
             .observer()
@@ -387,7 +386,7 @@ time.sleep(15)
     worker.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]);
     worker.drain_frames();
     let start = Instant::now();
-    for i in 0..20_000 {
+    for i in 0..320 {
         kernel.observer().emit(
             "sender",
             "worker.run",

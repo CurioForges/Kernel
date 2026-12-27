@@ -100,7 +100,9 @@ impl AtelierDomain {
     /// Supports view, scope, domain, target, handler, message_type and include_inactive.
     /// Returns the kernel's count/routes/handlers/description JSON object.
     /// Directory rows report literal message_types and may include frame_types,
-    /// caller_defined_message_types or accepts_other_message_types.
+    /// caller_defined_message_types or accepts_other_message_types. A business row can
+    /// report streaming_message_types and session_message_types for operations
+    /// with those modes.
     pub async fn query_handlers(&self, params: Value) -> Result<Value> {
         self.call("kernel.registry", "QueryHandlers", params, json!({})).await
     }
@@ -111,7 +113,7 @@ impl AtelierDomain {
     /// Read currently active progress records as progress and count.
     pub async fn query_progress(&self)->Result<Value>{self.call("kernel.logger","QueryProgress",json!({}),json!({})).await}
     /// Start the requested domain from params.spec or use the saved spec when omitted.
-    /// Returns the PID and started status. Invalid specs and spawn errors are returned as DomainRequestError.
+    /// Returns the PID and started status. Spec-bearing starts on persistent hosts report assembly_status pending.
     pub async fn supervisor_start(&self,params:Value)->Result<Value>{self.call("kernel.supervisor","StartDomain",params,json!({})).await}
     /// Stop the managed process and keep its spec. The result includes was_running.
     pub async fn supervisor_stop(&self,domain:&str)->Result<Value>{self.call("kernel.supervisor","StopDomain",json!({"domain":domain}),json!({})).await}
@@ -119,13 +121,12 @@ impl AtelierDomain {
     pub async fn supervisor_restart(&self,domain:&str)->Result<Value>{self.call("kernel.supervisor","RestartDomain",json!({"domain":domain}),json!({})).await}
     /// Update a domain using params.spec when supplied. The spec must include
     /// domain_id and command. params.domain or params.domain_id supplies the
-    /// effective identity. Without spec, file-backed domains reread the boot
-    /// config and dynamic domains use their saved spec.
+    /// effective identity. Without spec, the kernel uses the saved specification.
     /// Params are forwarded unchanged. The kernel ignores probe_handler and uses
     /// candidate readiness, with a default timeout_ms of 5000.
     /// Changing an active public port binding returns an error. Success includes
     /// status, new_pid, old_pid and instance_id, plus association_warnings when
-    /// present. A stopped domain can return started. A failed candidate returns
+    /// present. Persistent updates wait for commit. A stopped domain can return started. A failed candidate returns
     /// an error and leaves the active process in place.
     pub async fn supervisor_update(&self,params:Value)->Result<Value>{self.call("kernel.supervisor","UpdateDomain",params,json!({})).await}
     /// Deliver a notification and return the kernel's delivery result. Pass
@@ -150,6 +151,14 @@ impl AtelierDomain {
     pub async fn subscribe_observer(&self)->Result<Value>{self.call("kernel.observer","SubscribeObserver",json!({}),json!({})).await}
     /// Stop observations. on_observation callbacks remain registered locally.
     pub async fn unsubscribe_observer(&self)->Result<Value>{self.call("kernel.observer","UnsubscribeObserver",json!({}),json!({})).await}
+    /// Subscribe this generation to its object snapshot and committed changes.
+    pub async fn subscribe_domain_events(&self) -> Result<Value> {
+        self.call("kernel.events", "SubscribeDomainEvents", json!({}), json!({})).await
+    }
+    /// Stop accepting new domain events. Local callbacks remain registered.
+    pub async fn unsubscribe_domain_events(&self) -> Result<Value> {
+        self.call("kernel.events", "UnsubscribeDomainEvents", json!({}), json!({})).await
+    }
     /// Write a log frame. Absent layer and component default to DOMAIN and
     /// the domain ID. Success confirms a transport write. Log frames have no delivery receipt.
     pub async fn log(&self,level:&str,message:&str,fields:Value)->Result<()>{

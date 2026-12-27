@@ -1,26 +1,29 @@
 # GitHub distribution
 
-## Manual release entry points
+## Release entry points
 
-Gitea is the version authority. Merging a PR, pushing a branch, or mirroring a
-version tag does not start a formal release under these workflows.
+Gitea is the version authority. Merging a PR or pushing a branch does not
+start a formal release.
 
 - **Gitea:** Merge the version updates and documentation snapshot through a PR.
   The version commit on the first-parent history of `master` must be titled
-  `release: vX.Y.Z [skip ci]`. Then run **Kernel release** from `master` with
-  `release_tag=vX.Y.Z`. Use the same tag to retry a failed release; the workflow
-  never bumps versions or pushes to `master`. Use `notify_tag` only to notify
-  downstream repositories about an already published release without rebuilding.
-- **GitHub:** After the Gitea release tag is mirrored, manually run **Build Kernel
-  and SDKs** on that existing tag:
+  `release: vX.Y.Z` without a CI-skip marker, which can suppress the GitHub
+  tag-push workflow. Gitea still recognizes the historical
+  `release: vX.Y.Z [skip ci]` title for retries. Run **Kernel release** from
+  `master` with `release_tag=vX.Y.Z`. Use the same tag to retry a failed release;
+  the workflow never bumps versions or pushes to `master`. Use `notify_tag`
+  only to notify downstream repositories about an already published release.
+- **GitHub:** When a new `vX.Y.Z` tag reaches GitHub, **Build Kernel and SDKs**
+  builds and tests that tag, then publishes its artifacts to GitHub Packages
+  (GHCR) and the matching GitHub Release. To retry on the same tag, run
   `gh workflow run build-kernel.yml --ref vX.Y.Z --repo CurioForges/Kernel`.
-  Select a tag that contains the workflow; historical tags retain their original
-  workflow definitions. The tag, kernel and all three SDKs must agree on the
-  version. GitHub creates neither version commits nor tags.
-- **CI and mirrors:** Pull requests and manual GitHub branch builds produce CI
-  artifacts only. Website previews are unchanged. The CNB/GitLab mirror job
-  copies already published Gitea releases; it does not choose or increment a new
-  Kernel version.
+  Historical tags retain their original workflow definitions. The tag, kernel
+  and all three SDKs must agree on the version. GitHub creates neither version
+  commits nor tags.
+- **CI and mirrors:** Ordinary PRs do not start the four-platform build.
+  Manual GitHub branch builds produce CI artifacts only. Website previews
+  are unchanged. The CNB/GitLab mirror job copies already published Gitea
+  releases; it does not choose or increment a new Kernel version.
 
 GitHub builds Linux x86_64 and AArch64, Windows x86_64, and macOS ARM64.
 The runtime archive names and root layout match Gitea. Each runtime archive

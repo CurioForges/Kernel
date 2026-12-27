@@ -190,6 +190,8 @@ fn database_owner_remains_exclusive_while_storage_is_retained() {
     drop(kernel);
 
     let mut message = KernelMessage {
+        session: None,
+        result_mode: Default::default(),
         logical_id: "retained-write".into(),
         message_id: "retained-write".into(),
         source_domain: "owner".into(),
@@ -473,8 +475,8 @@ fn user_failure_shaped_payloads_do_not_control_terminal_retention() {
     assert_eq!(terminal(s.drain_frames()).data, Some(data));
     let after = k.ledger().retention_counts();
     assert_eq!(after["child_links"], baseline["child_links"]);
-    // Durable/Volatile 保留有界去重窗口（宪法 C3:56），不无限增长即可。
-    assert!(after["submissions"].as_u64().unwrap() <= 2_048);
+    // Durable/Volatile 已结束的提交身份转入代际临时历史。
+    assert_eq!(after["submissions"].as_u64().unwrap(), 0);
 }
 #[test]
 fn dropped_host_cancels_long_update_and_closes_retained_supervisor() {

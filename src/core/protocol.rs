@@ -3,6 +3,8 @@ use serde_json::Value;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub(crate) const MAX_IPC_FRAME: usize = 16 * 1024 * 1024;
+
 /// Standard Unix timestamp in seconds with fractional precision (matches Python `time.time()`).
 pub fn now_secs_f64() -> f64 {
     SystemTime::now()
@@ -33,6 +35,9 @@ pub enum ProgressState {
 /// 3. **Console Only**: `console_only=true` (high-frequency heartbeats). Printed only to terminal, excluded from both `hub_logs` and SSE fanout.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LogRecord {
+    /// Kernel-assigned correlation for supervised process output and lifecycle events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<LifecycleLog>,
     /// Kernel-bound origin; None for historical records predating this field.
     #[serde(default)]
     pub source_domain: Option<String>,
@@ -76,9 +81,19 @@ pub struct LogRecord {
     pub source_instance: Option<u64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LifecycleLog {
+    pub operation_id: uuid::Uuid,
+    pub operation: String,
+    pub generation: Option<u64>,
+    pub pid: Option<u32>,
+    pub stage: String,
+}
+
 impl Default for LogRecord {
     fn default() -> Self {
         Self {
+            lifecycle: None,
             source_domain: None,
             id: None,
             ts: now_secs_f64(),
@@ -161,6 +176,12 @@ pub const MSG_SUBSCRIBE_OBSERVER: &str = "SubscribeObserver";
 pub const MSG_UNSUBSCRIBE_OBSERVER: &str = "UnsubscribeObserver";
 pub const MSG_SYSTEM_OBSERVER_EVENT: &str = "ObservationEvent";
 
+/// Directed runtime facts from authoritative commits.
+pub const KERNEL_EVENTS_TARGET: &str = "kernel.events";
+pub const MSG_SUBSCRIBE_DOMAIN_EVENTS: &str = "SubscribeDomainEvents";
+pub const MSG_UNSUBSCRIBE_DOMAIN_EVENTS: &str = "UnsubscribeDomainEvents";
+pub const MSG_SYSTEM_DOMAIN_EVENT: &str = "DomainEvent";
+
 /// Built-in supervisor control message types.
 pub const MSG_START_DOMAIN: &str = "StartDomain";
 pub const MSG_STOP_DOMAIN: &str = "StopDomain";
@@ -226,7 +247,7 @@ pub struct HandlerDescriptor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum DeliveryPolicy {
-    /// Persisted in SQLite; only bounded live metadata and explicit failures reside in memory.
+    /// Persisted in SQLite; live metadata and explicit failures reside in memory.
     #[default]
     Durable,
     /// Tracked in the in-memory ledger and observer only; never written to SQLite `messages`.
@@ -376,6 +397,12 @@ pub enum DomainToKernelFrame {
     },
     /// Submit a new message for routing or storage.
     Send(OutboundMessage),
+    /// Produce one incremental result for a running stream.
+    StreamChunk(StreamChunk),
+    /// Release the stream's send credit after consuming an increment.
+    StreamCredit(StreamPosition),
+    /// Stop an interaction belonging to this authenticated source generation and submission.
+    CancelInvocation { seq: u64 },
     /// Report execution progress/completion receipt for a delivered message.
     Receipt(InboundReceipt),
     /// Structured multi-state log frame or ephemeral progress telemetry.
@@ -388,13 +415,76 @@ pub enum DomainToKernelFrame {
 pub enum KernelToDomainFrame {
     /// Deliver a routed message to a target domain handler.
     Deliver(KernelMessage),
+    /// Deliver one increment to the original calling generation.
+    StreamChunk(StreamResult),
+    /// Release the producing handler's send credit.
+    StreamCredit(StreamPosition),
+    /// Signal that the kernel has ended the stream for this executing generation.
+    CancelInvocation { message_id: String, cause: String },
     /// Push a lifecycle receipt or contract status back to the sender domain.
     Receipt(MessageReceipt),
+}
+
+/// Coordinates of a stream increment within one kernel-assigned message.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamPosition {
+    pub message_id: String,
+    pub index: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamChunk {
+    #[serde(flatten)]
+    pub position: StreamPosition,
+    pub data: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamResult {
+    #[serde(flatten)]
+    pub chunk: StreamChunk,
+    pub seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+pub enum SessionOperation {
+    Open,
+    Call { session_id: String },
+    Close { session_id: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionContext {
+    pub session_id: String,
+    pub opening: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultMode {
+    #[default]
+    Single,
+    Stream,
+}
+
+impl ResultMode {
+    fn is_single(&self) -> bool {
+        *self == Self::Single
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Outbound message submitted by a Domain (no `message_id` or `source_domain` needed).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OutboundMessage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionOperation>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub accepts_stream: bool,
     /// Domain-local sequence number for pairing kernel-assigned `message_id` and submission deduplication.
     #[serde(default)]
     pub seq: u64,
@@ -416,6 +506,10 @@ pub struct OutboundMessage {
 /// Two-layer Kernel Message after the Kernel assigns `message_id` and binds `source_domain` from the pipe.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KernelMessage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionContext>,
+    #[serde(default, skip_serializing_if = "ResultMode::is_single")]
+    pub result_mode: ResultMode,
     /// Kernel submission identity shared by independently identified child messages.
     pub logical_id: String,
     // ========= Upper Layer: Kernel Contract Metadata =========
@@ -477,6 +571,40 @@ pub struct MessageReceipt {
     pub data: Option<Value>,
     /// Kernel timestamp when this receipt was recorded (Unix milliseconds).
     pub timestamp: i64,
+}
+
+impl MessageReceipt {
+    pub(crate) fn fit_ipc_frame(self) -> Self {
+        struct ByteCount(usize);
+        impl std::io::Write for ByteCount {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0 += bytes.len();
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        // Count the actual kernel envelope, including the newline, without buffering a second copy.
+        let frame = KernelToDomainFrame::Receipt(self);
+        let mut bytes = ByteCount(1);
+        let oversized =
+            serde_json::to_writer(&mut bytes, &frame).is_ok() && bytes.0 > MAX_IPC_FRAME;
+        let KernelToDomainFrame::Receipt(mut receipt) = frame else {
+            unreachable!();
+        };
+        if oversized {
+            receipt.status = ContractStatus::ExecutionFailed;
+            receipt.data = Some(serde_json::json!({
+                "error": "response_too_large",
+                "actual_bytes": bytes.0,
+                "limit_bytes": MAX_IPC_FRAME,
+            }));
+        }
+        receipt
+    }
 }
 
 /// Real-time event emitted by the dedicated `KernelObserver` component.

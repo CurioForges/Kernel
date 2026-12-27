@@ -108,8 +108,8 @@ fn node_help_explains_storage_overloads_and_supervisor_updates() {
     for fact in [
         "supplied spec",
         "domain_id and command",
-        "reread their boot config",
-        "use the saved spec",
+        "uses the saved spec",
+        "ready and committed",
         "forwarded as probe_handler",
         "ignored by the kernel",
         "preserves the active process",

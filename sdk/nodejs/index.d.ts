@@ -69,7 +69,7 @@ export type HandlerDirectoryEntry = HandlerAddress & { version: number; message_
     frame_types?: string[];
     caller_defined_message_types?: true;
     accepts_other_message_types?: true;
-  } | ({ kind: "business" } & BusinessHandlerGeneration)
+  } | ({ kind: "business"; streaming_message_types?: string[]; session_message_types?: string[] } & BusinessHandlerGeneration)
 );
 
 export interface HandlerQueryResult<Row = HandlerDirectoryEntry | BusinessHandlerDetails | BuiltinHandlerDetails> {
@@ -95,6 +95,16 @@ export interface Message {
   source_domain: string;
   params: Json;
   data: JsonValue;
+  session?: { session_id: string; opening: boolean };
+  result_mode?: "stream";
+  signal?: AbortSignal;
+}
+
+export interface RequestOptions {
+  timeout?: number;
+  signal?: AbortSignal;
+  onChunk?: (chunk: JsonValue) => void | Promise<void>;
+  session?: { operation: "open" } | { operation: "call" | "close"; session_id: string };
 }
 
 export type Handler = (msg: Message) => unknown | Promise<unknown>;
@@ -102,13 +112,20 @@ export type Handler = (msg: Message) => unknown | Promise<unknown>;
 export interface HandlerContract {
   purpose: string;
   version: number;
-  messages: {
+  messages: ({
     message_type: string;
     params_schema: Json | boolean;
     data_schema: Json | boolean;
     result_schema: Json | boolean;
+    interaction_mode?: "ordinary" | "session";
+  } & ({
+    result_mode?: "single";
     example: { params: Json; data: unknown; result: unknown };
-  }[];
+  } | {
+    result_mode: "stream";
+    chunk_schema: Json | boolean;
+    example: { params: Json; data: unknown; result: unknown; chunk: unknown };
+  }))[];
 }
 
 /** SDK 不提供任何策略开关：超时与结果寿命由调用方显式决定。 */
@@ -211,6 +228,7 @@ export declare class AtelierDomain {
   // 3/4/5. messages
   /** 字符串目标返回单个消息 ID，数组目标返回有序去重列表。timeout 单位为秒，省略时等待初始回执且无本地截止时间。
    * @throws {DomainRequestError} Transport rejection or local timeout. A timeout after submission leaves delivery uncertain.
+   * @throws {TypeError} An empty target list is invalid.
    * @example const id = await domain.send("worker.ping", "ping", {}, {}, { timeout: 5 });
    */
   send(target: string, messageType: string, params?: Json, data?: JsonValue, options?: { timeout?: number }): Promise<string>;
@@ -221,10 +239,16 @@ export declare class AtelierDomain {
    * to the initial receipt and the terminal receipt. Omit it for no local deadline.
    * Once the initial receipt supplies a message ID, the request releases its result slot
    * on exit, including after a local timeout.
-   * @throws {DomainRequestError} A local timeout has status "timeout". It does not cancel
-   * the request or establish its remote outcome.
+   * @throws {DomainRequestError} A local timeout has status "timeout". A timed-out
+   * stream or session interaction requests kernel cancellation. A local timeout
+   * does not establish the remote outcome.
    */
-  request(target: string, messageType: string, params?: Json, data?: JsonValue, options?: { timeout?: number }): Promise<MessageReceipt>;
+  request(target: string, messageType: string, params?: Json, data?: JsonValue, options?: RequestOptions): Promise<MessageReceipt>;
+  /** Send one increment from a streaming handler and wait for the caller to consume it. */
+  emitStream(messageId: string, data: JsonValue): Promise<void>;
+  /** Open a session. The completed receipt data contains session_id and result. */
+  openSession(target: string, messageType: string, params?: Json, data?: JsonValue, options?: Omit<RequestOptions, "session">): Promise<MessageReceipt>;
+  closeSession(target: string, sessionId: string): Promise<MessageReceipt>;
   /** Wait for a local result. Timeout is in seconds. Omit it for no local deadline.
    * @throws {DomainRequestError} An unknown ID or unsuccessful terminal receipt rejects the wait.
    * A local timeout has status "timeout" and leaves the result available for a later wait.
@@ -248,6 +272,7 @@ export declare class AtelierDomain {
   // 7. events
   /** Append a local event callback and return this client. Dispatch ignores synchronous exceptions from callbacks. */
   on(kind: "log" | "notify" | "observation" | "telemetry" | "receipt", fn: (payload: Json) => void): this;
+  on(kind: "domain_event", fn: (payload: Json) => void | Promise<void>): this;
   /** Observe incoming delivery receipts locally. Use waitResult for the outcome of a particular message. */
   onReceipt(fn: (frame: MessageReceipt) => void): this;
   /** Register a local live-log and progress callback. Use subscribeLogs to start the stream. */
@@ -256,6 +281,8 @@ export declare class AtelierDomain {
   onNotify(fn: (payload: Json) => void): this;
   /** Register a local observation callback. Register it before subscribeObserver to receive the initial state snapshot. */
   onObservation(fn: (payload: Json) => void): this;
+  /** Register before subscribing to receive the snapshot. Async callbacks can overlap. */
+  onDomainEvent(fn: (payload: Json) => void | Promise<void>): this;
   /** Register a local telemetry callback. Use subscribeTelemetry to start the stream. */
   onTelemetry(fn: (payload: Json) => void): this;
 
@@ -316,7 +343,7 @@ export declare class AtelierDomain {
 
   // 10. supervisor
   /** Start a process with the supplied specification, or use its saved specification when omitted.
-   * Returns the process ID and started status. Invalid specs and spawn failures reject the call.
+   * Returns the process ID and started status. Spec-bearing starts on persistent hosts report assembly_status pending.
    */
   supervisorStart(domain: string, spec?: Json): Promise<Json>;
   /** Stop the managed process and retain its spec. Returns was_running to distinguish a completed stop from no running process. */
@@ -324,10 +351,10 @@ export declare class AtelierDomain {
   /** Respawn the process with its saved spec. Returns the new process ID and restarted status or rejects on failure. */
   supervisorRestart(domain: string): Promise<Json>;
   /** Update using the supplied spec, which must include domain_id and command. The domain argument
-   * supplies the effective identity. When spec is omitted, file-backed domains reread their boot
-   * config and dynamic domains use the saved spec. probeHandler is forwarded as probe_handler
+   * supplies the effective identity. When spec is omitted, the kernel uses the saved spec.
+   * probeHandler is forwarded as probe_handler
    * for compatibility and ignored by the kernel.
-   * A running domain switches after its candidate is ready, with a kernel readiness deadline
+   * A persistent update finishes after its candidate is ready and committed, with a kernel readiness deadline
    * of 5000 ms. Changing an active public port binding rejects the update. Success returns
    * status, new_pid, old_pid and instance_id, with association_warnings when present. A stopped
    * domain can return started. Candidate failure rejects the call and preserves the active process.
@@ -352,6 +379,10 @@ export declare class AtelierDomain {
   subscribeObserver(): Promise<Json>;
   /** Stop observations. Local onObservation callbacks remain registered. */
   unsubscribeObserver(): Promise<Json>;
+  /** Subscribe this generation to its object snapshot and committed changes. */
+  subscribeDomainEvents(): Promise<Json>;
+  /** Stop accepting new domain events. Local callbacks remain registered. */
+  unsubscribeDomainEvents(): Promise<Json>;
 
   // 12. notify
   /** Send a notification and return the kernel's delivery result. An empty or omitted title uses

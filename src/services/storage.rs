@@ -37,8 +37,8 @@ pub enum StorageError {
     #[error("kernel resource exhausted: {0}")]
     ResourceExhausted(String),
     #[error(
-        "stale submission for '{key}': seq {seq} is below the high-water mark {high}; \
-         its dedup window has been reclaimed, so replaying it could execute twice"
+        "stale submission for '{key}': seq {seq} is at or below the high-water mark {high}; \
+         no accepted submission identity exists for this sequence"
     )]
     StaleSubmission { key: String, seq: u64, high: u64 },
     #[error("log persistence failure: {0}")]
@@ -47,6 +47,8 @@ pub enum StorageError {
     Io(#[from] std::io::Error),
     #[error("corrupt kernel ledger record '{0}': invalid status or JSON payload")]
     CorruptLedgerRecord(String),
+    #[error("invalid record in kernel domain assembly")]
+    CorruptAssemblyRecord,
     #[error("invalid domain identifier for table creation: {0}")]
     InvalidDomainName(String),
     #[error("sqlite error: {0}")]

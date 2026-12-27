@@ -274,9 +274,41 @@ test("a submission that timed out locally still accepts the kernel receipt", asy
   assert.equal(domain._results.has("m-late"), true);
   assert.equal(domain.stats().orphans, 0);
 
+  const waiting = domain.waitResult("m-late", { timeout: 1 });
   receipt(domain, "m-late", "t.h", "completed", { ok: 1 });
-  const value = await domain.waitResult("m-late", { timeout: 1 });
+  const value = await waiting;
   assert.deepEqual(value.data, { ok: 1 });
+  assert.equal(domain.stats().results, 0);
+});
+
+test("orphans survive the old limit and release on receipts and shutdown", async () => {
+  const domain = makeDomain();
+  const calls = Array.from({ length: 4097 }, () =>
+    assert.rejects(domain.send(["t.h", "t.other"], "T", {}, {}, { timeout: 0 }), { status: "timeout" }));
+  await Promise.all(calls);
+  const first = domain.frames[0].seq;
+  assert.equal(domain.stats().orphans, 4097);
+  receipt(domain, "wrong", "unknown.target", "sent", null, first);
+  receipt(domain, "oldest", "t.h", "started", null, first);
+  assert.equal(domain.stats().results, 1);
+  receipt(domain, "oldest", "t.h", "completed", null, first);
+  assert.equal(domain.stats().results, 0);
+  assert.equal(domain.stats().orphans, 4097);
+  receipt(domain, "other", "t.other", "target_invalid", null, first);
+  assert.equal(domain.stats().orphans, 4096);
+  assert.equal(domain.stats().results, 0);
+  assert.equal(domain.stats().dropped_orphan_receipts, 0);
+  assert.equal(domain.stats().unmatched_receipts, 1);
+  domain.shutdown();
+  assert.equal(domain.stats().orphans, 0);
+});
+
+test("a send that fails to encode never leaves pending or orphan identities", async () => {
+  const domain = new AtelierDomain("test");
+  domain._output = { write: () => assert.fail("unserializable frame written") };
+  await assert.rejects(domain.send("t.h", "T", {}, { invalid: 1n }), TypeError);
+  assert.equal(domain.stats().pending, 0);
+  assert.equal(domain.stats().orphans, 0);
 });
 
 test("unknown_message names the message id", async () => {

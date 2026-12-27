@@ -8,12 +8,13 @@ const os = require("os");
 const path = require("path");
 
 const TERMINAL = new Set(["completed", "execution_failed", "target_invalid", "contract_invalid", "response_contract_invalid"]);
-// 已停止等待、但帧已写入内核的提交，其回执归属最多保留这么多条；超出按先进先出丢弃并计数。
-const ORPHAN_LIMIT = 4096;
+const MAX_IPC_FRAME = 16 * 1024 * 1024;
+// Submitted identities survive local waiting deadlines until receipts or connection close.
 const SYSTEM_EVENTS = new Map([
   ["LogEvent", { target: "kernel.logger", kind: "log" }],
   ["NotifyEvent", { target: "kernel.notify", kind: "notify" }],
   ["ObservationEvent", { target: "kernel.observer", kind: "observation" }],
+  ["DomainEvent", { target: "kernel.events", kind: "domain_event" }],
   ["TelemetryEvent", { target: "kernel.telemetry", kind: "telemetry" }],
 ]);
 
@@ -92,9 +93,10 @@ class AtelierDomain {
     this._contracts = [];
     this._pending = new Map();
     this._results = new Map();
+    this._streamConsumers = new Map();
+    this._streamProducers = new Map();
     // 显式超时后帧已经写进管道：内核仍可能回执，归属必须保留，不能丢掉内核发出的回执。
     this._orphans = new Map();
-    this._orphanLimit = ORPHAN_LIMIT;
     this._transportClosed = false;
     this._stats = {
       dropped_orphan_receipts: 0,
@@ -104,7 +106,7 @@ class AtelierDomain {
       unknown_statuses: 0,
       dropped_frames: 0,
     };
-    this._events = { receipt: [], log: [], notify: [], observation: [], telemetry: [] };
+    this._events = { receipt: [], log: [], notify: [], observation: [], telemetry: [], domain_event: [] };
     this._seq = 1;
     this._namespace = null;
     this._handles = new WeakMap();
@@ -127,6 +129,10 @@ class AtelierDomain {
 
   // 能力 3：发消息（返回消息 id）
   async send(targets, messageType, params = {}, data = {}, options = {}) {
+    return this._submit(targets, messageType, params, data, options.timeout ?? null);
+  }
+
+  async _submit(targets, messageType, params, data, timeout, consumer = null, session = null, tracking = null, abandoned = null) {
     if (this._closed || this._transportClosed) {
       // 端到端已关闭：这条消息不可能交给内核，必须显式拒绝而不是静默丢弃后等超时。
       this._stats.local_backpressure += 1;
@@ -137,22 +143,34 @@ class AtelierDomain {
       );
     }
     const names = typeof targets === "string" ? [targets] : [...new Set(targets)];
+    if (!names.length) throw new TypeError("targets required");
     // 超时是调用方的选择，不是 SDK 的策略：不传就一直等内核的初始回执。
-    const timeout = options.timeout ?? null;
     params = this._encodeFiles(params);
     data = this._encodeFiles(data);
     const seq = this._seq++;
     const promise = new Promise((resolve, reject) => {
       this._pending.set(seq, { targets: names, ids: new Map(), resolve, reject, seq });
     });
-    this._write({ frame_type: "send", seq, targets: names, message_type: messageType, params, data });
+    if (consumer) {
+      consumer.seq = seq;
+      this._streamConsumers.set(seq, consumer);
+    }
     try {
-      const ids = await withTimeout(promise, timeout);
+      const frame = { frame_type: "send", seq, targets: names, message_type: messageType, params, data };
+      if (session) frame.session = session;
+      if (consumer) frame.accepts_stream = true;
+      if (this._write(frame) === false) {
+        this._stats.local_backpressure += 1;
+        throw new DomainRequestError("local_backpressure", { submitted: false, reason: "transport closed" }, null);
+      }
+      if (tracking) tracking.seq = seq;
+      const ids = await withTimeout(abandoned ? Promise.race([promise, abandoned]) : promise, timeout);
       return typeof targets === "string" ? ids[0] : ids;
     } catch (error) {
-      // 本地已停止等待初始回执；有界地保留关联，不保证回执到达。
       const entry = this._pending.get(seq);
-      if (entry) this._rememberOrphan(seq, entry);
+      if (entry && error instanceof DomainRequestError && ["timeout", "invocation_abandoned"].includes(error.status)) {
+        this._rememberOrphan(seq, entry);
+      }
       throw error;
     } finally {
       this._pending.delete(seq);
@@ -160,45 +178,104 @@ class AtelierDomain {
   }
 
   _rememberOrphan(seq, entry) {
-    if (this._orphanLimit <= 0) {
-      this._stats.dropped_orphan_receipts += 1;
-      return;
+    for (const messageId of entry.ids.values()) {
+      const result = this._results.get(messageId);
+      if (result) {
+        result.orphan = true;
+        if (result.terminal && !result.waiters) this._results.delete(messageId);
+      }
     }
-    this._orphans.set(seq, entry);
-    while (this._orphans.size > this._orphanLimit) {
-      this._orphans.delete(this._orphans.keys().next().value);
-      this._stats.dropped_orphan_receipts += 1;
+    if (entry.ids.size < entry.targets.length) {
+      this._orphans.set(seq, { targets: entry.targets, ids: entry.ids });
     }
   }
 
   // 能力 4：请求（send + 等终态 + forget）
   async request(target, messageType, params = {}, data = {}, options = {}) {
-    const timeout = options.timeout ?? null;
-    const messageId = await this.send(target, messageType, params, data, { timeout });
-    try {
-      return await this.waitResult(messageId, { timeout });
-    } finally {
-      this.forgetResult(messageId);
+    const { timeout = null, session = null, onChunk, signal } = options;
+    if (typeof target !== "string") throw new TypeError("expected one target");
+    if (onChunk !== undefined && typeof onChunk !== "function") {
+      throw new TypeError("expected an onChunk callback");
     }
+    const consumer = onChunk === undefined ? null : { onChunk };
+    const interaction = Boolean(consumer || (session && session.operation !== "close"));
+    const tracking = {};
+    let reject;
+    const failed = signal || consumer ? new Promise((_, fail) => { reject = fail; }) : null;
+    if (consumer) consumer.reject = reject;
+    failed?.catch(() => {});
+    const abort = () => reject(new DomainRequestError("invocation_abandoned", { submitted: tracking.seq !== undefined }));
+    if (signal?.aborted) throw new DomainRequestError("invocation_abandoned", { submitted: false });
+    signal?.addEventListener("abort", abort, { once: true });
+    let messageId;
+    try {
+      messageId = await this._submit(target, messageType, params, data, timeout, consumer, session, tracking, failed);
+      return await this._waitResult(messageId, timeout, failed, tracking);
+    } finally {
+      signal?.removeEventListener("abort", abort);
+      if (consumer) this._streamConsumers.delete(consumer.seq);
+      if (interaction && tracking.seq !== undefined && !tracking.terminal && !consumer?.terminal) {
+        this._write({ frame_type: "cancel_invocation", seq: tracking.seq });
+      }
+      if (messageId !== undefined) this.forgetResult(messageId);
+    }
+  }
+
+  async openSession(target, messageType, params = {}, data = {}, options = {}) {
+    return this.request(target, messageType, params, data, { ...options, session: { operation: "open" } });
+  }
+
+  async closeSession(target, sessionId) {
+    return this.request(target, "SessionClose", {}, {}, { session: { operation: "close", session_id: sessionId } });
+  }
+
+  async emitStream(messageId, data) {
+    const producer = this._streamProducers.get(messageId);
+    if (!producer) throw new TypeError("message has no active result stream");
+    const emission = producer.previous.then(async () => {
+      const index = producer.index;
+      if (producer.cancellation.signal.aborted) throw new DomainExecutionFailed(producer.cancellation.signal.reason);
+      if (this._transportClosed) {
+        throw new DomainRequestError("transport_closed", { submitted: true }, messageId);
+      }
+      const acknowledged = new Promise((resolve, reject) => { producer.credit = { resolve, reject }; });
+      try {
+        if (!this._write({ frame_type: "stream_chunk", message_id: messageId, index, data: this._encodeFiles(data) })) {
+          throw new DomainRequestError("transport_closed", { submitted: true }, messageId);
+        }
+        await acknowledged;
+        producer.index++;
+      } finally {
+        producer.credit = null;
+      }
+    });
+    producer.previous = emission;
+    return emission;
   }
 
   // 能力 5：等待 / 遗忘
   async waitResult(messageId, options = {}) {
+    return this._waitResult(messageId, options.timeout ?? null);
+  }
+
+  async _waitResult(messageId, timeout, streamFailure = null, tracking = null) {
     const entry = this._results.get(messageId);
     if (!entry) {
       throw new DomainRequestError("unknown_message", { message_id: messageId }, messageId);
     }
     entry.waiters++;
     try {
-      const receipt = await withTimeout(entry.promise, options.timeout ?? null);
+      const result = streamFailure ? Promise.race([entry.promise, streamFailure]) : entry.promise;
+      const receipt = await withTimeout(result, timeout);
       entry.observed = true;
+      if (tracking) tracking.terminal = true;
       if (receipt.status !== "completed") {
         throw new DomainRequestError(receipt.status, receipt.data, messageId);
       }
       return receipt;
     } finally {
       entry.waiters--;
-      if (entry.observed && !entry.waiters) this._results.delete(messageId);
+      if ((entry.observed || (entry.orphan && entry.terminal)) && !entry.waiters) this._results.delete(messageId);
     }
   }
 
@@ -324,6 +401,8 @@ class AtelierDomain {
   async unsubscribeNotify() { return this._subscribe("notify", "Notify", false); }
   async subscribeObserver() { return this._subscribe("observer", "Observer", true); }
   async unsubscribeObserver() { return this._subscribe("observer", "Observer", false); }
+  async subscribeDomainEvents() { return this._subscribe("events", "DomainEvents", true); }
+  async unsubscribeDomainEvents() { return this._subscribe("events", "DomainEvents", false); }
 
   // 能力 12：通知
   async notify(level, message, title = "", details = {}) {
@@ -653,10 +732,14 @@ class AtelierDomain {
   onLog(fn) { return this.on("log", fn); }
   onNotify(fn) { return this.on("notify", fn); }
   onObservation(fn) { return this.on("observation", fn); }
+  onDomainEvent(fn) { return this.on("domain_event", fn); }
   onTelemetry(fn) { return this.on("telemetry", fn); }
   _emit(kind, payload) {
     for (const fn of this._events[kind]) {
-      try { fn(payload); } catch (_) {}
+      try {
+        const result = fn(payload);
+        if (kind === "domain_event") Promise.resolve(result).catch(() => {});
+      } catch (_) {}
     }
   }
 
@@ -700,6 +783,7 @@ class AtelierDomain {
   }
   shutdown() {
     this._closed = true;
+    this._onTransportClosed("sdk closed");
     if (this._finish) this._finish();
     if (this._streams?.input) this._streams.input.destroy();
     if (this._streams?.output) this._streams.output.destroy();
@@ -708,7 +792,7 @@ class AtelierDomain {
   _write(frame, handlerResult = false) {
     if (this._closed || !this._output) {
       this._stats.dropped_frames += 1;
-      return;
+      return false;
     }
     let line;
     try {
@@ -717,7 +801,21 @@ class AtelierDomain {
       if (!handlerResult) throw error;
       line = JSON.stringify({ ...frame, status: "execution_failed", data: handlerException(error) });
     }
+    const terminal = frame.frame_type === "receipt" && (frame.status === "completed" || frame.status === "execution_failed");
+    if (terminal || frame.frame_type === "stream_chunk") {
+      const actualBytes = Buffer.byteLength(line, "utf8") + 1;
+      if (actualBytes > MAX_IPC_FRAME) {
+        const data = { error: "response_too_large", actual_bytes: actualBytes, limit_bytes: MAX_IPC_FRAME };
+        if (!terminal) throw new DomainExecutionFailed(data);
+        line = JSON.stringify({
+          ...frame,
+          status: "execution_failed",
+          data,
+        });
+      }
+    }
     this._output.write(line + "\n");
+    return true;
   }
 
   _readLoop() {
@@ -749,8 +847,9 @@ class AtelierDomain {
     const error = new DomainRequestError("transport_closed", { submitted: true, reason }, null);
     for (const entry of this._pending.values()) entry.reject(error);
     this._pending.clear();
-    for (const entry of this._orphans.values()) entry.reject?.(error);
     this._orphans.clear();
+    for (const producer of this._streamProducers.values()) producer.credit?.reject(error);
+    this._streamProducers.clear();
     for (const [messageId, result] of this._results) {
       if (result.waiters > 0) result.reject?.(error);
       this._results.delete(messageId);
@@ -763,12 +862,42 @@ class AtelierDomain {
       this._emit("receipt", frame);
       return;
     }
+    if (frame.frame_type === "stream_chunk") {
+      const consumer = this._streamConsumers.get(frame.seq);
+      if (consumer) {
+        this._consumeChunk(consumer, frame).catch(consumer.reject);
+      }
+      return;
+    }
+    if (frame.frame_type === "stream_credit") {
+      const producer = this._streamProducers.get(frame.message_id);
+      if (producer?.index === frame.index) producer.credit?.resolve();
+      return;
+    }
+    if (frame.frame_type === "cancel_invocation") {
+      const producer = this._streamProducers.get(frame.message_id);
+      if (producer) {
+        const details = { error: "stream_cancelled", cause: frame.cause };
+        producer.cancellation.abort(details);
+        producer.credit?.reject(new DomainExecutionFailed(details));
+      }
+      return;
+    }
+    if (frame.frame_type !== "deliver") return;
     const event = SYSTEM_EVENTS.get(frame.message_type);
     if (event && frame.target === event.target) {
       this._emit(event.kind, frame.data || {});
       return;
     }
     this._dispatch(frame).catch(() => {});
+  }
+
+  async _consumeChunk(consumer, frame) {
+    await consumer.onChunk(frame.data);
+    if (this._streamConsumers.get(frame.seq) !== consumer) return;
+    if (!this._write({ frame_type: "stream_credit", message_id: frame.message_id, index: frame.index })) {
+      throw new DomainRequestError("transport_closed", { submitted: true }, frame.message_id);
+    }
   }
 
   _receiveResult(frame) {
@@ -790,21 +919,25 @@ class AtelierDomain {
       let resolve;
       let reject;
       const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
-      const result = { target, promise, resolve, reject, waiters: 0, observed: false, evict: null };
+      const result = { target, promise, resolve, reject, waiters: 0, observed: false,
+        terminal: false, orphan: this._orphans.has(frame.seq) };
       this._results.set(messageId, result);
       claimed = true;
       if (entry.ids.size === entry.targets.length) {
-        entry.resolve(entry.targets.map((t) => entry.ids.get(t)));
+        entry.resolve?.(entry.targets.map((t) => entry.ids.get(t)));
         this._orphans.delete(frame.seq);
       }
     }
     const result = this._results.get(messageId);
-    if (result && result.target === target && !result.observed && TERMINAL.has(status)) {
-      // 结果不自动过期：取走或用 forgetResult 释放，寿命由域自己决定。
+    if (result && result.target === target && !result.terminal && TERMINAL.has(status)) {
+      const consumer = this._streamConsumers.get(frame.seq);
+      if (consumer) consumer.terminal = true;
+      result.terminal = true;
       result.resolve(frame);
+      if (result.orphan && !result.waiters) this._results.delete(messageId);
     }
     if (!claimed && !result) {
-      // 回执找不到任何归属（超出孤儿窗口、或来自其他代际）：计数，不静默。
+      // 回执找不到当前连接的待处理归属。
       this._stats.unmatched_receipts += 1;
     }
   }
@@ -819,6 +952,11 @@ class AtelierDomain {
     }
     this.reportReceipt(messageId, target, "received");
     this.reportReceipt(messageId, target, "started");
+    if (frame.result_mode === "stream") {
+      const cancellation = new AbortController();
+      frame.signal = cancellation.signal;
+      this._streamProducers.set(messageId, { index: 0, credit: null, previous: Promise.resolve(), cancellation });
+    }
     let status = "completed";
     let result;
     try {
@@ -827,6 +965,8 @@ class AtelierDomain {
     } catch (error) {
       status = "execution_failed";
       result = error instanceof DomainExecutionFailed ? error.payload : handlerException(error);
+    } finally {
+      this._streamProducers.delete(messageId);
     }
     this._reportReceipt(messageId, target, status, result, true);
   }
@@ -871,10 +1011,11 @@ function openStreams(paths) {
 
 function withTimeout(promise, seconds) {
   if (seconds === null || seconds === undefined) return promise;
+  let timer;
   return Promise.race([
     promise,
-    new Promise((_, reject) => setTimeout(() => reject(new DomainRequestError("timeout")), seconds * 1000)),
-  ]);
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new DomainRequestError("timeout")), seconds * 1000); }),
+  ]).finally(() => clearTimeout(timer));
 }
 
 // 与旧 SDK 一致：模块加载时就认领 IPC 端点。

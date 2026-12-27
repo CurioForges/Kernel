@@ -10,21 +10,37 @@ Submission identity is (authenticated source domain, physical process generation
 within the source process session; generation remains internal to the kernel. The kernel
 allocates the complete split before dispatching the first child.
 
-Repeating a positive `seq` has three distinct outcomes, not one:
+The submission needs at least one target. Fan-out and active identities have no
+separate count admission limit. Each child still includes the complete
+deduplicated target list, parameters and data, so serialized cost grows with the
+number and size of child envelopes. IPC retains its single-frame size boundary.
 
-1. **Inside the dedup window** (the most recent 2048 submissions for that source
-   generation): replay the original children's authoritative receipts and ID list without
-   allocating new IDs or executing again.
-2. **Below the high-water mark but evicted from the window**: the kernel must not guess.
-   For any submission that requires deduplication (a `Durable` or `Volatile` target, or a
-   mixed split), it **rejects explicitly** with `ContractInvalid` and error code
-   `stale_submission`, naming the high-water mark. It never allocates a fresh identity and
-   never silently re-executes.
-3. **Pure `Ephemeral` submissions** opt out of the stale check (C3:56): while in flight a
-   repeated seq still reuses the identity; after the submission reaches terminal and its
-   identity is reclaimed, the same seq is a **new** transient delivery.
+For a positive `seq`, the ledger first looks up the active submission and its
+generation history. Active identity includes the entire ordered child list from
+allocation until every child reaches a terminal state, including children
+waiting for their first dispatch. A match reuses the original logical and child
+IDs without dispatching again. Replayed receipts remain subject to each child's
+result retention. A known ID does not imply the original result remains available.
 
-`seq=0` opts out of deduplication entirely.
+Once every child is terminal, the ledger releases the identity of a pure
+`Ephemeral` submission. A later submission with the same sequence can start a
+new transient delivery. If any child is `Durable` or `Volatile`, the ledger
+moves the entire identity to temporary SQLite storage for the source generation,
+with no count or time window. If that write fails, the ledger reports the
+storage error in the kernel log and keeps the identity in memory until
+generation retirement. Established business outcomes keep their original receipts.
+
+Once both lookups confirm absence, a submission requiring deduplication is rejected
+at or below the generation's high-water mark with `ContractInvalid` and
+`stale_submission`. Pure `Ephemeral` submissions skip the stale check.
+A history read failure returns an explicit `ExecutionFailed` rejection with
+`kernel_persistence_failed` and phase `submission_identity_lookup`. Rejection
+IDs correlate the receipts to the caller. The ledger accepts no submission,
+advances no high-water mark, and dispatches no children for this rejection.
+
+`seq=0` opts out of sequence deduplication entirely. Generation retirement
+clears the in-memory identity, temporary history, and high-water mark for that
+source generation.
 
 The ledger keys each independent delivery by message_id. Target ownership is still
 checked for every receipt. Repeated or regressing stages are absorbed; terminal
@@ -38,7 +54,7 @@ Observation records are a separate view, not a second source for the result.
 Delivery, caller receipt, observation and ledger records expose logical_id and
 message_id. Target receipts only need to report message_id; the kernel obtains
 logical_id from its authoritative ledger. Domain implementations cannot choose it.
-Native submission methods and HTTP send return the ordered child ID list.
+Native submission methods that return child message IDs provide them in target order.
 
 This is session-scoped transport idempotency, not durable exactly-once execution:
 Durable facts and completed results are retained in SQLite and read on demand;
@@ -49,6 +65,6 @@ the sender process generation. Business side effects still need domain-owned ide
 
 Current reliability and compatibility evidence is recorded in
 [核心可靠性验收记录](../../archive/CORE_RELIABILITY_ACCEPTANCE.md).
-Python/Node SDKs expose async send returning kernel child IDs and result waits by
-those IDs. They learn identities from initial kernel receipts, retain early terminal
-receipts in bounded local memory, and never allocate message IDs themselves.
+The Python, Node.js and Rust SDKs expose async send returning kernel child IDs
+and result waits by those IDs. They learn identities from kernel receipts and
+retain results according to [SDK result ownership](SDK_CONTRACT.md#result-ownership).

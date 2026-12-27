@@ -1,6 +1,6 @@
 //! C4 文件对象 ↔ 本域存储表 e2e：insert 存入文件对象，query 读回仍是原生文件对象。
 
-use atelier_kernel::{AtelierKernel, DomainProcessSpec, KernelBootConfig, KernelToDomainFrame as F};
+use atelier_kernel::{AtelierKernel, DomainProcessSpec, KernelToDomainFrame as F};
 use serde_json::json;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -78,15 +78,7 @@ fn c4_storage_file_object_round_trip() {
     let mut spec = DomainProcessSpec::new("store", python(), vec!["-c".into(), DOMAIN.to_string()]);
     spec.env.insert("PYTHONPATH".into(), sdk.to_string_lossy().to_string());
     spec.auto_restart = false;
-    let cfg = KernelBootConfig {
-        source_path: None,
-        db_path: db.to_string_lossy().to_string(),
-        project_root: project_root.to_string_lossy().to_string(),
-        web_ui_bind: "127.0.0.1:0".into(),
-        web_ui_enabled: false,
-        domains: vec![spec],
-    };
-    k.supervisor().boot_from_config(&cfg);
+    k.spawn_process_domain(spec).unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {

@@ -35,9 +35,13 @@ w=open(os.environ['ATELIER_IPC_OUT'],'wb',buffering=0)
 open({},'w').write(str(os.getpid()))
 time.sleep(120)
 "#, serde_json::to_string(&pid_file.to_string_lossy()).unwrap());
-    let config = root.join("boot.json");
-    fs::write(&config, json!({"db_path":root.join("kernel.db"),"web_ui_enabled":false,"domains":[{"domain_id":"probe","command":"python","args":["-c",code],"auto_restart":false}]}).to_string()).unwrap();
-    let mut host = Host(Command::new(env!("CARGO_BIN_EXE_atelier-kernel")).args(["--headless", "--config"]).arg(&config).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+    let pipe = format!("shutdown-{}", uuid::Uuid::new_v4().simple());
+    let mut host = Host(Command::new(env!("CARGO_BIN_EXE_atelier-kernel"))
+        .args(["--control-pipe", &pipe, "--db", "kernel.db", "--root", "files"])
+        .current_dir(&root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+    let mut control = super::control_detach::ControlClient::for_host(&pipe);
+    let attached = control.call("attach", json!({"spec":{"domain_id":"probe","command":"python","args":["-c",code],"auto_restart":false}}));
+    assert_eq!(attached["ok"], true);
     let deadline = Instant::now() + Duration::from_secs(15);
     while !pid_file.exists() {
         assert!(host.0.try_wait().unwrap().is_none(), "kernel exited before domain start");
