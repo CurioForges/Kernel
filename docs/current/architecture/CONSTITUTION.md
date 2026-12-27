@@ -61,7 +61,7 @@
 - **StorageQuery 分页**：通过同一查询显式启用，沿用存储域访问规则、精确 JSON 过滤和 Ephemeral 回执。结果页与游标边界遵循 [StorageQuery 排序与游标分页](../capabilities/storage-query-pagination.md)。
 - **StorageQuery 聚合（开发分支，未随 v0.0.9 发布）**：同一只读查询可在单次读取视图中返回精确总数或存在性，沿用 M3、精确过滤和 Ephemeral 回执。查询不为后续写入预留资源。见[聚合契约](../capabilities/storage-query-pagination.md#精确聚合开发分支未发布)。
 - **只读基础设施结果不做重复常驻缓存**：registry/QueryHandlers、storage/StorageQuery、logger/QueryLogs/QueryProgress 与上述 runtime/observer 查询统一使用 Ephemeral 四阶段回执；完整查询结果交付请求方，其 Completed 观察事件仅携带有界条数元信息。存储写入、注册变更、业务消息的投递策略和数据本身不变。客户端需要重新读取时调用同一 SDK 查询方法，不依赖查询消息终态常驻。
-- **瞬态身份索引随在途生命周期回收**：Ephemeral 在途重复提交仍复用原 logical_id/message_id；每个子消息到达终态即清除该子消息的内存身份映射，全部子消息均为已结束的 Ephemeral 时，同时清除父提交与序号去重记录。完成后的 Ephemeral 不保证终态重放，同一序号再次提交是一次新瞬态投递；Durable/Volatile 及混合投递中的非瞬态子消息仍保留原去重与重放契约。已发出的回执/观察事件使用信封或回执自身的完整身份，不依赖已回收的内存索引。
+- **提交身份随来源代际和整组生命周期管理**：登记时一次确定 logical_id 及所有有序子 ID。全部子消息终态之前保留原身份。整组终态后，纯 Ephemeral 释放身份，含 Durable 或 Volatile 的提交将完整身份转入 Ledger 的代际临时 SQLite，覆盖该来源的整个代际，无数量或时间窗口。临时写入失败保留内存身份并记录内核错误，已成立的业务终态保持原语义。查询失败明确拒绝本次提交，只有确认身份不存在才适用高水位规则。代际退役清除内存身份、临时历史与高水位。历史身份只用于判重，各策略的结果与回执按原契约保留。详见[消息身份](../protocol/MESSAGE_IDENTITY.md)。
 - `QueryRuntime` / `QueryDomainAssembly` 的 `ledger` 是非原子诊断快照，不含业务载荷。`sent_total` 累计新分配身份的目标数，`terminal_total` 累计进入终态的消息数。两者相减不是速率，也不当作精确在途数。见[观察计数与速率](../capabilities/observation.md#观察计数与速率)。
 - 运行态快照在域表读锁内复制必要字段后，应先释放该读锁，再发布回执或事件；不得持读锁进入会再次读取域表的发送路径，避免注册/注销等待写锁时产生递归读锁死锁。
 - **标准四阶段回执**：业务消息的 `Sent` 表示内核的目标出口已接受该消息；Durable 先提交持久记录与信封，Volatile/Ephemeral 不写持久业务账本。`Sent` 不等待物理写入或目标读到。`Received` / `Started` 表示目标代际报告接收／开始执行；`Completed` 是目标处理器成功完成该次公开契约所定义操作的权威回执。其 `data` 是生产者给出的契约内权威结果，调用方直接使用。交付策略决定持久化保证，不改变成功结果的业务语义。也可进入异常终态 `TargetInvalid` / `ContractInvalid` / `ResponseContractInvalid` / `ExecutionFailed`。内置处理器由内核直接执行，不经业务域物理出口。

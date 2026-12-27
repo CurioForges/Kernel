@@ -307,7 +307,7 @@ Rules:
 
 ## API semantics and naming (Python, Node.js, and Rust)
 
-- **发送**：Python/Node.js 的 `send` 接收一个目标字符串或目标列表，相应返回一个 ID 或有序 ID 列表；Rust 分别用 `send` / `send_many`，并显式传入可选 `Duration`。ID 是消息标识，不能据此认定执行成功。显式多目标的语义见 [消息身份与扇出](MESSAGE_IDENTITY.md)。
+- **发送**：Python/Node.js 的 `send` 接收一个目标字符串或目标列表，相应返回一个 ID 或有序 ID 列表；Rust 分别用 `send` / `send_many`，并显式传入可选 `Duration`。ID 是消息标识，不能据此认定执行成功。显式多目标、代际身份重放及查询故障回执见 [消息身份与扇出](MESSAGE_IDENTITY.md)。重放复用的消息 ID 与原回执是否仍可读取分别受内核身份和结果保留契约约束。
 - **请求**：`request` 只支持一个目标，等待完整终态回执；Python/Node.js 成功回包为对象，Rust 返回类型化 `Receipt`，错误为相应语言的 `DomainRequestError`。业务结果见回执的 `data`，它的含义由生产者契约定义；阶段定义以 [宪法 C3](../architecture/CONSTITUTION.md#c3--四阶段回执与零盲发契约) 为准。
 
 Naming rules:
