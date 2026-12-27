@@ -157,7 +157,7 @@ and its local connection owns cancellation of that call when disconnected.
 
 ## Handler discovery
 
-Send `QueryHandlers` to `kernel.registry` using authenticated domain IPC, local `atelier-kernel call` with `--envelope`, or the HTTP invocation endpoint with a message envelope. The authenticated local control pipe also provides a `handlers` operation. Python `query_handlers`, Node.js `queryHandlers` and Rust `query_handlers` forward the same parameters. All paths default to `view=full` and `scope=business`.
+Send `QueryHandlers` to `kernel.registry` using authenticated domain IPC or local `atelier-kernel call` with `--envelope`. The authenticated local control pipe also provides a `handlers` operation. Python `query_handlers`, Node.js `queryHandlers` and Rust `query_handlers` forward the same parameters. All paths default to `view=full` and `scope=business`.
 
 | Parameter | Meaning |
 | --- | --- |
@@ -174,7 +174,7 @@ Business directory rows with matched modes also list their types in
 `streaming_message_types` and `session_message_types`. Full rows include the declarations,
 increment schemas and examples.
 
-Built-in messages identify their native protocol and whether they return a completed receipt. Caller-defined message types are marked explicitly, and one-way frames or events have no result. These schemas describe the native protocol. Business schema admission still applies only to business handlers. Discovery displays examples as data and never invokes them. Local `atelier-kernel call` and HTTP invocation both send messages through the existing dispatchers and wait for a terminal receipt.
+Built-in messages identify their native protocol and whether they return a completed receipt. Caller-defined message types are marked explicitly, and one-way frames or events have no result. These schemas describe the native protocol. Business schema admission still applies only to business handlers. Discovery displays examples as data and never invokes them. Local `atelier-kernel call` sends messages through the existing dispatchers and waits for a terminal receipt.
 
 Invalid view, scope and filter types return `invalid_handler_view`, `invalid_handler_scope` and `invalid_handler_filter`. When a projection exceeds the 3 MiB discovery budget, the kernel returns `handler_discovery_limit`; choose directory or narrow a filter. The existing full business size accounting and transport budgets still apply. No partial result is returned.
 
