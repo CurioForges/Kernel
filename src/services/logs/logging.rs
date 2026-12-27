@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use rusqlite::Connection;
@@ -599,6 +599,8 @@ pub struct KernelLogHub {
     handoff: OnceLock<mpsc::Sender<super::causal::Work>>,
     acceptance_worker: Mutex<Option<thread::JoinHandle<()>>>,
     pending_bytes: AtomicUsize,
+    // Zero means the resource probe is unavailable. Other values encode bytes plus one.
+    memory_limit: AtomicUsize,
     missed: AtomicU64,
     handoff_error: AtomicU8,
     finishing: AtomicBool,
@@ -649,6 +651,7 @@ impl KernelLogHub {
             handoff: OnceLock::new(),
             acceptance_worker: Mutex::new(None),
             pending_bytes: AtomicUsize::new(0),
+            memory_limit: AtomicUsize::new(0),
             missed: AtomicU64::new(0),
             handoff_error: AtomicU8::new(0),
             finishing: AtomicBool::new(false),
@@ -681,15 +684,60 @@ impl KernelLogHub {
     }
 
     pub(crate) fn start_causal_worker(self: &Arc<Self>) {
+        self.start_causal_worker_with_probe(super::memory::available);
+    }
+
+    fn start_causal_worker_with_probe(
+        self: &Arc<Self>,
+        mut available: impl FnMut() -> Option<usize> + Send + 'static,
+    ) {
+        use super::causal::Work;
+
+        if self.handoff.get().is_some() {
+            return;
+        }
+        // Read the first sample before publishing the sender, including for recovery facts.
+        self.sample_memory_limit(&mut available);
+        const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
         let weak = Arc::downgrade(self);
         let (sender, receiver) = mpsc::channel();
         match thread::Builder::new().name("hub-logstore-accept".into()).spawn(move || {
             let mut failed_during_shutdown = false;
             let mut deferred = None;
-            while let Ok(work) = deferred.take().map_or_else(|| receiver.recv(), Ok) {
+            let mut refresh_after_pressure = false;
+            let mut next_sample = Instant::now() + SAMPLE_INTERVAL;
+            loop {
+                let work = if let Some(work) = deferred.take() {
+                    Some(work)
+                } else if refresh_after_pressure {
+                    match receiver.recv_timeout(next_sample.saturating_duration_since(Instant::now())) {
+                        Ok(work) => Some(work),
+                        Err(mpsc::RecvTimeoutError::Timeout) => None,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                } else {
+                    match receiver.recv() {
+                        Ok(work) => Some(work),
+                        Err(_) => break,
+                    }
+                };
                 let Some(hub) = weak.upgrade() else { break };
+                refresh_after_pressure |= matches!(work, Some(Work::MemoryPressure));
+                if (refresh_after_pressure || matches!(work, Some(Work::Records(..))))
+                    && Instant::now() >= next_sample
+                {
+                    if refresh_after_pressure {
+                        let failure = hub.handoff_error.swap(0, Ordering::Relaxed);
+                        if let Some(reason) = Self::handoff_failure(failure) {
+                            eprintln!("kernel log persistence: {reason}; records missed: {}", hub.missed());
+                        }
+                        refresh_after_pressure = false;
+                    }
+                    hub.sample_memory_limit(&mut available);
+                    next_sample = Instant::now() + SAMPLE_INTERVAL;
+                }
                 match work {
-                    super::causal::Work::Records(mut records, mut bytes) => {
+                    Some(Work::Records(mut records, mut bytes)) => {
                         // Coalesce small handoffs on this consumer only. Waking the
                         // importer for each fact competes with durable delivery writes.
                         let deadline = std::time::Instant::now() + Duration::from_millis(75);
@@ -714,12 +762,15 @@ impl KernelLogHub {
                             failed_during_shutdown = hub.finishing.load(Ordering::Acquire);
                         }
                         hub.pending_bytes.fetch_sub(bytes, Ordering::Relaxed);
-                        if let Some(reason) = Self::handoff_failure(hub.handoff_error.swap(0, Ordering::Relaxed)) {
+                    }
+                    Some(Work::Barrier(done)) => { let _ = done.send(()); }
+                    Some(Work::Stop) => {
+                        if let Some(reason) = Self::handoff_failure(hub.handoff_error.load(Ordering::Relaxed)) {
                             eprintln!("kernel log persistence: {reason}; records missed: {}", hub.missed());
                         }
+                        break;
                     }
-                    super::causal::Work::Barrier(done) => { let _ = done.send(()); }
-                    super::causal::Work::Stop => break,
+                    Some(Work::MemoryPressure) | None => {}
                 }
             }
         }) {
@@ -729,6 +780,14 @@ impl KernelLogHub {
             }
             Err(error) => self.report_missed(0, format!("log acceptance worker: {error}")),
         }
+    }
+
+    fn sample_memory_limit(&self, available: &mut impl FnMut() -> Option<usize>) {
+        // Pending records were already allocated before this snapshot. Charge newly
+        // admitted bytes against the sampled additional headroom, without double counting.
+        let pending = self.pending_bytes.load(Ordering::Relaxed);
+        let limit = available().map_or(0, |bytes| pending.saturating_add(bytes).saturating_add(1));
+        self.memory_limit.store(limit, Ordering::Release);
     }
 
     pub(crate) fn finish_acceptance(&self) {
@@ -769,32 +828,43 @@ impl KernelLogHub {
         let bytes = records.iter().map(super::causal::allocated_bytes).sum::<usize>();
         let count = records.len() as u64;
         let Some(sender) = self.handoff.get() else {
-            self.flag_handoff_failure(count, 1);
+            self.flag_handoff_unavailable(count);
             return;
         };
-        // Keep stalled storage from turning an observation backlog into host memory exhaustion.
-        const MAX_PENDING_BYTES: usize = 16 * crate::core::protocol::MAX_IPC_FRAME;
-        if self.pending_bytes.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |pending| {
-            pending.checked_add(bytes).filter(|&total| total <= MAX_PENDING_BYTES)
-        }).is_err() {
-            self.flag_handoff_failure(count, 2);
+        let mut reason = 2;
+        let reserved = self.pending_bytes.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |pending| {
+            let Some(limit) = self.memory_limit.load(Ordering::Acquire).checked_sub(1) else {
+                reason = 3;
+                return None;
+            };
+            pending.checked_add(bytes).filter(|&total| total <= limit)
+        });
+        if reserved.is_err() {
+            self.missed.fetch_add(count, Ordering::Relaxed);
+            // Coalesce wakeups while the existing worker is writing or awaiting a new sample.
+            if self.handoff_error.compare_exchange(0, reason, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+                && sender.send(super::causal::Work::MemoryPressure).is_err()
+            {
+                self.handoff_error.store(1, Ordering::Relaxed);
+            }
             return;
         }
         if sender.send(super::causal::Work::Records(records, bytes)).is_err() {
             self.pending_bytes.fetch_sub(bytes, Ordering::Relaxed);
-            self.flag_handoff_failure(count, 1);
+            self.flag_handoff_unavailable(count);
         }
     }
 
-    fn flag_handoff_failure(&self, count: u64, reason: u8) {
+    fn flag_handoff_unavailable(&self, count: u64) {
         self.missed.fetch_add(count, Ordering::Relaxed);
-        self.handoff_error.store(reason, Ordering::Relaxed);
+        self.handoff_error.store(1, Ordering::Relaxed);
     }
 
     fn handoff_failure(reason: u8) -> Option<&'static str> {
         match reason {
             1 => Some("log acceptance worker unavailable"),
-            2 => Some("log acceptance memory budget exhausted"),
+            2 => Some("log acceptance exceeds sampled memory headroom"),
+            3 => Some("log acceptance memory headroom unavailable"),
             _ => None,
         }
     }
@@ -936,7 +1006,7 @@ impl KernelLogHub {
         self.recent_logs.lock().clone()
     }
 
-    /// Infrastructure health; an append failure remains visible until this host restarts.
+    /// Infrastructure health and any outstanding admission diagnostic.
     pub fn persistence_error(&self) -> Option<String> {
         let failure = self.failure.lock().clone();
         failure.or_else(|| Self::handoff_failure(self.handoff_error.load(Ordering::Relaxed)).map(str::to_owned))
@@ -1149,6 +1219,10 @@ impl KernelLogHub {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/cases/logging/memory.rs"]
+mod memory_tests;
 
 #[cfg(test)]
 mod subscriber_tests {

@@ -17,6 +17,7 @@ use super::logging::KernelLogHub;
 
 pub(super) enum Work {
     Records(Vec<LogRecord>, usize),
+    MemoryPressure,
     Barrier(mpsc::Sender<()>),
     Stop,
 }
