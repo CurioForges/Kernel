@@ -90,3 +90,173 @@ fn verified_log_sidecar_startup_io_failure_leaves_business_available() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+#[path = "../handler_fixture.rs"]
+mod fixture;
+
+#[test]
+fn verified_parent_edges_survive_parent_terminal_and_page_past_the_row_limit() {
+    use atelier_kernel::{DomainToKernelFrame, LogQuery, OutboundMessage};
+    use serde_json::Value;
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let worker = kernel.attach_domain("parent_worker");
+    let caller = kernel.attach_domain("parent_caller");
+    worker.register_handlers(&[fixture::handler("hold", &["Run"])]);
+    worker.drain_frames();
+    let parent = caller.send_one(
+        vec!["parent_worker.hold".into()],
+        "Run",
+        json!({}),
+        json!({}),
+    );
+    worker.drain_frames();
+    for state in [ContractStatus::Received, ContractStatus::Started] {
+        worker.report_receipt(&parent, "parent_worker.hold", state, None);
+    }
+    let control = |event: &str, fields: Value| {
+        let mut context = fields;
+        context["event"] = json!(event);
+        context["message_id"] = json!(parent);
+        kernel.router().handle_raw_pipe_line_for_instance(
+            worker.domain_id(),
+            worker.instance_id(),
+            &json!({"frame_type":"log","record":{},"context":context}).to_string(),
+        );
+    };
+    control("handler_enter", json!({}));
+    control("period_start", json!({"period_instance":1,"name":"same"}));
+    let send = |domain: &atelier_kernel::DomainPipeClient, seq, targets, period| {
+        kernel
+            .router()
+            .handle_frame_for_instance(
+                domain.domain_id(),
+                domain.instance_id(),
+                DomainToKernelFrame::Send(OutboundMessage {
+                    context: json!({"message_id":parent,"period_instance":period}),
+                    session: None,
+                    accepts_stream: false,
+                    seq,
+                    targets,
+                    message_type: "Run".into(),
+                    delivery: None,
+                    params: json!({}),
+                    data: json!({}),
+                }),
+            )
+            .unwrap()
+    };
+    let foreign = send(&caller, caller.next_seq(), vec!["missing.hold".into()], 1);
+    let count = 2104;
+    let submit_started = Instant::now();
+    let mut children = Vec::new();
+    for index in 0..count {
+        let seq = worker.next_seq();
+        let addresses = vec![format!("missing{index}.hold")];
+        let child = send(&worker, seq, addresses.clone(), 1);
+        if index == 0 {
+            assert_eq!(send(&worker, seq, addresses, 1), child);
+        }
+        children.extend(child);
+        worker.drain_frames();
+    }
+    let child = send(
+        &worker,
+        worker.next_seq(),
+        vec!["parent_worker.hold".into()],
+        1,
+    )
+    .pop()
+    .unwrap();
+    children.push(child.clone());
+    worker.drain_frames();
+    worker.report_receipt(
+        &parent,
+        "parent_worker.hold",
+        ContractStatus::Completed,
+        Some(json!({})),
+    );
+    control(
+        "period_finish",
+        json!({"period_instance":1,"status":"completed"}),
+    );
+    control("handler_exit", json!({"status":"completed"}));
+    worker.report_receipt(
+        &child,
+        "parent_worker.hold",
+        ContractStatus::Completed,
+        Some(json!({})),
+    );
+    let late = send(&worker, worker.next_seq(), vec!["missing.hold".into()], 1);
+    caller.drain_frames();
+    let submission_time = submit_started.elapsed();
+
+    let deadline = Instant::now() + Duration::from_secs(25);
+    loop {
+        let page = kernel
+            .logger()
+            .query_logs_page(&LogQuery {
+                message_id: Some(&late[0]),
+                ..Default::default()
+            })
+            .unwrap();
+        if !page.logs.is_empty() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "Logger backlog did not import");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let query = |params| {
+        let id = caller.send_one(vec!["kernel.logger".into()], "QueryLogs", params, json!({}));
+        caller
+            .drain_frames()
+            .into_iter()
+            .find_map(|f| match f {
+                KernelToDomainFrame::Receipt(r)
+                    if r.message_id == id && r.status == ContractStatus::Completed =>
+                {
+                    r.data
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let traversal_started = Instant::now();
+    let mut cursor = Value::Null;
+    let mut ids = Vec::new();
+    loop {
+        let result = query(
+            json!({"message_id":parent,"relation":"children","limit":117,"relation_cursor":cursor}),
+        );
+        let nodes = result["nodes"].as_array().unwrap();
+        for node in nodes {
+            assert_eq!(node["source_message_id"], parent);
+            assert_eq!(node["source_period_instance"], 1);
+            assert_eq!(node["attribution"], "verified");
+            ids.push(node["message_id"].as_str().unwrap().to_owned());
+        }
+        if result["has_more"] == false {
+            break;
+        }
+        cursor = result["next_relation_cursor"].clone();
+    }
+    assert_eq!(ids, children);
+    eprintln!(
+        "causal children={} submit={submission_time:?} page_traversal={:?}",
+        ids.len(),
+        traversal_started.elapsed()
+    );
+    for id in foreign.into_iter().chain(late) {
+        let detail = query(json!({"message_id":id}));
+        assert!(detail["logs"].as_array().unwrap().iter().any(|log| {
+            log["causal"]["event"] == "submission" && log["causal"]["attribution"] == "unverified"
+        }));
+    }
+    let period = query(json!({"message_id":parent,"period_instance":1}));
+    assert!(
+        period["logs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|log| log["causal"]["event"] == "period_finish")
+    );
+}

@@ -246,9 +246,9 @@ impl KernelLedger {
             producer,
             generation.filter(|_| producer != "kernel"),
         );
-        record.ts = delivery.updated_at as f64 / 1000.0;
         let meta = record.causal.as_mut().unwrap();
         meta["status"] = json!(delivery.status);
+        meta["receipt_timestamp"] = json!(delivery.updated_at);
         meta["execution_generation"] = json!(generation);
         meta["attempt"] = json!(generation.map(|generation| format!("{}:{generation}", node.id)));
         if producer == "kernel" {

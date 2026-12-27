@@ -430,6 +430,10 @@ impl KernelLedger {
         // These deliveries belong to disconnected generations, including historical orphans.
         tx.execute("DELETE FROM kernel_outbox WHERE delivery_id IS NOT NULL", [])?;
         tx.commit()?;
+        let observed_at = crate::core::protocol::now_secs_f64();
+        for record in &mut recovery_facts {
+            record.ts = observed_at;
+        }
 
         Ok(Self {
             next_id_seq: AtomicU64::new(1),
@@ -1019,7 +1023,7 @@ impl KernelLedger {
     ) -> ReceiptTransition {
         let gate = self.message_gate(id);
         let _mutation = gate.lock();
-        self.advance_status_locked(domain, id, target, status, data, |_| false)
+        self.advance_status_locked(domain, id, target, status, data, domain, |_| false)
     }
 
     pub(crate) fn advance_status_locked(
@@ -1029,6 +1033,7 @@ impl KernelLedger {
         target: &str,
         status: ContractStatus,
         data: Option<Value>,
+        producer: &str,
         response_uses_ipc: impl FnOnce(&str) -> bool,
     ) -> ReceiptTransition {
         let kernel_alias =
@@ -1045,6 +1050,7 @@ impl KernelLedger {
         if old.status.is_terminal() || status.stage_rank() <= old.status.stage_rank() {
             return ReceiptTransition::DuplicateOrStale;
         }
+        let reported_status = status;
         let (status, data) = if status == ContractStatus::Completed {
             let (contract, awaiting_credit, session) = self.bindings.lock().get(id).map_or(
                 (None, false, None),
@@ -1088,7 +1094,8 @@ impl KernelLedger {
             status,
             ContractStatus::Completed | ContractStatus::ExecutionFailed
         ) && response_uses_ipc(&old.source_domain);
-        let r = self.commit_advance(id, &old, status, data, check_ipc_frame, domain);
+        let producer = if reported_status == status { producer } else { "kernel" };
+        let r = self.commit_advance(id, &old, status, data, check_ipc_frame, producer);
         ReceiptTransition::Advanced {
             source_domain: r.source_domain.clone(),
             receipt: r.to_receipt(),
@@ -1125,7 +1132,7 @@ impl KernelLedger {
             }
         }
         self.state.lock().nucleus.advance_message(id, r.status, r.data.clone());
-        self.capture_transition(&r, producer);
+        self.capture_transition(&r, if r.status == status { producer } else { "kernel" });
         if r.status.is_terminal() {
             self.finish_submission_child(&r);
             // 终态已提交：写入时就地打标记，代际退役时零回查（历史在盘上，不该为清理去翻它）。

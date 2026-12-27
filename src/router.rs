@@ -312,7 +312,8 @@ impl KernelRouter {
                     }
                 }
             })
-            .expect("cannot start kernel stream fanout");
+            .map_err(|error| logger.record_worker_failure(format!("log subscriber fanout: {error}")))
+            .ok();
 
         let obs_rx = observer.subscribe();
         let (system_events, system_rx) = std::sync::mpsc::channel::<(PipeSender, KernelToDomainFrame)>();
@@ -434,7 +435,7 @@ impl KernelRouter {
             sessions: Mutex::new(Sessions::new()),
             system_events,
             stop_log_pump,
-            log_pump_handle: Mutex::new(Some(pump_handle)),
+            log_pump_handle: Mutex::new(pump_handle),
             observer_pump_handle: Mutex::new(Some(observer_pump_handle)),
             supervisor: RwLock::new(None),
             control_inflight: Arc::new(AtomicUsize::new(0)),
@@ -2934,6 +2935,7 @@ impl KernelRouter {
                 &msg.target,
                 stage,
                 None,
+                "kernel",
                 |_| false,
             ) {
                 self.observer.emit(
@@ -2971,6 +2973,7 @@ impl KernelRouter {
             &msg.target,
             final_status,
             data.clone(),
+            "kernel",
             |_| false,
         ) {
             // Query payloads belong to the requester, not a second full result cache.
@@ -3153,6 +3156,7 @@ impl KernelRouter {
                                 &target,
                                 ContractStatus::ExecutionFailed,
                                 Some(json!({"error":"target_output_unavailable","reason":error.0})),
+                                "kernel",
                                 |_| false,
                             )
                         {
@@ -3250,7 +3254,7 @@ impl KernelRouter {
         };
         let gate = self.ledger.message_gate(&inbound.message_id);
         let _publication = gate.lock();
-        self.publish_inbound_receipt_locked(reporting_domain, inbound, session.as_mut());
+        self.publish_inbound_receipt_locked(reporting_domain, inbound, session.as_mut(), reporting_domain);
     }
 
     fn session_fence(&self, message_id: &str) -> Result<Option<LockedSession<'_>>, ()> {
@@ -3281,7 +3285,7 @@ impl KernelRouter {
     }
 
     fn publish_inbound_receipt_locked(
-        &self, reporting_domain: &str, inbound: InboundReceipt, mut session: Option<&mut LockedSession<'_>>,
+        &self, reporting_domain: &str, inbound: InboundReceipt, mut session: Option<&mut LockedSession<'_>>, producer: &str,
     ) {
         match self.ledger.advance_status_locked(
             reporting_domain,
@@ -3289,6 +3293,7 @@ impl KernelRouter {
             &inbound.target,
             inbound.status,
             inbound.data,
+            producer,
             |source| {
                 self.ledger
                     .source_instance(&inbound.message_id)
@@ -3384,7 +3389,7 @@ impl KernelRouter {
             target: msg.target.clone(),
             status: ContractStatus::Completed,
             data: Some(json!({"closed": closed})),
-        }, None);
+        }, None, "kernel");
     }
 
     fn reject_session_close(&self, source: &str, seq: u64, msg: &KernelMessage, reason: &str) {

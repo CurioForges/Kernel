@@ -53,7 +53,7 @@ function describe(symbol) {
     const body = entry.signature.slice(entry.signature.indexOf("{") + 1, -1);
     for (const declaration of declarations(body)) {
       const member = splitDocumentation(declaration);
-      const match = /^(?:readonly )?(\w+)\s*[?(\[:]/.exec(member.signature);
+      const match = /^(?:readonly )?(\w+)\s*[?<(\[:]/.exec(member.signature);
       if (!match) continue; // Index signature.
       const key = match[1];
       const method = key === "constructor" ? klass
@@ -63,7 +63,7 @@ function describe(symbol) {
         const match = /^(?:class[^\n]*\{\s*)?((?:async )?\w+\([^\n]*?\))\s*\{/.exec(source);
         if (match) member.implementation = match[1];
       }
-      entries.push({ name: `${name}.${key}`, kind: member.signature.startsWith(key + "(") ? "method" : "field", ...member });
+      entries.push({ name: `${name}.${key}`, kind: (member.signature.startsWith(key + "(") || member.signature.startsWith(key + "<")) ? "method" : "field", ...member });
     }
   }
 

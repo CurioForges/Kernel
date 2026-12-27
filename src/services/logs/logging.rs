@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread;
 use std::time::Duration;
@@ -600,6 +600,8 @@ pub struct KernelLogHub {
     acceptance_worker: Mutex<Option<thread::JoinHandle<()>>>,
     pending_bytes: AtomicUsize,
     missed: AtomicU64,
+    handoff_error: AtomicU8,
+    finishing: AtomicBool,
     failure: Mutex<Option<String>>,
     subscribers: Mutex<Vec<mpsc::Sender<LogRecord>>>,
     recent_logs: Mutex<Vec<LogRecord>>,
@@ -648,6 +650,8 @@ impl KernelLogHub {
             acceptance_worker: Mutex::new(None),
             pending_bytes: AtomicUsize::new(0),
             missed: AtomicU64::new(0),
+            handoff_error: AtomicU8::new(0),
+            finishing: AtomicBool::new(false),
             failure: Mutex::new(failure),
             subscribers: Mutex::new(Vec::new()),
             recent_logs: Mutex::new(Vec::new()),
@@ -680,12 +684,20 @@ impl KernelLogHub {
         let weak = Arc::downgrade(self);
         let (sender, receiver) = mpsc::channel();
         match thread::Builder::new().name("hub-logstore-accept".into()).spawn(move || {
+            let mut failed_during_shutdown = false;
             while let Ok(work) = receiver.recv() {
                 let Some(hub) = weak.upgrade() else { break };
                 match work {
                     super::causal::Work::Records(records, bytes) => {
-                        hub.accept_observations(records);
+                        if failed_during_shutdown {
+                            hub.missed.fetch_add(records.len() as u64, Ordering::Relaxed);
+                        } else if !hub.accept_observations(records) {
+                            failed_during_shutdown = hub.finishing.load(Ordering::Acquire);
+                        }
                         hub.pending_bytes.fetch_sub(bytes, Ordering::Relaxed);
+                        if let Some(reason) = Self::handoff_failure(hub.handoff_error.swap(0, Ordering::Relaxed)) {
+                            eprintln!("kernel log persistence: {reason}; records missed: {}", hub.missed());
+                        }
                     }
                     super::causal::Work::Barrier(done) => { let _ = done.send(()); }
                     super::causal::Work::Stop => break,
@@ -701,6 +713,7 @@ impl KernelLogHub {
     }
 
     pub(crate) fn finish_acceptance(&self) {
+        self.finishing.store(true, Ordering::Release);
         let worker = self.acceptance_worker.lock().take();
         if let Some(worker) = worker {
             if let Some(sender) = self.handoff.get() {
@@ -710,7 +723,7 @@ impl KernelLogHub {
         }
     }
 
-    fn accept_observations(&self, records: Vec<LogRecord>) {
+    fn accept_observations(&self, records: Vec<LogRecord>) -> bool {
         let result = self.recover_store().and_then(|store| {
             store.spool.append_batch(&records)?;
             let _ = store.tx.try_send(());
@@ -718,7 +731,7 @@ impl KernelLogHub {
         });
         if let Err(error) = result {
             self.report_missed(records.len() as u64, error.to_string());
-            return;
+            return false;
         }
         if self.failure.lock().take().is_some() {
             eprintln!("kernel log persistence recovered; records missed: {}", self.missed());
@@ -726,6 +739,7 @@ impl KernelLogHub {
         for record in records {
             self.broadcast(record);
         }
+        true
     }
 
     pub(crate) fn handoff(&self, records: Vec<LogRecord>) {
@@ -736,7 +750,7 @@ impl KernelLogHub {
         let bytes = records.iter().map(super::causal::allocated_bytes).sum::<usize>();
         let count = records.len() as u64;
         let Some(sender) = self.handoff.get() else {
-            self.report_missed(count, "log acceptance worker unavailable".into());
+            self.flag_handoff_failure(count, 1);
             return;
         };
         // Keep stalled storage from turning an observation backlog into host memory exhaustion.
@@ -744,13 +758,30 @@ impl KernelLogHub {
         if self.pending_bytes.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |pending| {
             pending.checked_add(bytes).filter(|&total| total <= MAX_PENDING_BYTES)
         }).is_err() {
-            self.report_missed(count, "log acceptance memory budget exhausted".into());
+            self.flag_handoff_failure(count, 2);
             return;
         }
         if sender.send(super::causal::Work::Records(records, bytes)).is_err() {
             self.pending_bytes.fetch_sub(bytes, Ordering::Relaxed);
-            self.report_missed(count, "log acceptance worker stopped".into());
+            self.flag_handoff_failure(count, 1);
         }
+    }
+
+    fn flag_handoff_failure(&self, count: u64, reason: u8) {
+        self.missed.fetch_add(count, Ordering::Relaxed);
+        self.handoff_error.store(reason, Ordering::Relaxed);
+    }
+
+    fn handoff_failure(reason: u8) -> Option<&'static str> {
+        match reason {
+            1 => Some("log acceptance worker unavailable"),
+            2 => Some("log acceptance memory budget exhausted"),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn record_worker_failure(&self, error: String) {
+        self.report_missed(0, error);
     }
 
     fn report_missed(&self, count: u64, error: String) {
@@ -889,7 +920,8 @@ impl KernelLogHub {
     /// Infrastructure health; an append failure remains visible until this host restarts.
     pub fn persistence_error(&self) -> Option<String> {
         let failure = self.failure.lock().clone();
-        failure.or_else(|| self.store.lock().as_ref().and_then(|store| store.persistence_error()))
+        failure.or_else(|| Self::handoff_failure(self.handoff_error.load(Ordering::Relaxed)).map(str::to_owned))
+            .or_else(|| self.store.lock().as_ref().and_then(|store| store.persistence_error()))
     }
 
     pub(crate) fn flush(&self, timeout: Duration) -> Result<(), StorageError> {
