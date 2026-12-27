@@ -739,7 +739,9 @@ fn native_sessions_require_both_subscriptions_and_cancel_only_the_closed_session
     use atelier_kernel::core::protocol::{SessionOperation};
     use atelier_kernel::{DeliveryPolicy, DomainToKernelFrame, OutboundMessage};
 
-    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let db_path = root.path().join("kernel.db");
+    let kernel = AtelierKernel::open_with_db(&db_path).unwrap();
     let caller = kernel.attach_domain("caller");
     let worker = kernel.attach_domain("worker");
     let observer = kernel.attach_domain("observer");
@@ -857,7 +859,7 @@ fn native_sessions_require_both_subscriptions_and_cancel_only_the_closed_session
     receipt(&caller, &opening, Some(Status::Started));
     let queued = submit(&caller, SessionOperation::Call { session_id: opened[1].clone() });
     let candidate = |domain: &str| {
-        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let db = rusqlite::Connection::open(&db_path).unwrap();
         let (pipe, inbox) = atelier_kernel::services::outbox::channel(
             std::sync::Arc::new(parking_lot::Mutex::new(db)),
         );
@@ -1880,7 +1882,7 @@ fn session_caller_process_exit_fails_stream_and_releases_remote_resource() {
     kernel.supervisor()
         .spawn_process_domain(spec(Sdk::Python, root, "worker", contracts.clone(), false))
         .unwrap();
-    wait(|| kernel.router().domain_status("fixture") == Some(atelier_kernel::DomainStatus::Active));
+    wait(|| root.join("worker.started").exists());
 
     let caller_program = r#"
 import asyncio, json, os, sys
@@ -1906,13 +1908,17 @@ async def run(_):
         target, "SessionValues", {}, "cancel", on_chunk=receive,
         session={"operation": "call", "session_id": opened["data"]["session_id"]})
 
-asyncio.run(domain.run_async(on_start=domain.subscribe_domain_events))
+async def start():
+    await domain.subscribe_domain_events()
+    Path(prefix + ".started").touch()
+
+asyncio.run(domain.run_async(on_start=start))
 "#;
     let mut caller_spec = spec(Sdk::Python, root, "caller", json!([contracts[1]]), false);
     caller_spec.domain_id = "session_caller".into();
     caller_spec.args[1] = caller_program.into();
     kernel.supervisor().spawn_process_domain(caller_spec).unwrap();
-    wait(|| kernel.router().domain_status("session_caller") == Some(atelier_kernel::DomainStatus::Active));
+    wait(|| root.join("caller.started").exists());
     let driver = kernel.attach_domain("driver");
     let invocation = driver.send_one(
         vec!["session_caller.session_bridge".into()], "Run", json!({}), json!({}),

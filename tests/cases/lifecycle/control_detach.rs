@@ -589,7 +589,7 @@ asyncio.run(domain.run_async(on_start=start))
 
     let db = dir.0.join("kernel.db");
     std::fs::File::create(&db).unwrap();
-    let _invocation = atelier_kernel::frontend::invocation::InvocationHost::start(&kernel, &db, None)
+    let _invocation = atelier_kernel::frontend::invocation::InvocationHost::start(&kernel, &db)
         .unwrap();
     let call_pid = || {
         let result = run_binary(&["worker.ping", "{}", "--db", db.to_str().unwrap()], None);

@@ -69,7 +69,7 @@ if __name__ == "__main__":
 }
 ```
 
-Start `atelier-kernel --config ./kernel_boot.json --headless` and leave it running. On Windows, use `atelier-kernel.exe` and set both `command` fields to `python` if that is the virtual environment's executable name. In a second terminal in the same directory, run:
+Start `atelier-kernel --config ./kernel_boot.json` and leave it running. On Windows, use `atelier-kernel.exe` and set both `command` fields to `python` if that is the virtual environment's executable name. In a second terminal in the same directory, run:
 
 ```sh
 atelier-kernel call worker.echo '{"text":"hello"}' --db ./data/atelier_kernel.db
