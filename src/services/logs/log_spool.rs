@@ -11,6 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) const BATCH_BYTES: usize = 2 * 1024 * 1024;
+
 pub(crate) const CURSOR_COLUMNS: &[&str] = &["source_id", "last_seq"];
 fn spool_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
@@ -167,7 +169,7 @@ impl LogSpool {
                 let text: String = row.get(1)?;
                 bytes += text.len();
                 batch.push((seq, serde_json::from_str(&text)?));
-                if bytes >= 2 * 1024 * 1024 {
+                if bytes >= BATCH_BYTES {
                     break;
                 }
             }

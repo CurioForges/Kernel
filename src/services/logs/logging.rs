@@ -685,10 +685,29 @@ impl KernelLogHub {
         let (sender, receiver) = mpsc::channel();
         match thread::Builder::new().name("hub-logstore-accept".into()).spawn(move || {
             let mut failed_during_shutdown = false;
-            while let Ok(work) = receiver.recv() {
+            let mut deferred = None;
+            while let Ok(work) = deferred.take().map_or_else(|| receiver.recv(), Ok) {
                 let Some(hub) = weak.upgrade() else { break };
                 match work {
-                    super::causal::Work::Records(records, bytes) => {
+                    super::causal::Work::Records(mut records, mut bytes) => {
+                        // Coalesce small handoffs on this consumer only. Waking the
+                        // importer for each fact competes with durable delivery writes.
+                        let deadline = std::time::Instant::now() + Duration::from_millis(75);
+                        while bytes < super::log_spool::BATCH_BYTES && !failed_during_shutdown {
+                            match receiver.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+                                Ok(super::causal::Work::Records(next, next_bytes))
+                                    if next_bytes <= super::log_spool::BATCH_BYTES - bytes =>
+                                {
+                                    records.extend(next);
+                                    bytes += next_bytes;
+                                }
+                                Ok(next) => {
+                                    deferred = Some(next);
+                                    break;
+                                }
+                                Err(_) => break,
+                            }
+                        }
                         if failed_during_shutdown {
                             hub.missed.fetch_add(records.len() as u64, Ordering::Relaxed);
                         } else if !hub.accept_observations(records) {
