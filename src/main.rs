@@ -90,36 +90,14 @@ fn run_variant_smoke_test(
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("[SmokeTest] Restoring domain assembly from {}", db_path);
     let kernel = AtelierKernel::open_cli_host(db_path, project_root)?;
+    kernel.restore_domains()?;
     let specs = kernel.supervisor().list_specs();
     if specs.is_empty() {
         return Err("No domains registered in the selected instance".into());
     }
 
-    // 1. Wait for all configured domains to register handlers and become Active
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let all_active = specs.iter().all(|spec| {
-            kernel.router().domain_status(&spec.domain_id) == Some(DomainStatus::Active)
-                && kernel
-                    .router()
-                    .active_routes()
-                    .iter()
-                    .any(|r| r.starts_with(&format!("{}.", spec.domain_id)))
-        });
-        if all_active {
-            break;
-        }
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "Timed out waiting for domains to register handlers. Current routes: {:?}",
-                kernel.router().active_routes()
-            )
-            .into());
-        }
-        thread::sleep(Duration::from_millis(40));
-    }
-
-    let active_routes = kernel.router().active_routes();
+    let domains: Vec<_> = specs.iter().map(|spec| spec.domain_id.as_str()).collect();
+    let active_routes = wait_for_demo_routes(&kernel, &domains)?;
     println!(
         "[SmokeTest] All configured domains Active! Registered routes: {:?}",
         active_routes
@@ -136,6 +114,26 @@ fn run_variant_smoke_test(
     };
     println!("[SmokeTest] Variant smoke test PASSED ({checks})!");
     Ok(())
+}
+
+fn wait_for_demo_routes(
+    kernel: &AtelierKernel,
+    domains: &[&str],
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let routes = kernel.router().active_routes();
+        if domains.iter().all(|domain| {
+            kernel.router().domain_status(domain) == Some(DomainStatus::Active)
+                && routes.iter().any(|r| r.split_once('.').is_some_and(|(owner, _)| owner == *domain))
+        }) {
+            return Ok(routes);
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("Timed out waiting for {domains:?} to become ready. Current routes: {routes:?}").into());
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
 }
 
 fn run_smoke_probe(
@@ -305,6 +303,7 @@ fn run_host(
     let shutdown_event = shutdown::ShutdownEvent::new()?;
     let kernel = std::sync::Arc::new(AtelierKernel::open_cli_host(db_path, project_root)?);
     let _invocation = InvocationHost::start(&kernel, db_path).map_err(std::io::Error::other)?;
+    kernel.restore_domains()?;
     let channel = match control {
         Some((pipe, token)) => Some(atelier_kernel::frontend::control::spawn(&kernel, pipe, token)?),
         None => None,
@@ -519,6 +518,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.iter().any(|a| a == "--auto" || a == "-a") {
         let kernel = AtelierKernel::open_cli_host(&db_path, &project_root)?;
         let frontend = InteractiveFrontendDomain::attach(&kernel);
+        kernel.restore_domains()?;
+        wait_for_demo_routes(&kernel, &["order", "inventory"])?;
         frontend.run_all_automated_demos();
         return Ok(());
     }
@@ -526,6 +527,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.iter().any(|a| a == "--cli") {
         let kernel = AtelierKernel::open_cli_host(&db_path, &project_root)?;
         let frontend = InteractiveFrontendDomain::attach(&kernel);
+        kernel.restore_domains()?;
         frontend.run_repl();
         return Ok(());
     }

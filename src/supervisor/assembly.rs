@@ -9,7 +9,11 @@ use crate::services::storage::{StorageError, verify_sqlite_table_columns};
 pub(crate) const TABLE: &str = "kernel_domain_assembly";
 pub(crate) const COLUMNS: &[&str] = &["domain_id", "spec_json"];
 
-pub(crate) struct AssemblyStore(Mutex<Connection>);
+pub(crate) struct AssemblyStore {
+    db: Mutex<Connection>,
+    #[cfg(test)]
+    lose_commit_result: std::sync::atomic::AtomicBool,
+}
 
 impl AssemblyStore {
     pub(crate) fn open(path: &Path) -> Result<Self, StorageError> {
@@ -23,11 +27,15 @@ impl AssemblyStore {
              );",
         )?;
         verify_sqlite_table_columns(&db, TABLE, COLUMNS)?;
-        Ok(Self(Mutex::new(db)))
+        Ok(Self {
+            db: Mutex::new(db),
+            #[cfg(test)]
+            lose_commit_result: std::sync::atomic::AtomicBool::new(false),
+        })
     }
 
     pub(crate) fn load(&self) -> Result<Vec<DomainProcessSpec>, StorageError> {
-        let db = self.0.lock();
+        let db = self.db.lock();
         let mut query = db.prepare("SELECT domain_id, spec_json FROM kernel_domain_assembly")?;
         let mut rows = query.query([])?;
         let mut specs = Vec::new();
@@ -52,7 +60,7 @@ impl AssemblyStore {
         let payload = spec.map(serde_json::to_string).transpose().map_err(|_| {
             SupervisorError::AssemblyPersistenceFailed { sqlite_code: None }
         })?;
-        let mut db = self.0.lock();
+        let mut db = self.db.lock();
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| write_error(&error, false))?;
@@ -78,11 +86,28 @@ impl AssemblyStore {
         }
         // Keep ownership of the transaction on a failed COMMIT so the result
         // reflects whether rollback was confirmed.
-        if let Err(error) = tx.execute_batch("COMMIT") {
+        let commit = tx.execute_batch("COMMIT");
+        #[cfg(test)]
+        let commit = commit.and_then(|()| {
+            if self.lose_commit_result.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR_FSYNC),
+                    None,
+                ))
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(error) = commit {
             let unknown = tx.is_autocommit() || tx.rollback().is_err();
             return Err(write_error(&error, unknown));
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn lose_next_commit_result(&self) {
+        self.lose_commit_result.store(true, std::sync::atomic::Ordering::Release);
     }
 }
 

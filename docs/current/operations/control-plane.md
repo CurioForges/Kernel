@@ -59,7 +59,7 @@ UTF-8、一行一个 JSON、`\n` 分隔（`\r\n` 也接受）。
 | op | 入参 | `data` | 底层 |
 | :--- | :--- | :--- | :--- |
 | `hello` | `token?` | `{protocol, kernel_version, pid, started_at, uptime_ms}` | 握手（配了令牌时的唯一一次校验点） |
-| `attach` | `spec` | `{domain, pid, operation_id}` | `supervisor.spawn_process_domain` |
+| `attach` | `spec` | `{domain, pid, operation_id, assembly_status:"pending"}` | Supervisor 进程挂接 |
 | `detach` | `domain` | `{domain, was_running, operation_id}` | `supervisor.detach_process_domain`（停进程树、释放端口转发器并从运行态/观察快照中彻底卸载） |
 | `update` | `domain`, `spec?`, `probe_handler?`, `timeout_ms?` | `{domain, status, new_pid, old_pid, instance_id, operation_id, association_warnings?}` | `supervisor.update_process_domain` |
 | `list` | — | `{domains:[{domain_id, pid, status, restarts}]}` | `list_specs` + router 状态 |

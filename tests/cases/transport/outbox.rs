@@ -56,6 +56,7 @@ fn business_read_fault_endpoint_fixture() {
             },"data":{}})
     )
     .unwrap();
+    writeln!(output, "{}", json!({"frame_type":"ready"})).unwrap();
     output.flush().unwrap();
     std::thread::sleep(Duration::from_secs(60));
 }

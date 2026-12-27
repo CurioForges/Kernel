@@ -329,6 +329,23 @@ fn removed_http_option_is_rejected_before_either_host_opens_its_database() {
 }
 
 #[test]
+fn removed_config_is_rejected_by_host_and_invocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let pipe = format!("removed-config-{}", uuid::Uuid::new_v4().simple());
+    for args in [
+        vec!["--config", "former.json"],
+        vec!["--config", "former.json", "--control-pipe", &pipe, "--db", "new.db", "--root", "files"],
+        vec!["call", "probe.echo", "{}", "--config", "former.json", "--db", "new.db"],
+    ] {
+        let output = cli_output(dir.path(), &args);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--config has been removed"));
+        assert!(!dir.path().join("new.db").exists());
+        assert!(!dir.path().join("data").exists());
+    }
+}
+
+#[test]
 fn explicit_call_and_legacy_cli_return_equivalent_receipts() {
     let host = Host::start(false);
     let (legacy_ok, legacy) = cli(&host.dir, &["probe.echo", r#"{"n":17}"#]);

@@ -101,7 +101,9 @@ impl AtelierKernel {
         db_path: impl AsRef<Path>,
         project_root: Option<std::path::PathBuf>,
     ) -> Result<Self, StorageError> {
-        Self::open_persistent(db_path.as_ref(), project_root, None)
+        let kernel = Self::open_persistent(db_path.as_ref(), project_root, None)?;
+        kernel.restore_domains()?;
+        Ok(kernel)
     }
 
     #[doc(hidden)]
@@ -121,6 +123,11 @@ impl AtelierKernel {
         preflight::fixture(mode)
     }
 
+    #[doc(hidden)]
+    pub fn restore_domains(&self) -> Result<(), StorageError> {
+        self.supervisor.recover_assembly()
+    }
+
     fn open_persistent(
         db_path: &Path,
         project_root: Option<std::path::PathBuf>,
@@ -134,7 +141,6 @@ impl AtelierKernel {
             .expect("file-backed database path");
         let db_dir = db.parent().unwrap_or(Path::new("."));
         preflight::runtime(db_dir, project_root.as_deref().unwrap_or(db_dir));
-        kernel.supervisor.recover_assembly()?;
         Ok(kernel)
     }
 

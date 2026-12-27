@@ -41,7 +41,9 @@ struct CutoverFixture {
     terminate_relay: Option<SocketAddr>,
     before_publish: Option<BeforeCutover>,
     at_publish: Option<BeforeCutover>,
+    before_assembly_commit: Option<BeforeCutover>,
     after_durable_decision: Option<BeforeCutover>,
+    reject_publication: bool,
     before_observation: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -977,6 +979,7 @@ impl DomainSupervisorInner {
                             schedule_assembly();
                         });
                         if !stop.load(Ordering::Acquire) {
+                            drain.store(true, Ordering::Release);
                             // Only the synthesized drain marker is secondary; retain real
                             // read/decoding errors even when a concurrent drain has begun.
                             let draining = matches!(&result, Err(error) if error.to_string() == "domain transport ended after draining buffered frames");
@@ -1825,12 +1828,7 @@ impl DomainSupervisor {
     pub fn get_pid(&self, id: &str) -> Option<u32> {
         self.inner.control(id).and_then(|c| c.state.lock().pid())
     }
-    /// 从启动文件里取目标域的最新规格。
-    ///
-    /// - 文件装配的域：必须重读启动文件取最新规格（宪法「启动配置与滚动更新」）。
-    ///   文件里**删掉了**这个域属于明确失败，保留旧代际——不能悄悄退回内存规格。
-    /// - 运行期动态接入的域：文件里本来就没有它们，返回 `Ok(None)` 让调用方用内存规格。
-    /// - 没有启动文件（控制通道模式的零域启动）：直接 `Ok(None)`。
+    /// Updates a managed domain using an explicit or previously assembled specification.
     ///
     /// 读取/解析失败一律冒泡，避免"文件坏了却静默成功"。
     pub fn update_process_domain(
@@ -2053,6 +2051,10 @@ impl DomainSupervisor {
                 at_publish(process);
             }
             let mut eligible = || {
+                #[cfg(test)]
+                if let Some(before_commit) = fixture.before_assembly_commit.take() {
+                    before_commit(process);
+                }
                 if self.is_shutting_down()
                     || process.exited()
                     || process.drain.load(Ordering::Acquire)
@@ -2071,11 +2073,18 @@ impl DomainSupervisor {
             if let Some(after_decision) = fixture.after_durable_decision.take() {
                 after_decision(process);
             }
+            if save_spec && process.drain.load(Ordering::Acquire) {
+                return Err(SupervisorError::AssemblyCommittedNotPublished);
+            }
             let mut state = control.state.lock();
+            #[cfg(test)]
+            let rejected = fixture.reject_publication;
+            #[cfg(not(test))]
+            let rejected = false;
             let (declaration, observation, invalidated) = self
                 .inner
                 .router
-                .publish_managed_candidate_locked(id, generation, || prepared.publish())
+                .publish_managed_candidate_locked(id, generation, || !rejected && prepared.publish())
                 .ok_or_else(|| {
                     if save_spec {
                         SupervisorError::AssemblyCommittedNotPublished

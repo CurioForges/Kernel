@@ -154,6 +154,8 @@ asyncio.run(d.run_async(on_start=start))
     let response = client.call("attach", json!({"spec":spec("cancelled")}));
     assert_eq!(response["data"]["assembly_status"], "pending");
     until(&|| root.join("entered").exists());
+    thread::sleep(Duration::from_millis(5200));
+    assert_eq!(other.call("snapshot", json!({"domain":"assembly"}))["data"]["pid"], response["data"]["pid"]);
     assert_eq!(stored(), None);
     assert!(kernel.router().active_routes().is_empty());
     assert_eq!(other.call("detach", json!({"domain":"assembly"}))["ok"], true);
@@ -165,11 +167,34 @@ asyncio.run(d.run_async(on_start=start))
     assert_eq!(client.call("attach", json!({"spec":fails}))["ok"], true);
     until(&|| kernel.supervisor().get_pid("assembly").is_none());
     assert_eq!(stored(), None);
+
+    db.execute_batch(
+        "CREATE TRIGGER assembly_insert_failure BEFORE INSERT ON kernel_domain_assembly
+         BEGIN SELECT RAISE(ABORT, 'fixture'); END;"
+    ).unwrap();
+    assert_eq!(client.call("attach", json!({"spec":spec("not-committed")}))["ok"], true);
+    until(&|| kernel.supervisor().get_pid("assembly").is_none());
+    assert_eq!(stored(), None);
+    db.execute_batch("DROP TRIGGER assembly_insert_failure").unwrap();
     assert_eq!(client.call("attach", json!({"spec":spec("old")}))["ok"], true);
     until(&|| kernel.router().active_routes().iter().any(|r| r == "assembly.read"));
     assert_eq!(stored().as_deref(), Some("old"));
     let old_pid = kernel.supervisor().get_pid("assembly").unwrap();
     assert_eq!(other.call("attach", json!({"spec":spec("duplicate")}))["error"], "already_attached");
+    let malformed = client.call("attach", json!({
+        "spec":{"domain_id":"invalid","command":"python3","env":"unpublished-fixture-secret"}
+    }));
+    assert_eq!(malformed["error"], "invalid_spec");
+    assert!(!malformed.to_string().contains("unpublished-fixture-secret"));
+
+    let peer_db = root.join("peer.db");
+    let peer = AtelierKernel::open_with_db_and_root(&peer_db, root.join("peer-files")).unwrap();
+    assert!(peer.supervisor().list_specs().is_empty());
+    peer.spawn_process_domain(serde_json::from_value(spec("isolated")).unwrap()).unwrap();
+    until(&|| peer.router().active_routes().iter().any(|r| r == "assembly.read"));
+    assert_eq!(peer.supervisor().get_spec("assembly").unwrap().env["ASSEMBLY_PROBE_VERSION"], "isolated");
+    assert_eq!(stored().as_deref(), Some("old"));
+    drop(peer);
 
     db.execute_batch(
         "CREATE TRIGGER assembly_write_failure BEFORE UPDATE ON kernel_domain_assembly
@@ -194,10 +219,27 @@ asyncio.run(d.run_async(on_start=start))
     assert_eq!(kernel.supervisor().get_pid("assembly"), None);
     assert_eq!(stored().as_deref(), Some("new"));
     db.execute_batch("DROP TRIGGER assembly_delete_failure").unwrap();
+    let retried = client.call("detach", json!({"domain":"assembly"}));
+    assert_eq!(retried["ok"], true, "{retried}");
+    assert_eq!(retried["data"]["was_running"], false);
+    assert_eq!(stored(), None);
+    let from_stopped = client.call("update", json!({"domain":"assembly","spec":spec("new")}));
+    assert_eq!(from_stopped["ok"], true, "{from_stopped}");
+    assert_eq!(from_stopped["data"]["status"], "started");
+    assert_eq!(stored().as_deref(), Some("new"));
     drop(other);
     drop(client);
     channel.close();
     drop(kernel);
+
+    let saved_script = root.join("domain.saved");
+    std::fs::rename(&script, &saved_script).unwrap();
+    let failed_recovery = open();
+    until(&|| failed_recovery.supervisor().get_pid("assembly").is_none());
+    assert_eq!(stored().as_deref(), Some("new"));
+    assert!(failed_recovery.router().active_routes().is_empty());
+    drop(failed_recovery);
+    std::fs::rename(&saved_script, &script).unwrap();
 
     let restored = open();
     until(&|| restored.router().active_routes().iter().any(|r| r == "assembly.read"));

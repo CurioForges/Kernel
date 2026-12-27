@@ -78,8 +78,8 @@ my-product-variant/
 | `--web-ui` / `--dashboard` | 已移除：内核不再内置网页观察台，传入这两个参数没有任何效果 |
 | `call <domain>.<handler> '<JSON>'` | 向正在运行的内核发起一次本机调用，输出终态回执。旧写法可省略 `call` |
 | `--envelope` | 单次 CLI 调用使用消息信封，显式填写 `message_type`、`params` 和 `data` |
-| `--cli` | 启动终端交互式 REPL 测试前端域 |
-| `--auto` / `-a` | 运行内置 7 项内核契约与幂等自动化自检套件并退出 |
+| `--cli` | 从选定实例恢复示例域，并接入终端交互式 REPL 前端 |
+| `--auto` / `-a` | 等实例中已装配的 `order` 和 `inventory` 示例域就绪后运行自动演练 |
 | `--version` / `-v` | 查看内核版本号 |
 | `--help` / `-h` | 查看命令行帮助 |
 
