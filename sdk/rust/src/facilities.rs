@@ -156,7 +156,7 @@ impl AtelierDomain {
         record.entry("component").or_insert(json!(self.domain()));
         record.insert("level".into(),json!(level));
         record.insert("message".into(),json!(message));
-        self.write_frame(json!({"frame_type":"log","record":record})).await
+        self.write_frame(json!({"frame_type":"log","record":record,"context":self.causal_context()})).await
     }
     /// Resolve a logical path to object metadata. None uses the calling domain as owner.
     pub async fn get_object(&self,path:&str,owner:Option<&str>)->Result<Value>{

@@ -53,6 +53,7 @@ fn outbound(
         }
     };
     Ok(OutboundMessage {
+        context: serde_json::json!({"root":true}),
         session: None,
         accepts_stream: false,
         seq: 0,

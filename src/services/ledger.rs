@@ -2,6 +2,9 @@
 //! The durable database owns audited outcomes. The generation-scoped temporary
 //! database owns settled submission identities without storing their outcomes.
 
+mod causal;
+use crate::services::logs::causal::{Node, Parent};
+
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -169,6 +172,7 @@ pub(crate) struct CancelledDelivery {
 /// 代际绑定（路由推导，非状态机的一部分）：origin=进程代际，channel=目标管道。
 #[derive(Default, Clone)]
 struct Binding {
+    node: Option<Arc<Node>>,
     logical_id: String,
     origin: u64,
     channel: Option<String>,
@@ -197,6 +201,8 @@ pub struct KernelLedger {
     state: Mutex<LedgerState>,
     logger: OnceLock<Weak<KernelLogHub>>,
     bindings: Mutex<HashMap<String, Binding>>,
+    scopes: Mutex<HashMap<String, causal::HandlerScope>>,
+    recovery_facts: Mutex<Vec<crate::core::protocol::LogRecord>>,
     pub(crate) db_conn: Option<Arc<Mutex<Connection>>>,
     gates: Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
     evicted: AtomicU64,
@@ -329,6 +335,11 @@ impl KernelLedger {
     pub fn open_with_db(path: Option<&Path>) -> Result<Self, StorageError> {
         let prepared = path.map(acquire_database_owner).transpose()?;
 
+        if let Some((path, _)) = &prepared {
+            let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            crate::diag::discipline::check_existing_sqlite_structure(&db, |_, result| result)?;
+            crate::services::logs::log_spool::check_existing_structure(path)?;
+        }
         let mut db = match prepared.as_ref().map(|(path, _)| path) {
             Some(p) => {
                 if let Some(parent) = p.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -338,9 +349,6 @@ impl KernelLedger {
             }
             None => Connection::open_in_memory()?,
         };
-        if prepared.is_some() {
-            crate::diag::discipline::check_existing_sqlite_structure(&db, |_, result| result)?;
-        }
         db.execute_batch(
             "PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;PRAGMA busy_timeout=5000;",
         )?;
@@ -388,6 +396,8 @@ impl KernelLedger {
 
         // 启动恢复（旧出口 5 坍缩为一个事务）：活消息按终态/非终态收敛进 audit，messages 清空。
         // "留日志不留状态"——历史终态结果保留于 audit，非终态明确终结为 ExecutionFailed。
+        let kernel_instance = uuid::Uuid::new_v4().simple().to_string();
+        let mut recovery_facts = Vec::new();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         {
             let mut stmt = tx.prepare(
@@ -405,6 +415,13 @@ impl KernelLedger {
                         "execution_outcome": "unknown",
                         "reason": "previous process generation disconnected; no automatic replay"
                     }));
+                    let node = Node {
+                        id: rec.message_id.clone(), logical: rec.logical_id.clone(),
+                        source: rec.source_domain.clone(), source_generation: None,
+                        target: rec.target.clone(), kernel: kernel_instance.clone(),
+                        parent: Arc::new(Parent::unresolved(&Value::Null)),
+                    };
+                    recovery_facts.push(Self::transition_fact(&node, &rec, "kernel", None));
                 }
                 tx.execute("DELETE FROM messages WHERE message_id=?1", [&rec.message_id])?;
                 insert_audit_tx(&tx, &rec)?;
@@ -413,13 +430,19 @@ impl KernelLedger {
         // These deliveries belong to disconnected generations, including historical orphans.
         tx.execute("DELETE FROM kernel_outbox WHERE delivery_id IS NOT NULL", [])?;
         tx.commit()?;
+        let observed_at = crate::core::protocol::now_secs_f64();
+        for record in &mut recovery_facts {
+            record.ts = observed_at;
+        }
 
         Ok(Self {
             next_id_seq: AtomicU64::new(1),
-            instance_id: uuid::Uuid::new_v4().simple().to_string(),
+            instance_id: kernel_instance,
             state: Mutex::new(LedgerState::default()),
             logger: OnceLock::new(),
             bindings: Mutex::new(HashMap::new()),
+            scopes: Mutex::new(HashMap::new()),
+            recovery_facts: Mutex::new(recovery_facts),
             db_conn: Some(Arc::new(Mutex::new(db))),
             gates: Mutex::new(HashMap::new()),
             evicted: AtomicU64::new(0),
@@ -427,6 +450,10 @@ impl KernelLedger {
             terminal_total: AtomicU64::new(0),
             owner: prepared.map(|(_, owner)| Arc::new(owner)),
         })
+    }
+
+    pub(crate) fn take_recovery_facts(&self) -> Vec<crate::core::protocol::LogRecord> {
+        std::mem::take(&mut *self.recovery_facts.lock())
     }
 
     pub(crate) fn set_logger(&self, logger: &Arc<KernelLogHub>) {
@@ -711,7 +738,7 @@ impl KernelLedger {
             (binding.target_instance, binding.channel_seq, binding.stream.is_some(), binding.session.is_some())
         };
         let record = record_from_message(self.state.lock().nucleus.get(id)?);
-        let terminal = self.commit_advance(id, &record, ContractStatus::ExecutionFailed, Some(data), false);
+        let terminal = self.commit_advance(id, &record, ContractStatus::ExecutionFailed, Some(data), false, "kernel");
         Some(CancelledDelivery {
             source: terminal.source_domain.clone(),
             receipt: terminal.to_receipt(),
@@ -878,10 +905,12 @@ impl KernelLedger {
                     self.set_persistence_failed(id);
                     let failed = Self::failure(&r, e);
                     self.finish_submission_child(&failed);
+                    self.capture_transition(&failed, "kernel");
                     return (failed, false);
                 }
             }
             self.finish_submission_child(&r);
+            self.capture_transition(&r, "kernel");
             self.maybe_retire_binding(id);
             return (r, true);
         }
@@ -902,6 +931,7 @@ impl KernelLedger {
                 return (self.mark_unpersisted_failure(&r, e), false);
             }
         }
+        self.capture_transition(&r, "kernel");
         (r, true)
     }
 
@@ -993,7 +1023,7 @@ impl KernelLedger {
     ) -> ReceiptTransition {
         let gate = self.message_gate(id);
         let _mutation = gate.lock();
-        self.advance_status_locked(domain, id, target, status, data, |_| false)
+        self.advance_status_locked(domain, id, target, status, data, domain, |_| false)
     }
 
     pub(crate) fn advance_status_locked(
@@ -1003,6 +1033,7 @@ impl KernelLedger {
         target: &str,
         status: ContractStatus,
         data: Option<Value>,
+        producer: &str,
         response_uses_ipc: impl FnOnce(&str) -> bool,
     ) -> ReceiptTransition {
         let kernel_alias =
@@ -1019,6 +1050,7 @@ impl KernelLedger {
         if old.status.is_terminal() || status.stage_rank() <= old.status.stage_rank() {
             return ReceiptTransition::DuplicateOrStale;
         }
+        let reported_status = status;
         let (status, data) = if status == ContractStatus::Completed {
             let (contract, awaiting_credit, session) = self.bindings.lock().get(id).map_or(
                 (None, false, None),
@@ -1062,7 +1094,8 @@ impl KernelLedger {
             status,
             ContractStatus::Completed | ContractStatus::ExecutionFailed
         ) && response_uses_ipc(&old.source_domain);
-        let r = self.commit_advance(id, &old, status, data, check_ipc_frame);
+        let producer = if reported_status == status { producer } else { "kernel" };
+        let r = self.commit_advance(id, &old, status, data, check_ipc_frame, producer);
         ReceiptTransition::Advanced {
             source_domain: r.source_domain.clone(),
             receipt: r.to_receipt(),
@@ -1077,6 +1110,7 @@ impl KernelLedger {
         status: ContractStatus,
         data: Option<Value>,
         check_ipc_frame: bool,
+        producer: &str,
     ) -> DeliveryRecord {
         let mut r = old.clone();
         r.status = status;
@@ -1098,6 +1132,7 @@ impl KernelLedger {
             }
         }
         self.state.lock().nucleus.advance_message(id, r.status, r.data.clone());
+        self.capture_transition(&r, if r.status == status { producer } else { "kernel" });
         if r.status.is_terminal() {
             self.finish_submission_child(&r);
             // 终态已提交：写入时就地打标记，代际退役时零回查（历史在盘上，不该为清理去翻它）。
@@ -1275,7 +1310,7 @@ impl KernelLedger {
                 "reason": reason,
                 "execution_outcome": "unknown"
             }));
-            let r = self.commit_advance(&id, &old, ContractStatus::ExecutionFailed, data, false);
+            let r = self.commit_advance(&id, &old, ContractStatus::ExecutionFailed, data, false, "kernel");
             notifications.push((r.source_domain.clone(), r.to_receipt()));
         }
         notifications
@@ -1383,6 +1418,7 @@ impl KernelLedger {
         // 但仍须可读，否则来源域连这次失败都无法重放。
         self.state.lock().nucleus.mark_live_failure(&r.message_id, failed.data.clone());
         self.finish_submission_child(&failed);
+        self.capture_transition(&failed, "kernel");
         failed
     }
 
@@ -1850,6 +1886,7 @@ mod tests {
         let (new_logical, new_ids) = seed(candidate);
         let registration = crate::core::protocol::DomainToKernelFrame::Send(
             crate::core::protocol::OutboundMessage {
+                context: serde_json::Value::Null,
                 seq: 2,
                 targets: vec!["kernel.registry".into()],
                 message_type: "RegisterHandlers".into(),
@@ -1969,7 +2006,7 @@ mod tests {
             ContractStatus::TargetInvalid
         );
         assert!(
-            log_rx.try_recv().is_err(),
+            log_rx.try_iter().all(|record| record.phase != "submission_identity_write"),
             "replay must not retry the write"
         );
 

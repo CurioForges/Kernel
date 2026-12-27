@@ -106,6 +106,7 @@ fn candidate(kernel: &AtelierKernel, subscribe: bool) -> (u64, PipeReceiver) {
                 "worker",
                 instance,
                 DomainToKernelFrame::Send(OutboundMessage {
+                    context: serde_json::Value::Null,
                     session: None,
                     accepts_stream: false,
                     seq,

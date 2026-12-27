@@ -34,6 +34,13 @@ impl Outbound {
             OutboundFrame::Encoded(bytes) => return Ok(std::mem::take(bytes)),
         };
         let mut bytes = serde_json::to_vec(&*frame)?;
+        if bytes.len() + 1 > MAX_IPC_FRAME
+            && matches!(frame["frame_type"].as_str(), Some("send" | "log"))
+            && frame.as_object_mut().is_some_and(|fields| fields.remove("context").is_some())
+        {
+            bytes.clear();
+            serde_json::to_writer(&mut bytes, &*frame)?;
+        }
         let actual_bytes = bytes.len() + 1;
         if actual_bytes > MAX_IPC_FRAME
             && frame["frame_type"] == "receipt"
@@ -470,6 +477,7 @@ impl AtelierDomain {
             let mut frame = json!({
                 "frame_type": "send", "seq": seq, "targets": names,
                 "message_type": message_type, "params": params, "data": data,
+                "context": self.causal_context(),
             });
             if let Some(invocation) = invocation {
                 if let Some(tracking) = invocation.seq {
@@ -799,7 +807,7 @@ impl AtelierDomain {
                 }
                 return;
             }
-            let (status,data) = match tokio::spawn(async move { h(msg).await }).await {
+            let (status,data) = match domain.run_handler(h, msg).await {
                 Ok(Ok(data)) => ("completed",data),
                 Ok(Err(DomainExecutionFailed(data))) => ("execution_failed",data),
                 Err(e) => ("execution_failed",json!({"error":"handler_exception","reason":e.to_string()})),
@@ -955,6 +963,8 @@ async fn connect() -> io::Result<(impl AsyncRead+Unpin+Send+'static, impl AsyncW
     Ok((r,w))
 }
 
+mod causal;
+pub use causal::CausalContext;
 mod facilities;
 mod describe;
 pub use describe::{describe, source_matches, VERSION};

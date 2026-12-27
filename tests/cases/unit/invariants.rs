@@ -92,6 +92,7 @@ fn sdk_declared_policy_overrides_string_inference() {
 
     // message_type "Run" 会被字符串推断为 Durable；SDK 声明 Volatile 必须覆盖它。
     let outbound = OutboundMessage {
+        context: serde_json::Value::Null,
         session: None,
         accepts_stream: false,
         seq: 1,

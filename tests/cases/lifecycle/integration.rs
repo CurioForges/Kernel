@@ -51,7 +51,7 @@ else:
 "#;
 
 #[test]
-fn test_log_origin_additive_migration_and_restart() {
+fn obsolete_log_structure_is_rejected_without_migration() {
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tmp")
         .join(format!("origin-migration-{}", uuid::Uuid::new_v4()));
@@ -61,20 +61,19 @@ fn test_log_origin_additive_migration_and_restart() {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute_batch("CREATE TABLE hub_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, level TEXT NOT NULL, layer TEXT DEFAULT '', component TEXT DEFAULT '', message TEXT NOT NULL, phase TEXT DEFAULT ''); INSERT INTO hub_logs(ts,level,layer,component,message) VALUES(1,'INFO','ENGINES','worker','legacy');").unwrap();
     }
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let contents = || db.query_row(
+        "SELECT sql, (SELECT message FROM hub_logs WHERE id=1)
+         FROM sqlite_schema WHERE name='hub_logs'", [],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    ).unwrap();
+    let before = contents();
     for _ in 0..2 {
-        let kernel = AtelierKernel::open_with_db(&path).unwrap();
-        kernel.logger().set_console_enabled(false);
-        let rows = kernel
-            .logger()
-            .query_logs(100, None, None, None, None, None)
-            .unwrap();
-        assert_eq!(
-            rows.iter()
-                .find(|r| r.message == "legacy")
-                .unwrap()
-                .source_domain,
-            None
-        );
+        assert!(matches!(AtelierKernel::open_with_db(&path), Err(atelier_kernel::StorageError::SchemaDrift { .. })));
+        assert_eq!(contents(), before);
+        assert_eq!(db.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name='messages'", [], |row| row.get::<_, i64>(0),
+        ).unwrap(), 0);
     }
 }
 
@@ -700,6 +699,7 @@ fn test_unified_multi_state_logging_and_hub_logs_persistence() {
 
     // 2. Log high-frequency heartbeat with `console_only = true`
     kernel.logger().reinject(atelier_kernel::LogRecord {
+        causal: None,
         source_domain: None,
         id: None,
         ts: atelier_kernel::core::protocol::now_secs_f64(),

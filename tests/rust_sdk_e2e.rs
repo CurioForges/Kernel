@@ -336,3 +336,6 @@ fn rust_managed_ports_ready_and_failed_update(){
     drop(k);
     assert!(TcpListener::bind(&public).is_ok(),"relay port not released");
 }
+
+#[path = "cases/sdk/causal.rs"]
+mod causal;

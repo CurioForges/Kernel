@@ -512,6 +512,7 @@ fn logger() -> Vec<Value> {
         "key":{"type":["string","null"]},"frac":{"type":["number","null"]},
         "waiting":boolean(),"done":boolean(),
                 "state":{"enum":["running","completed","failed","cancelled",null]},
+        "causal":{"type":"object","description":"Kernel-verified message, handler or period observation"},
         "lifecycle":object(&["operation_id","operation","generation","pid","stage"],json!({
             "operation_id":string(),"operation":string(),"generation":{"type":["integer","null"]},
             "pid":{"type":["integer","null"]},"stage":string()
@@ -542,20 +543,33 @@ fn logger() -> Vec<Value> {
     vec![
         query(
             MSG_QUERY_LOGS,
-            "Read persisted logs newest-first. before_id is an exclusive cursor. Limit defaults to 200 and is clamped to the maximum. domain_id, domain and source_domain are aliases; keyword/query match message text.",
+            "Read persisted logs newest-first. Select message_id for message and period observations. A relation page distinguishes recorded rejections from missing evidence. Follow the continuation when has_more is true.",
             object(
                 &[],
                 json!({"limit":{"type":"integer","minimum":1,"default":200,
                 "description":format!("Clamped to {LOG_PAGE_MAX_ROWS}")},
                 "before_id":{"type":["integer","null"],"minimum":1},"layer":string(),"level":string(),
                 "component":string(),"phase":string(),"since_ts":{"type":["number","null"]},
-                "domain_id":string(),"domain":string(),"source_domain":string(),"keyword":string(),"query":string(),"operation_id":{"type":["string","null"],"minLength":1}}),
+                "domain_id":string(),"domain":string(),"source_domain":string(),"keyword":string(),"query":string(),"operation_id":{"type":["string","null"],"minLength":1},
+                "message_id":string(),"logical_id":string(),"period_instance":{"type":"integer","minimum":1},
+                "source_route":string(),"producer_route":string(),"status":string(),
+                "source_generation":{"type":"integer","minimum":1},"producer_generation":{"type":"integer","minimum":1},
+                "execution_generation":{"type":"integer","minimum":1},"until_ts":{"type":"number"},
+                "relation":{"enum":["parent","children","ancestors","subtree"]},"relation_cursor":{"type":["string","null"]}}),
             ),
-            object(
-                &["logs", "total", "has_more", "next_before_id"],
-                json!({"logs":array(record.clone()),
-                "total":count(),"has_more":boolean(),"next_before_id":{"type":["integer","null"]}}),
-            ),
+            json!({"oneOf":[
+                object(&["logs", "total", "has_more", "next_before_id"], json!({
+                    "logs":array(record.clone()),"total":count(),"has_more":boolean(),
+                    "next_before_id":{"type":["integer","null"]},
+                    "coverage":{"const":"observed"},"records_missed":count(),
+                    "period_ends_unknown":array(json!({"type":"object"})),
+                })),
+                object(&["nodes","total","has_more","next_relation_cursor","evidence_incomplete","coverage"], json!({
+                    "nodes":array(json!({"type":"object"})),"total":count(),"has_more":boolean(),
+                    "next_relation_cursor":{"type":["string","null"]},"anchor_missing":boolean(),
+                    "evidence_incomplete":boolean(),"coverage":{"const":"observed"},"records_missed":count(),
+                })),
+            ]}),
             json!({"level":"ERROR","limit":20}),
             json!({"logs":[],"total":0,"has_more":false,"next_before_id":null}),
         ),

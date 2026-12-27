@@ -108,6 +108,7 @@ fn main() {
     for file in [
         "src/lib.rs",
         "src/facilities.rs",
+        "src/causal.rs",
         "src/describe.rs",
         "build.rs",
     ] {

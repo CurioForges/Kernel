@@ -1,6 +1,8 @@
 // Atelier SDK v2（Node）：单层、全异步、无遗留别名。15 项能力见 docs/sdk/nodejs.md。
 "use strict";
 
+const { AsyncLocalStorage } = require("node:async_hooks");
+const handlerScope = new AsyncLocalStorage();
 const crypto = require("crypto");
 const fs = require("fs");
 const net = require("net");
@@ -791,14 +793,71 @@ class AtelierDomain {
     if (this._streams?.output) this._streams.output.destroy();
   }
 
+  _causalContext() {
+    const current = handlerScope.getStore();
+    if (!current || current.scope.domain !== this) return { root: true };
+    const { scope, period } = current;
+    if (!scope.active) return { message_id: scope.messageId, expired: true };
+    return { message_id: scope.messageId, ...(period?.active ? { period_instance: period.id } : {}) };
+  }
+
+  _scopeEvent(event, scope, fields = {}) {
+    try {
+      this._write({ frame_type: "log", record: {}, context: { event, message_id: scope.messageId, ...fields } });
+    } catch {
+      this._stats.dropped_frames += 1;
+    }
+  }
+
+  /** Capture the current handler context for a separately scheduled callback. */
+  captureContext() {
+    const current = handlerScope.getStore();
+    if (!current || !current.scope.active || current.scope.domain !== this) throw new Error("no active handler scope");
+    return (callback) => handlerScope.run(current, callback);
+  }
+
+  /** Observe one directly nested handler period. */
+  async period(name, callback) {
+    const current = handlerScope.getStore();
+    if (!current || !current.scope.active || current.scope.domain !== this || current.period) {
+      throw new Error("period requires an active handler and cannot be nested");
+    }
+    if (typeof name !== "string" || !/^[A-Za-z0-9_-]+$/.test(name)) throw new TypeError("invalid period name");
+    const { scope } = current;
+    const period = { id: ++scope.nextPeriod, active: true };
+    return handlerScope.run({ scope, period }, async () => {
+      this._scopeEvent("period_start", scope, { period_instance: period.id, name });
+      let status = "failed";
+      try {
+        const value = await callback();
+        status = "completed";
+        return value;
+      } catch (error) {
+        if (error?.name === "AbortError" || (scope.signal?.aborted && error === scope.signal.reason)) {
+          status = "cancelled";
+        }
+        throw error;
+      } finally {
+        period.active = false;
+        this._scopeEvent("period_finish", scope, { period_instance: period.id, status });
+      }
+    });
+  }
+
   _write(frame, handlerResult = false) {
     if (this._closed || !this._output) {
       this._stats.dropped_frames += 1;
       return false;
     }
+    if (frame.frame_type === "send") frame = { ...frame, context: this._causalContext() };
     let line;
     try {
       line = JSON.stringify(frame);
+      if (frame.context && (frame.frame_type === "send" || frame.frame_type === "log")
+          && Buffer.byteLength(line, "utf8") + 1 > MAX_IPC_FRAME) {
+        const { context, ...original } = frame;
+        line = JSON.stringify(original);
+      }
     } catch (error) {
       if (!handlerResult) throw error;
       line = JSON.stringify({ ...frame, status: "execution_failed", data: handlerException(error) });
@@ -970,7 +1029,24 @@ class AtelierDomain {
     let result;
     try {
       frame.data = await this._decodeFiles(frame.data);
-      result = await fn(frame);
+      const scope = { domain: this, messageId, active: true, nextPeriod: 0, signal: frame.signal };
+      result = await handlerScope.run({ scope }, async () => {
+        this._scopeEvent("handler_enter", scope);
+        let outcome = "failed";
+        try {
+          const value = await fn(frame);
+          outcome = "completed";
+          return value;
+        } catch (error) {
+          if (error?.name === "AbortError" || (scope.signal?.aborted && error === scope.signal.reason)) {
+            outcome = "cancelled";
+          }
+          throw error;
+        } finally {
+          scope.active = false;
+          this._scopeEvent("handler_exit", scope, { status: outcome });
+        }
+      });
     } catch (error) {
       status = "execution_failed";
       result = error instanceof DomainExecutionFailed ? error.payload : handlerException(error);
@@ -991,6 +1067,7 @@ class Logger {
     const { layer = "DOMAIN", component = this._domain.domain, ...rest } = fields;
     this._domain._write({
       frame_type: "log",
+      context: this._domain._causalContext(),
       record: { level, layer, component, message, ...rest },
     });
   }

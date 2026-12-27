@@ -28,9 +28,23 @@ async fn request_and_nested_handler(){
     assert_eq!(f["data"]["n"],7);
     push(&mut w,json!({"frame_type":"receipt","message_id":"m1","target":"b.echo","status":"sent","seq":f["seq"]})).await;
     push(&mut w,json!({"frame_type":"deliver","message_id":"incoming","target":"a.echo","message_type":"Echo","source_domain":"b","params":{},"data":{"n":3}})).await;
-    for status in ["received","started","completed"]{
-        let f=next(&mut r).await;assert_eq!(f["status"],status);
+    for status in ["received", "started"] {
+        let frame = next(&mut r).await;
+        assert_eq!(frame["frame_type"], "receipt");
+        assert_eq!(frame["status"], status);
     }
+    for event in ["handler_enter", "handler_exit"] {
+        let frame = next(&mut r).await;
+        assert_eq!(frame["frame_type"], "log");
+        assert_eq!(frame["context"]["message_id"], "incoming");
+        assert_eq!(frame["context"]["event"], event);
+        if event == "handler_exit" {
+            assert_eq!(frame["context"]["status"], "completed");
+        }
+    }
+    let terminal = next(&mut r).await;
+    assert_eq!(terminal["frame_type"], "receipt");
+    assert_eq!(terminal["status"], "completed");
     push(&mut w,json!({"frame_type":"receipt","message_id":"m1","target":"b.echo","status":"completed","data":{"n":7}})).await;
     assert_eq!(job.await.unwrap().data["n"],7);
     assert_eq!(d.stats().results,0);

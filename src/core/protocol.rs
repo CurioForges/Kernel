@@ -35,6 +35,8 @@ pub enum ProgressState {
 /// 3. **Console Only**: `console_only=true` (high-frequency heartbeats). Printed only to terminal, excluded from both `hub_logs` and SSE fanout.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LogRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub causal: Option<Value>,
     /// Kernel-assigned correlation for supervised process output and lifecycle events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lifecycle: Option<LifecycleLog>,
@@ -93,6 +95,7 @@ pub struct LifecycleLog {
 impl Default for LogRecord {
     fn default() -> Self {
         Self {
+            causal: None,
             lifecycle: None,
             source_domain: None,
             id: None,
@@ -118,6 +121,8 @@ impl Default for LogRecord {
 /// Tolerates either `{"frame_type": "log", "record": {...}}` or flattened `{"frame_type": "log", ...}`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LogFramePayload {
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub context: Value,
     #[serde(default)]
     pub record: Option<LogRecord>,
     #[serde(flatten)]
@@ -127,6 +132,7 @@ pub struct LogFramePayload {
 impl LogFramePayload {
     pub fn from_record(record: LogRecord) -> Self {
         Self {
+            context: Value::Null,
             record: Some(record),
             flat: None,
         }
@@ -493,6 +499,8 @@ fn is_false(value: &bool) -> bool {
 /// Outbound message submitted by a Domain (no `message_id` or `source_domain` needed).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OutboundMessage {
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub context: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionOperation>,
     #[serde(default, skip_serializing_if = "is_false")]

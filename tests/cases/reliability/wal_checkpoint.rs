@@ -148,6 +148,7 @@ fn kernel_storage_checkpoint(path: &Path) {
                 domain.domain_id(),
                 domain.instance_id(),
                 DomainToKernelFrame::Send(OutboundMessage {
+                    context: serde_json::Value::Null,
                     session: None,
                     accepts_stream: false,
                     seq: domain.next_seq(),
