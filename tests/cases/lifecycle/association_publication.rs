@@ -79,7 +79,7 @@ fn write(client: &DomainPipeClient, value: i64) -> MessageReceipt {
     )
 }
 
-fn candidate(kernel: &AtelierKernel) -> (u64, PipeReceiver) {
+fn candidate(kernel: &AtelierKernel, subscribe: bool) -> (u64, PipeReceiver) {
     let (tx, rx) =
         crate::services::outbox::channel(kernel.ledger().db_conn.as_ref().unwrap().clone());
     let instance = kernel.router().attach_candidate_pipe("worker", tx);
@@ -97,6 +97,9 @@ fn candidate(kernel: &AtelierKernel) -> (u64, PipeReceiver) {
             json!({}),
         ),
     ] {
+        if seq == 2 && !subscribe {
+            break;
+        }
         let ids = kernel
             .router()
             .handle_frame_for_instance(
@@ -140,7 +143,7 @@ fn lock_sequence(commit_first: bool) {
     let peer = setup_member(&kernel, "peer", 3);
     bind(&kernel, &worker, "worker");
     bind(&kernel, &peer, "peer");
-    let (generation, candidate_pipe) = candidate(&kernel);
+    let (generation, candidate_pipe) = candidate(&kernel, true);
     let group_revision = || {
         call(
             &peer,
@@ -431,4 +434,53 @@ fn a_successful_transient_binding_resets_the_completed_empty_cycle_count() {
     kernel.restore_domains().unwrap();
     kernel.restore_domains().unwrap();
     assert_eq!(count(), (0, true));
+}
+
+#[test]
+fn ready_result_stays_on_the_original_pipe_after_a_committed_handoff_race() {
+    let dir = tempfile::tempdir().unwrap();
+    let kernel =
+        AtelierKernel::open_with_db_and_root(dir.path().join("ready-race.db"), dir.path()).unwrap();
+    let worker = setup_member(&kernel, "worker", 17);
+    let (replacement, replacement_pipe) = candidate(&kernel, false);
+    let router = kernel.router();
+    let request = json!([{"group_id":"group","record_id":"row","path":"/value"}]);
+    let original = worker.instance_id();
+    let declaration = router
+        .stage_association_declaration("worker", original, Some(&request))
+        .unwrap();
+    let (committed, wait_commit) = mpsc::channel();
+    let (resume, wait_resume) = mpsc::channel();
+    kernel.storage().association_hooks.lock().committed = Some(Box::new(move || {
+        committed.send(()).unwrap();
+        wait_resume.recv_timeout(WAIT).unwrap();
+    }));
+    thread::scope(|scope| {
+        let confirmation = scope
+            .spawn(|| router.confirm_association_declaration("worker", original, &declaration));
+        wait_commit.recv_timeout(WAIT).unwrap();
+        // No pending subscription. This cutover has no Storage snapshot work.
+        let cutover = router.commit_candidate("worker", replacement);
+        resume.send(()).unwrap();
+        assert!(cutover);
+        assert!(confirmation.join().unwrap().is_empty());
+    });
+    loop {
+        if let KernelToDomainFrame::ReadyResult {
+            association_status,
+            association_warnings,
+        } = worker.recv_frame_timeout(WAIT).unwrap()
+        {
+            assert!(matches!(
+                association_status,
+                crate::core::protocol::ReadyAssociationStatus::Applied
+            ));
+            assert!(association_warnings.is_empty());
+            break;
+        }
+    }
+    assert!(matches!(
+        replacement_pipe.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    ));
 }
