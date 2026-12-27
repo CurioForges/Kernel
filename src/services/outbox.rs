@@ -24,7 +24,6 @@ pub(crate) fn initialize(conn: &Connection) -> Result<(), crate::services::stora
         delivery_id TEXT, priority INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, frame TEXT NOT NULL);
         ",
     )?;
-    crate::services::storage::verify_sqlite_table_columns(conn, "kernel_outbox", OUTBOX_COLUMNS)?;
     conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_kernel_outbox_channel ON kernel_outbox(channel,priority,seq,id);")?;
     Ok(())
 }
@@ -154,7 +153,8 @@ fn make_channel(db: Arc<Mutex<Connection>>, uses_ipc: bool) -> (PipeSender, Pipe
 fn classify(frame: &KernelToDomainFrame) -> (bool, usize) {
     match frame {
         KernelToDomainFrame::Receipt(r) => (r.policy == DeliveryPolicy::Durable, 0),
-        KernelToDomainFrame::StreamChunk(_)
+        KernelToDomainFrame::ReadyResult { .. }
+        | KernelToDomainFrame::StreamChunk(_)
         | KernelToDomainFrame::StreamCredit(_)
         | KernelToDomainFrame::CancelInvocation { .. } => (false, 0),
         KernelToDomainFrame::Deliver(m) => {
@@ -1218,11 +1218,13 @@ mod control_and_schema_tests {
     }
     #[test]
     fn outbox_schema_drift_is_rejected_before_startup_cleanup() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE kernel_outbox(id INTEGER);")
-            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drift.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE kernel_outbox(id INTEGER);").unwrap();
+        drop(conn);
         assert!(matches!(
-            initialize(&conn),
+            crate::KernelLedger::open_with_db(Some(&path)),
             Err(crate::StorageError::SchemaDrift { .. })
         ));
     }

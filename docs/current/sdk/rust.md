@@ -39,7 +39,7 @@ let result = domain.storage_query(serde_json::json!({"domain":"verifier","catego
 
 ## 原子数据关联
 
-有关启动声明、查询和条件写入参数，请见[原子数据关联](../capabilities/atomic-data-associations.md#sdk)。
+用 `run_with_associations` 传入本域 `StorageAssociationDeclaration`，在 Ready 前注册 `on_ready_result` 获取结果。有关查询和条件写入参数，请见[原子数据关联](../capabilities/atomic-data-associations.md#sdk)。
 
 ## 存储查询分页
 

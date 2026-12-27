@@ -654,10 +654,12 @@ impl KernelRouter {
     pub fn commit_candidate(&self, domain_id: &str, candidate_instance_id: u64) -> bool {
         let gate = self.domain_gate(domain_id);
         let _domain_guard = gate.lock();
-        if let Some((_, observation, invalidated)) =
-            self.commit_candidate_locked(domain_id, candidate_instance_id, false, || true)
-        {
-            self.activate_domain_events(domain_id, candidate_instance_id, &invalidated, Vec::new);
+        let committed = self.with_candidate_association_snapshot(domain_id, candidate_instance_id, |snapshot| {
+            let committed = self.commit_candidate_locked(domain_id, candidate_instance_id, false, || true)?;
+            self.activate_domain_events(domain_id, candidate_instance_id, &committed.2, Vec::new, snapshot);
+            Some(committed)
+        });
+        if let Some((_, observation, invalidated)) = committed {
             self.finish_cutover_sessions(invalidated);
             self.observe_candidate_publication(domain_id, candidate_instance_id, &observation);
             true
@@ -675,8 +677,11 @@ impl KernelRouter {
         let gate = self.domain_gate(domain_id);
         let _domain_guard = gate.lock();
         let (declaration, observation, invalidated) =
-            self.publish_managed_candidate_locked(domain_id, candidate_instance_id, || true)?;
-        self.activate_domain_events(domain_id, candidate_instance_id, &invalidated, Vec::new);
+            self.with_candidate_association_snapshot(domain_id, candidate_instance_id, |snapshot| {
+                let committed = self.publish_managed_candidate_locked(domain_id, candidate_instance_id, || true)?;
+                self.activate_domain_events(domain_id, candidate_instance_id, &committed.2, Vec::new, snapshot);
+                Some(committed)
+            })?;
         self.finish_cutover_sessions(invalidated);
         self.observe_candidate_publication(domain_id, candidate_instance_id, &observation);
         Some(declaration)
@@ -783,12 +788,47 @@ impl KernelRouter {
         &self, domain: &str, generation: u64,
         cutover: &CutoverSessions<'_>,
         port_snapshot: impl FnOnce() -> Vec<crate::services::events::ObjectState>,
+        association_snapshot: Result<Vec<crate::services::events::ObjectState>, StorageError>,
     ) {
-        self.domain_events.activate(domain, generation, || {
-            let mut snapshot = port_snapshot();
-            snapshot.extend(sessions::snapshot(&cutover.state, generation));
-            snapshot
-        });
+        match association_snapshot {
+            Ok(associations) => self.domain_events.activate(domain, generation, || {
+                let mut snapshot = port_snapshot();
+                snapshot.extend(sessions::snapshot(&cutover.state, generation));
+                snapshot.extend(associations);
+                snapshot
+            }),
+            Err(error) => self.domain_events.fail_snapshot(domain, generation, &error.to_string()),
+        }
+    }
+
+    pub(crate) fn with_candidate_association_snapshot<T>(
+        &self, domain: &str, generation: u64,
+        install: impl FnOnce(Result<Vec<crate::services::events::ObjectState>, StorageError>) -> T,
+    ) -> T {
+        if self.domain_events.is_pending(domain, generation) {
+            self.storage.with_association_snapshot(domain, install)
+        } else {
+            install(Ok(Vec::new()))
+        }
+    }
+
+    pub(crate) fn claim_association_commit(&self, domain: &str, declaration: &PreparedAssociationDeclaration) -> bool {
+        let domains = self.domains.read();
+        domains.get(domain).is_some_and(|entry| entry.pipe_tx.is_some() &&
+            entry.association_declaration.as_deref().is_some_and(|current| std::ptr::eq(current, declaration))
+            && declaration.claim_commit())
+    }
+
+    pub(crate) fn publish_association_facts(&self, facts: Vec<crate::services::storage::associations::AssociationFact>) {
+        let domains = self.domains.read();
+        for fact in facts {
+            let recipients: Vec<_> = fact.domains.iter().filter_map(|domain| {
+                let entry = domains.get(domain)?;
+                (entry.status == DomainStatus::Active && entry.pipe_tx.is_some())
+                    .then_some((domain.as_str(), entry.instance_id))
+            }).collect();
+            self.domain_events.publish(&recipients, fact.fact);
+        }
     }
 
     pub(crate) fn finish_cutover_sessions(&self, cutover: CutoverSessions<'_>) {
@@ -821,13 +861,44 @@ impl KernelRouter {
     }
 
     pub(crate) fn confirm_association_declaration(
-        &self, domain: &str, declaration: &PreparedAssociationDeclaration,
+        &self, domain: &str, generation: u64, declaration: &PreparedAssociationDeclaration,
     ) -> Vec<crate::AssociationWarning> {
-        let warnings = self.storage.confirm_associations(domain, declaration);
+        let pipe = self.pipe_for_instance(domain, generation);
+        let Some((applied, warnings)) = self.storage.confirm_associations(domain, declaration) else {
+            return Vec::new();
+        };
         for warning in &warnings {
             self.logger.warning("KERNEL", "supervisor", json!(warning).to_string());
         }
+        if declaration.explicit || !warnings.is_empty() {
+            self.send_association_ready_result(pipe, !applied, warnings.clone());
+        }
         warnings
+    }
+
+    fn send_association_ready_result(
+        &self, pipe: Option<PipeSender>, rejected: bool, warnings: Vec<crate::AssociationWarning>,
+    ) {
+        use crate::core::protocol::ReadyAssociationStatus;
+        if let Some(pipe) = pipe {
+            let frame = KernelToDomainFrame::ReadyResult {
+                association_status: if rejected { ReadyAssociationStatus::Rejected } else { ReadyAssociationStatus::Applied },
+                association_warnings: warnings,
+            };
+            if self.system_events.send((pipe.clone(), frame)).is_err() {
+                pipe.fail("kernel system frame handoff disconnected");
+            }
+        }
+    }
+
+    pub(crate) fn association_worker_failed(&self, domain: &str, generation: u64) {
+        let warning = crate::AssociationWarning {
+            domain: domain.into(), group_id: None, reason: "association_declaration_failed".into(),
+            state: "unknown".into(), record_id: None, path: None,
+            detail: Some("could not start association confirmation worker".into()),
+        };
+        self.logger.warning("KERNEL", "supervisor", json!(warning).to_string());
+        self.send_association_ready_result(self.pipe_for_instance(domain, generation), true, vec![warning]);
     }
 
     /// Aborts a candidate instance without altering the active routes.
@@ -2275,52 +2346,66 @@ impl KernelRouter {
             return;
         }
 
-        let apply = |state: Option<&crate::supervisor::DomainState>| {
-            let sessions = self.sessions.lock();
-            match msg.message_type.as_str() {
-            MSG_SUBSCRIBE_DOMAIN_EVENTS => {
-                // Frame authentication and this dispatch share the domain gate with cutover.
-                let (pipe, pending) = {
-                    let domains = self.domains.read();
-                    let entry = &domains[domain];
-                    if entry.instance_id == instance {
-                        (entry.pipe_tx.clone(), false)
-                    } else {
-                        let candidate = entry.candidate.as_ref().filter(|c| c.instance_id == instance);
-                        (candidate.map(|c| c.pipe_tx.clone()), true)
+        let association_snapshot = |snapshot: Result<Vec<crate::services::events::ObjectState>, StorageError>| {
+            let associations = snapshot.map_err(|error| json!({
+                "error":"association_snapshot_failed", "reason":error.to_string()
+            }))?;
+            let apply = |state: Option<&crate::supervisor::DomainState>| {
+                let sessions = self.sessions.lock();
+                match msg.message_type.as_str() {
+                    MSG_SUBSCRIBE_DOMAIN_EVENTS => {
+                        // Frame authentication and this dispatch share the domain gate with cutover.
+                        let (pipe, pending) = {
+                            let domains = self.domains.read();
+                            let entry = &domains[domain];
+                            if entry.instance_id == instance {
+                                (entry.pipe_tx.clone(), false)
+                            } else {
+                                let candidate = entry.candidate.as_ref().filter(|c| c.instance_id == instance);
+                                (candidate.map(|c| c.pipe_tx.clone()), true)
+                            }
+                        };
+                        if let Some(pipe) = pipe {
+                            let snapshot = (!pending).then_some(|| {
+                                let mut result = state.map_or_else(Vec::new, |state| state.port_event_snapshot(domain, instance));
+                                result.extend(sessions::snapshot(&sessions, instance));
+                                result.extend(associations);
+                                result
+                            });
+                            let id = self.domain_events.subscribe(domain, instance, pipe, snapshot);
+                            Ok(json!({"target": KERNEL_EVENTS_TARGET, "status": "subscribed", "subscription_id": id}))
+                        } else {
+                            Err(json!({"error":"domain_generation_retired"}))
+                        }
                     }
-                };
-                if let Some(pipe) = pipe {
-                    let snapshot = (!pending).then_some(|| {
-                        let mut result = state.map_or_else(Vec::new, |state| state.port_event_snapshot(domain, instance));
-                        result.extend(sessions::snapshot(&sessions, instance));
-                        result
-                    });
-                    let id = self.domain_events.subscribe(domain, instance, pipe, snapshot);
-                    Ok(json!({"target": KERNEL_EVENTS_TARGET, "status": "subscribed", "subscription_id": id}))
-                } else {
-                    Err("domain_generation_retired")
+                    MSG_UNSUBSCRIBE_DOMAIN_EVENTS => {
+                        if sessions.values().any(|session| session.includes(instance)) {
+                            Err(json!({"error":"domain_has_sessions"}))
+                        } else {
+                            self.domain_events.unsubscribe(domain, instance);
+                            Ok(json!({"target": KERNEL_EVENTS_TARGET, "status": "unsubscribed"}))
+                        }
+                    }
+                    _ => Err(json!({"error":"unknown_message_type"})),
                 }
+            };
+            // Read Storage before either of these existing runtime locks.
+            match self.supervisor() {
+                Some(supervisor) => supervisor.inspect_domain(domain, apply),
+                None => apply(None),
             }
-            MSG_UNSUBSCRIBE_DOMAIN_EVENTS => {
-                if sessions.values().any(|session| session.includes(instance)) {
-                    Err("domain_has_sessions")
-                } else {
-                    self.domain_events.unsubscribe(domain, instance);
-                    Ok(json!({"target": KERNEL_EVENTS_TARGET, "status": "unsubscribed"}))
-                }
-            }
-            _ => Err("unknown_message_type"),
-        }};
-        // Establish and end subscriptions under the same authority lock as
-        // binding publication. No receipt or transport is written under it.
-        let result = match self.supervisor() {
-            Some(supervisor) => supervisor.inspect_domain(domain, apply),
-            None => apply(None),
+        };
+        let first_live_subscription = msg.message_type == MSG_SUBSCRIBE_DOMAIN_EVENTS
+            && !self.domain_events.is_active(domain, instance)
+            && self.domains.read().get(domain).is_some_and(|entry| entry.instance_id == instance);
+        let result = if first_live_subscription {
+            self.storage.with_association_snapshot(domain, association_snapshot)
+        } else {
+            association_snapshot(Ok(Vec::new()))
         };
         let (status, data) = match result {
             Ok(data) => (ContractStatus::Completed, data),
-            Err(error) => (ContractStatus::ExecutionFailed, json!({"error": error})),
+            Err(error) => (ContractStatus::ExecutionFailed, error),
         };
         self.complete_kernel_internal_target(domain, msg, status, Some(data));
     }
@@ -3990,3 +4075,7 @@ mod receipt_publication_failure_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/cases/lifecycle/association_publication.rs"]
+mod association_publication_tests;

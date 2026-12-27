@@ -40,6 +40,10 @@ fn rust_python_node_roundtrip(){
 import asyncio, json, os
 from atelier_sdk import AtelierDomain, DomainRequestError
 d=AtelierDomain("py_peer")
+ready_results = []
+association_events = []
+d.on_ready_result(ready_results.append)
+d.on_domain_event(association_events.append)
 
 def contract(*types):
     return dict(purpose="Exercise SDK integration", version=1, messages=[
@@ -67,6 +71,7 @@ async def association(msg):
     try:
         match data["op"]:
             case "query": return await d.storage_association_query(group)
+            case "probe": return {"ready":ready_results, "events":association_events}
             case "insert": return await d.storage_insert(data["id"], "associations", data["data"], **data.get("options", {}))
             case "update": return await d.storage_update(data["id"], data["data"], data.get("patch", True), **data.get("options", {}))
             case "delete": return await d.storage_delete(data.get("id"), "associations")
@@ -82,7 +87,14 @@ async def file_write(msg):
     with open("vfs://out/python.bin","wb") as f:
         f.write(b"from python")
     return {"file":{"__atelier_file__":{"owner":"py_peer","virtual_path":"out/python.bin"}}}
-asyncio.run(d.run_async(storage_associations=json.loads(os.environ.get("ATELIER_FIXTURE_ASSOCIATIONS", "[]"))))
+async def prepare_associations():
+    seed = json.loads(os.environ.get("ATELIER_FIXTURE_ASSOCIATION_RECORD", "null"))
+    if seed and not (await d.storage_query(record_id=seed["id"]))["items"]:
+        await d.storage_insert(seed["id"], "associations", seed["data"])
+    await d.subscribe_domain_events()
+
+asyncio.run(d.run_async(on_start=prepare_associations,
+    storage_associations=json.loads(os.environ.get("ATELIER_FIXTURE_ASSOCIATIONS", "[]"))))
 "#).unwrap();
     let mut python=DomainProcessSpec::new("py_peer",if cfg!(windows){"python"}else{"python3"},vec![script.to_string_lossy().to_string()]);
     python.env.insert("PYTHONPATH".into(),sdk.join("python").to_string_lossy().to_string());
@@ -90,6 +102,10 @@ asyncio.run(d.run_async(storage_associations=json.loads(os.environ.get("ATELIER_
     let script=format!(r#"
 const {{ AtelierDomain }} = require({});
 const d = new AtelierDomain(process.env.ATELIER_FIXTURE_DOMAIN || "node_peer");
+const readyResults = [];
+const associationEvents = [];
+d.onReadyResult(result => readyResults.push(result));
+d.onDomainEvent(event => associationEvents.push(event));
 function contract(...types) {{
   return {{ purpose: "Exercise SDK integration", version: 1, messages: types.map(message_type => ({{
     message_type, params_schema: {{ type: "object" }}, data_schema: true, result_schema: true,
@@ -109,6 +125,9 @@ d.handler("association", async msg => {{
   try {{
     switch (data.op) {{
       case "query": return await d.storageAssociationQuery(data.group);
+      case "probe": return {{ ready: readyResults, events: associationEvents }};
+      case "subscribe": return await d.subscribeDomainEvents();
+      case "delete": return await d.storageDelete(data.id);
       case "insert": return await d.storageInsert(data.id, "associations", data.data, true, data.options);
       case "update": return await d.storageUpdate(data.id, data.data, data.patch, data.options);
     }}
@@ -120,9 +139,16 @@ d.handler("call_rust", async msg => (await d.request("rust_sdk_test.echo","Echo"
 d.handler("file_read",async msg=>{{const f=msg.data.file;try{{return {{text:(await f.readFile()).toString("utf8")}};}}finally{{await f.close();}}}}, contract("IntegrationTest"));
 d.handler("file_write",async ()=>{{d.enableFileInterception();await require("fs/promises").writeFile("vfs://out/node.bin","from node");return {{file:{{__atelier_file__:{{owner:"node_peer",virtual_path:"out/node.bin"}}}}}};}}, contract("IntegrationTest"));
 d.run({{
-  storageAssociations: process.env.ATELIER_FIXTURE_ASSOCIATIONS === undefined
+  storageAssociations: process.env.ATELIER_FIXTURE_ASSOCIATION_FILE
+    ? JSON.parse(require("node:fs").readFileSync(process.env.ATELIER_FIXTURE_ASSOCIATION_FILE, "utf8"))
+    : process.env.ATELIER_FIXTURE_ASSOCIATIONS === undefined
     ? undefined : JSON.parse(process.env.ATELIER_FIXTURE_ASSOCIATIONS),
   onStart: async () => {{
+    const seed = JSON.parse(process.env.ATELIER_FIXTURE_ASSOCIATION_RECORD || "null");
+    if (seed && !(await d.storageQuery({{ record_id: seed.id }})).items.length) {{
+      await d.storageInsert(seed.id, "associations", seed.data);
+    }}
+    await d.subscribeDomainEvents();
     const gate = process.env.ATELIER_FIXTURE_READY_GATE;
     if (gate) {{
       const files = require("node:fs/promises");
@@ -147,7 +173,10 @@ d.run({{
     for spec in [&mut rust, &mut python, &mut node] {
         spec.env.insert("ATELIER_FIXTURE_ASSOCIATIONS".into(),
             storage_associations::declarations(&spec.domain_id).to_string());
+        spec.env.insert("ATELIER_FIXTURE_ASSOCIATION_RECORD".into(),
+            storage_associations::seed(&spec.domain_id).to_string());
     }
+    let rust_spec = rust.clone();
     let node_spec = node.clone();
     let python_spec = python.clone();
     let mut domains=vec![rust,python,node];for d in &mut domains{d.auto_restart=false;}
@@ -254,7 +283,7 @@ d.run({{
     assert_eq!(r.status,ContractStatus::ExecutionFailed);
     let r=call(&client,"rust_sdk_test.log",json!({}));assert_eq!(r.status,ContractStatus::Completed,"{:?}",r.data);
     assert!(kernel.logger().recent_logs().iter().any(|r|r.source_domain.as_deref()==Some("rust_sdk_test")&&r.message.contains("rust sdk e2e")));
-    storage_associations::exercise(&kernel, &client, &db, node_spec, python_spec);
+    storage_associations::exercise(&kernel, &client, &db, rust_spec, node_spec, python_spec);
     drop(client);drop(kernel);
     let _=std::fs::remove_dir_all(&tmp);
 }

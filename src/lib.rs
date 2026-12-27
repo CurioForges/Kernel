@@ -141,6 +141,7 @@ impl AtelierKernel {
             .expect("file-backed database path");
         let db_dir = db.parent().unwrap_or(Path::new("."));
         preflight::runtime(db_dir, project_root.as_deref().unwrap_or(db_dir));
+        kernel.storage.begin_association_cycle()?;
         Ok(kernel)
     }
 
@@ -193,6 +194,7 @@ impl AtelierKernel {
             Arc::clone(&logger),
             Arc::clone(&object_hub),
         ));
+        storage.attach_association_router(Arc::downgrade(&router));
         let supervisor = Arc::new(DomainSupervisor::with_assembly(Arc::clone(&router), Some(project_root), assembly));
         router.set_supervisor(Arc::downgrade(&supervisor));
 

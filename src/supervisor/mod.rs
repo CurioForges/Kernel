@@ -954,12 +954,11 @@ impl DomainSupervisorInner {
                                             } else {
                                                 Some(&Value::Bool(false))
                                             };
-                                            let has_declaration = declaration.is_some_and(|value|
-                                                !value.as_array().is_some_and(Vec::is_empty));
+                                            let has_declaration = declaration.is_some();
                                             if !has_declaration {
                                                 app_ready.store(true, Ordering::Release);
                                                 // A managed handoff treats an empty candidate slot as omission.
-                                                if candidate {
+                                                if candidate && declaration.is_none() {
                                                     schedule_assembly();
                                                     return;
                                                 }
@@ -975,15 +974,15 @@ impl DomainSupervisorInner {
                                             if let Some(prepared) = prepared {
                                                 let weak = Arc::downgrade(&router);
                                                 let owner = domain.clone();
+                                                let attempt = prepared.clone();
                                                 if thread::Builder::new().name(format!("kernel-bindings-{domain}-{generation}"))
                                                     .spawn(move || {
                                                         if let Some(router) = weak.upgrade() {
-                                                            router.confirm_association_declaration(&owner, &prepared);
+                                                            router.confirm_association_declaration(&owner, generation, &attempt);
                                                         }
                                                     }).is_err() {
-                                                    router.logger().warning("KERNEL", "supervisor", json!({
-                                                        "domain":domain,"reason":"association_declaration_failed","state":"unknown",
-                                                    }).to_string());
+                                                    prepared.confirm();
+                                                    router.association_worker_failed(&domain, generation);
                                                 }
                                             }
                                             schedule_assembly();
@@ -2095,37 +2094,39 @@ impl DomainSupervisor {
             if save_spec && process.drain.load(Ordering::Acquire) {
                 return Err(SupervisorError::AssemblyCommittedNotPublished);
             }
-            let mut state = control.state.lock();
-            #[cfg(test)]
-            let rejected = fixture.reject_publication;
-            #[cfg(not(test))]
-            let rejected = false;
-            let (declaration, observation, invalidated) = self
-                .inner
-                .router
-                .publish_managed_candidate_locked(id, generation, || !rejected && prepared.publish())
-                .ok_or_else(|| {
-                    if save_spec {
-                        SupervisorError::AssemblyCommittedNotPublished
-                    } else {
-                        failure("candidate lost readiness before commit".into())
-                    }
-                })?;
-            let published_at = Instant::now();
-            process.ingress_active = true;
-            state.spec = spec;
-            state.assembled |= save_spec;
-            state.stopped = false;
-            state.restart_count = 0;
-            state.last_spawn = Some(Instant::now());
-            let previous = state.process.take();
-            state.process = candidate.take();
-            // A candidate subscription starts at the binding state installed by
-            // this transaction. No snapshot or change is sent before publication.
-            self.inner.router.activate_domain_events(id, generation, &invalidated, || {
-                state.port_event_snapshot(id, generation)
-            });
-            Ok((previous, declaration, observation, invalidated, published_at))
+            self.inner.router.with_candidate_association_snapshot(id, generation, |association_snapshot| {
+                let mut state = control.state.lock();
+                #[cfg(test)]
+                let rejected = fixture.reject_publication;
+                #[cfg(not(test))]
+                let rejected = false;
+                let (declaration, observation, invalidated) = self
+                    .inner
+                    .router
+                    .publish_managed_candidate_locked(id, generation, || !rejected && prepared.publish())
+                    .ok_or_else(|| {
+                        if save_spec {
+                            SupervisorError::AssemblyCommittedNotPublished
+                        } else {
+                            failure("candidate lost readiness before commit".into())
+                        }
+                    })?;
+                let published_at = Instant::now();
+                candidate.as_mut().unwrap().ingress_active = true;
+                state.spec = spec;
+                state.assembled |= save_spec;
+                state.stopped = false;
+                state.restart_count = 0;
+                state.last_spawn = Some(Instant::now());
+                let previous = state.process.take();
+                state.process = candidate.take();
+                // A candidate subscription starts at the binding state installed by
+                // this transaction. No snapshot or change is sent before publication.
+                self.inner.router.activate_domain_events(id, generation, &invalidated, || {
+                    state.port_event_snapshot(id, generation)
+                }, association_snapshot);
+                Ok((previous, declaration, observation, invalidated, published_at))
+            })
         })();
         let (previous, association_declaration, observation, invalidated, published_at) = match cutover {
             Ok(committed) => committed,
@@ -2178,7 +2179,7 @@ impl DomainSupervisor {
         self.inner
             .router
             .observe_candidate_publication(id, generation, &observation);
-        let association_warnings = self.inner.router.confirm_association_declaration(id, &association_declaration);
+        let association_warnings = self.inner.router.confirm_association_declaration(id, generation, &association_declaration);
         if save_spec {
             diagnostics.record("assembly_committed", json!({}), false);
         }

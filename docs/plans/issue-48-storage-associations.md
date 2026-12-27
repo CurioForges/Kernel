@@ -1,15 +1,10 @@
-# #48：按 group_id 聚合本域字段声明
+# #48 和 #56：本域字段关联及定向事件
 
-以 [工单 #48](https://github.com/CurioForges/Kernel/issues/48) 的两条正式决策为准：[声明及权威值](https://github.com/CurioForges/Kernel/issues/48#issuecomment-7899076866)、[空组回收](https://github.com/CurioForges/Kernel/issues/48#issuecomment-7899143361)。后续决定：**不做旧库迁移**。
+本施工使用 [#48 的权威值规则](https://github.com/CurioForges/Kernel/issues/48#issuecomment-7899076866)、[五个空运行周期算法](https://github.com/CurioForges/Kernel/issues/48#issuecomment-7899143361)及 [#56 的统一域事件契约](https://github.com/CurioForges/Kernel/issues/56)。
 
-## 实施范围
+- Ready 只声明认证域自己的 `group_id/record_id/path`，相同组自动聚合。本域字段必须已存在。绑定失败整体回滚，声明代通过原管道取得结构化 Ready 结果，域接任照常。 [D02](https://github.com/CurioForges/Kernel/pull/49#issuecomment-8116328332)
+- Storage 的同一 SQLite 事务提交权威值、已绑定副本、索引和保护。离线仍同步；最后退出后保留权威值。持久宿主每次启动原子结算已结束周期，达到五个连续空周期删除组元数据。 [D01](https://github.com/CurioForges/Kernel/pull/49#issuecomment-8116262844)
+- 六种关联事实经现有 `kernel.events` 交接。关联事务只在 COMMIT 到内存交接之间取 Storage 发布锁；订阅和候选激活在 Registry/Sessions/Supervisor 锁之前读已提交快照。候选首快照失败用原订阅的 `snapshot_failed` 结束。 [D03](https://github.com/CurioForges/Kernel/pull/49#issuecomment-8116396889) · [Dot 锁序复审](https://github.com/CurioForges/Kernel/pull/49#issuecomment-8116622647)
+- 已获取数据库独占权后，复用结构检查，在 Ledger 建表和恢复前拒绝既有结构不符的库。空新库照常初始化，不迁移。去除各项关联固定数量边界，保留现有字节、路径和资源约束。 [最终 D04](https://github.com/CurioForges/Kernel/pull/49#issuecomment-8116442334) · [D05](https://github.com/CurioForges/Kernel/pull/49#issuecomment-8116428262)
 
-- 域在 Ready 中只声明自己拥有的 `group_id / record_id / path`；身份由内核识别，同组自动聚合，不加组加入授权，也不保留旧的全组声明协议。撤销声明只解绑本域遗漏的位置。
-- 首个成功提交的有效成员决定初值，后续加入者继承当前权威值。有效成员（包括单成员）可以更新组权威值。用同一持久化事务提交权威值、有效副本、索引、版本与保护变更；成员全离线时仍保留最后成功提交的值。
-- 关联声明与域代际切换分离：声明或存储失败给出诊断，不能阻断接入或滚动接任；失败不应留下半写。不引入新的启动协调层。
-- 空组按已结束的内核运行周期计数：启动时原子结算上一周期；首次成功入组或恢复确认时，在绑定事务内标记本周期曾有成员，退出不反转。连续五个空周期后只清理组及元数据，不删业务记录。移除旧的固定成员数和组数上限。
-
-## 开工与验收
-
-- 先推进 #35 原子事务模块。#48 开工时重新同步远端 `master`；只在契约适用时复用 #35，不把两项工作绑在一起。
-- 用新建库验证并发首次入组、反向重启、强制退出和重启、失败回滚、临时入组后退出、连续五个空周期、超过旧上限，以及三语言 SDK 的声明契约。实际功能在 Linux 和 Windows 验证。
+验收范围为 Windows 和原生 Debian、三套 SDK、六种关联事实与四种既有事实、故障和快照竞态。当前契约见[原子数据关联](../current/capabilities/atomic-data-associations.md)与[域事件](../current/capabilities/domain-events.md)。

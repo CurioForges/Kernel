@@ -89,7 +89,7 @@ Windows 默认尝试把域及其后代纳入独立 Job Object。需要退出该�
 
 写入失败已确认回滚时，返回 `assembly_persistence_failed` 并保留旧规格；滚动更新的健康旧代际继续服务。提交结果不确定或提交后无法发布时，返回 `assembly_outcome_unknown` 或 `assembly_committed_runtime_failed`，停止受影响域，修复存储后重启实例，由数据库决定恢复规格。卸载先回收，再删记录；删除失败时域已停且仍登记，可重试 `detach`。
 
-进程接任后，控制面等本次关联声明得到存储结果再返回 `update`。候选失败沿用原回滚。正常接任后的遗漏或关联失效通过 `association_warnings` 和内核日志报告。每条告警有 `domain`、`reason` 和 `state`，可确定时附 `group_id`。新组没有建立时为 `not_declared`，无法确定时为 `unknown`。存储事务失败保留旧绑定和原业务数据，进程更新仍可成功。
+进程接任后，控制面等本次关联声明得到存储结果再返回 `update`。候选失败沿用原回滚。正常接任后的遗漏或关联失效通过 `association_warnings` 和内核日志报告。每条告警有 `domain`、`reason` 和 `state`，可确定时附 `group_id`、`record_id`、`path` 和 `detail`。同一 Ready 的结果也沿原 IPC 管道送达声明域。新组没有建立时为 `not_declared`，无法确定时为 `unknown`。存储事务失败保留旧绑定和原业务数据，进程更新仍可成功。
 
 ### 3.4 `snapshot` 与 `list` 的区别
 

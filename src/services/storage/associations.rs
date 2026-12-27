@@ -5,20 +5,28 @@ use rusqlite::{Transaction, TransactionBehavior, functions::FunctionFlags};
 
 use super::*;
 use crate::core::protocol::DeliveryPolicy;
+use crate::services::events::{Fact, ObjectState};
 
-pub(crate) const MAX_MEMBERS: usize = 8;
 pub(crate) const MAX_PATH: usize = 256;
 pub(crate) const MAX_ID: usize = 128;
 const MAX_DEPTH: usize = 16;
-const MAX_GROUPS: i64 = 1024;
-pub(crate) const MAX_RECORD_MEMBERS: usize = 32;
 const MAX_WRITE_BYTES: usize = 32 * 1024 * 1024;
 
 pub(crate) const TABLES: &[(&str, &[&str])] = &[
-    ("storage_associations", &["group_id", "state", "revision"]),
+    (
+        "storage_associations",
+        &[
+            "group_id",
+            "state",
+            "revision",
+            "authority_json",
+            "empty_cycle",
+            "empty_restart_count",
+        ],
+    ),
     (
         "storage_association_members",
-        &["group_id", "domain", "record_id", "path", "protected"],
+        &["group_id", "domain", "record_id", "path"],
     ),
 ];
 
@@ -31,24 +39,26 @@ pub(crate) fn schema_present(conn: &Connection) -> rusqlite::Result<bool> {
     Ok(false)
 }
 
-pub(super) fn initialize(conn: &mut Connection) -> Result<(), StorageError> {
+pub(super) fn initialize(conn: &mut Connection, schema_checked: bool) -> Result<(), StorageError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if !schema_present(&tx)? {
         tx.execute_batch(
             "CREATE TABLE storage_associations (
-            group_id TEXT PRIMARY KEY, state TEXT NOT NULL, revision TEXT NOT NULL
+            group_id TEXT PRIMARY KEY, state TEXT NOT NULL, revision TEXT NOT NULL,
+            authority_json TEXT NOT NULL, empty_cycle INTEGER NOT NULL, empty_restart_count INTEGER NOT NULL
         );
         CREATE TABLE storage_association_members (
             group_id TEXT NOT NULL, domain TEXT NOT NULL COLLATE NOCASE,
-            record_id TEXT NOT NULL, path TEXT NOT NULL, protected INTEGER NOT NULL,
+            record_id TEXT NOT NULL, path TEXT NOT NULL,
             PRIMARY KEY(group_id, domain, record_id, path)
         );
         CREATE UNIQUE INDEX storage_association_protected_paths
-            ON storage_association_members(domain, record_id, path) WHERE protected=1;",
+            ON storage_association_members(domain, record_id, path);",
         )?;
-    }
-    for (table, columns) in TABLES {
-        verify_sqlite_table_columns(&tx, table, columns)?;
+    } else if !schema_checked {
+        for (table, columns) in TABLES {
+            verify_sqlite_table_columns(&tx, table, columns)?;
+        }
     }
     tx.commit()?;
     conn.execute_batch(
@@ -199,7 +209,7 @@ pub(super) fn protect_new_table(
     // The no-association case is a single indexed lookup. Existing triggers are
     // installed when the member is declared; this also covers a table created later.
     if conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM storage_association_members WHERE domain=?1 AND protected=1)
+        "SELECT EXISTS(SELECT 1 FROM storage_association_members WHERE domain=?1)
            AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=?2 COLLATE NOCASE)",
         params![domain, format!("assoc_guard_{table}_INSERT")],
         |row| row.get::<_, bool>(0),
@@ -211,9 +221,10 @@ pub(super) fn protect_new_table(
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Register {
+struct LocalDeclaration {
     group_id: String,
-    members: Vec<Member>,
+    record_id: String,
+    path: String,
 }
 
 #[derive(Deserialize)]
@@ -229,16 +240,24 @@ pub struct AssociationWarning {
     pub group_id: Option<String>,
     pub reason: String,
     pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 const PREPARED: u8 = 0;
 const CONFIRMED: u8 = 1;
 const SUPERSEDED: u8 = 2;
+const COMMITTING: u8 = 3;
 
 /// A declaration belongs to a candidate or an installed generation. It carries no grant.
 pub(crate) struct PreparedAssociationDeclaration {
-    requests: Result<BTreeMap<String, Register>, StorageError>,
+    requests: Result<BTreeMap<String, Vec<Member>>, StorageError>,
     group_ids: BTreeSet<String>,
+    pub(crate) explicit: bool,
     state: AtomicU8,
     predecessor_pending: AtomicBool,
 }
@@ -249,7 +268,6 @@ impl PreparedAssociationDeclaration {
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .take(MAX_RECORD_MEMBERS)
             .filter_map(|value| value.get("group_id")?.as_str())
             .filter(|id| validate_id(id).is_ok())
             .map(str::to_owned)
@@ -257,13 +275,17 @@ impl PreparedAssociationDeclaration {
         Self {
             requests: prepare_requests(domain, declaration),
             group_ids,
+            explicit: declaration.is_some(),
             state: AtomicU8::new(PREPARED),
             predecessor_pending: AtomicBool::new(false),
         }
     }
 
     pub(crate) fn supersede(&self) -> bool {
-        self.state.swap(SUPERSEDED, Ordering::AcqRel) == PREPARED
+        matches!(
+            self.state.swap(SUPERSEDED, Ordering::AcqRel),
+            PREPARED | COMMITTING
+        )
     }
 
     pub(crate) fn serialize_with_predecessor(&self) {
@@ -276,36 +298,44 @@ impl PreparedAssociationDeclaration {
             .ok()
             .into_iter()
             .filter(|_| self.pending())
-            .flat_map(BTreeMap::values)
-            .flat_map(move |request| {
-                request
-                    .members
+            .flat_map(BTreeMap::iter)
+            .flat_map(move |(group, members)| {
+                members
                     .iter()
                     .filter(move |member| member.domain == domain)
-                    .map(|member| (request.group_id.as_str(), member))
+                    .map(move |member| (group.as_str(), member))
             })
+    }
+
+    pub(crate) fn claim_commit(&self) -> bool {
+        self.state
+            .compare_exchange(PREPARED, COMMITTING, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
     }
 
     fn pending(&self) -> bool {
         self.state.load(Ordering::Acquire) == PREPARED
     }
 
-    fn confirm(&self) {
-        let _ =
-            self.state
-                .compare_exchange(PREPARED, CONFIRMED, Ordering::Release, Ordering::Relaxed);
+    pub(crate) fn confirm(&self) {
+        let _ = self
+            .state
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                (state != SUPERSEDED).then_some(CONFIRMED)
+            });
     }
 }
 
+#[derive(PartialEq, Eq)]
 struct GroupMember {
     member: Member,
-    protected: bool,
     granted: bool,
 }
 
 struct Group {
     state: String,
     revision: String,
+    authority: Value,
     members: Vec<GroupMember>,
 }
 
@@ -313,16 +343,16 @@ impl Group {
     fn load(conn: &Connection, id: &str) -> Result<Option<Self>, StorageError> {
         let row = conn
             .query_row(
-                "SELECT state, revision FROM storage_associations WHERE group_id=?1",
+                "SELECT state, revision, authority_json FROM storage_associations WHERE group_id=?1",
                 [id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?)),
             )
             .optional()?;
-        let Some((state, revision)) = row else {
+        let Some((state, revision, authority)) = row else {
             return Ok(None);
         };
         let mut stmt = conn.prepare_cached(
-            "SELECT m.domain, m.record_id, m.path, m.protected, g.domain IS NOT NULL
+            "SELECT m.domain, m.record_id, m.path, g.domain IS NOT NULL
              FROM storage_association_members m
              LEFT JOIN storage_association_grants g
              ON g.domain=m.domain COLLATE BINARY AND g.group_id=m.group_id
@@ -336,35 +366,20 @@ impl Group {
                         record_id: row.get(1)?,
                         path: row.get(2)?,
                     },
-                    protected: row.get(3)?,
-                    granted: row.get(4)?,
+                    granted: row.get(3)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(Some(Self {
             state,
             revision,
+            authority: serde_json::from_str(&authority)?,
             members,
         }))
     }
 
-    fn all_granted(&self) -> bool {
-        self.members.iter().all(|m| m.granted)
-    }
-
-    fn effective_members(&self) -> impl Iterator<Item = &Member> {
-        self.members
-            .iter()
-            .filter(|m| m.protected)
-            .map(|m| &m.member)
-    }
-
     fn state(&self) -> &str {
-        if self.state == "active" && self.members.iter().any(|m| m.protected && !m.granted) {
-            "suspended"
-        } else {
-            &self.state
-        }
+        &self.state
     }
 
     fn view(&self, id: &str) -> Value {
@@ -391,37 +406,44 @@ impl DomainStorageEngine {
         &self,
         domain: &str,
         declaration: &PreparedAssociationDeclaration,
-    ) -> Vec<AssociationWarning> {
+    ) -> Option<(bool, Vec<AssociationWarning>)> {
         if !declaration.pending() {
-            return Vec::new();
+            return None;
         }
-        // An older startup worker can still be finishing its already-started write.
-        // In that case the read-only connection would see an older committed snapshot.
+        // A predecessor may have already claimed its commit. In that case
+        // the read-only connection cannot decide an empty replacement.
         if !declaration.predecessor_pending.load(Ordering::Acquire)
             && declaration.requests.as_ref().is_ok_and(BTreeMap::is_empty)
         {
             let reader = self.page_reader.as_ref().unwrap_or(&self.conn).lock();
             if protected_groups(&reader, domain).is_ok_and(|groups| groups.is_empty()) {
-                declaration.confirm();
-                return Vec::new();
+                return declaration.claim_commit().then(|| {
+                    declaration.confirm();
+                    (true, Vec::new())
+                });
             }
         }
         let mut conn = self.conn.lock();
         if !declaration.pending() {
-            return Vec::new();
+            return None;
         }
         let result = match &declaration.requests {
-            Ok(requests) => apply_difference(&mut conn, domain, requests),
+            Ok(requests) => self.apply_difference(&mut conn, domain, requests, declaration),
             Err(error) => {
-                return declaration_warnings(&conn, domain, &declaration.group_ids, error);
+                declaration.confirm();
+                return Some((
+                    false,
+                    declaration_warnings(&conn, domain, &declaration.group_ids, error),
+                ));
             }
         };
+        declaration.confirm();
         match result {
-            Ok(warnings) => {
-                declaration.confirm();
-                warnings
-            }
-            Err(error) => declaration_warnings(&conn, domain, &declaration.group_ids, &error),
+            Ok(outcome) => outcome.map(|warnings| (true, warnings)),
+            Err(error) => Some((
+                false,
+                declaration_warnings(&conn, domain, &declaration.group_ids, &error),
+            )),
         }
     }
 
@@ -447,6 +469,9 @@ fn warning(
         group_id,
         reason: reason.into(),
         state: state.into(),
+        record_id: None,
+        path: None,
+        detail: None,
     }
 }
 
@@ -456,6 +481,24 @@ fn declaration_warnings(
     declared: &BTreeSet<String>,
     error: &StorageError,
 ) -> Vec<AssociationWarning> {
+    if let StorageError::AssociationDeclarationMember {
+        code,
+        group_id,
+        record_id,
+        path,
+        reason,
+    } = error
+    {
+        let state = Group::load(conn, group_id).map_or_else(
+            |_| "unknown".into(),
+            |group| group.map_or_else(|| "not_declared".into(), |g| g.state),
+        );
+        let mut result = warning(domain, Some(group_id.clone()), code, &state);
+        result.record_id = Some(record_id.clone());
+        result.path = Some(path.clone());
+        result.detail = Some(reason.clone());
+        return vec![result];
+    }
     let reason = match error {
         StorageError::AssociationRejected { code, .. } => code,
         StorageError::InvalidAssociation(_) => "invalid_storage_association",
@@ -483,181 +526,274 @@ fn declaration_warnings(
 fn protected_groups(conn: &Connection, domain: &str) -> rusqlite::Result<Vec<String>> {
     conn.prepare_cached(
         "SELECT DISTINCT group_id FROM storage_association_members
-        WHERE domain=?1 AND domain=?1 COLLATE BINARY AND protected=1",
+        WHERE domain=?1 AND domain=?1 COLLATE BINARY",
     )?
     .query_map([domain], |r| r.get(0))?
     .collect()
 }
 
-fn apply_difference(
-    conn: &mut Connection,
-    domain: &str,
-    requests: &BTreeMap<String, Register>,
-) -> Result<Vec<AssociationWarning>, StorageError> {
-    let old = protected_groups(conn, domain)?;
-    let mut added = Vec::new();
-    for (id, request) in requests {
-        match Group::load(conn, id)? {
-            Some(group) => {
-                if !group.members.iter().map(|m| &m.member).eq(&request.members) {
-                    return Err(rejected(
-                        "association_conflict",
-                        "association member list differs",
-                    ));
-                }
-                if !group
+impl DomainStorageEngine {
+    fn apply_difference(
+        &self,
+        conn: &mut Connection,
+        domain: &str,
+        requests: &BTreeMap<String, Vec<Member>>,
+        declaration: &PreparedAssociationDeclaration,
+    ) -> Result<Option<Vec<AssociationWarning>>, StorageError> {
+        let mut affected = BTreeMap::new();
+        let ids: BTreeSet<_> = protected_groups(conn, domain)?
+            .into_iter()
+            .chain(requests.keys().cloned())
+            .collect();
+        for id in ids {
+            let old = Group::load(conn, &id)?;
+            let requested = requests.get(&id).map_or(&[][..], Vec::as_slice);
+            if let Some(group) = &old {
+                let local: Vec<_> = group
                     .members
                     .iter()
                     .filter(|m| m.member.domain == domain)
-                    .all(|m| m.granted)
+                    .collect();
+                if local.iter().all(|m| m.granted)
+                    && local.iter().map(|m| &m.member).eq(requested.iter())
                 {
-                    added.push(request);
+                    continue;
                 }
             }
-            None => added.push(request),
+            affected.insert(id, old);
         }
-    }
-    let removed: Vec<_> = old
-        .iter()
-        .filter(|id| !requests.contains_key(*id))
-        .collect();
-    if added.is_empty() && removed.is_empty() {
-        return Ok(Vec::new());
-    }
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut warnings = Vec::new();
-    for id in removed {
-        tx.execute(
-            "DELETE FROM storage_association_grants WHERE domain=?1 AND group_id=?2",
-            params![domain, id],
-        )?;
-        tx.execute(
-            "UPDATE storage_association_members SET protected=0
-                    WHERE domain=?1 AND domain=?1 COLLATE BINARY AND group_id=?2 AND protected=1",
-            params![domain, id],
-        )?;
-        let (state, _) = refresh_group(&tx, id)?;
-        warnings.push(warning(
-            domain,
-            Some(id.clone()),
-            "association_omitted_at_startup",
-            state,
-        ));
-    }
-    let mut replicas = BTreeMap::new();
-    let mut loaded = 0;
-    let mut expanded = 0usize;
-    for request in &added {
-        let id = &request.group_id;
-        if let Some(group) = Group::load(&tx, id)?
-            && group.state() == "active"
-        {
-            let Some(Ok(value)) = read_member_value(&tx, group.effective_members())? else {
-                return Err(rejected(
-                    "association_conflict",
-                    "effective association values cannot be inherited",
-                ));
-            };
-            let value_bytes = serde_json::to_vec(&value)?.len();
-            for entry in group
-                .members
+        if affected.is_empty() {
+            return Ok(declaration.claim_commit().then(Vec::new));
+        }
+
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut warnings = Vec::new();
+        if affected.values().any(Option::is_none) {
+            protect_host(&tx)?;
+        }
+        let table = Self::table_name(domain)?;
+        let table_exists = table_exists(&tx, &table)?;
+
+        // Release omitted locations across the whole declaration before claiming new
+        // ones. The same transaction rolls both sides back if any claim fails.
+        for (id, old) in &affected {
+            let requested = requests.get(id).map_or(&[][..], Vec::as_slice);
+            for member in old
                 .iter()
-                .filter(|m| m.member.domain == domain && !m.protected)
+                .flat_map(|group| &group.members)
+                .map(|entry| &entry.member)
+                .filter(|entry| entry.domain == domain)
             {
-                let member = &entry.member;
-                let data = replica_data(&tx, &mut replicas, &mut loaded, member)?;
-                let Some((parent, key)) = member.path.rsplit_once('/') else {
-                    unreachable!()
-                };
+                if requested.binary_search(member).is_err() {
+                    tx.execute(
+                        "DELETE FROM storage_association_members
+                     WHERE group_id=?1 AND domain=?2 COLLATE BINARY AND record_id=?3 AND path=?4",
+                        params![id, domain, member.record_id, member.path],
+                    )?;
+                }
+            }
+            if requested.is_empty() {
+                tx.execute(
+                    "DELETE FROM storage_association_grants WHERE group_id=?1 AND domain=?2",
+                    params![id, domain],
+                )?;
+                let state = refresh_group(&tx, id, false)?;
+                warnings.push(warning(
+                    domain,
+                    Some(id.clone()),
+                    "association_omitted_at_startup",
+                    state,
+                ));
+            }
+        }
+
+        let mut replicas = BTreeMap::new();
+        let mut lookup_bytes = 0;
+        let mut expansion_bytes = 0;
+        let mut changed_records = BTreeSet::new();
+        let mut existing_positions = BTreeMap::new();
+        for (id, old) in &affected {
+            let Some(requested) = requests.get(id) else {
+                continue;
+            };
+            let mut seed = old.as_ref().map(|group| group.authority.clone());
+            for member in requested {
+                let already_bound = old
+                    .as_ref()
+                    .is_some_and(|group| group.members.iter().any(|m| m.member == *member));
+                if !already_bound {
+                    let existing = match existing_positions.entry(member.record_id.as_str()) {
+                        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                        std::collections::btree_map::Entry::Vacant(entry) => {
+                            entry.insert(record_members(&tx, domain, &member.record_id)?)
+                        }
+                    };
+                    for existing in existing {
+                        if existing.domain != member.domain
+                            || paths_overlap(&existing.path, &member.path)
+                        {
+                            return Err(member_error(
+                                id,
+                                member,
+                                "association_conflict",
+                                "the position overlaps an existing member",
+                            ));
+                        }
+                    }
+                }
+                if !table_exists {
+                    return Err(member_error(
+                        id,
+                        member,
+                        "association_missing_record",
+                        "the domain table is missing",
+                    ));
+                }
+                let data = replica_data(&tx, &mut replicas, &mut lookup_bytes, member).map_err(
+                    |error| match error {
+                        StorageError::AssociationRejected {
+                            code: "association_inactive",
+                            ..
+                        } => member_error(
+                            id,
+                            member,
+                            "association_missing_record",
+                            "the record is missing",
+                        ),
+                        error => error,
+                    },
+                )?;
+                let (parent, key) = member.path.rsplit_once('/').expect("validated pointer");
                 let parent = if parent.is_empty() {
                     Some(data)
                 } else {
                     with_path_mut(data, parent)
                 };
-                let object = parent.and_then(Value::as_object_mut).ok_or_else(|| {
-                    rejected(
-                        "association_inactive",
-                        "new member parent object is missing",
+                let parent = parent.and_then(Value::as_object_mut).ok_or_else(|| {
+                    member_error(
+                        id,
+                        member,
+                        "association_missing_parent",
+                        "the field parent is missing or is not an object",
                     )
                 })?;
                 let key = key.replace("~1", "/").replace("~0", "~");
-                expanded = expanded.saturating_add(value_bytes);
-                if expanded > MAX_WRITE_BYTES {
-                    return Err(limit("expanded association write exceeds byte budget"));
+                let value = parent.get_mut(&key).ok_or_else(|| {
+                    member_error(
+                        id,
+                        member,
+                        "association_missing_field",
+                        "the declared field is missing",
+                    )
+                })?;
+                if let Some(authority) = &seed {
+                    if old.is_none() && authority != value {
+                        return Err(member_error(
+                            id,
+                            member,
+                            "association_conflict",
+                            "initial values in this declaration differ",
+                        ));
+                    }
+                    if std::mem::discriminant(authority) != std::mem::discriminant(value) {
+                        return Err(member_error(
+                            id,
+                            member,
+                            "association_conflict",
+                            "the field and authority have different JSON types",
+                        ));
+                    }
+                    if authority != value {
+                        expansion_bytes += serde_json::to_vec(authority)?.len();
+                        if expansion_bytes > MAX_WRITE_BYTES {
+                            return Err(limit("expanded association write exceeds byte budget"));
+                        }
+                        *value = authority.clone();
+                        changed_records.insert((table.clone(), member.record_id.clone()));
+                    }
+                } else {
+                    seed = Some(value.clone());
                 }
-                object.insert(key, value.clone());
+                if !already_bound {
+                    tx.execute(
+                    "INSERT INTO storage_association_members (group_id,domain,record_id,path) VALUES (?1,?2,?3,?4)",
+                    params![id, domain, member.record_id, member.path],
+                )?;
+                }
+            }
+
+            if let Some(authority) = seed.filter(|_| old.is_none()) {
+                tx.execute(
+                    "INSERT INTO storage_associations VALUES (?1,'active',?2,?3,0,0)",
+                    params![id, next_revision(), serde_json::to_string(&authority)?],
+                )?;
+            }
+            tx.execute(
+                "INSERT OR IGNORE INTO storage_association_grants VALUES (?1,?2)",
+                params![id, domain],
+            )?;
+            if old.is_some() {
+                refresh_group(&tx, id, true)?;
             }
         }
-        declare(&tx, domain, request)?;
-    }
-    write_replicas(&tx, replicas, now_millis(), expanded)?;
-    for request in added {
-        let (state, reason) = refresh_group(&tx, &request.group_id)?;
-        if let Some(reason) = reason {
-            warnings.push(warning(
-                domain,
-                Some(request.group_id.clone()),
-                reason,
-                state,
-            ));
+
+        replicas.retain(|key, _| changed_records.contains(key));
+        write_replicas(&tx, replicas, now_millis(), expansion_bytes)?;
+        if protected_groups(&tx, domain)?.is_empty() {
+            drop_table_protection(&tx, &table)?;
+        } else {
+            protect_new_table(&tx, domain, &table)?;
         }
-    }
-    if protected_groups(&tx, domain)?.is_empty() {
-        let table = DomainStorageEngine::table_name(domain)?;
-        for operation in ["INSERT", "UPDATE", "DELETE"] {
-            tx.execute_batch(&format!(
-                "DROP TRIGGER IF EXISTS assoc_guard_{table}_{operation};"
-            ))?;
+        let mut facts = Vec::new();
+        for (id, before) in &affected {
+            let after = require_group(&tx, id)?;
+            facts.extend(binding_facts(id, before.as_ref(), &after));
         }
+        if !self.commit_association_facts(tx, facts, Some((domain, declaration)))? {
+            return Ok(None);
+        }
+        Ok(Some(warnings))
     }
-    if !tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM storage_associations)",
-        [],
-        |r| r.get::<_, bool>(0),
-    )? {
-        tx.execute_batch("DROP TRIGGER IF EXISTS assoc_guard_legacy_host;")?;
-    }
-    tx.commit()?;
-    Ok(warnings)
 }
 
 fn refresh_group(
     tx: &Transaction,
     id: &str,
-) -> Result<(&'static str, Option<&'static str>), StorageError> {
-    let group = require_group(tx, id)?;
-    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM storage_association_members WHERE group_id=?1 AND protected=1)",
-        [id], |row| row.get::<_, bool>(0))? {
-        tx.execute("DELETE FROM storage_association_members WHERE group_id=?1", [id])?;
-        tx.execute("DELETE FROM storage_associations WHERE group_id=?1", [id])?;
-        return Ok(("released", None));
-    }
-    let (state, warning) = if group.state == "active" && group.state() != "active" {
-        // Persist the established relationship across restart while its grants are restored.
-        ("active", Some("association_declaration_inactive"))
-    } else if group.state == "active" || group.all_granted() {
-        match read_member_value(tx, group.effective_members())? {
-            Some(Ok(_)) => ("active", None),
-            Some(Err(())) => ("suspended", Some("association_initial_values_differ")),
-            None => ("pending", None),
-        }
-    } else if group.state == "pending" {
-        ("pending", None)
-    } else {
-        ("suspended", Some("association_declaration_inactive"))
-    };
-    tx.execute(
-        "UPDATE storage_associations SET state=?1, revision=?2 WHERE group_id=?3",
-        params![state, next_revision(), id],
+    confirmed: bool,
+) -> Result<&'static str, StorageError> {
+    let active: bool = tx.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM storage_association_members m
+            JOIN storage_association_grants g ON g.group_id=m.group_id AND g.domain=m.domain COLLATE BINARY
+            WHERE m.group_id=?1)",
+        [id], |row| row.get(0),
     )?;
-    Ok((
-        if warning == Some("association_declaration_inactive") {
-            "suspended"
-        } else {
-            state
-        },
-        warning,
-    ))
+    let state = if active { "active" } else { "suspended" };
+    tx.execute(
+        "UPDATE storage_associations SET state=?1, revision=?2,
+         empty_cycle=CASE WHEN ?3 THEN 0 ELSE empty_cycle END WHERE group_id=?4",
+        params![state, next_revision(), confirmed, id],
+    )?;
+    Ok(state)
+}
+
+fn member_error(id: &str, member: &Member, code: &'static str, reason: &str) -> StorageError {
+    StorageError::AssociationDeclarationMember {
+        code,
+        group_id: id.into(),
+        record_id: member.record_id.clone(),
+        path: member.path.clone(),
+        reason: reason.into(),
+    }
+}
+
+fn drop_table_protection(conn: &Connection, table: &str) -> rusqlite::Result<()> {
+    for operation in ["INSERT", "UPDATE", "DELETE"] {
+        conn.execute_batch(&format!(
+            "DROP TRIGGER IF EXISTS assoc_guard_{table}_{operation};"
+        ))?;
+    }
+    Ok(())
 }
 
 fn parse<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T, StorageError> {
@@ -691,148 +827,57 @@ fn read_data(
 fn prepare_requests(
     domain: &str,
     declaration: Option<&Value>,
-) -> Result<BTreeMap<String, Register>, StorageError> {
-    let mut prepared = BTreeMap::new();
+) -> Result<BTreeMap<String, Vec<Member>>, StorageError> {
+    let mut prepared: BTreeMap<String, Vec<Member>> = BTreeMap::new();
     let Some(declaration) = declaration else {
         return Ok(prepared);
     };
     let items = declaration
         .as_array()
         .ok_or_else(|| invalid("startup associations must be an array"))?;
-    if items.len() > MAX_RECORD_MEMBERS {
-        return Err(limit("too many startup association groups"));
-    }
+    let mut positions = BTreeMap::<String, BTreeSet<String>>::new();
     for item in items {
-        let mut request: Register = parse(item)?;
-        validate_declaration(domain, &mut request)?;
-        if prepared.insert(request.group_id.clone(), request).is_some() {
-            return Err(invalid("duplicate group in startup declarations"));
-        }
-    }
-    Ok(prepared)
-}
-
-fn validate_declaration(domain: &str, request: &mut Register) -> Result<(), StorageError> {
-    let Register { group_id, members } = request;
-    validate_id(group_id)?;
-    if !(2..=MAX_MEMBERS).contains(&members.len()) {
-        return Err(invalid("association requires 2 to 8 members"));
-    }
-    if !members.iter().any(|m| m.domain == domain) {
-        return Err(rejected(
-            "association_not_authorized",
-            "caller must be in the member list",
-        ));
-    }
-    if members.iter().all(|m| m.domain == domain) {
-        return Err(invalid(
-            "association requires members from different domains",
-        ));
-    }
-    for (i, member) in members.iter().enumerate() {
+        let LocalDeclaration {
+            group_id,
+            record_id,
+            path,
+        } = parse(item)?;
+        validate_id(&group_id)?;
+        let member = Member {
+            domain: domain.into(),
+            record_id,
+            path,
+        };
         member.validate()?;
-        for other in &members[..i] {
-            if other.domain.eq_ignore_ascii_case(&member.domain)
-                && (other.domain != member.domain
-                    || (other.record_id == member.record_id
-                        && paths_overlap(&other.path, &member.path)))
+        let paths = positions.entry(member.record_id.clone()).or_default();
+        if !paths.insert(member.path.clone()) {
+            return Err(member_error(
+                &group_id,
+                &member,
+                "association_conflict",
+                "duplicate declared position",
+            ));
+        }
+        prepared.entry(group_id).or_default().push(member);
+    }
+    for paths in positions.values() {
+        for path in paths {
+            if path
+                .match_indices('/')
+                .skip(1)
+                .any(|(offset, _)| paths.contains(&path[..offset]))
             {
-                return Err(invalid(
-                    "association members have overlapping paths or store names",
+                return Err(rejected(
+                    "association_conflict",
+                    "startup association paths overlap",
                 ));
             }
         }
     }
-    members.sort_unstable();
-    Ok(())
-}
-
-fn declare(tx: &Transaction, domain: &str, request: &Register) -> Result<(), StorageError> {
-    let Register { group_id, members } = request;
-    if Group::load(tx, group_id)?.is_none() {
-        let group_count: i64 =
-            tx.query_row("SELECT count(*) FROM storage_associations", [], |r| {
-                r.get(0)
-            })?;
-        if group_count >= MAX_GROUPS {
-            return Err(limit("storage association group limit reached"));
-        }
-        protect_host(tx)?;
-        tx.execute(
-            "INSERT INTO storage_associations VALUES (?1,'pending','')",
-            [&group_id],
-        )?;
-        for member in members {
-            tx.execute(
-                "INSERT INTO storage_association_members VALUES (?1,?2,?3,?4,0)",
-                params![group_id, member.domain, member.record_id, member.path],
-            )?;
-        }
+    for members in prepared.values_mut() {
+        members.sort_unstable();
     }
-    for member in members.iter().filter(|member| member.domain == domain) {
-        let paths = record_members(tx, domain, &member.record_id)?;
-        if paths
-            .iter()
-            .any(|m| m.group == *group_id && m.path == member.path)
-        {
-            continue;
-        }
-        if paths.len() >= MAX_RECORD_MEMBERS {
-            return Err(limit("storage association record member limit reached"));
-        }
-        if paths
-            .iter()
-            .any(|m| m.domain != member.domain || paths_overlap(&m.path, &member.path))
-        {
-            return Err(rejected(
-                "association_conflict",
-                "association overlaps an existing member",
-            ));
-        }
-        tx.execute(
-            "UPDATE storage_association_members SET protected=1
-                    WHERE group_id=?1 AND domain=?2 COLLATE BINARY AND record_id=?3 AND path=?4",
-            params![group_id, domain, member.record_id, member.path],
-        )?;
-    }
-    let table = DomainStorageEngine::table_name(domain)?;
-    if table_exists(tx, &table)? {
-        protect_new_table(tx, domain, &table)?;
-    }
-    tx.execute(
-        "INSERT INTO storage_association_grants VALUES (?1,?2)",
-        params![group_id, domain],
-    )?;
-    Ok(())
-}
-
-fn read_member_value<'a>(
-    tx: &Transaction,
-    members: impl Iterator<Item = &'a Member>,
-) -> Result<Option<Result<Value, ()>>, StorageError> {
-    let mut first = None;
-    for member in members {
-        let table = DomainStorageEngine::table_name(&member.domain)?;
-        if !table_exists(tx, &table)? {
-            return Ok(None);
-        }
-        let Some(raw) = read_data(tx, &table, &member.record_id)? else {
-            return Ok(None);
-        };
-        let data =
-            DomainStorageEngine::decode_record_json(&table, &member.record_id, "data", 0, &raw)?;
-        let Some(value) = with_path(&data, &member.path) else {
-            return Ok(None);
-        };
-        if let Some(reference) = &first {
-            if reference != value {
-                return Ok(Some(Err(())));
-            }
-        } else {
-            first = Some(value.clone());
-        }
-    }
-    Ok(first.map(Ok))
+    Ok(prepared)
 }
 
 fn replica_data<'a>(
@@ -898,7 +943,7 @@ fn record_members(
         "SELECT m.group_id, m.domain, m.path, g.domain IS NOT NULL
          FROM storage_association_members m LEFT JOIN storage_association_grants g
              ON g.domain=m.domain COLLATE BINARY AND g.group_id=m.group_id
-         WHERE m.domain=?1 AND m.record_id=?2 AND m.protected=1 ORDER BY m.path",
+         WHERE m.domain=?1 AND m.record_id=?2 ORDER BY m.path",
     )?;
     let members = stmt
         .query_map(params![domain, record_id], |row| {
@@ -925,7 +970,7 @@ pub(super) fn reject_delete(
         tx.query_row(
             &format!(
                 "SELECT EXISTS(SELECT 1 FROM storage_association_members m
-            JOIN {table} t ON t.record_id=m.record_id WHERE m.domain=?1 AND m.record_id=?2 AND m.protected=1)"
+            JOIN {table} t ON t.record_id=m.record_id WHERE m.domain=?1 AND m.record_id=?2)"
             ),
             params![domain, id],
             |r| r.get(0),
@@ -934,7 +979,7 @@ pub(super) fn reject_delete(
         tx.query_row(
             &format!(
                 "SELECT EXISTS(SELECT 1 FROM storage_association_members m
-            JOIN {table} t ON t.record_id=m.record_id WHERE m.domain=?1 AND t.category=?2 AND m.protected=1)"
+            JOIN {table} t ON t.record_id=m.record_id WHERE m.domain=?1 AND t.category=?2)"
             ),
             params![domain, category],
             |r| r.get(0),
@@ -988,7 +1033,7 @@ pub(super) fn synchronize(
     proposed: &mut Value,
     now: i64,
     context: AssociationWriteContext<'_>,
-) -> Result<BTreeSet<String>, StorageError> {
+) -> Result<Vec<AssociationFact>, StorageError> {
     let source = &msg.source_domain;
     let members = record_members(tx, source, record_id)?;
     let pending_paths: Vec<_> = context
@@ -1006,9 +1051,8 @@ pub(super) fn synchronize(
     if members.is_empty()
         && pending_paths.is_empty()
         && msg.params.get("expected_revision").is_none()
-        && msg.params.get("initialize_associations").is_none()
     {
-        return Ok(BTreeSet::new());
+        return Ok(Vec::new());
     }
     let previous_data = if members.is_empty() && pending_paths.is_empty() {
         None
@@ -1034,19 +1078,8 @@ pub(super) fn synchronize(
         .map(parse)
         .transpose()?
         .unwrap_or_default();
-    let initialize = match msg.params.get("initialize_associations") {
-        None => false,
-        Some(value) => value
-            .as_bool()
-            .ok_or_else(|| invalid("initialize_associations must be boolean"))?,
-    };
-    if revisions.len() > MAX_RECORD_MEMBERS {
-        return Err(invalid("too many expected revisions"));
-    }
     let mut groups = BTreeMap::new();
     let mut changes = BTreeMap::new();
-    let mut initialized = BTreeSet::new();
-    let mut revised = BTreeSet::new();
     for (id, revision) in revisions {
         if !members.iter().any(|m| m.group == id && m.domain == *source) {
             return Err(rejected(
@@ -1100,11 +1133,7 @@ pub(super) fn synchronize(
                 e.insert(require_group(tx, &member.group)?)
             }
         };
-        if group.state() != "active" {
-            if initialize && previous.is_none() && member.granted {
-                initialized.insert(member.group);
-                continue;
-            }
+        if !member.granted || group.state() != "active" {
             return Err(rejected(
                 "association_inactive",
                 "associated fields require an active group",
@@ -1122,16 +1151,17 @@ pub(super) fn synchronize(
     let mut replicas = BTreeMap::new();
     let mut expanded_bytes = 0usize;
     let mut loaded_bytes = 0usize;
+    let mut facts = Vec::new();
     for (id, value) in changes {
         expanded_bytes = expanded_bytes.saturating_add(
             serde_json::to_vec(&value)?
                 .len()
-                .saturating_mul(groups[&id].effective_members().count()),
+                .saturating_mul(groups[&id].members.len()),
         );
         if expanded_bytes > MAX_WRITE_BYTES {
             return Err(limit("expanded association write exceeds byte budget"));
         }
-        for m in groups[&id].effective_members() {
+        for m in groups[&id].members.iter().map(|entry| &entry.member) {
             let data = if m.domain == *source && m.record_id == record_id {
                 &mut *proposed
             } else {
@@ -1141,24 +1171,269 @@ pub(super) fn synchronize(
                 .ok_or_else(|| rejected("association_inactive", "replica path is missing"))? =
                 value.clone();
         }
-        revised.insert(id);
+        let group = groups.get_mut(&id).unwrap();
+        group.revision = next_revision();
+        tx.execute(
+            "UPDATE storage_associations SET authority_json=?1, revision=?2 WHERE group_id=?3",
+            params![serde_json::to_string(&value)?, group.revision, id],
+        )?;
+        facts.push(association_fact(
+            &id,
+            group,
+            None,
+            "AssociatedDataChanged",
+            "authority_value_changed",
+        ));
     }
     write_replicas(tx, replicas, now, expanded_bytes)?;
-    for id in revised {
-        tx.execute(
-            "UPDATE storage_associations SET revision=?1 WHERE group_id=?2",
-            params![next_revision(), id],
-        )?;
-    }
-    Ok(initialized)
+    Ok(facts)
 }
 
-pub(super) fn complete_initialization(
-    tx: &Transaction,
-    groups: &BTreeSet<String>,
-) -> Result<(), StorageError> {
-    for group in groups {
-        refresh_group(tx, group)?;
+// Settle the previous host cycle once, before any domain can confirm a binding.
+impl DomainStorageEngine {
+    pub(crate) fn begin_association_cycle(&self) -> Result<(), StorageError> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let expired_ids = {
+            let mut query = tx.prepare(
+                "SELECT group_id FROM storage_associations
+                 WHERE empty_cycle=1 AND empty_restart_count=4 ORDER BY group_id",
+            )?;
+            query
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut facts = Vec::new();
+        for id in expired_ids {
+            let mut group = require_group(&tx, &id)?;
+            group.state = "destroyed".into();
+            facts.push(association_fact(
+                &id,
+                &group,
+                None,
+                "AssociationDestroyed",
+                "empty_cycles_elapsed",
+            ));
+        }
+        let expired_domains = {
+            let mut query = tx.prepare(
+                "SELECT DISTINCT domain FROM storage_association_members
+                 WHERE group_id IN (SELECT group_id FROM storage_associations
+                     WHERE empty_cycle=1 AND empty_restart_count=4)",
+            )?;
+            query
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        tx.execute_batch(
+            "DELETE FROM storage_association_members
+             WHERE group_id IN (SELECT group_id FROM storage_associations
+                 WHERE empty_cycle=1 AND empty_restart_count=4);
+             DELETE FROM storage_associations WHERE empty_cycle=1 AND empty_restart_count=4;
+             UPDATE storage_associations SET
+                 empty_restart_count=CASE WHEN empty_cycle THEN empty_restart_count+1 ELSE 0 END,
+                 empty_cycle=1, state='suspended';
+             DELETE FROM storage_association_grants;",
+        )?;
+        for domain in expired_domains {
+            if protected_groups(&tx, &domain)?.is_empty() {
+                drop_table_protection(&tx, &Self::table_name(&domain)?)?;
+            }
+        }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM storage_associations)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            tx.execute_batch("DROP TRIGGER IF EXISTS assoc_guard_legacy_host;")?;
+        }
+        self.commit_association_facts(tx, facts, None).map(|_| ())
     }
-    Ok(())
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct AssociationTestHooks {
+    pub(crate) writer_waiting: Option<Box<dyn FnOnce() + Send>>,
+    pub(crate) committed: Option<Box<dyn FnOnce() + Send>>,
+    pub(crate) reader_waiting: Option<Box<dyn FnOnce() + Send>>,
+    pub(crate) snapshot_read: Option<Box<dyn FnOnce() + Send>>,
+}
+
+pub(crate) struct AssociationFact {
+    pub(crate) domains: BTreeSet<String>,
+    pub(crate) fact: Fact,
+}
+
+fn association_object(id: &str, state: &str, revision: &str) -> ObjectState {
+    ObjectState {
+        object_type: "storage_association",
+        id: json!(id),
+        state: json!({"group_id":id,"state":state,"revision":revision}),
+    }
+}
+
+fn association_fact(
+    id: &str,
+    group: &Group,
+    previous: Option<&Group>,
+    event_type: &'static str,
+    cause: &'static str,
+) -> AssociationFact {
+    let domains = group
+        .members
+        .iter()
+        .chain(previous.into_iter().flat_map(|g| &g.members))
+        .map(|member| member.member.domain.clone())
+        .collect();
+    AssociationFact {
+        domains,
+        fact: Fact {
+            object: association_object(id, &group.state, &group.revision),
+            event_type,
+            cause,
+        },
+    }
+}
+
+fn binding_facts(id: &str, previous: Option<&Group>, after: &Group) -> Vec<AssociationFact> {
+    let Some(before) = previous else {
+        return vec![association_fact(
+            id,
+            after,
+            None,
+            "AssociationCreated",
+            "first_member_committed",
+        )];
+    };
+    let mut facts = Vec::new();
+    let restored = before.state == "suspended" && after.state == "active";
+    let locations_changed = !before
+        .members
+        .iter()
+        .map(|m| &m.member)
+        .eq(after.members.iter().map(|m| &m.member));
+    if locations_changed || (!restored && before.members != after.members) {
+        facts.push(association_fact(
+            id,
+            after,
+            previous,
+            "AssociationChanged",
+            "membership_changed",
+        ));
+    }
+    if restored {
+        facts.push(association_fact(
+            id,
+            after,
+            previous,
+            "AssociationRestored",
+            "member_confirmed",
+        ));
+    } else if before.state == "active" && after.state == "suspended" {
+        facts.push(association_fact(
+            id,
+            after,
+            previous,
+            "AssociationSuspended",
+            "last_member_released",
+        ));
+    }
+    facts
+}
+
+impl DomainStorageEngine {
+    pub(crate) fn attach_association_router(&self, router: Weak<KernelRouter>) {
+        let _ = self.association_router.set(router);
+    }
+
+    pub(super) fn commit_association_facts(
+        &self,
+        tx: Transaction<'_>,
+        facts: Vec<AssociationFact>,
+        declaration: Option<(&str, &PreparedAssociationDeclaration)>,
+    ) -> Result<bool, StorageError> {
+        if facts.is_empty() && declaration.is_none() {
+            tx.commit()?;
+            return Ok(true);
+        }
+        #[cfg(test)]
+        {
+            let hook = self.association_hooks.lock().writer_waiting.take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        let _publication = self.association_publication.lock();
+        let router = self.association_router.get().and_then(Weak::upgrade);
+        if let Some((domain, declaration)) = declaration {
+            let claimed = match &router {
+                Some(router) => router.claim_association_commit(domain, declaration),
+                None => declaration.claim_commit(),
+            };
+            if !claimed {
+                return Ok(false);
+            }
+        }
+        tx.commit()?;
+        #[cfg(test)]
+        {
+            let hook = self.association_hooks.lock().committed.take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        if let Some(router) = router {
+            router.publish_association_facts(facts);
+        }
+        Ok(true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn association_test_sql(&self, sql: &str) -> rusqlite::Result<()> {
+        self.conn.lock().execute_batch(sql)
+    }
+
+    // Acquire the reader before the publication guard. Read only committed
+    // metadata, then drop the reader before entering the Router's memory locks.
+    pub(crate) fn with_association_snapshot<T>(
+        &self,
+        domain: &str,
+        handoff: impl FnOnce(Result<Vec<ObjectState>, StorageError>) -> T,
+    ) -> T {
+        let reader = self.page_reader.as_ref().unwrap_or(&self.conn).lock();
+        #[cfg(test)]
+        {
+            let hook = self.association_hooks.lock().reader_waiting.take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        let _publication = self.association_publication.lock();
+        let snapshot = (|| {
+            let mut stmt = reader.prepare_cached(
+                "SELECT DISTINCT a.group_id, a.state, a.revision
+                 FROM storage_association_members m JOIN storage_associations a ON a.group_id=m.group_id
+                 WHERE m.domain=?1 AND m.domain=?1 COLLATE BINARY ORDER BY a.group_id",
+            )?;
+            let objects = stmt
+                .query_map([domain], |row| {
+                    let id: String = row.get(0)?;
+                    let state: String = row.get(1)?;
+                    let revision: String = row.get(2)?;
+                    Ok(association_object(&id, &state, &revision))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(objects)
+        })();
+        drop(reader);
+        #[cfg(test)]
+        {
+            let hook = self.association_hooks.lock().snapshot_read.take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        handoff(snapshot)
+    }
 }

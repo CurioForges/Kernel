@@ -446,7 +446,7 @@ class AtelierDomain:
 
     async def storage_insert(
         self, record_id, category, data, upsert=True,
-        *, expected_revision=_UNSET, initialize_associations=_UNSET,
+        *, expected_revision=_UNSET,
     ):
         """Insert a record in the calling domain's store.
 
@@ -454,16 +454,16 @@ class AtelierDomain:
         written by another message rejects the insert. Returns record_id and
         insertion, upsert or replay status. Association options are forwarded
         when supplied. expected_revision maps group IDs to known revision
-        strings, and initialize_associations=True allows filling missing fields.
+        strings.
         """
         return await self._storage_write(
             "StorageInsert", {"record_id": record_id, "category": category, "upsert": upsert},
-            data, expected_revision, initialize_associations,
+            data, expected_revision,
         )
 
     async def storage_update(
         self, record_id, data, patch=True,
-        *, expected_revision=_UNSET, initialize_associations=_UNSET,
+        *, expected_revision=_UNSET,
     ):
         """Recursively patch stored data by default. Pass patch=False to replace it.
 
@@ -473,14 +473,12 @@ class AtelierDomain:
         """
         return await self._storage_write(
             "StorageUpdate", {"record_id": record_id, "patch": patch},
-            data, expected_revision, initialize_associations,
+            data, expected_revision,
         )
 
-    async def _storage_write(self, kind, params, data, expected_revision, initialize_associations):
+    async def _storage_write(self, kind, params, data, expected_revision):
         if expected_revision is not _UNSET:
             params["expected_revision"] = expected_revision
-        if initialize_associations is not _UNSET:
-            params["initialize_associations"] = initialize_associations
         return await self._storage(kind, params, data)
 
     async def storage_association_query(self, group_id):
@@ -697,6 +695,11 @@ class AtelierDomain:
     def on_domain_event(self, fn):
         """Register the callback before subscribing. Async callbacks can overlap."""
         self._events["domain_event"].append(fn)
+        return fn
+
+    def on_ready_result(self, fn):
+        """Receive this generation's Ready association result without blocking startup."""
+        self._events.setdefault("ready_result", []).append(fn)
         return fn
 
     def on_telemetry(self, fn):
@@ -1119,6 +1122,12 @@ class AtelierDomain:
             self._results.pop(message_id, None)
 
     async def _handle(self, frame):
+        if frame.get("frame_type") == "ready_result":
+            if self._events.get("ready_result"):
+                self._emit("ready_result", frame)
+            elif frame.get("association_status") == "rejected":
+                print(f"Storage association declaration rejected: {frame.get('association_warnings')}", file=sys.stderr)
+            return
         if frame.get("frame_type") == "receipt":
             self._receive_result(frame)
             self._emit("receipt", frame)
