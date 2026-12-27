@@ -108,6 +108,7 @@ fn bind_process_endpoint(path: &str, diagnostics: &ProcessDiagnostics) -> std::i
 fn accept_stream(
     mut listener: crate::edge::endpoint::EndpointListener,
     stop: &AtomicBool,
+    drain: Option<&AtomicBool>,
 ) -> std::io::Result<Option<crate::edge::endpoint::EndpointStream>> {
     #[cfg(unix)]
     listener.set_nonblocking(true)?;
@@ -117,8 +118,17 @@ fn accept_stream(
         }
         match listener.accept() {
             Ok(stream) => return Ok(Some(stream)),
+            #[cfg(windows)]
+            Err(error) if error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_OPERATION_ABORTED as i32)
+                && drain.is_some_and(|flag| flag.load(Ordering::Acquire)) =>
+            {
+                return Ok(None);
+            }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if drain.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                    return Ok(None);
+                }
                 thread::sleep(Duration::from_millis(5));
             }
             Err(error) => return Err(error),
@@ -130,7 +140,7 @@ fn accept_writer(
     listener: crate::edge::endpoint::EndpointListener,
     stop: &AtomicBool,
 ) -> std::io::Result<Option<crate::edge::endpoint::EndpointWriter>> {
-    let Some(stream) = accept_stream(listener, stop)? else {
+    let Some(stream) = accept_stream(listener, stop, None)? else {
         return Ok(None);
     };
     let (_reader, writer) = stream.into_split();
@@ -142,8 +152,9 @@ fn accept_writer(
 fn accept_reader(
     listener: crate::edge::endpoint::EndpointListener,
     stop: &AtomicBool,
+    drain: Option<&AtomicBool>,
 ) -> std::io::Result<Option<crate::edge::endpoint::EndpointReader>> {
-    let Some(stream) = accept_stream(listener, stop)? else {
+    let Some(stream) = accept_stream(listener, stop, drain)? else {
         return Ok(None);
     };
     let (reader, _writer) = stream.into_split();
@@ -320,6 +331,14 @@ impl ManagedProcess {
             || exited
         {
             self.drain.store(true, Ordering::Release);
+        }
+        // The startup can fail before connecting its reader. No buffered
+        // frames can drain through a listener that is still waiting for it.
+        #[cfg(windows)]
+        if self.exit_status.is_some() && self.pending_assembly.is_some() && !self.diagnostics.rx_connected()
+            && let Some(worker) = self.workers.get(1)
+        {
+            cancel_worker(worker);
         }
         self.workers.get(1).is_some_and(|w| w.is_finished())
     }
@@ -907,7 +926,7 @@ impl DomainSupervisorInner {
                                 drain.store(true, Ordering::Release);
                             }
                         };
-                        let rx = match accept_reader(out_listener, &stop) {
+                        let rx = match accept_reader(out_listener, &stop, notify_assembly.then_some(drain.as_ref())) {
                             Ok(Some(reader)) => reader,
                             Ok(None) => return,
                             Err(error) => {
