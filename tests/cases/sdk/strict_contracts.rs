@@ -739,7 +739,9 @@ fn native_sessions_require_both_subscriptions_and_cancel_only_the_closed_session
     use atelier_kernel::core::protocol::{SessionOperation};
     use atelier_kernel::{DeliveryPolicy, DomainToKernelFrame, OutboundMessage};
 
-    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let db_path = root.path().join("kernel.db");
+    let kernel = AtelierKernel::open_with_db(&db_path).unwrap();
     let caller = kernel.attach_domain("caller");
     let worker = kernel.attach_domain("worker");
     let observer = kernel.attach_domain("observer");
@@ -857,7 +859,7 @@ fn native_sessions_require_both_subscriptions_and_cancel_only_the_closed_session
     receipt(&caller, &opening, Some(Status::Started));
     let queued = submit(&caller, SessionOperation::Call { session_id: opened[1].clone() });
     let candidate = |domain: &str| {
-        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let db = rusqlite::Connection::open(&db_path).unwrap();
         let (pipe, inbox) = atelier_kernel::services::outbox::channel(
             std::sync::Arc::new(parking_lot::Mutex::new(db)),
         );
