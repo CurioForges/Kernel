@@ -1,5 +1,4 @@
 use std::fs;
-use std::net::SocketAddr;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -281,10 +280,6 @@ fn print_help() {
     println!("  --control-token <token>  Handshake token compared by the `hello` control op");
     println!("  --db <path>       Ledger path (required with --control-pipe; selects the host for a CLI call)");
     println!("  --root <path>     C4 file root / project root (required with --control-pipe)");
-    println!(
-        "  --http-listen <IP:PORT>  Enable the HTTP invocation endpoint (off by default)"
-    );
-    println!("  --headless        Run without an HTTP listener");
     println!("  --envelope        Send explicit message_type, params and data in a CLI call");
     println!("  --smoke-test      Boot variant, verify domain registration, and exit");
     println!("  --smoke-probe <domain.handler> <message-type> <expected-log>");
@@ -306,16 +301,6 @@ fn flag_value(args: &[String], name: &str) -> Option<String> {
     args.windows(2)
         .find(|window| window[0] == name)
         .map(|window| window[1].clone())
-}
-
-fn http_listen(args: &[String]) -> Result<Option<SocketAddr>, Box<dyn std::error::Error>> {
-    if args.iter().any(|arg| arg == "--headless") {
-        return Ok(None);
-    }
-    match args.iter().position(|arg| arg == "--http-listen") {
-        Some(index) => Ok(Some(args.get(index + 1).ok_or("--http-listen requires IP:PORT")?.parse()?)),
-        None => Ok(None),
-    }
 }
 
 /// 相对路径一律解析到内核自己的 cwd：控制通道模式下 `--db` / `--root` 由启动器传入，
@@ -355,7 +340,7 @@ fn run_control_host(
         &boot_config.db_path,
         &boot_config.project_root,
     )?);
-    let _invocation = InvocationHost::start(&kernel, &boot_config.db_path, http_listen(args)?)
+    let _invocation = InvocationHost::start(&kernel, &boot_config.db_path)
         .map_err(std::io::Error::other)?;
 
     // 空 `domains` 也必须调用：`boot_from_config` 是 `files_root` 的唯一写入点，
@@ -497,6 +482,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return atelier_kernel::services::ports::run(address.parse()?).map_err(Into::into);
     }
+    if args.iter().any(|arg| arg == "--http-listen") {
+        return Err("--http-listen has been removed".into());
+    }
     // Load external startup configuration (`kernel_boot.json`)
     let config_path = args
         .windows(2)
@@ -584,11 +572,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    let listen = http_listen(&args)?;
     #[cfg(windows)]
     let shutdown_event = shutdown::ShutdownEvent::new()?;
     let kernel = AtelierKernel::open_cli_host(&boot_config.db_path, &boot_config.project_root)?;
-    let _invocation = InvocationHost::start(&kernel, &boot_config.db_path, listen)
+    let _invocation = InvocationHost::start(&kernel, &boot_config.db_path)
         .map_err(std::io::Error::other)?;
     let spawned = kernel.supervisor().boot_from_config(&boot_config);
     println!(

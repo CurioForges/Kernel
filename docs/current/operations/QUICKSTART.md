@@ -50,7 +50,7 @@ python -m pip install ./sdk/atelier_sdk-0.0.9-py3-none-any.whl
 (cd demo && ../atelier-kernel --check kernel_boot.json && ../atelier-kernel --config kernel_boot.json --smoke-test)
 ```
 
-Expect `atelier-kernel 0.0.9`, zero constitution violations and `[SmokeTest] Variant smoke test PASSED`. The last command boots the generated Python domain and verifies readiness and handler registration without invoking a business handler by default. For a real request and its four receipts, append `--smoke-probe sample_py.ping ping "Received ping"` to that command while using this generated demo. It exits when done. Run the same config without `--smoke-test` to keep the kernel running. The example does not start an HTTP listener.
+Expect `atelier-kernel 0.0.9`, zero constitution violations and `[SmokeTest] Variant smoke test PASSED`. The last command boots the generated Python domain and verifies readiness and handler registration without invoking a business handler by default. For a real request and its four receipts, append `--smoke-probe sample_py.ping ping "Received ping"` to that command while using this generated demo. It exits when done. Run the same config without `--smoke-test` to keep the kernel running.
 
 To build from source, use a Rust toolchain that supports edition 2024 and a native C toolchain for bundled SQLite:
 
@@ -63,6 +63,6 @@ Use `target/release/atelier-kernel` (or `atelier-kernel.exe` on Windows) and ins
 
 ## 中文
 
-从 [v0.0.9](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9) 取对应系统和架构的运行包与 `.sha256` 文件，用上方命令核对 SHA-256 后解压。在解压目录执行相应平台的命令：先建 Python 虚拟环境并安装包内 SDK，再生成示例、检查配置、运行自检。默认自检只验证真实 Python 域就绪与处理器注册，不调用业务处理器。要核验真实调用、四阶段回执和结构化日志，请仅在上述示例配置的自检命令后加 `--smoke-probe sample_py.ping ping "Received ping"`。不启动 HTTP 服务。
+从 [v0.0.9](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9) 取对应系统和架构的运行包与 `.sha256` 文件，用上方命令核对 SHA-256 后解压。在解压目录执行相应平台的命令：先建 Python 虚拟环境并安装包内 SDK，再生成示例、检查配置、运行自检。默认自检只验证真实 Python 域就绪与处理器注册，不调用业务处理器。要核验真实调用、四阶段回执和结构化日志，请仅在上述示例配置的自检命令后加 `--smoke-probe sample_py.ping ping "Received ping"`。
 
 从源码构建时使用支持 Rust 2024 edition 的工具链和本机 C 编译器，运行 `cargo build --locked --release`，并从 `sdk/python` 安装 SDK。按上方步骤生成并检查示例。源码版的 `--smoke-test` 启动配置中的域并验证注册。在独立示例目录追加 `--smoke-probe sample_py.ping ping "Received ping"`，可验证四阶段回执和该域写入的指定探针日志。写自己的域请查看 [Python](../sdk/python.md)、[Node.js](../sdk/nodejs.md) 和 [Rust](../sdk/rust.md) 指南。

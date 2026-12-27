@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -11,10 +10,8 @@ use std::thread;
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use percent_encoding::percent_decode_str;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::core::protocol::MAX_IPC_FRAME;
 use crate::edge::endpoint::{self, EndpointStream};
@@ -22,9 +19,6 @@ use crate::{
     AtelierKernel, DomainPipeClient, DomainToKernelFrame, KernelToDomainFrame, MessageReceipt,
     OutboundMessage,
 };
-
-const ENVELOPE_TYPE: &str = "application/vnd.atelier.invoke+json";
-const JSON_HEADER: (&str, &str) = ("Content-Type", "application/json");
 
 #[derive(Deserialize)]
 struct Envelope {
@@ -182,23 +176,20 @@ fn ipc_path(db_path: impl AsRef<Path>) -> io::Result<String> {
     ))
 }
 
-/// The host owns one caller identity for both entry points.
+/// The host owns one caller identity for its local invocation endpoint.
 pub struct InvocationHost {
     invocation: Arc<Invocation>,
     ipc_path: String,
     ipc_thread: Option<thread::JoinHandle<()>>,
-    http: Option<Arc<Server>>,
 }
 
 impl InvocationHost {
     pub fn start(
         kernel: &AtelierKernel,
         db_path: impl AsRef<Path>,
-        http_listen: Option<SocketAddr>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let ipc_path = ipc_path(db_path)?;
         let mut listener = endpoint::bind_local(&ipc_path)?;
-        let http = http_listen.map(Server::http).transpose()?.map(Arc::new);
         let invocation = Arc::new(Invocation {
             client: kernel.attach_domain(&format!("invoke_{}", uuid::Uuid::new_v4().simple())),
             submit: Mutex::new(()),
@@ -236,25 +227,10 @@ impl InvocationHost {
             }
         });
 
-        if let Some(server) = http.clone() {
-            let http = invocation.clone();
-            println!(
-                "[AtelierKernel] HTTP invocation listening on {}",
-                server.server_addr()
-            );
-            thread::spawn(move || {
-                while !http.stopping.load(Ordering::Acquire) {
-                    let Ok(request) = server.recv() else { break };
-                    let http = http.clone();
-                    thread::spawn(move || serve_http(&http, request));
-                }
-            });
-        }
         Ok(Self {
             invocation,
             ipc_path,
             ipc_thread: Some(ipc_thread),
-            http,
         })
     }
 }
@@ -262,9 +238,6 @@ impl InvocationHost {
 impl Drop for InvocationHost {
     fn drop(&mut self) {
         self.invocation.stopping.store(true, Ordering::Release);
-        if let Some(server) = &self.http {
-            server.unblock();
-        }
         if endpoint::connect(&self.ipc_path).is_ok()
             && let Some(listener) = self.ipc_thread.take()
         {
@@ -385,69 +358,4 @@ fn cli_call(
             _ => return Err("expected a kernel receipt or stream increment".into()),
         }
     }
-}
-
-fn serve_http(invocation: &Invocation, mut request: Request) {
-    let result = http_message(&mut request);
-    let (status, body) = match result.and_then(|message| invocation.call(message).map_err(|error| (503, error.to_string()))) {
-        Ok(receipt) => (
-            200,
-            serde_json::to_vec(&receipt).expect("serialize kernel receipt"),
-        ),
-        Err((status, message)) => (status, json!({ "error": message }).to_string().into_bytes()),
-    };
-    let mut response = Response::from_data(body)
-        .with_status_code(status)
-        .with_header(Header::from_bytes(JSON_HEADER.0, JSON_HEADER.1).unwrap());
-    if status == 405 {
-        response.add_header(Header::from_bytes("Allow", "POST").unwrap());
-    }
-    let _ = request.respond(response);
-}
-
-fn http_message(request: &mut Request) -> Result<OutboundMessage, (u16, String)> {
-    let path = request.url().split('?').next().unwrap_or_default();
-    let mut parts = path.split('/');
-    let (Some(""), Some("atelier"), Some(domain), Some(handler), None) = (
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-    ) else {
-        return Err((404, "expected /atelier/<domain>/<handler>".into()));
-    };
-    if domain.is_empty() || handler.is_empty() {
-        return Err((404, "expected /atelier/<domain>/<handler>".into()));
-    }
-    if request.method() != &Method::Post {
-        return Err((405, "expected POST".into()));
-    }
-    let decode = |part| {
-        percent_decode_str(part)
-            .decode_utf8()
-            .map(|value| value.into_owned())
-            .map_err(|error| (400, error.to_string()))
-    };
-    let (domain, handler) = (decode(domain)?, decode(handler)?);
-    let envelope = request.headers().iter().any(|header| {
-        header.field.equiv("Content-Type")
-            && header
-                .value
-                .as_str()
-                .split(';')
-                .next()
-                .is_some_and(|value| value.trim().eq_ignore_ascii_case(ENVELOPE_TYPE))
-    });
-    let mut body = Vec::new();
-    request
-        .as_reader()
-        .take(MAX_IPC_FRAME as u64 + 1)
-        .read_to_end(&mut body)
-        .map_err(|error| (400, error.to_string()))?;
-    if body.len() > MAX_IPC_FRAME {
-        return Err((413, "request body exceeds IPC frame limit".into()));
-    }
-    outbound(format!("{domain}.{handler}"), &handler, &body, envelope)
-        .map_err(|error| (400, error.to_string()))
 }

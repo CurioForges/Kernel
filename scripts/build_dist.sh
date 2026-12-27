@@ -65,7 +65,7 @@ cat > "${RUNTIME_OUT}/README.md" <<EOF
    pip install ./sdk/atelier_sdk-${VERSION}-py3-none-any.whl
    npm install ./sdk/atelier-sdk-${VERSION}.tgz
    \`\`\`
-3. Boot your variant (no HTTP listener is started):
+3. Boot your variant:
    \`\`\`bash
    ./atelier-kernel --config ./my-variant/kernel_boot.json
    \`\`\`
