@@ -49,6 +49,24 @@ impl DomainEvents {
             .is_some_and(|subscription| subscription.sequence != 0)
     }
 
+    pub(crate) fn is_pending(&self, domain: &str, instance: u64) -> bool {
+        self.subscribers.lock().get(domain).and_then(|instances| instances.get(&instance))
+            .is_some_and(|subscription| subscription.sequence == 0)
+    }
+
+    pub(crate) fn fail_snapshot(&self, domain: &str, instance: u64, reason: &str) {
+        let mut subscribers = self.subscribers.lock();
+        if let Entry::Occupied(mut entry) = subscribers.entry(domain.to_owned()) {
+            if let Some(mut subscription) = entry.get_mut().remove(&instance) {
+                self.send(domain, instance, &mut subscription, Uuid::new_v4(), now_millis(),
+                    json!({"kind":"snapshot_failed", "reason":reason}));
+            }
+            if entry.get().is_empty() {
+                entry.remove();
+            }
+        }
+    }
+
     /// The caller keeps the snapshot's authority locked through this handoff.
     /// A rolling candidate gets its snapshot only after it is installed.
     pub(crate) fn subscribe(

@@ -4,7 +4,7 @@ use parking_lot::Mutex;
 use rusqlite::{Connection, TransactionBehavior, params};
 
 use super::{DomainProcessSpec, SupervisorError};
-use crate::services::storage::{StorageError, verify_sqlite_table_columns};
+use crate::services::storage::StorageError;
 
 pub(crate) const TABLE: &str = "kernel_domain_assembly";
 pub(crate) const COLUMNS: &[&str] = &["domain_id", "spec_json"];
@@ -17,7 +17,7 @@ pub(crate) struct AssemblyStore {
 
 impl AssemblyStore {
     pub(crate) fn open(path: &Path) -> Result<Self, StorageError> {
-        // The host already holds the database owner and has enabled WAL.
+        // The host owns the database, has checked its existing schema and enabled WAL.
         let db = Connection::open(path)?;
         db.execute_batch(
             "PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;
@@ -26,7 +26,6 @@ impl AssemblyStore {
                  spec_json TEXT NOT NULL
              );",
         )?;
-        verify_sqlite_table_columns(&db, TABLE, COLUMNS)?;
         Ok(Self {
             db: Mutex::new(db),
             #[cfg(test)]

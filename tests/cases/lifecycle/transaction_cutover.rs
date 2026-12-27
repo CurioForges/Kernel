@@ -41,12 +41,13 @@ async def ready():
  event_loop=asyncio.get_running_loop()
  if tag=='slow': await asyncio.sleep(30)
  if tag=='bad_ready': raise RuntimeError('rejected fixture startup')
+ if tag=='bound': await d.storage_insert('row', 'fixture', {'value': 1})
  for endpoint in d.bindings.values():
   server=socketserver.ThreadingTCPServer((endpoint['host'],endpoint['port']),Handler)
   server.daemon_threads=True
   binding.append(server)
   threading.Thread(target=server.serve_forever,daemon=True).start()
-associations=[dict(group_id='cutover',members=[dict(domain=member,record_id='row',path='/value') for member in (name,'peer')])] if tag=='bound' else None
+associations=[dict(group_id='cutover',record_id='row',path='/value')] if tag=='bound' else None
 asyncio.run(d.run_async(on_start=ready,storage_associations=associations))
 "#;
 
@@ -676,7 +677,7 @@ fn tx06_final_publish_does_not_wait_for_sqlite_or_observer_history() {
     db.busy_timeout(Duration::from_secs(3)).unwrap();
     let protected = || -> i64 {
         db.query_row(
-            "SELECT count(*) FROM storage_association_members WHERE group_id='cutover' AND domain='service' AND protected=1",
+            "SELECT count(*) FROM storage_association_members WHERE group_id='cutover' AND domain='service'",
             [], |row| row.get(0),
         ).unwrap()
     };

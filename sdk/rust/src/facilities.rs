@@ -3,16 +3,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct StorageAssociationMember {
-    pub domain: String,
-    pub record_id: String,
-    pub path: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StorageAssociationDeclaration {
     pub group_id: String,
-    pub members: Vec<StorageAssociationMember>,
+    pub record_id: String,
+    pub path: String,
 }
 
 /// Optional conditions for a storage write involving declared associations.
@@ -20,8 +14,6 @@ pub struct StorageAssociationDeclaration {
 pub struct StorageAssociationWriteOptions {
     /// Require these group revisions to match the kernel's current revisions.
     pub expected_revision: Option<BTreeMap<String, String>>,
-    /// Explicitly allow filling the calling domain's missing declared fields.
-    pub initialize_associations: Option<bool>,
 }
 
 impl AtelierDomain {
@@ -39,8 +31,8 @@ impl AtelierDomain {
     pub async fn storage_update(&self,id:&str,data:Value,patch:bool)->Result<Value>{
         self.storage_update_with_associations(id, data, patch, Default::default()).await
     }
-    /// Insert or upsert with optional expected group revisions or permission to
-    /// initialize missing associated fields. A revision conflict rejects the entire write.
+    /// Insert or upsert with optional expected group revisions.
+    /// A revision conflict rejects the entire write.
     /// Returns the same response as storage_insert.
     pub async fn storage_insert_with_associations(
         &self, id: &str, category: &str, data: Value, upsert: bool,
@@ -66,9 +58,6 @@ impl AtelierDomain {
     ) -> Result<Value> {
         if let Some(revision) = options.expected_revision {
             params["expected_revision"] = json!(revision);
-        }
-        if let Some(initialize) = options.initialize_associations {
-            params["initialize_associations"] = json!(initialize);
         }
         self.call("kernel.storage", kind, params, data).await
     }

@@ -172,98 +172,20 @@ fn check_sqlite_schema_drift(db_path: &Path, report: &mut ConstitutionReport) {
             return;
         }
     };
-    if table_exists(&conn, assembly::TABLE) {
+    let report_table = |table: &str, result: Result<(), crate::StorageError>| {
         report.checked_tables += 1;
-        if let Err(error) = verify_sqlite_table_columns(&conn, assembly::TABLE, assembly::COLUMNS) {
+        if let Err(error) = result {
             report.violations.push(ConstitutionViolation {
-                rule: "M7".into(), location: db_path.display().to_string(), detail: error.to_string(),
+                rule: "M7".into(), location: format!("{}::{table}", db_path.display()),
+                detail: error.to_string(),
             });
         }
-    }
-    if table_exists(&conn, AUDIT_TABLE) {
-        report.checked_tables += 1;
-        if let Err(err) = verify_sqlite_table_columns(&conn, AUDIT_TABLE, AUDIT_COLUMNS) {
-            report.violations.push(ConstitutionViolation {
-                rule: "M7".into(),
-                location: format!("{}::{}", db_path.display(), AUDIT_TABLE),
-                detail: err.to_string(),
-            });
-        }
-    }
-    if table_exists(&conn, "kernel_outbox") {
-        report.checked_tables += 1;
-        if let Err(err) = verify_sqlite_table_columns(
-            &conn,
-            "kernel_outbox",
-            crate::services::outbox::OUTBOX_COLUMNS,
-        ) {
-            report.violations.push(ConstitutionViolation {
-                rule: "M7".into(),
-                location: format!("{}::kernel_outbox", db_path.display()),
-                detail: err.to_string(),
-            });
-        }
-    }
-    if table_exists(&conn, "kernel_log_import") {
-        report.checked_tables += 1;
-        if let Err(err) = verify_sqlite_table_columns(
-            &conn,
-            "kernel_log_import",
-            crate::services::logs::log_spool::CURSOR_COLUMNS,
-        ) {
-            report.violations.push(ConstitutionViolation {
-                rule: "M7".into(),
-                location: format!("{}::kernel_log_import", db_path.display()),
-                detail: err.to_string(),
-            });
-        }
-    }
-    use crate::services::storage::associations;
-    if associations::schema_present(&conn).unwrap_or(true) {
-        for (table, columns) in associations::TABLES {
-            report.checked_tables += 1;
-            if let Err(error) = verify_sqlite_table_columns(&conn, table, columns) {
-                report.violations.push(ConstitutionViolation {
-                    rule: "M7".into(),
-                    location: format!("{}::{table}", db_path.display()),
-                    detail: error.to_string(),
-                });
-            }
-        }
-    }
-    // Check `messages` if it exists
-    if table_exists(&conn, KERNEL_LEDGER_TABLE) {
-        report.checked_tables += 1;
-        if let Err(err) =
-            verify_sqlite_table_columns(&conn, KERNEL_LEDGER_TABLE, KERNEL_LEDGER_COLUMNS)
-        {
-            report.violations.push(ConstitutionViolation {
-                rule: "M7".to_string(),
-                location: format!("{}::{}", db_path.display(), KERNEL_LEDGER_TABLE),
-                detail: err.to_string(),
-            });
-        }
-    }
-
-    let tables = (|| -> rusqlite::Result<Vec<String>> {
-        let mut query = conn.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name GLOB 'store_*'")?;
-        query.query_map([], |row| row.get(0))?.collect()
-    })();
-    match tables {
-        Ok(tables) => for table in tables {
-            if table.strip_prefix("store_").is_some_and(DomainProcessSpec::valid_id) {
-                report.checked_tables += 1;
-                if let Err(error) = verify_sqlite_table_columns(&conn, &table, DOMAIN_TABLE_COLUMNS) {
-                    report.violations.push(ConstitutionViolation {
-                        rule: "M7".into(), location: format!("{}::{table}", db_path.display()),
-                        detail: error.to_string(),
-                    });
-                }
-            }
-        },
-        Err(error) => report.violations.push(ConstitutionViolation {
+        Ok(())
+    };
+    if let Err(error) = check_existing_sqlite_structure(&conn, report_table) {
+        report.violations.push(ConstitutionViolation {
             rule: "M7".into(), location: db_path.display().to_string(), detail: error.to_string(),
-        }),
+        });
     }
 
     // M7 行级：坏行必须显式暴露，不能被静默重解释。
@@ -278,14 +200,43 @@ fn check_sqlite_schema_drift(db_path: &Path, report: &mut ConstitutionReport) {
     }
 }
 
-fn table_exists(conn: &Connection, table: &str) -> bool {
-    conn.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
-        rusqlite::params![table],
-        |row| row.get::<_, i64>(0),
-    )
-    .map(|c| c > 0)
-    .unwrap_or(false)
+/// Shared M7 structure checks. Inspecting existing tables makes no logical writes.
+pub(crate) fn check_existing_sqlite_structure(
+    conn: &Connection,
+    mut report: impl FnMut(&str, Result<(), crate::StorageError>) -> Result<(), crate::StorageError>,
+) -> Result<(), crate::StorageError> {
+    use crate::services::storage::associations;
+
+    let exists = |table: &str| conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1 COLLATE NOCASE)",
+        [table], |row| row.get::<_, bool>(0),
+    );
+    let known_tables = [
+        (assembly::TABLE, assembly::COLUMNS),
+        (AUDIT_TABLE, AUDIT_COLUMNS),
+        ("kernel_outbox", crate::services::outbox::OUTBOX_COLUMNS),
+        ("kernel_log_import", crate::services::logs::log_spool::CURSOR_COLUMNS),
+        (KERNEL_LEDGER_TABLE, KERNEL_LEDGER_COLUMNS),
+    ];
+    for (table, columns) in known_tables {
+        if exists(table)? {
+            report(table, verify_sqlite_table_columns(conn, table, columns))?;
+        }
+    }
+    if associations::schema_present(conn)? {
+        for (table, columns) in associations::TABLES {
+            report(table, verify_sqlite_table_columns(conn, table, columns))?;
+        }
+    }
+
+    let mut query = conn.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND lower(substr(name,1,6))='store_'")?;
+    for table in query.query_map([], |row| row.get::<_, String>(0))? {
+        let table = table?;
+        if table.get(6..).is_some_and(DomainProcessSpec::valid_id) {
+            report(&table, verify_sqlite_table_columns(conn, &table, DOMAIN_TABLE_COLUMNS))?;
+        }
+    }
+    Ok(())
 }
 
 fn collect_domain_source_files(dir: &Path, out: &mut BTreeSet<PathBuf>) {

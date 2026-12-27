@@ -18,7 +18,7 @@ use crate::core::protocol::{
     MessageReceipt, SessionContext, StreamChunk, StreamPosition, now_millis, parse_target_address,
 };
 use crate::services::logs::logging::KernelLogHub;
-use crate::services::storage::{StorageError, verify_sqlite_table_columns};
+use crate::services::storage::StorageError;
 
 /// 权威活消息表（唯一表名，M7 检查用）。
 pub const KERNEL_LEDGER_TABLE: &str = "messages";
@@ -338,13 +338,14 @@ impl KernelLedger {
             }
             None => Connection::open_in_memory()?,
         };
+        if prepared.is_some() {
+            crate::diag::discipline::check_existing_sqlite_structure(&db, |_, result| result)?;
+        }
         db.execute_batch(
             "PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;PRAGMA busy_timeout=5000;",
         )?;
         db.execute_batch(SCHEMA)?;
         crate::services::storage::associations::register_writer_function(&db)?;
-        verify_sqlite_table_columns(&db, KERNEL_LEDGER_TABLE, KERNEL_LEDGER_COLUMNS)?;
-        verify_sqlite_table_columns(&db, AUDIT_TABLE, AUDIT_COLUMNS)?;
         crate::services::outbox::initialize(&db)?;
 
         // 损坏的持久传输在启动清理前显式拒绝（沿用协议解码器，不维护第二套 JSON schema）。

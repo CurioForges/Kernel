@@ -195,21 +195,34 @@ export interface StorageAssociationMember {
 
 export interface StorageAssociationDeclaration {
   group_id: string;
-  members: StorageAssociationMember[];
+  record_id: string;
+  path: string;
 }
 
 export interface StorageAssociation {
   group_id: string;
-  state: "pending" | "active" | "suspended";
+  state: "active" | "suspended";
   revision: string;
   members: (StorageAssociationMember & { authorized: boolean })[];
+}
+
+export interface ReadyAssociationResult {
+  frame_type: "ready_result";
+  association_status: "applied" | "rejected";
+  association_warnings: {
+    domain: string;
+    group_id?: string;
+    record_id?: string;
+    path?: string;
+    reason: string;
+    state: string;
+    detail?: string;
+  }[];
 }
 
 export interface StorageAssociationWriteOptions {
   /** Match these group IDs against the revision strings returned by the kernel. A mismatch rejects the write. */
   expected_revision?: Record<string, string>;
-  /** Explicitly allow filling this domain's missing fields in declared associations. */
-  initialize_associations?: boolean;
 }
 
 /** A domain client. Methods implemented as kernel requests resolve with the completed receipt or
@@ -283,6 +296,8 @@ export declare class AtelierDomain {
   onObservation(fn: (payload: Json) => void): this;
   /** Register before subscribing to receive the snapshot. Async callbacks can overlap. */
   onDomainEvent(fn: (payload: Json) => void | Promise<void>): this;
+  /** Receive the local Ready association result without blocking application startup. */
+  onReadyResult(fn: (result: ReadyAssociationResult) => void | Promise<void>): this;
   /** Register a local telemetry callback. Use subscribeTelemetry to start the stream. */
   onTelemetry(fn: (payload: Json) => void): this;
 

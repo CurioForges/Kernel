@@ -375,6 +375,10 @@ impl AtelierDomain {
             tokio::spawn(f(event));
         });
     }
+    /// Listen for this generation's Ready association result without blocking startup.
+    pub fn on_ready_result(&self, f: impl Fn(Value) + Send + Sync + 'static) {
+        self.on("ready_result", f);
+    }
     /// Append a local telemetry callback. Use subscribe_telemetry to start delivery.
     pub fn on_telemetry(&self, f: impl Fn(Value)+Send+Sync+'static) { self.on("telemetry", f); }
     fn emit(&self, kind: &str, value: Value) {
@@ -704,6 +708,14 @@ impl AtelierDomain {
     /// Close local transport, wake the run wait and fail outstanding submission and result waits.
     pub fn shutdown(&self) { self.close_transport("sdk closed", false); }
     fn handle_frame(&self, frame: Value) {
+        if frame["frame_type"] == "ready_result" {
+            if self.0.callbacks.lock().unwrap().contains_key("ready_result") {
+                self.emit("ready_result", frame);
+            } else if frame["association_status"] == "rejected" {
+                eprintln!("Storage association declaration rejected: {}", frame["association_warnings"]);
+            }
+            return;
+        }
         if frame["frame_type"] == "receipt" {
             match serde_json::from_value::<Receipt>(frame.clone()) {
                 Ok(r) => { self.receive_receipt(r); self.emit("receipt",frame); }
@@ -946,5 +958,5 @@ async fn connect() -> io::Result<(impl AsyncRead+Unpin+Send+'static, impl AsyncW
 mod facilities;
 mod describe;
 pub use describe::{describe, source_matches, VERSION};
-pub use facilities::{StorageAssociationDeclaration, StorageAssociationMember, StorageAssociationWriteOptions};
+pub use facilities::{StorageAssociationDeclaration, StorageAssociationWriteOptions};
 #[cfg(test)] mod tests;

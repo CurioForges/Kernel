@@ -325,9 +325,7 @@ class AtelierDomain {
     return this._storageWrite("StorageUpdate", { record_id: recordId, patch }, data, options);
   }
   async _storageWrite(messageType, params, data, options) {
-    for (const key of ["expected_revision", "initialize_associations"]) {
-      if (options[key] !== undefined) params[key] = options[key];
-    }
+    if (options.expected_revision !== undefined) params.expected_revision = options.expected_revision;
     return this._storage(messageType, params, data);
   }
   async storageAssociationQuery(groupId) {
@@ -733,12 +731,16 @@ class AtelierDomain {
   onNotify(fn) { return this.on("notify", fn); }
   onObservation(fn) { return this.on("observation", fn); }
   onDomainEvent(fn) { return this.on("domain_event", fn); }
+  onReadyResult(fn) {
+    (this._events.ready_result ??= []).push(fn);
+    return this;
+  }
   onTelemetry(fn) { return this.on("telemetry", fn); }
   _emit(kind, payload) {
     for (const fn of this._events[kind]) {
       try {
         const result = fn(payload);
-        if (kind === "domain_event") Promise.resolve(result).catch(() => {});
+        if (kind === "domain_event" || kind === "ready_result") Promise.resolve(result).catch(() => {});
       } catch (_) {}
     }
   }
@@ -857,6 +859,13 @@ class AtelierDomain {
   }
 
   _handle(frame) {
+    if (frame.frame_type === "ready_result") {
+      if (this._events.ready_result?.length) this._emit("ready_result", frame);
+      else if (frame.association_status === "rejected") {
+        console.warn("Storage association declaration rejected:", frame.association_warnings);
+      }
+      return;
+    }
     if (frame.frame_type === "receipt") {
       this._receiveResult(frame);
       this._emit("receipt", frame);

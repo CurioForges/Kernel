@@ -413,6 +413,11 @@ pub enum DomainToKernelFrame {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "frame_type", rename_all = "snake_case")]
 pub enum KernelToDomainFrame {
+    /// Outcome of the association declaration in this generation's Ready.
+    ReadyResult {
+        association_status: ReadyAssociationStatus,
+        association_warnings: Vec<crate::AssociationWarning>,
+    },
     /// Deliver a routed message to a target domain handler.
     Deliver(KernelMessage),
     /// Deliver one increment to the original calling generation.
@@ -423,6 +428,13 @@ pub enum KernelToDomainFrame {
     CancelInvocation { message_id: String, cause: String },
     /// Push a lifecycle receipt or contract status back to the sender domain.
     Receipt(MessageReceipt),
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadyAssociationStatus {
+    Applied,
+    Rejected,
 }
 
 /// Coordinates of a stream increment within one kernel-assigned message.

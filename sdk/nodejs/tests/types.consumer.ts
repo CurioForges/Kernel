@@ -12,15 +12,14 @@ async function main(): Promise<void> {
   void closed;
   const storageAssociations: StorageAssociationDeclaration[] = [{
     group_id: "order-status",
-    members: [
-      { domain: "order", record_id: "order1", path: "/status" },
-      { domain: "billing", record_id: "bill1", path: "/order_status" },
-    ],
+    record_id: "order1",
+    path: "/status",
   }];
   const association = await domain.storageAssociationQuery("order-status");
   await domain.storageUpdate("order1", { status: "paid" }, true, {
     expected_revision: { "order-status": association.revision },
   });
+  domain.onReadyResult(result => { const status: "applied" | "rejected" = result.association_status; void status; });
   void (() => domain.runAsync({ storageAssociations }));
 
   // 2. 注册处理器
