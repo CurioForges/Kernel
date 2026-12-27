@@ -1882,7 +1882,7 @@ fn session_caller_process_exit_fails_stream_and_releases_remote_resource() {
     kernel.supervisor()
         .spawn_process_domain(spec(Sdk::Python, root, "worker", contracts.clone(), false))
         .unwrap();
-    wait(|| kernel.router().domain_status("fixture") == Some(atelier_kernel::DomainStatus::Active));
+    wait(|| root.join("worker.started").exists());
 
     let caller_program = r#"
 import asyncio, json, os, sys
@@ -1908,13 +1908,17 @@ async def run(_):
         target, "SessionValues", {}, "cancel", on_chunk=receive,
         session={"operation": "call", "session_id": opened["data"]["session_id"]})
 
-asyncio.run(domain.run_async(on_start=domain.subscribe_domain_events))
+async def start():
+    await domain.subscribe_domain_events()
+    Path(prefix + ".started").touch()
+
+asyncio.run(domain.run_async(on_start=start))
 "#;
     let mut caller_spec = spec(Sdk::Python, root, "caller", json!([contracts[1]]), false);
     caller_spec.domain_id = "session_caller".into();
     caller_spec.args[1] = caller_program.into();
     kernel.supervisor().spawn_process_domain(caller_spec).unwrap();
-    wait(|| kernel.router().domain_status("session_caller") == Some(atelier_kernel::DomainStatus::Active));
+    wait(|| root.join("caller.started").exists());
     let driver = kernel.attach_domain("driver");
     let invocation = driver.send_one(
         vec!["session_caller.session_bridge".into()], "Run", json!({}), json!({}),
