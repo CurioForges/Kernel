@@ -1,15 +1,12 @@
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_atelier-kernel");
-const ENVELOPE: &str = "application/vnd.atelier.invoke+json";
 const TIMEOUT: Duration = Duration::from_secs(15);
 #[path = "storage_association_recovery.rs"]
 mod storage_association_recovery;
@@ -39,7 +36,30 @@ async def echo(msg):
 def echo_unicode(msg):
     return {"type": msg.message_type, "params": msg.params, "data": msg.data}
 
-async def ready():
+if "stream" in sys.argv:
+    @domain.handler("stream", dict(purpose="Exercise native streaming", version=1, messages=[
+        dict(message_type="stream", result_mode="stream", params_schema={"const": {}},
+             data_schema={"type": "object"}, chunk_schema={"type": "integer"},
+             result_schema={"const": 2}, example=dict(params={}, data={}, chunk=7, result=2))
+    ]))
+    async def values(msg):
+        name = msg.data.get("name")
+        try:
+            if name == "cli":
+                pathlib.Path("cli.started").touch()
+                details = await msg.wait_cancelled()
+                pathlib.Path("cli.cancelled").write_text(details["cause"])
+                raise DomainExecutionFailed(details)
+            for value in (7, 9):
+                await domain.emit_stream(msg.message_id, value)
+            return 2
+        finally:
+            if name:
+                pathlib.Path(name + ".released").touch()
+
+async def run_probe():
+    while not pathlib.Path("invoke.ready").exists():
+        await asyncio.sleep(0.01)
     receipts = {}
     domain.on_receipt(lambda frame: receipts.update({frame["message_id"]: frame}))
     results = []
@@ -60,6 +80,9 @@ async def ready():
     temporary.write_text(json.dumps(results), encoding="utf-8")
     temporary.replace(result)
 
+async def ready():
+    asyncio.create_task(run_probe())
+
 asyncio.run(domain.run_async(on_start=ready))
 "#;
 
@@ -69,35 +92,39 @@ struct Host {
 }
 
 impl Host {
-    fn start(http: bool) -> Self {
+    fn start(streaming: bool) -> Self {
         let dir = std::env::temp_dir().join(format!("atelier-invoke-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("probe.py"), FIXTURE).unwrap();
-        let config = json!({
-            "db_path": "./kernel.db",
-            "project_root": "./data",
-            "domains": [{
-                "domain_id": "probe",
+        let args = if streaming { vec!["-u", "probe.py", "ipc.json", "stream"] }
+            else { vec!["-u", "probe.py", "ipc.json"] };
+        let spec = json!({
+            "domain_id": "probe",
                 "command": if cfg!(windows) { "python" } else { "python3" },
-                "args": ["-u", "probe.py", "ipc.json"],
+                "args": args,
                 "auto_restart": false,
                 "env": {
                     "PYTHONPATH": Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python")
                 }
-            }]
         });
-        fs::write(dir.join("kernel_boot.json"), config.to_string()).unwrap();
-        let mut command = Command::new(BIN);
-        command
+        let pipe = format!("invoke-{}", uuid::Uuid::new_v4().simple());
+        let child = Command::new(BIN)
+            .args(["--control-pipe", &pipe, "--db", "./data/atelier_kernel.db", "--root", "./data"])
             .current_dir(&dir)
             .stdin(Stdio::null())
             .stdout(fs::File::create(dir.join("stdout.log")).unwrap())
-            .stderr(fs::File::create(dir.join("stderr.log")).unwrap());
-        if http {
-            command.args(["--http-listen", "127.0.0.1:0"]);
-        }
-        let child = command.spawn().unwrap();
+            .stderr(fs::File::create(dir.join("stderr.log")).unwrap())
+            .spawn()
+            .unwrap();
+        let mut control = super::control_detach::ControlClient::for_host(&pipe);
+        assert_eq!(control.call("attach", json!({"spec":spec}))["ok"], true);
         let mut host = Self { child, dir };
+        let deadline = Instant::now() + TIMEOUT;
+        while control.call("snapshot", json!({"domain":"probe"}))["data"]["status"] != "active" {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        fs::write(host.dir.join("invoke.ready"), "").unwrap();
         host.wait_for_ipc_fixture();
         host
     }
@@ -118,15 +145,54 @@ impl Host {
     fn stdout(&self) -> String {
         fs::read_to_string(self.dir.join("stdout.log")).unwrap()
     }
+}
 
-    fn address(&self) -> SocketAddr {
-        self.stdout()
-            .lines()
-            .find_map(|line| line.strip_prefix("[AtelierKernel] HTTP invocation listening on "))
-            .expect("expected an HTTP listener")
-            .parse()
-            .unwrap()
+#[test]
+fn native_cli_flushes_stream_results_and_cancels_disconnected_calls() {
+    let host = Host::start(true);
+    let output = Command::new(BIN).current_dir(&host.dir)
+        .args(["call", "probe.stream", "{}", "--stream"])
+        .output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let frames: Vec<Value> = std::str::from_utf8(&output.stdout).unwrap()
+        .lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    fn verify(frames: &[Value]) {
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[0]["data"], 7);
+        assert_eq!(frames[1]["data"], 9);
+        assert_eq!(frames[0]["index"], 0);
+        assert_eq!(frames[1]["index"], 1);
+        assert_eq!(frames[2]["status"], "completed");
+        assert_eq!(frames[2]["data"], 2);
+        assert!(frames.iter().all(|frame| frame["message_id"] == frames[2]["message_id"]));
     }
+    verify(&frames);
+
+    let (ok, missing_consumer) = cli(&host.dir, &["call", "probe.stream", "{}"]);
+    assert!(!ok);
+    assert_eq!(missing_consumer["data"]["error"], "stream_consumer_required");
+
+    let wait_file = |name: &str| {
+        let deadline = Instant::now() + TIMEOUT;
+        while !host.dir.join(name).exists() {
+            assert!(Instant::now() < deadline, "missing {name}\n{}", host.stdout());
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let mut disconnected = Command::new(BIN).current_dir(&host.dir)
+        .args(["call", "probe.stream", r#"{"name":"cli"}"#, "--stream"])
+        .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    wait_file("cli.started");
+    disconnected.kill().unwrap();
+    disconnected.wait().unwrap();
+    wait_file("cli.released");
+    wait_file("cli.cancelled");
+
+    assert_eq!(fs::read_to_string(host.dir.join("cli.cancelled")).unwrap(), "invocation_cancelled");
+
+    let (ok, receipt) = cli(&host.dir, &["call", "probe.echo", "{}"]);
+    assert!(ok);
+    assert_eq!(receipt["status"], "completed");
 }
 
 impl Drop for Host {
@@ -141,10 +207,11 @@ fn envelope(data: Value) -> Value {
     json!({"message_type": "Probe", "params": {"origin": 42}, "data": data})
 }
 
-fn cli(dir: &Path, args: &[&str]) -> (bool, Value) {
+fn cli_output(dir: &Path, args: &[&str]) -> Output {
     let mut child = Command::new(BIN)
         .current_dir(dir)
         .args(args)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -158,7 +225,11 @@ fn cli(dir: &Path, args: &[&str]) -> (bool, Value) {
         }
         thread::sleep(Duration::from_millis(5));
     }
-    let output = child.wait_with_output().unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn cli(dir: &Path, args: &[&str]) -> (bool, Value) {
+    let output = cli_output(dir, args);
     let body = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
         panic!(
             "CLI receipt: {e}\n{}\n{}",
@@ -169,31 +240,9 @@ fn cli(dir: &Path, args: &[&str]) -> (bool, Value) {
     (output.status.success(), body)
 }
 
-fn http(
-    addr: SocketAddr,
-    method: &str,
-    path: &str,
-    content_type: &str,
-    body: &str,
-) -> (u16, Value) {
-    let mut socket = TcpStream::connect_timeout(&addr, TIMEOUT).unwrap();
-    socket.set_read_timeout(Some(TIMEOUT)).unwrap();
-    write!(
-        socket,
-        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    )
-    .unwrap();
-    let mut response = String::new();
-    socket.read_to_string(&mut response).unwrap();
-    let (head, body) = response.split_once("\r\n\r\n").unwrap();
-    let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
-    (status, serde_json::from_str(body).unwrap())
-}
-
 #[test]
-fn all_entry_points_return_the_same_kernel_receipts() {
-    let host = Host::start(true);
+fn cli_and_domain_ipc_return_the_same_kernel_receipt_fields() {
+    let host = Host::start(false);
     let ipc: Vec<Value> =
         serde_json::from_slice(&fs::read(host.dir.join("ipc.json")).unwrap()).unwrap();
     let cases = [
@@ -203,85 +252,40 @@ fn all_entry_points_return_the_same_kernel_receipts() {
     ];
     for ((handler, payload, terminal), ipc) in cases.into_iter().zip(ipc) {
         let body = envelope(payload).to_string();
-        let (status, http) = http(
-            host.address(),
-            "POST",
-            &format!("/atelier/probe/{handler}"),
-            ENVELOPE,
-            &body,
-        );
         let (success, cli) = cli(
             &host.dir,
             &[&format!("probe.{handler}"), &body, "--envelope"],
         );
-        assert_eq!(status, 200);
         assert_eq!(success, terminal == "completed");
         assert_eq!(ipc["status"], terminal);
         for field in ["target", "message_type", "policy", "status", "data"] {
-            assert_eq!(http[field], ipc[field], "HTTP {handler} {field}");
             assert_eq!(cli[field], ipc[field], "CLI {handler} {field}");
         }
-        for receipt in [&http, &cli] {
-            assert!(receipt["message_id"].as_str().unwrap().starts_with("msg_"));
-            assert!(receipt["logical_id"].is_string());
-            assert!(receipt["seq"].is_u64());
-            assert!(receipt["timestamp"].is_i64());
-            assert_ne!(receipt["message_id"], ipc["message_id"]);
-        }
-        assert_ne!(http["message_id"], cli["message_id"]);
+        assert!(cli["message_id"].as_str().unwrap().starts_with("msg_"));
+        assert!(cli["logical_id"].is_string());
+        assert!(cli["seq"].is_u64());
+        assert!(cli["timestamp"].is_i64());
+        assert_ne!(cli["message_id"], ipc["message_id"]);
     }
-    let addr = host.address();
-    let (status, receipt) = http(
-        addr,
-        "POST",
-        "/atelier/probe/%E5%9B%9E%E6%98%BE",
-        "application/json",
-        "[7,8]",
-    );
-    assert_eq!(status, 200);
+    let (success, receipt) = cli(&host.dir, &["call", "probe.回显", "[7,8]"]);
+    assert!(success);
     assert_eq!(
         receipt["data"],
         json!({"type":"回显","params":{},"data":[7,8]})
     );
-    assert_eq!(
-        http(addr, "POST", "/atelier/probe/echo", "application/json", "{").0,
-        400
-    );
-    assert_eq!(
-        http(addr, "GET", "/atelier/probe/echo", "application/json", "").0,
-        405
-    );
-    assert_eq!(
-        http(addr, "POST", "/atelier/probe", "application/json", "{}").0,
-        404
-    );
 }
 
 #[test]
-fn concurrent_http_and_cli_calls_keep_receipts_associated_with_each_request() {
-    let host = Host::start(true);
-    let addr = host.address();
+fn concurrent_cli_calls_keep_receipts_associated_with_each_request() {
+    let host = Host::start(false);
     thread::scope(|scope| {
         for request_id in 0..16 {
             let dir = &host.dir;
             scope.spawn(move || {
                 let data = json!({"id": request_id, "delay": f64::from(15 - request_id) / 100.0});
                 let body = data.to_string();
-                let receipt = if request_id % 2 == 0 {
-                    let (status, receipt) = http(
-                        addr,
-                        "POST",
-                        "/atelier/probe/echo",
-                        "application/json",
-                        &body,
-                    );
-                    assert_eq!(status, 200);
-                    receipt
-                } else {
-                    let (success, receipt) = cli(dir, &["probe.echo", &body, "--db", "kernel.db"]);
-                    assert!(success);
-                    receipt
-                };
+                let (success, receipt) = cli(dir, &["probe.echo", &body, "--db", "data/atelier_kernel.db"]);
+                assert!(success);
                 assert_eq!(receipt["status"], "completed");
                 assert_eq!(
                     receipt["data"],
@@ -293,15 +297,52 @@ fn concurrent_http_and_cli_calls_keep_receipts_associated_with_each_request() {
 }
 
 #[test]
-fn cli_works_when_http_is_disabled_by_default() {
-    let host = Host::start(false);
-    assert!(!host.stdout().contains("HTTP invocation listening"));
-    let (success, receipt) = cli(&host.dir, &["probe.echo", "{}"]);
-    assert!(success);
-    assert_eq!(
-        receipt["data"],
-        json!({"type":"echo","params":{},"data":{}})
-    );
+fn removed_http_option_is_rejected_before_either_host_opens_its_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let help = cli_output(dir.path(), &["--help"]);
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(!help.contains("--http-listen"));
+    assert!(!help.contains("--headless"));
+
+    let pipe = format!("invoke-reject-{}", uuid::Uuid::new_v4().simple());
+    for (mut args, db) in [
+        (vec!["--db", "ordinary.db", "--root", "data"], "ordinary.db"),
+        (
+            vec![
+                "--control-pipe",
+                pipe.as_str(),
+                "--db",
+                "control.db",
+                "--root",
+                "data",
+            ],
+            "control.db",
+        ),
+    ] {
+        args.extend(["--http-listen", "127.0.0.1:0"]);
+        let output = cli_output(dir.path(), &args);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--http-listen has been removed"));
+        assert!(!dir.path().join(db).exists());
+    }
+}
+
+#[test]
+fn removed_config_is_rejected_by_host_and_invocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let pipe = format!("removed-config-{}", uuid::Uuid::new_v4().simple());
+    for args in [
+        vec!["--config", "former.json"],
+        vec!["--config", "former.json", "--control-pipe", &pipe, "--db", "new.db", "--root", "files"],
+        vec!["call", "probe.echo", "{}", "--config", "former.json", "--db", "new.db"],
+    ] {
+        let output = cli_output(dir.path(), &args);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--config has been removed"));
+        assert!(!dir.path().join("new.db").exists());
+        assert!(!dir.path().join("data").exists());
+    }
 }
 
 #[test]
@@ -373,8 +414,8 @@ fn builtin_handler_catalog_is_available_offline() {
 }
 
 #[test]
-fn local_call_and_http_route_builtins_and_legacy_targets() {
-    let host = Host::start(true);
+fn local_call_routes_builtins_and_legacy_targets() {
+    let host = Host::start(false);
     let query = r#"{"message_type":"QueryHandlers","params":{"target":"probe.echo"}}"#;
     let (ok, discovery) = cli(&host.dir, &["call", "kernel.registry", query, "--envelope"]);
     assert!(ok);
@@ -401,16 +442,4 @@ fn local_call_and_http_route_builtins_and_legacy_targets() {
     assert_eq!(telemetry["target"], "web_ui.metric_tick");
     assert_eq!(telemetry["data"]["status"], "recorded");
     assert_eq!(telemetry["data"]["telemetry_type"], "MetricTick");
-
-    for (path, body, local) in [
-        ("/atelier/kernel/registry", query, discovery),
-        ("/atelier/kernel/registry", invalid_query, invalid),
-        ("/atelier/web_ui/metric_tick", metric, telemetry),
-    ] {
-        let (status, reply) = http(host.address(), "POST", path, ENVELOPE, body);
-        assert_eq!(status, 200);
-        for field in ["target", "message_type", "policy", "status", "data"] {
-            assert_eq!(reply[field], local[field], "{path} {field}");
-        }
-    }
 }

@@ -1,28 +1,24 @@
-//! 账本 —— 三表一入口（messages / audit + 内存 submissions 去重），由 `nucleus` 派生。
-//!
-//! 旧"四表六出口"（`kernel_ledger` / `identities` / `kernel_sessions` / `highwater`）已删除。
-//! 现在只有核（`Nucleus`）持有消息权威状态；本模块是核的一个门面（facade）：
-//!   - 内存活跃 + 内存审计 + 提交去重（SubmissionCache）全部在 `Nucleus` 内；
-//!   - Durable 子集镜像到 SQLite `messages`（活）与 `audit`（终态，只增）；
-//!   - 代际绑定（origin / channel / persistence_failed）是核外的路由推导，不参与状态机。
-//!
-//! 对外方法签名不变（见 docs/ledger-core-rewrite.md §1 的 29 个能力），语义按宪法收敛。
+//! Ledger facade. Nucleus owns live messages and submission identities.
+//! The durable database owns audited outcomes. The generation-scoped temporary
+//! database owns settled submission identities without storing their outcomes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::core::nucleus::{Allocation, AuditRecord, Message, Nucleus};
+use crate::core::nucleus::{AuditRecord, Message, Nucleus, SubmissionEntry};
 use crate::core::protocol::{
-    ContractStatus, DeliveryPolicy, KernelMessage, MessageReceipt, now_millis, parse_target_address,
+    ContractStatus, DeliveryPolicy, InboundReceipt, KernelMessage, KernelToDomainFrame,
+    MessageReceipt, SessionContext, StreamChunk, StreamPosition, now_millis, parse_target_address,
 };
-use crate::services::storage::{StorageError, verify_sqlite_table_columns};
+use crate::services::logs::logging::KernelLogHub;
+use crate::services::storage::StorageError;
 
 /// 权威活消息表（唯一表名，M7 检查用）。
 pub const KERNEL_LEDGER_TABLE: &str = "messages";
@@ -55,8 +51,6 @@ pub const AUDIT_COLUMNS: &[&str] = &[
     "created_at",
 ];
 
-const MAX_LIVE: usize = 65_536;
-const MAX_CHILDREN_PER_SUBMISSION: usize = 1_024;
 
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS messages(
   message_id TEXT PRIMARY KEY,logical_id TEXT NOT NULL,seq INTEGER NOT NULL,source_domain TEXT NOT NULL,
@@ -147,6 +141,31 @@ pub enum ReceiptTransition {
     UnauthorizedTarget,
 }
 
+pub(crate) enum StreamChunkTransition {
+    Forward {
+        source: String,
+        source_instance: u64,
+        seq: u64,
+    },
+    Invalid(InboundReceipt),
+}
+
+#[derive(Clone)]
+struct StreamBinding {
+    next_index: u64,
+    awaiting_credit: bool,
+}
+
+pub(crate) struct CancelledDelivery {
+    pub(crate) source: String,
+    pub(crate) receipt: MessageReceipt,
+    pub(crate) target_instance: u64,
+    pub(crate) channel_seq: u64,
+    pub(crate) cause: &'static str,
+    pub(crate) streaming: bool,
+    pub(crate) session: bool,
+}
+
 /// 代际绑定（路由推导，非状态机的一部分）：origin=进程代际，channel=目标管道。
 #[derive(Default, Clone)]
 struct Binding {
@@ -154,15 +173,29 @@ struct Binding {
     origin: u64,
     channel: Option<String>,
     contract: Option<Arc<crate::handler_contracts::MessageContract>>,
+    stream: Option<StreamBinding>,
+    session: Option<SessionContext>,
+    target_instance: u64,
+    channel_seq: u64,
     persistence_failed: bool,
     /// 该 id 已提交终态。写入时标记，代际退役据此清理，不需要回查历史。
     terminal: bool,
 }
 
+#[derive(Default)]
+struct LedgerState {
+    nucleus: Nucleus,
+    // Each connection owns the history of exactly one source generation.
+    submission_history: HashMap<String, Connection>,
+    #[cfg(test)]
+    open_submission_history: Option<fn() -> rusqlite::Result<Connection>>,
+}
+
 pub struct KernelLedger {
     next_id_seq: AtomicU64,
     instance_id: String,
-    nucleus: Mutex<Nucleus>,
+    state: Mutex<LedgerState>,
+    logger: OnceLock<Weak<KernelLogHub>>,
     bindings: Mutex<HashMap<String, Binding>>,
     pub(crate) db_conn: Option<Arc<Mutex<Connection>>>,
     gates: Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
@@ -305,13 +338,14 @@ impl KernelLedger {
             }
             None => Connection::open_in_memory()?,
         };
+        if prepared.is_some() {
+            crate::diag::discipline::check_existing_sqlite_structure(&db, |_, result| result)?;
+        }
         db.execute_batch(
             "PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;PRAGMA busy_timeout=5000;",
         )?;
         db.execute_batch(SCHEMA)?;
         crate::services::storage::associations::register_writer_function(&db)?;
-        verify_sqlite_table_columns(&db, KERNEL_LEDGER_TABLE, KERNEL_LEDGER_COLUMNS)?;
-        verify_sqlite_table_columns(&db, AUDIT_TABLE, AUDIT_COLUMNS)?;
         crate::services::outbox::initialize(&db)?;
 
         // 损坏的持久传输在启动清理前显式拒绝（沿用协议解码器，不维护第二套 JSON schema）。
@@ -329,13 +363,12 @@ impl KernelLedger {
                 } else {
                     serde_json::from_str::<crate::core::protocol::KernelToDomainFrame>(&raw).is_ok_and(
                         |frame| match frame {
-                            crate::core::protocol::KernelToDomainFrame::Deliver(message) => {
+                            KernelToDomainFrame::Deliver(message) => {
                                 priority == 1
                                     && delivery.as_deref() == Some(message.message_id.as_str())
                             }
-                            crate::core::protocol::KernelToDomainFrame::Receipt(_) => {
-                                priority == 0 && delivery.is_none()
-                            }
+                            KernelToDomainFrame::Receipt(_) => priority == 0 && delivery.is_none(),
+                            _ => false,
                         },
                     )
                 };
@@ -346,7 +379,7 @@ impl KernelLedger {
         }
 
         // 损坏显式拒绝（C3）：非法状态或 JSON 直接报错，不回退为 Sent。
-        // 只查 `messages`（在途行，界由 MAX_LIVE 控制，启动本来就要逐行读它）。
+        // 只查 `messages`（在途行，启动本来就要逐行读它）。
         // 历史 `audit` 的坏行校验**不在启动路径上**：那会把每次启动变成一次全历史遍历，
         // 与 C3:54「历史按需读取」冲突；改由 `--check` 调 `verify_row_integrity` 负责。
         if let Some(id) = live_row_violation(&db)? {
@@ -381,14 +414,11 @@ impl KernelLedger {
         tx.execute("DELETE FROM kernel_outbox WHERE delivery_id IS NOT NULL", [])?;
         tx.commit()?;
 
-        // 宪法 C3:54：历史身份及结果直接查 SQLite，启动不建立全量内存索引，
-        // 也不把全部历史结果一次性展开到内存。核从空状态开始，终态历史按需点查。
-        let nucleus = Nucleus::new();
-
         Ok(Self {
             next_id_seq: AtomicU64::new(1),
             instance_id: uuid::Uuid::new_v4().simple().to_string(),
-            nucleus: Mutex::new(nucleus),
+            state: Mutex::new(LedgerState::default()),
+            logger: OnceLock::new(),
             bindings: Mutex::new(HashMap::new()),
             db_conn: Some(Arc::new(Mutex::new(db))),
             gates: Mutex::new(HashMap::new()),
@@ -397,6 +427,10 @@ impl KernelLedger {
             terminal_total: AtomicU64::new(0),
             owner: prepared.map(|(_, owner)| Arc::new(owner)),
         })
+    }
+
+    pub(crate) fn set_logger(&self, logger: &Arc<KernelLogHub>) {
+        let _ = self.logger.set(Arc::downgrade(logger));
     }
 
     pub(crate) fn database_owner(&self) -> Option<Arc<DatabaseOwner>> {
@@ -454,7 +488,7 @@ impl KernelLedger {
         count: usize,
     ) -> (String, Vec<String>, bool) {
         self.try_allocate_submission(source, seq, count, true)
-            .expect("kernel submission resources exhausted")
+            .expect("stale kernel submission")
     }
 
     /// `dedup_required` 为真时启用高水位过期判定（Durable/Volatile 及混合提交）；
@@ -466,34 +500,82 @@ impl KernelLedger {
         count: usize,
         dedup_required: bool,
     ) -> Result<(String, Vec<String>, bool), StorageError> {
-        if count > MAX_CHILDREN_PER_SUBMISSION {
-            return Err(StorageError::ResourceExhausted(
-                "live message identities".into(),
-            ));
+        let mut state = self.state.lock();
+        if let Some(identity) = state.nucleus.submission_identity(source, seq) {
+            return Ok((identity.logical_id, identity.ids, true));
         }
-        // 全局唯一 id 由 facade 生成（含 UUID + 时间 + 单调序号），核只做去重窗口。
-        let logical = self.generate_message_id().replacen("msg_", "logical_", 1);
-        let ids: Vec<String> = (0..count).map(|_| self.generate_message_id()).collect();
-        let mut n = self.nucleus.lock();
-        if n.retention().0.saturating_add(count) > MAX_LIVE {
-            return Err(StorageError::ResourceExhausted(
-                "live message identities".into(),
-            ));
-        }
-        match n.allocate_submission_with_ids(source, seq, logical, ids, dedup_required) {
-            Allocation::New { logical_id, ids } => {
-                let sent = ids.len() as u64;
-                drop(n);
-                self.sent_total.fetch_add(sent, Ordering::Relaxed);
-                Ok((logical_id, ids, false))
+        if seq != 0 {
+            if let Some(db) = state.submission_history.get(source) {
+                let row: Option<(String, String)> = db
+                    .query_row(
+                        "SELECT logical_id, child_ids FROM submissions WHERE seq = ?1",
+                        [seq as i64],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?;
+                if let Some((logical_id, child_ids)) = row {
+                    return Ok((logical_id, serde_json::from_str(&child_ids)?, true));
+                }
             }
-            Allocation::Replay { logical_id, ids } => Ok((logical_id, ids, true)),
-            // 滑出窗口的过期重放：显式拒绝，绝不重新分发身份。
-            Allocation::Stale { high_water } => Err(StorageError::StaleSubmission {
-                key: source.to_string(),
-                seq,
-                high: high_water,
-            }),
+            if let Some(high) = state.nucleus.stale_high_water(source, seq, dedup_required) {
+                return Err(StorageError::StaleSubmission {
+                    key: source.to_owned(),
+                    seq,
+                    high,
+                });
+            }
+        }
+
+        let logical_id = self.generate_message_id().replacen("msg_", "logical_", 1);
+        let ids: Vec<_> = (0..count).map(|_| self.generate_message_id()).collect();
+        state.nucleus.register_submission(
+            source,
+            seq,
+            logical_id.clone(),
+            ids.clone(),
+            dedup_required,
+        );
+        self.sent_total.fetch_add(count as u64, Ordering::Relaxed);
+        Ok((logical_id, ids, false))
+    }
+
+    fn finish_submission_child(&self, record: &DeliveryRecord) {
+        let failure = {
+            let mut state = self.state.lock();
+            let open = || Connection::open("");
+            #[cfg(test)]
+            let open = state.open_submission_history.unwrap_or(open);
+            let LedgerState {
+                nucleus,
+                submission_history,
+                ..
+            } = &mut *state;
+            let Some(entry) =
+                nucleus.finish_child(&record.logical_id, &record.message_id, record.policy)
+            else {
+                return;
+            };
+            match write_submission_identity(submission_history, &record.logical_id, entry, open) {
+                Ok(()) => {
+                    nucleus.release_submission(&record.logical_id);
+                    return;
+                }
+                Err(error) => format!(
+                    "source_generation={} seq={} logical_id={}: {error}",
+                    entry.source_key, entry.seq, record.logical_id
+                ),
+            }
+        };
+        if let Some(logger) = self.logger.get().and_then(Weak::upgrade) {
+            logger.phase(
+                "ERROR",
+                "KERNEL",
+                "ledger",
+                "submission_identity_write",
+                failure,
+            );
+        } else {
+            eprintln!("submission_identity_write: {failure}");
         }
     }
 
@@ -513,6 +595,132 @@ impl KernelLedger {
             .lock()
             .get(id)
             .is_some_and(|b| b.channel.as_deref() == Some(channel))
+    }
+
+    /// Admit the next increment under the same per-message gate as terminal publication.
+    pub(crate) fn accept_stream_chunk_locked(
+        &self,
+        channel: &str,
+        chunk: &StreamChunk,
+    ) -> Option<StreamChunkTransition> {
+        let id = &chunk.position.message_id;
+        let (source_instance, contract, has_credit) = {
+            let bindings = self.bindings.lock();
+            let binding = bindings.get(id)?;
+            let stream = binding.stream.as_ref()?;
+            if binding.channel.as_deref() != Some(channel) {
+                return None;
+            }
+            (
+                binding.origin,
+                binding.contract.as_ref()?.clone(),
+                !stream.awaiting_credit && stream.next_index == chunk.position.index,
+            )
+        };
+        let (source, seq, target, message_type) = {
+            let nucleus = &self.state.lock().nucleus;
+            let live = nucleus.get(id)?;
+            (live.source.clone(), live.seq, live.target.clone(), live.message_type.clone())
+        };
+        let invalid = |code, path: &str| StreamChunkTransition::Invalid(InboundReceipt {
+            message_id: id.clone(),
+            target: target.clone(),
+            status: ContractStatus::ExecutionFailed,
+            data: Some(crate::handler_contracts::error(
+                code, &target, Some(&message_type), "chunk", path,
+            )),
+        });
+        if !has_credit {
+            return Some(invalid("invalid_stream_position", ""));
+        }
+        if let Err(error) = contract.chunk.as_ref()?.validate(&chunk.data) {
+            return Some(invalid("invalid_stream_chunk", &error.schema_path().to_string()));
+        }
+        self.bindings.lock().get_mut(id)?.stream.as_mut()?.awaiting_credit = true;
+        Some(StreamChunkTransition::Forward { source, source_instance, seq })
+    }
+
+    pub(crate) fn release_stream_credit_locked(
+        &self,
+        source: &str,
+        source_instance: u64,
+        position: &StreamPosition,
+    ) -> Option<(String, u64)> {
+        let target = {
+            let nucleus = &self.state.lock().nucleus;
+            let live = nucleus.get(&position.message_id)?;
+            if live.source != source {
+                return None;
+            }
+            live.target.clone()
+        };
+        let mut bindings = self.bindings.lock();
+        let binding = bindings.get_mut(&position.message_id)?;
+        if binding.origin != source_instance {
+            return None;
+        }
+        let stream = binding.stream.as_mut()?;
+        if !stream.awaiting_credit || stream.next_index != position.index {
+            return None;
+        }
+        stream.awaiting_credit = false;
+        stream.next_index += 1;
+        Some((target, binding.target_instance))
+    }
+
+    pub(crate) fn active_submission_ids(&self, source: &str, generation: u64, seq: u64) -> Vec<String> {
+        self.state.lock().nucleus.active_submission_ids(source, generation, seq)
+    }
+
+    pub(crate) fn session_context(&self, id: &str) -> Option<SessionContext> {
+        self.bindings.lock().get(id)?.session.clone()
+    }
+
+    pub(crate) fn stream_is_live(&self, id: &str) -> bool {
+        self.bindings.lock().get(id).is_some_and(|binding| binding.stream.is_some())
+    }
+
+    pub(crate) fn session_deliveries(&self, session_ids: &HashSet<&str>) -> Vec<(String, String)> {
+        self.bindings.lock().iter()
+            .filter_map(|(id, binding)| {
+                let session = binding.session.as_ref()?;
+                session_ids.contains(session.session_id.as_str())
+                    .then(|| (id.clone(), session.session_id.clone()))
+            })
+            .collect()
+    }
+
+    pub(crate) fn cancel_interaction_locked(
+        &self,
+        id: &str,
+        origin: Option<u64>,
+        cause: &'static str,
+        data: Value,
+    ) -> Option<CancelledDelivery> {
+        let (target_instance, channel_seq, streaming, session) = {
+            let bindings = self.bindings.lock();
+            let binding = bindings.get(id)?;
+            if let Some(instance) = origin {
+                if binding.origin != instance {
+                    return None;
+                }
+            }
+            if binding.stream.is_none() && binding.session.is_none() {
+                return None;
+            }
+            (binding.target_instance, binding.channel_seq, binding.stream.is_some(), binding.session.is_some())
+        };
+        let record = record_from_message(self.state.lock().nucleus.get(id)?);
+        let terminal = self.commit_advance(id, &record, ContractStatus::ExecutionFailed, Some(data), false);
+        Some(CancelledDelivery {
+            source: terminal.source_domain.clone(),
+            receipt: terminal.to_receipt(),
+            target_instance,
+            channel_seq,
+            cause,
+            streaming,
+            session,
+        })
     }
 
     pub(crate) fn has_unpersisted_failure(&self, id: &str) -> bool {
@@ -536,7 +744,11 @@ impl KernelLedger {
     }
 
     pub fn clear_session_dedup_for_domain(&self, source: &str) {
-        self.nucleus.lock().retire_dedup(source);
+        {
+            let mut state = self.state.lock();
+            state.nucleus.retire_dedup(source);
+            state.submission_history.remove(source);
+        }
         let generation = source
             .rsplit_once('#')
             .and_then(|(_, g)| g.parse::<u64>().ok());
@@ -562,7 +774,8 @@ impl KernelLedger {
     }
 
     pub fn retention_counts(&self) -> Value {
-        let n = self.nucleus.lock();
+        let state = self.state.lock();
+        let n = &state.nucleus;
         let (active, submissions) = n.retention();
         let mut durable = 0usize;
         let mut volatile = 0usize;
@@ -591,7 +804,7 @@ impl KernelLedger {
             "ephemeral_inflight": ephemeral,
             "nonpersistent_evicted": self.evicted.load(Ordering::Relaxed),
             "submissions": submissions,
-            "submission_capacity": MAX_LIVE,
+            "submission_capacity": Value::Null,
             "logical_groups": logical_groups.len(),
             "logical_capacity": child_links,
             "child_links": child_links,
@@ -633,7 +846,7 @@ impl KernelLedger {
         // 同 `record_delivery`：新建态只可能是新 id，因此用 O(1) 的 active 守卫，
         // 不扫描审计历史（这条路径上 kernel.registry/kernel.storage/kernel.logger
         // 等内核内部目标每个消息都会走到，扫历史会直接拖垮日志与存储吞吐）。
-        if let Some(existing) = self.nucleus.lock().get(id).cloned() {
+        if let Some(existing) = self.state.lock().nucleus.get(id).cloned() {
             return (record_from_message(&existing), false);
         }
         let now = now_millis();
@@ -663,20 +876,17 @@ impl KernelLedger {
             if r.policy == DeliveryPolicy::Durable {
                 if let Err(e) = self.append_audit_disk(&r) {
                     self.set_persistence_failed(id);
-                    return (Self::failure(&r, e), false);
+                    let failed = Self::failure(&r, e);
+                    self.finish_submission_child(&failed);
+                    return (failed, false);
                 }
             }
-            if r.policy == DeliveryPolicy::Ephemeral {
-                // 这条路径不经过 `Nucleus::advance`，必须在这里补一次瞬态身份回收，
-                // 否则已完成（入口即终态）的 Ephemeral 会一直占着去重窗口，
-                // 让同 seq 重提拿回旧失败回执而不是新瞬态投递（C3:56）。
-                self.nucleus.lock().reclaim_ephemeral(&r.logical_id);
-            }
+            self.finish_submission_child(&r);
             self.maybe_retire_binding(id);
             return (r, true);
         }
 
-        self.nucleus.lock().put(
+        self.state.lock().nucleus.put(
             id.to_string(),
             r.logical_id.clone(),
             source.to_string(),
@@ -702,6 +912,8 @@ impl KernelLedger {
         channel: &str,
         channel_seq: u64,
         contract: Arc<crate::handler_contracts::MessageContract>,
+        target_instance: u64,
+        frame: &KernelToDomainFrame,
     ) -> (DeliveryRecord, bool) {
         let now = now_millis();
         let r = DeliveryRecord {
@@ -717,20 +929,28 @@ impl KernelLedger {
             created_at: now,
             updated_at: now,
         };
+        let streaming = contract.chunk.is_some();
         {
             let mut b = self.bindings.lock();
             let binding = b.entry(msg.message_id.clone()).or_default();
             binding.channel = Some(channel.to_string());
+            binding.target_instance = target_instance;
+            binding.channel_seq = channel_seq;
+            binding.session = msg.session.clone();
+            binding.stream = streaming.then_some(StreamBinding {
+                next_index: 0,
+                awaiting_credit: false,
+            });
             binding.contract = Some(contract);
             binding.logical_id = msg.logical_id.clone();
         }
         // 每个 message_id 只会被 accept 一次：id 由提交分配当场生成、fanout 目标已去重、
         // outbox 重放走自己的表不经过 accept。所以这里只需要 O(1) 的 active 守卫，
         // 不再扫描审计历史——真正的重复写入由 messages 主键冲突显式失败。
-        if let Some(existing) = self.nucleus.lock().get(&msg.message_id).cloned() {
+        if let Some(existing) = self.state.lock().nucleus.get(&msg.message_id).cloned() {
             return (record_from_message(&existing), false);
         }
-        self.nucleus.lock().put(
+        self.state.lock().nucleus.put(
             msg.message_id.clone(),
             msg.logical_id.clone(),
             msg.source_domain.clone(),
@@ -751,7 +971,7 @@ impl KernelLedger {
                     &tx,
                     channel,
                     channel_seq,
-                    &crate::core::protocol::KernelToDomainFrame::Deliver(msg.clone()),
+                    frame,
                 )?;
                 tx.commit()?;
                 Ok(())
@@ -773,7 +993,7 @@ impl KernelLedger {
     ) -> ReceiptTransition {
         let gate = self.message_gate(id);
         let _mutation = gate.lock();
-        self.advance_status_locked(domain, id, target, status, data)
+        self.advance_status_locked(domain, id, target, status, data, |_| false)
     }
 
     pub(crate) fn advance_status_locked(
@@ -783,6 +1003,7 @@ impl KernelLedger {
         target: &str,
         status: ContractStatus,
         data: Option<Value>,
+        response_uses_ipc: impl FnOnce(&str) -> bool,
     ) -> ReceiptTransition {
         let kernel_alias =
             domain == "kernel" && (target == "web_ui" || target.starts_with("web_ui."));
@@ -799,11 +1020,26 @@ impl KernelLedger {
             return ReceiptTransition::DuplicateOrStale;
         }
         let (status, data) = if status == ContractStatus::Completed {
-            let contract = self.bindings.lock().get(id).and_then(|b| b.contract.clone());
-            if let Some(contract) = contract {
+            let (contract, awaiting_credit, session) = self.bindings.lock().get(id).map_or(
+                (None, false, None),
+                |binding| (
+                    binding.contract.clone(),
+                    binding.stream.as_ref().is_some_and(|stream| stream.awaiting_credit),
+                    binding.session.clone(),
+                ),
+            );
+            if awaiting_credit {
+                (ContractStatus::ExecutionFailed, Some(json!({"error": "stream_completed_before_consumption"})))
+            } else if let Some(contract) = contract {
                 let value = data.unwrap_or(Value::Null);
                 match contract.result.validate(&value) {
-                    Ok(()) => (status, Some(value)),
+                    Ok(()) => {
+                        let result = match session.filter(|session| session.opening) {
+                            Some(session) => json!({"session_id": session.session_id, "result": value}),
+                            None => value,
+                        };
+                        (status, Some(result))
+                    }
                     Err(e) => {
                         let mut details = crate::handler_contracts::error(
                             "invalid_handler_result",
@@ -822,20 +1058,25 @@ impl KernelLedger {
         } else {
             (status, data)
         };
-        let r = self.commit_advance(id, &old, status, data);
+        let check_ipc_frame = matches!(
+            status,
+            ContractStatus::Completed | ContractStatus::ExecutionFailed
+        ) && response_uses_ipc(&old.source_domain);
+        let r = self.commit_advance(id, &old, status, data, check_ipc_frame);
         ReceiptTransition::Advanced {
             source_domain: r.source_domain.clone(),
             receipt: r.to_receipt(),
         }
     }
 
-    /// 唯一的状态推进出口：终态 = 转审计（Durable）/ 清除（其余）+ 回收去重窗口。
+    /// 推进权威消息状态，子消息终态时结算所属提交。
     fn commit_advance(
         &self,
         id: &str,
         old: &DeliveryRecord,
         status: ContractStatus,
         data: Option<Value>,
+        check_ipc_frame: bool,
     ) -> DeliveryRecord {
         let mut r = old.clone();
         r.status = status;
@@ -843,15 +1084,22 @@ impl KernelLedger {
         if data.is_some() {
             r.data = data;
         }
+        if check_ipc_frame {
+            let data = r.data.take();
+            let mut receipt = r.to_receipt();
+            receipt.data = data;
+            let receipt = receipt.fit_ipc_frame();
+            r.status = receipt.status;
+            r.data = receipt.data;
+        }
         if old.policy == DeliveryPolicy::Durable {
             if let Err(e) = self.persist_advance(&r) {
                 return self.mark_unpersisted_failure(&r, e);
             }
         }
-        self.nucleus
-            .lock()
-            .advance(id, status, r.data.clone());
-        if status.is_terminal() {
+        self.state.lock().nucleus.advance_message(id, r.status, r.data.clone());
+        if r.status.is_terminal() {
+            self.finish_submission_child(&r);
             // 终态已提交：写入时就地打标记，代际退役时零回查（历史在盘上，不该为清理去翻它）。
             self.terminal_total.fetch_add(1, Ordering::Relaxed);
             self.mark_binding_terminal(id);
@@ -865,6 +1113,8 @@ impl KernelLedger {
         if let Some(b) = self.bindings.lock().get_mut(id) {
             b.terminal = true;
             b.contract = None;
+            b.stream = None;
+            b.session = None;
         }
     }
 
@@ -899,13 +1149,27 @@ impl KernelLedger {
             .unwrap_or_default()
     }
 
+    /// Called with the child's publication gate held. A reserved child may
+    /// still be waiting for its first dispatch when the submission is replayed.
+    pub(crate) fn receipts_for_replay(
+        &self,
+        logical_id: &str,
+        id: &str,
+    ) -> Option<Vec<MessageReceipt>> {
+        let receipts = self.receipts_for_message(id);
+        if receipts.is_empty() && self.state.lock().nucleus.pending_child(logical_id, id) {
+            return None;
+        }
+        Some(receipts)
+    }
+
     pub fn receipts_for_logical(&self, logical: &str) -> Vec<MessageReceipt> {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         // 在途（含 Volatile/Ephemeral，它们不落 messages 表）来自核；终态历史来自 SQLite。
         {
-            let n = self.nucleus.lock();
-            for m in n.active_snapshot() {
+            let state = self.state.lock();
+            for m in state.nucleus.active_snapshot() {
                 if m.logical_id == logical && seen.insert(m.message_id.clone()) {
                     out.push(record_from_message(&m).to_receipt());
                 }
@@ -948,41 +1212,61 @@ impl KernelLedger {
         domain: &str,
         reason: &str,
     ) -> Vec<(String, MessageReceipt)> {
-        self.fail_live(domain, None, reason)
+        self.fail_live(domain, None, None, reason, |_| {})
     }
 
-    pub(crate) fn fail_inflight_for_channel(
+    pub(crate) fn fail_inflight_for_generation(
         &self,
         domain: &str,
+        generation: u64,
         channel: &str,
         reason: &str,
+        report_cancelled: impl FnMut(CancelledDelivery),
     ) -> Vec<(String, MessageReceipt)> {
-        self.fail_live(domain, Some(channel), reason)
+        self.fail_live(domain, Some(channel), Some(generation), reason, report_cancelled)
     }
 
     fn fail_live(
         &self,
         domain: &str,
         channel: Option<&str>,
+        source_generation: Option<u64>,
         reason: &str,
+        mut report_cancelled: impl FnMut(CancelledDelivery),
     ) -> Vec<(String, MessageReceipt)> {
-        let ids: Vec<String> = {
+        let ids: Vec<_> = {
             let b = self.bindings.lock();
-            b.iter()
-                .filter(|(_, b)| channel.is_none_or(|c| b.channel.as_deref() == Some(c)))
-                .map(|(id, _)| id.clone())
-                .collect()
+            b.iter().filter_map(|(id, binding)| {
+                let lost_stream_source = binding.stream.is_some() && source_generation == Some(binding.origin);
+                let target_matches = channel.is_none_or(|c| binding.channel.as_deref() == Some(c));
+                (lost_stream_source || target_matches).then(|| (id.clone(), lost_stream_source))
+            }).collect()
         };
         let mut notifications = Vec::new();
-        for id in ids {
+        for (id, lost_stream_source) in ids {
             let gate = self.message_gate(&id);
             let _guard = gate.lock();
+            if lost_stream_source {
+                let details = json!({
+                    "error": "stream_source_disconnected",
+                    "domain": domain,
+                    "reason": reason,
+                    "execution_outcome": "unknown",
+                });
+                if let Some(cancelled) = self.cancel_interaction_locked(
+                    &id, source_generation, "stream_source_disconnected", details,
+                ) {
+                    report_cancelled(cancelled);
+                }
+                continue;
+            }
             let Some(old) = self.record_for_message(&id) else {
                 continue;
             };
-            if old.status.is_terminal()
-                || parse_target_address(&old.target).is_none_or(|(d, _)| d != domain)
-            {
+            if old.status.is_terminal() {
+                continue;
+            }
+            if parse_target_address(&old.target).is_none_or(|(owner, _)| owner != domain) {
                 continue;
             }
             let data = Some(json!({
@@ -991,7 +1275,7 @@ impl KernelLedger {
                 "reason": reason,
                 "execution_outcome": "unknown"
             }));
-            let r = self.commit_advance(&id, &old, ContractStatus::ExecutionFailed, data);
+            let r = self.commit_advance(&id, &old, ContractStatus::ExecutionFailed, data, false);
             notifications.push((r.source_domain.clone(), r.to_receipt()));
         }
         notifications
@@ -1004,8 +1288,8 @@ impl KernelLedger {
     /// 所以这里不存在"两个来源给出不同答案"的可能。
     fn record_for_message(&self, id: &str) -> Option<DeliveryRecord> {
         {
-            let n = self.nucleus.lock();
-            if let Some(m) = n.get(id) {
+            let state = self.state.lock();
+            if let Some(m) = state.nucleus.get(id) {
                 return Some(record_from_message(m));
             }
         }
@@ -1087,6 +1371,8 @@ impl KernelLedger {
     fn set_persistence_failed(&self, id: &str) {
         if let Some(b) = self.bindings.lock().get_mut(id) {
             b.persistence_failed = true;
+            b.stream = None;
+            b.session = None;
         }
     }
 
@@ -1095,7 +1381,8 @@ impl KernelLedger {
         self.set_persistence_failed(&r.message_id);
         // 就地标记为失败但保留活行：结果没有落盘，所以它不是历史（不进 audit），
         // 但仍须可读，否则来源域连这次失败都无法重放。
-        self.nucleus.lock().mark_live_failure(&r.message_id, failed.data.clone());
+        self.state.lock().nucleus.mark_live_failure(&r.message_id, failed.data.clone());
+        self.finish_submission_child(&failed);
         failed
     }
 
@@ -1112,6 +1399,35 @@ impl KernelLedger {
         }));
         failed
     }
+}
+
+fn write_submission_identity(
+    history: &mut HashMap<String, Connection>,
+    logical_id: &str,
+    entry: &SubmissionEntry,
+    open: impl FnOnce() -> rusqlite::Result<Connection>,
+) -> Result<(), StorageError> {
+    let ids = serde_json::to_string(&entry.ids)?;
+    let insert = |db: &Connection| {
+        db.execute(
+            "INSERT INTO submissions(seq, logical_id, child_ids) VALUES (?1, ?2, ?3)",
+            params![entry.seq as i64, logical_id, ids],
+        )
+    };
+    match history.entry(entry.source_key.clone()) {
+        Entry::Occupied(slot) => {
+            insert(slot.get())?;
+        }
+        Entry::Vacant(slot) => {
+            let db = open()?;
+            db.execute_batch(
+                "CREATE TABLE submissions(seq INTEGER PRIMARY KEY, logical_id TEXT NOT NULL, child_ids TEXT NOT NULL)",
+            )?;
+            insert(&db)?;
+            slot.insert(db);
+        }
+    }
+    Ok(())
 }
 
 fn table_present(db: &Connection, table: &str) -> bool {
@@ -1268,6 +1584,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn live_ledger_crosses_the_old_admission_limit_and_reclaims_terminal_rows() {
+        let ledger = KernelLedger::new();
+        let count = 65_536;
+        let (logical, ids, _) = ledger.allocate_submission("sender#1", 1, count);
+        let admit = |logical_id: &str, seq, ids: &[String]| {
+            for id in ids {
+                let (_, created) = ledger.record_initial_target_state_locked(
+                    id, logical_id, seq, "sender", "worker.run", "Volatile",
+                    DeliveryPolicy::Volatile, ContractStatus::Sent, None,
+                );
+                assert!(created);
+            }
+        };
+        admit(&logical, 1, &ids);
+        assert_eq!(ledger.state.lock().nucleus.retention().0, count);
+        let (next_logical, next_ids, duplicate) = ledger.allocate_submission("sender#1", 2, 1);
+        assert!(!duplicate);
+        admit(&next_logical, 2, &next_ids);
+        assert_eq!(ledger.state.lock().nucleus.retention().0, count + 1);
+        assert_eq!(ledger.allocate_submission("sender#1", 1, count), (logical, ids.clone(), true));
+        for id in ids.iter().chain(&next_ids) {
+            assert!(matches!(ledger.advance_status(
+                "worker", id, "worker.run", ContractStatus::Completed, None,
+            ), ReceiptTransition::Advanced { .. }));
+        }
+        assert_eq!(ledger.state.lock().nucleus.retention().0, 0);
+        ledger.clear_session_dedup_for_domain("sender#1");
+        assert_eq!(ledger.state.lock().nucleus.retention(), (0, 0));
+    }
+
+    #[test]
     fn terminal_ingress_durable_lands_in_audit_only() {
         let ledger = KernelLedger::new();
         let (logical, ids, dup) = ledger.allocate_submission("sender#1", 1, 1);
@@ -1336,6 +1683,506 @@ mod tests {
         assert_eq!(replay[0].status, ContractStatus::Completed);
         assert_eq!(replay[0].data, Some(json!({"kept": true})));
         assert_eq!(replay[0].logical_id, logical);
+    }
+
+    fn terminal_at_ingress(
+        ledger: &KernelLedger,
+        logical_id: &str,
+        id: &str,
+        seq: u64,
+        policy: DeliveryPolicy,
+    ) -> DeliveryRecord {
+        ledger
+            .record_initial_target_state_locked(
+                id,
+                logical_id,
+                seq,
+                "sender",
+                "missing.run",
+                "Run",
+                policy,
+                ContractStatus::TargetInvalid,
+                None,
+            )
+            .0
+    }
+
+    #[test]
+    fn issue69_registration_and_mixed_terminal_order() {
+        for first_policy in [DeliveryPolicy::Durable, DeliveryPolicy::Ephemeral] {
+            let last_policy = if first_policy == DeliveryPolicy::Durable {
+                DeliveryPolicy::Ephemeral
+            } else {
+                DeliveryPolicy::Durable
+            };
+            let ledger = KernelLedger::new();
+            let (logical, ids, _) = ledger
+                .try_allocate_submission("sender#1", 7, 2, true)
+                .unwrap();
+            terminal_at_ingress(&ledger, &logical, &ids[0], 7, first_policy);
+            assert_eq!(ledger.retention_counts()["submissions"], 1);
+            assert!(ledger.receipts_for_replay(&logical, &ids[1]).is_none());
+            assert!(ledger.state.lock().submission_history.is_empty());
+            assert_eq!(
+                ledger
+                    .try_allocate_submission("sender#1", 7, 2, true)
+                    .unwrap(),
+                (logical.clone(), ids.clone(), true),
+            );
+
+            terminal_at_ingress(&ledger, &logical, &ids[1], 7, last_policy);
+            assert_eq!(ledger.retention_counts()["submissions"], 0);
+            assert!(ledger.receipts_for_replay(&logical, &ids[1]).is_some());
+            assert_eq!(
+                ledger
+                    .try_allocate_submission("sender#1", 7, 2, false)
+                    .unwrap(),
+                (logical, ids, true),
+            );
+        }
+    }
+
+    #[test]
+    fn issue69_registered_but_undispatched_children_do_not_get_expired_receipts() {
+        let kernel = crate::AtelierKernel::new_in_memory().unwrap();
+        let sender = kernel.attach_domain("sender");
+        let source = format!("sender#{}", sender.instance_id());
+        let (logical, ids, _) = kernel
+            .ledger()
+            .try_allocate_submission(&source, 7, 2, true)
+            .unwrap();
+        terminal_at_ingress(
+            kernel.ledger(),
+            &logical,
+            &ids[0],
+            7,
+            DeliveryPolicy::Durable,
+        );
+        let replay_ids = sender.send_with_seq(
+            7,
+            vec!["missing.run".into(), "pending.run".into()],
+            "Run",
+            json!({}),
+            json!({}),
+        );
+        assert_eq!(ids, replay_ids);
+        let frames = sender.drain_frames();
+        let [KernelToDomainFrame::Receipt(receipt)] = frames.as_slice() else {
+            panic!("only the already completed child has a receipt: {frames:?}");
+        };
+        assert_eq!(receipt.message_id, ids[0]);
+        assert_eq!(receipt.status, ContractStatus::TargetInvalid);
+        terminal_at_ingress(
+            kernel.ledger(),
+            &logical,
+            &ids[1],
+            7,
+            DeliveryPolicy::Durable,
+        );
+    }
+
+    #[test]
+    fn issue69_history_open_and_initialization_failures_keep_identity() {
+        let fail_open: fn() -> rusqlite::Result<Connection> =
+            || Err(rusqlite::Error::InvalidPath("fixture database path".into()));
+        let fail_create: fn() -> rusqlite::Result<Connection> = || {
+            let db = Connection::open("")?;
+            db.execute_batch("PRAGMA query_only = ON")?;
+            Ok(db)
+        };
+        for open in [fail_open, fail_create] {
+            let ledger = KernelLedger::new();
+            ledger.state.lock().open_submission_history = Some(open);
+            let (logical, ids, _) = ledger
+                .try_allocate_submission("sender#1", 1, 1, true)
+                .unwrap();
+            let receipt =
+                terminal_at_ingress(&ledger, &logical, &ids[0], 1, DeliveryPolicy::Volatile);
+            assert_eq!(receipt.status, ContractStatus::TargetInvalid);
+            assert!(ledger.state.lock().submission_history.is_empty());
+            assert_eq!(ledger.retention_counts()["submissions"], 1);
+            assert_eq!(
+                ledger
+                    .try_allocate_submission("sender#1", 1, 1, true)
+                    .unwrap(),
+                (logical, ids, true),
+            );
+            ledger.clear_session_dedup_for_domain("sender#1");
+            assert_eq!(ledger.retention_counts()["submissions"], 0);
+        }
+    }
+
+    #[test]
+    fn issue69_retired_candidate_and_draining_source_drop_only_their_history() {
+        let kernel = crate::AtelierKernel::new_in_memory().unwrap();
+        let ledger = kernel.ledger();
+        let router = kernel.router();
+        let active = kernel.attach_domain("sender");
+        let source = |generation| format!("sender#{generation}");
+        let seed = |generation| {
+            let key = source(generation);
+            let (logical, ids, _) = ledger.try_allocate_submission(&key, 1, 1, true).unwrap();
+            terminal_at_ingress(ledger, &logical, &ids[0], 1, DeliveryPolicy::Durable);
+            (logical, ids)
+        };
+        let (old_logical, old_ids) = seed(active.instance_id());
+        let (tx, _rx) = crate::services::outbox::channel(ledger.db_conn.as_ref().unwrap().clone());
+        let candidate = router.attach_candidate_pipe("sender", tx);
+        seed(candidate);
+        assert!(router.abort_candidate("sender", candidate));
+        {
+            let state = ledger.state.lock();
+            assert!(!state.submission_history.contains_key(&source(candidate)));
+            assert_eq!(
+                state.nucleus.stale_high_water(&source(candidate), 1, true),
+                None
+            );
+        }
+        assert_eq!(
+            ledger
+                .try_allocate_submission(&source(active.instance_id()), 1, 1, true)
+                .unwrap(),
+            (old_logical, old_ids, true),
+        );
+
+        let (tx, _rx) = crate::services::outbox::channel(ledger.db_conn.as_ref().unwrap().clone());
+        let candidate = router.attach_candidate_pipe("sender", tx);
+        let (new_logical, new_ids) = seed(candidate);
+        let registration = crate::core::protocol::DomainToKernelFrame::Send(
+            crate::core::protocol::OutboundMessage {
+                seq: 2,
+                targets: vec!["kernel.registry".into()],
+                message_type: "RegisterHandlers".into(),
+                params: json!({"handlers":[crate::handler_fixture::handler("run", &["Run"])]}),
+                data: json!({}),
+                delivery: None,
+                accepts_stream: false,
+                session: None,
+            },
+        );
+        assert!(
+            router
+                .handle_frame_for_instance("sender", candidate, registration)
+                .is_some()
+        );
+        assert!(router.commit_candidate("sender", candidate));
+        router.cleanup_draining_instance("sender", active.instance_id());
+        {
+            let state = ledger.state.lock();
+            assert!(
+                !state
+                    .submission_history
+                    .contains_key(&source(active.instance_id()))
+            );
+            assert_eq!(
+                state
+                    .nucleus
+                    .stale_high_water(&source(active.instance_id()), 1, true),
+                None
+            );
+        }
+        assert_eq!(
+            ledger
+                .try_allocate_submission(&source(candidate), 1, 1, true)
+                .unwrap(),
+            (new_logical, new_ids, true),
+        );
+    }
+
+    #[test]
+    fn issue69_temporary_identity_does_not_reopen_with_durable_audit() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = temp.path().join("ledger.db");
+        let (logical, ids) = {
+            let ledger = KernelLedger::open_with_db(Some(&db)).unwrap();
+            let (logical, ids, _) = ledger
+                .try_allocate_submission("sender#1", 1, 1, true)
+                .unwrap();
+            terminal_at_ingress(&ledger, &logical, &ids[0], 1, DeliveryPolicy::Durable);
+            assert!(
+                ledger
+                    .state
+                    .lock()
+                    .submission_history
+                    .contains_key("sender#1")
+            );
+            (logical, ids)
+        };
+        let reopened = KernelLedger::open_with_db(Some(&db)).unwrap();
+        assert!(reopened.state.lock().submission_history.is_empty());
+        let original = reopened.get_persisted_record(&ids[0]).unwrap();
+        assert_eq!(original.status, ContractStatus::TargetInvalid);
+        assert_eq!(original.logical_id, logical);
+        let (fresh_logical, fresh_ids, replayed) = reopened
+            .try_allocate_submission("sender#1", 1, 1, true)
+            .unwrap();
+        assert!(!replayed);
+        assert_ne!(fresh_logical, logical);
+        assert_ne!(fresh_ids, ids);
+    }
+
+    #[test]
+    fn issue69_write_failure_keeps_identity_and_reports_without_replacing_audit() {
+        let kernel = crate::AtelierKernel::new_in_memory().unwrap();
+        let sender = kernel.attach_domain("sender");
+        let source = format!("sender#{}", sender.instance_id());
+        let ledger = kernel.ledger();
+        let (seed, seed_ids, _) = ledger.try_allocate_submission(&source, 1, 1, true).unwrap();
+        terminal_at_ingress(ledger, &seed, &seed_ids[0], 1, DeliveryPolicy::Durable);
+        ledger.state.lock().submission_history[&source]
+            .execute_batch(
+                "CREATE TRIGGER fail_write BEFORE INSERT ON submissions
+             BEGIN SELECT RAISE(ABORT, 'identity write fixture'); END;",
+            )
+            .unwrap();
+        let log_rx = kernel.logger().subscribe();
+        let first =
+            sender.send_with_seq(2, vec!["missing.run".into()], "Run", json!({}), json!({}));
+        let frames = sender.drain_frames();
+        let [KernelToDomainFrame::Receipt(receipt)] = frames.as_slice() else {
+            panic!("expected one original business receipt: {frames:?}");
+        };
+        assert_eq!(receipt.status, ContractStatus::TargetInvalid);
+        let log = log_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(log.level, "ERROR");
+        assert_eq!(log.phase, "submission_identity_write");
+        for expected in [
+            &source,
+            "seq=2",
+            &receipt.logical_id,
+            "identity write fixture",
+        ] {
+            assert!(log.message.contains(expected), "{log:?}");
+        }
+
+        assert_eq!(ledger.retention_counts()["submissions"], 1);
+        let before = ledger.counters();
+        assert_eq!(
+            sender.send_with_seq(2, vec!["missing.run".into()], "Run", json!({}), json!({})),
+            first
+        );
+        assert_eq!(ledger.counters(), before);
+        assert_eq!(
+            ledger.get_persisted_record(&first[0]).unwrap().status,
+            ContractStatus::TargetInvalid
+        );
+        assert!(
+            log_rx.try_recv().is_err(),
+            "replay must not retry the write"
+        );
+
+        let new_sender = kernel.attach_domain("sender");
+        assert_ne!(sender.instance_id(), new_sender.instance_id());
+        assert_eq!(ledger.retention_counts()["submissions"], 0);
+        assert!(!ledger.state.lock().submission_history.contains_key(&source));
+        assert_eq!(
+            ledger
+                .state
+                .lock()
+                .nucleus
+                .stale_high_water(&source, 2, true),
+            None
+        );
+        assert_eq!(
+            ledger.get_persisted_record(&first[0]).unwrap().status,
+            ContractStatus::TargetInvalid
+        );
+    }
+
+    #[test]
+    fn issue69_read_failure_is_rejected_without_allocating_or_dispatching() {
+        let kernel = crate::AtelierKernel::new_in_memory().unwrap();
+        let sender = kernel.attach_domain("sender");
+        let worker = kernel.attach_domain("worker");
+        worker.register_handlers(&[crate::handler_fixture::handler(
+            "run",
+            &["Run", "Ephemeral"],
+        )]);
+        worker.drain_frames();
+        let source = format!("sender#{}", sender.instance_id());
+        let ledger = kernel.ledger();
+        let (logical, ids, _) = ledger.try_allocate_submission(&source, 3, 1, true).unwrap();
+        terminal_at_ingress(ledger, &logical, &ids[0], 3, DeliveryPolicy::Durable);
+        let active = ledger.try_allocate_submission(&source, 4, 1, true).unwrap();
+        ledger.state.lock().submission_history[&source]
+            .execute_batch("ALTER TABLE submissions RENAME TO fixture_unavailable")
+            .unwrap();
+        let before = ledger.counters();
+        for (seq, kind) in [(2, "Run"), (3, "Run"), (5, "Run"), (5, "Ephemeral")] {
+            let rejected =
+                sender.send_with_seq(seq, vec!["worker.run".into()], kind, json!({}), json!({}));
+            let frames = sender.drain_frames();
+            let [KernelToDomainFrame::Receipt(receipt)] = frames.as_slice() else {
+                panic!("expected one rejection: {frames:?}");
+            };
+            assert_eq!(rejected, vec![receipt.message_id.clone()]);
+            assert_eq!(receipt.status, ContractStatus::ExecutionFailed);
+            let details = receipt.data.as_ref().unwrap();
+            assert_eq!(details["error"], "kernel_persistence_failed");
+            assert_eq!(details["phase"], "submission_identity_lookup");
+            assert_eq!(details["persisted"], false);
+            assert!(ledger.receipts_for_message(&receipt.message_id).is_empty());
+        }
+        assert!(worker.drain_frames().is_empty());
+        assert_eq!(ledger.counters(), before);
+        let same_active = ledger.try_allocate_submission(&source, 4, 1, true).unwrap();
+        assert_eq!(same_active, (active.0, active.1, true));
+        ledger.state.lock().submission_history[&source]
+            .execute_batch(
+                "ALTER TABLE fixture_unavailable RENAME TO submissions;
+             UPDATE submissions SET child_ids='invalid json' WHERE seq=3;",
+            )
+            .unwrap();
+        assert!(matches!(
+            ledger.try_allocate_submission(&source, 3, 1, true),
+            Err(StorageError::Json(_))
+        ));
+        ledger.state.lock().submission_history[&source]
+            .execute(
+                "UPDATE submissions SET child_ids=?1 WHERE seq=3",
+                [serde_json::to_string(&ids).unwrap()],
+            )
+            .unwrap();
+        assert_eq!(
+            ledger.try_allocate_submission(&source, 3, 1, true).unwrap(),
+            (logical, ids, true)
+        );
+        assert!(matches!(
+            ledger.try_allocate_submission(&source, 2, 1, true),
+            Err(StorageError::StaleSubmission { high: 4, .. })
+        ));
+    }
+
+    #[test]
+    fn issue69_durable_failures_at_ingress_record_and_advance_settle_identity() {
+        for failure_point in ["ingress", "record", "advance"] {
+            let kernel = crate::AtelierKernel::new_in_memory().unwrap();
+            let sender = kernel.attach_domain("sender");
+            let worker = kernel.attach_domain("worker");
+            worker.register_handlers(&[crate::handler_fixture::handler("run", &["Run"])]);
+            worker.drain_frames();
+            let ledger = kernel.ledger();
+            let source = format!("sender#{}", sender.instance_id());
+            let table = if failure_point == "record" {
+                "messages"
+            } else {
+                "audit"
+            };
+            ledger
+                .db_conn
+                .as_ref()
+                .unwrap()
+                .lock()
+                .execute_batch(&format!(
+                    "CREATE TRIGGER fail_durable BEFORE INSERT ON {table}
+                 BEGIN SELECT RAISE(ABORT, 'durable write fixture'); END;"
+                ))
+                .unwrap();
+            let target = if failure_point == "ingress" {
+                "missing.run"
+            } else {
+                "worker.run"
+            };
+            let ids = sender.send_with_seq(1, vec![target.into()], "Run", json!({}), json!({}));
+            if failure_point == "advance" {
+                let frames = worker.drain_frames();
+                assert!(
+                    matches!(frames.as_slice(), [KernelToDomainFrame::Deliver(msg)] if msg.message_id == ids[0])
+                );
+                worker.report_receipt(&ids[0], target, ContractStatus::Completed, Some(json!({})));
+            } else {
+                assert!(worker.drain_frames().is_empty());
+            }
+            let frames = sender.drain_frames();
+            assert!(
+                frames
+                    .iter()
+                    .any(|frame| matches!(frame, KernelToDomainFrame::Receipt(r)
+                if r.message_id == ids[0] && r.status == ContractStatus::ExecutionFailed
+                && r.data.as_ref().unwrap()["error"] == "kernel_persistence_failed"))
+            );
+            assert_eq!(
+                ledger.retention_counts()["submissions"],
+                0,
+                "{failure_point}"
+            );
+            assert_eq!(
+                ledger.state.lock().submission_history[&source]
+                    .query_row("SELECT child_ids FROM submissions WHERE seq=1", [], |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .unwrap(),
+                serde_json::to_string(&ids).unwrap()
+            );
+            assert!(ledger.read_audit(&ids[0]).is_none());
+            assert_eq!(
+                sender.send_with_seq(1, vec![target.into()], "Run", json!({}), json!({})),
+                ids
+            );
+            assert!(worker.drain_frames().is_empty());
+        }
+    }
+
+    #[test]
+    fn issue69_transfer_lookup_and_retirement_are_serialized() {
+        use std::sync::Barrier;
+        let ledger = KernelLedger::new();
+        let source = "sender#1";
+        let allocate = |seq| {
+            ledger
+                .try_allocate_submission(source, seq, 1, true)
+                .unwrap()
+        };
+        let (logical, ids, _) = allocate(1);
+        let (other_logical, other_ids, _) = ledger
+            .try_allocate_submission("sender#2", 1, 1, true)
+            .unwrap();
+        terminal_at_ingress(
+            &ledger,
+            &other_logical,
+            &other_ids[0],
+            1,
+            DeliveryPolicy::Durable,
+        );
+        let gate = Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                gate.wait();
+                terminal_at_ingress(&ledger, &logical, &ids[0], 1, DeliveryPolicy::Durable);
+            });
+            gate.wait();
+            assert_eq!(allocate(1), (logical.clone(), ids.clone(), true));
+        });
+        assert_eq!(allocate(1), (logical, ids, true));
+        let (late_logical, late_ids, _) = allocate(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                gate.wait();
+                terminal_at_ingress(
+                    &ledger,
+                    &late_logical,
+                    &late_ids[0],
+                    2,
+                    DeliveryPolicy::Durable,
+                );
+            });
+            gate.wait();
+            ledger.clear_session_dedup_for_domain(source);
+        });
+        let state = ledger.state.lock();
+        assert!(!state.submission_history.contains_key(source));
+        assert!(state.nucleus.submission_identity(source, 2).is_none());
+        assert!(state.nucleus.stale_high_water(source, 2, true).is_none());
+        drop(state);
+        assert_eq!(
+            ledger
+                .try_allocate_submission("sender#2", 1, 1, true)
+                .unwrap(),
+            (other_logical, other_ids, true),
+        );
+        assert!(ledger.read_audit(&late_ids[0]).is_some());
     }
 
     #[test]

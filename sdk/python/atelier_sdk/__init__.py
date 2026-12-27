@@ -9,6 +9,7 @@ __version__ = "0.0.10"
 from ._describe import describe
 
 import asyncio
+import inspect
 import io
 import json
 import os
@@ -24,6 +25,8 @@ class _OptionalHandlerDirectoryFields(TypedDict, total=False):
     instance_id: int
     status: str
     frame_types: List[str]
+    streaming_message_types: List[str]
+    session_message_types: List[str]
     caller_defined_message_types: Literal[True]
     accepts_other_message_types: Literal[True]
 
@@ -58,8 +61,8 @@ def _open_endpoint(path, mode):
     return sock.makefile("wb" if "w" in mode else "rb", buffering=0)
 
 TERMINAL = {"completed", "execution_failed", "target_invalid", "contract_invalid", "response_contract_invalid"}
-# 已停止等待、但帧已写入内核的提交，其回执归属最多保留这么多条；超出按先进先出丢弃并计数。
-_ORPHAN_LIMIT = 4096
+_MAX_IPC_FRAME = 16 * 1024 * 1024
+# Submitted identities survive local waiting deadlines until receipts or connection close.
 _UNSET: Any = object()
 
 
@@ -141,12 +144,13 @@ class AtelierDomain:
         """Create a client and open the inherited IPC endpoints when both are configured."""
         self.domain = domain
         # 显式超时后帧已经写进管道：内核仍可能回执，归属必须保留，不能丢弃内核发出的回执。
-        self._orphan_limit = _ORPHAN_LIMIT
 
         self._handlers = {}
         self._contracts = []
         self._pending = {}  # seq -> {"targets", "ids", "future"}
         self._results = {}  # message_id -> {"target", "future", "waiters"}
+        self._stream_consumers = {}
+        self._stream_producers = {}
         self._orphans = {}  # seq -> 与 _pending 同构，供已停止等待的提交继续认领回执
         self._transport_closed = False
         self._stats = {
@@ -157,7 +161,7 @@ class AtelierDomain:
             "unknown_statuses": 0,
             "dropped_frames": 0,
         }
-        self._events = {kind: [] for kind in ("receipt", "log", "notify", "observation", "telemetry")}
+        self._events = {kind: [] for kind in ("receipt", "log", "notify", "observation", "telemetry", "domain_event")}
         self._logger = _Logger(self)
         self._namespace = None
         self._vfs_files = {}       # virtual_path -> file object metadata
@@ -204,6 +208,9 @@ class AtelierDomain:
 
         Example: await domain.send("worker.ping", "ping", timeout=5)
         """
+        return await self._submit(targets, message_type, params, data, timeout)
+
+    async def _submit(self, targets, message_type, params, data, timeout, consumer=None, session=None, tracking=None):
         if self._closed or self._transport_closed:
             # 端到端已关闭：消息不可能交给内核，必须显式拒绝而不是静默丢弃后等超时。
             self._stats["local_backpressure"] += 1
@@ -219,26 +226,32 @@ class AtelierDomain:
         data = self._encode_files({} if data is _UNSET else data)
         loop = asyncio.get_running_loop()
 
-        with self._lock:
-            seq = self._seq
-            self._seq += 1
+        seq = self._next_seq()
         future = loop.create_future()
         self._pending[seq] = {"targets": names, "ids": {}, "future": future}
+        if tracking is not None:
+            tracking["seq"] = seq
+        if consumer is not None:
+            self._stream_consumers[seq] = consumer
+            consumer["seq"] = seq
         try:
-            self._write(
-                {
-                    "frame_type": "send",
-                    "seq": seq,
-                    "targets": names,
-                    "message_type": message_type,
-                    "params": params,
-                    "data": data,
-                }
-            )
+            frame = {
+                "frame_type": "send",
+                "seq": seq, "targets": names, "message_type": message_type,
+                "params": params, "data": data,
+            }
+            if session is not None:
+                frame["session"] = session
+            if consumer is not None:
+                frame["accepts_stream"] = True
+            written = self._write(frame)
+            if written is False:
+                self._stats["local_backpressure"] += 1
+                raise DomainRequestError("local_backpressure", {"submitted": False, "reason": "transport closed"})
             ids = await asyncio.wait_for(asyncio.shield(future), None if timeout is None else timeout)
             return ids[0] if isinstance(targets, str) else ids
         except (asyncio.TimeoutError, asyncio.CancelledError):
-            # 本地已停止等待初始回执；有界地保留关联，不保证回执到达。
+            # 已提交的消息仍由内核处理，保留未取得的身份及在途结果。
             entry = self._pending.get(seq)
             if entry is not None:
                 self._remember_orphan(seq, entry)
@@ -247,28 +260,110 @@ class AtelierDomain:
             self._pending.pop(seq, None)
 
     def _remember_orphan(self, seq, entry):
-        if self._orphan_limit <= 0:
-            self._stats["dropped_orphan_receipts"] += 1
-            return
-        self._orphans[seq] = entry
-        while len(self._orphans) > self._orphan_limit:
-            oldest = next(iter(self._orphans))
-            self._orphans.pop(oldest, None)
-            self._stats["dropped_orphan_receipts"] += 1
+        for message_id in entry["ids"].values():
+            result = self._results.get(message_id)
+            if result is not None:
+                result["orphan"] = True
+                if result["future"].done() and not result["waiters"]:
+                    self._results.pop(message_id)
+        if len(entry["ids"]) < len(entry["targets"]):
+            entry["future"].cancel()
+            self._orphans[seq] = entry
 
-    async def request(self, target, message_type, params=None, data=_UNSET, *, timeout=None):
-        """Submit and return the completed receipt, releasing the local result on exit.
+    async def request(self, target, message_type, params=None, data=_UNSET, *,
+                      timeout=None, session=None, on_chunk=None):
+        """Submit one message and return its completed receipt.
 
-        Consume its data directly under the processor contract.
-        Timeout is in seconds and applies separately to the initial and terminal
-        waits. None sets no local deadline. Raises the same transport, timeout
-        and terminal errors as send and wait_result.
+        The registered contract determines the result mode. An optional
+        on_chunk callback releases credit after each increment is consumed.
         """
-        message_id = await self.send(target, message_type, params, data, timeout=timeout)
+        if not isinstance(target, str):
+            raise ValueError("expected one target")
+        if on_chunk is not None and not callable(on_chunk):
+            raise TypeError("expected a callable on_chunk")
+        consumer = None if on_chunk is None else {"chunks": asyncio.Queue(maxsize=1), "seq": None}
+        interaction = consumer is not None or (session is not None and session["operation"] != "close")
+        tracking = {}
+        message_id = terminal = read_chunk = callback = None
         try:
-            return await self.wait_result(message_id, timeout=timeout)
+            message_id = await self._submit(target, message_type, params, data, timeout,
+                                            consumer, session, tracking if interaction else None)
+            if consumer is None:
+                return await self.wait_result(message_id, timeout=timeout)
+            terminal = asyncio.create_task(self.wait_result(message_id, timeout=timeout))
+            while True:
+                read_chunk = asyncio.create_task(consumer["chunks"].get())
+                done, _ = await asyncio.wait((terminal, read_chunk), return_when=asyncio.FIRST_COMPLETED)
+                if terminal in done:
+                    return terminal.result()
+                frame = read_chunk.result()
+                value = on_chunk(frame["data"])
+                if inspect.isawaitable(value):
+                    callback = asyncio.ensure_future(value)
+                    done, _ = await asyncio.wait((terminal, callback), return_when=asyncio.FIRST_COMPLETED)
+                    if terminal in done:
+                        return terminal.result()
+                    callback.result()
+                if terminal.done():
+                    return terminal.result()
+                if not self._write({
+                    "frame_type": "stream_credit", "message_id": message_id, "index": frame["index"],
+                }):
+                    raise DomainRequestError("transport_closed", {"submitted": True}, message_id)
+        except (asyncio.CancelledError, asyncio.TimeoutError):
+            if consumer is None and "seq" in tracking:
+                self._abandon_invocation(tracking["seq"])
+            raise
         finally:
-            self.forget_result(message_id)
+            if consumer is not None:
+                self._stream_consumers.pop(consumer["seq"], None)
+                if consumer["seq"] is not None and (terminal is None or not terminal.done()
+                        or terminal.cancelled() or isinstance(terminal.exception(), asyncio.TimeoutError)):
+                    self._abandon_invocation(consumer["seq"])
+                if read_chunk is not None:
+                    read_chunk.cancel()
+                if callback is not None and not callback.done():
+                    callback.cancel()
+                if terminal is not None:
+                    terminal.cancel()
+                    await asyncio.gather(terminal, return_exceptions=True)
+            if message_id is not None:
+                self.forget_result(message_id)
+
+    async def open_session(self, target, message_type, params=None, data=_UNSET, **options):
+        return await self.request(target, message_type, params, data, session={"operation": "open"}, **options)
+
+    async def close_session(self, target, session_id):
+        return await self.request(target, "SessionClose", session={"operation": "close", "session_id": session_id})
+
+    def _abandon_invocation(self, seq):
+        try:
+            self._write({"frame_type": "cancel_invocation", "seq": seq})
+        except OSError:
+            # Generation teardown settles transport loss.
+            pass
+
+    async def emit_stream(self, message_id, data):
+        """Send one increment and await the caller's consumption before sending another."""
+        producer = self._stream_producers.get(message_id)
+        if producer is None:
+            raise ValueError("message has no active result stream")
+        async with producer["lock"]:
+            if producer["cancelled"].done():
+                raise DomainExecutionFailed(producer["cancelled"].result())
+            index = producer["index"]
+            credit = asyncio.get_running_loop().create_future()
+            producer["credit"] = credit
+            try:
+                if not self._write({
+                    "frame_type": "stream_chunk", "message_id": message_id, "index": index,
+                    "data": self._encode_files(data),
+                }):
+                    raise DomainRequestError("transport_closed", {"submitted": True}, message_id)
+                await credit
+                producer["index"] += 1
+            finally:
+                producer["credit"] = None
 
     # ── 能力 5：等待 / 遗忘 ────────────────────────────────────────────
     async def wait_result(self, message_id, *, timeout=None):
@@ -294,7 +389,7 @@ class AtelierDomain:
             return receipt
         finally:
             entry["waiters"] -= 1
-            if observed and not entry["waiters"]:
+            if (observed or (entry["orphan"] and entry["future"].done())) and not entry["waiters"]:
                 self._results.pop(message_id, None)
 
     async def wait_results(self, message_ids, *, timeout=None):
@@ -351,7 +446,7 @@ class AtelierDomain:
 
     async def storage_insert(
         self, record_id, category, data, upsert=True,
-        *, expected_revision=_UNSET, initialize_associations=_UNSET,
+        *, expected_revision=_UNSET,
     ):
         """Insert a record in the calling domain's store.
 
@@ -359,16 +454,16 @@ class AtelierDomain:
         written by another message rejects the insert. Returns record_id and
         insertion, upsert or replay status. Association options are forwarded
         when supplied. expected_revision maps group IDs to known revision
-        strings, and initialize_associations=True allows filling missing fields.
+        strings.
         """
         return await self._storage_write(
             "StorageInsert", {"record_id": record_id, "category": category, "upsert": upsert},
-            data, expected_revision, initialize_associations,
+            data, expected_revision,
         )
 
     async def storage_update(
         self, record_id, data, patch=True,
-        *, expected_revision=_UNSET, initialize_associations=_UNSET,
+        *, expected_revision=_UNSET,
     ):
         """Recursively patch stored data by default. Pass patch=False to replace it.
 
@@ -378,14 +473,12 @@ class AtelierDomain:
         """
         return await self._storage_write(
             "StorageUpdate", {"record_id": record_id, "patch": patch},
-            data, expected_revision, initialize_associations,
+            data, expected_revision,
         )
 
-    async def _storage_write(self, kind, params, data, expected_revision, initialize_associations):
+    async def _storage_write(self, kind, params, data, expected_revision):
         if expected_revision is not _UNSET:
             params["expected_revision"] = expected_revision
-        if initialize_associations is not _UNSET:
-            params["initialize_associations"] = initialize_associations
         return await self._storage(kind, params, data)
 
     async def storage_association_query(self, group_id):
@@ -477,7 +570,9 @@ class AtelierDomain:
     async def supervisor_start(self, domain, spec=None):
         """Start with the supplied spec or use the saved spec when spec is None.
 
-        Returns the PID and started status. Invalid specs and spawn failures
+        Returns the PID and started status. A supplied spec in a persistent
+        instance returns assembly_status pending until readiness and commit.
+        Invalid specs and spawn failures
         raise DomainRequestError.
         """
         params = {"domain": domain}
@@ -497,12 +592,12 @@ class AtelierDomain:
         """Roll out a candidate under the requested domain identity.
 
         A supplied spec must include domain_id and command. The domain argument
-        supplies the effective identity. With spec=None, file-backed domains reread
-        the boot config and dynamic domains use their saved spec. The SDK forwards
+        supplies the effective identity. With spec=None, the kernel uses the saved
+        specification. The SDK forwards
         a supplied probe_handler for compatibility. The kernel ignores it and
         checks candidate readiness directly.
 
-        A running domain switches only after candidate readiness, with a kernel
+        Durable updates finish after candidate readiness and persistence, with a kernel
         deadline of 5000 ms. Changing an active public port binding rejects the
         update. Success returns status, new_pid, old_pid and instance_id, with
         association_warnings when present. A stopped domain can return started.
@@ -552,6 +647,14 @@ class AtelierDomain:
         """Stop observations. Local on_observation callbacks remain registered."""
         return await self._subscribe("observer", "Observer", False)
 
+    async def subscribe_domain_events(self):
+        """Subscribe this generation to its object snapshot and committed changes."""
+        return await self._subscribe("events", "DomainEvents", True)
+
+    async def unsubscribe_domain_events(self):
+        """Stop accepting new domain events. Local callbacks remain registered."""
+        return await self._subscribe("events", "DomainEvents", False)
+
     # ── 能力 12：通知（唯一实现 `notify`）───────────────────────────────
     async def notify(self, level, message, title="", details=None):
         """Send a notification and return the kernel's delivery result.
@@ -587,6 +690,16 @@ class AtelierDomain:
     def on_observation(self, fn):
         """Append a local observation callback and return fn. Register it before subscribing to receive the initial snapshot."""
         self._events["observation"].append(fn)
+        return fn
+
+    def on_domain_event(self, fn):
+        """Register the callback before subscribing. Async callbacks can overlap."""
+        self._events["domain_event"].append(fn)
+        return fn
+
+    def on_ready_result(self, fn):
+        """Receive this generation's Ready association result without blocking startup."""
+        self._events.setdefault("ready_result", []).append(fn)
         return fn
 
     def on_telemetry(self, fn):
@@ -877,6 +990,8 @@ class AtelierDomain:
     def shutdown(self):
         """Mark this client closed and schedule completion of its run wait when active."""
         self._closed = True
+        if self._loop is not None and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(self._fail_pending_on_transport_close, "sdk closed")
         if self._done is not None and not self._done.done() and self._loop is not None:
             self._loop.call_soon_threadsafe(self._done.set_result, True)
 
@@ -890,17 +1005,37 @@ class AtelierDomain:
     def _write(self, frame, *, handler_result=False):
         if self._closed or self._write_pipe is None:
             self._stats["dropped_frames"] += 1
-            return
+            return False
         try:
-            encoded = json.dumps(frame, ensure_ascii=False, allow_nan=not handler_result)
+            encoded = json.dumps(
+                frame, ensure_ascii=False,
+                allow_nan=not (handler_result or frame["frame_type"] == "stream_chunk"),
+            )
             line = (encoded + "\n").encode("utf-8")
         except (TypeError, ValueError, RecursionError) as error:
             if not handler_result:
                 raise
             failure = {**frame, "status": "execution_failed", "data": _handler_exception(error)}
             line = (json.dumps(failure, ensure_ascii=False) + "\n").encode("utf-8")
+        if (len(line) > _MAX_IPC_FRAME and frame["frame_type"] == "receipt"
+                and frame["status"] in ("completed", "execution_failed")):
+            failure = {
+                **frame,
+                "status": "execution_failed",
+                "data": {
+                    "error": "response_too_large",
+                    "actual_bytes": len(line),
+                    "limit_bytes": _MAX_IPC_FRAME,
+                },
+            }
+            line = (json.dumps(failure, ensure_ascii=False) + "\n").encode("utf-8")
+        if len(line) > _MAX_IPC_FRAME and frame["frame_type"] == "stream_chunk":
+            raise DomainExecutionFailed({
+                "error": "response_too_large", "actual_bytes": len(line), "limit_bytes": _MAX_IPC_FRAME,
+            })
         with self._lock:
             self._write_pipe.write(line)
+        return True
 
     def _deliver_sync_receipt(self, frame):
         """同步桥回执在 reader 线程直接交付，避免 close/open 阻塞事件循环。"""
@@ -975,15 +1110,50 @@ class AtelierDomain:
                 entry["future"].set_exception(error)
         self._pending.clear()
         self._orphans.clear()
+        for producer in self._stream_producers.values():
+            producer["cancelled"].cancel()
+            credit = producer["credit"]
+            if credit is not None and not credit.done():
+                credit.cancel()
+        self._stream_producers.clear()
         for message_id, result in list(self._results.items()):
             if result["waiters"] and not result["future"].done():
                 result["future"].set_exception(error)
             self._results.pop(message_id, None)
 
     async def _handle(self, frame):
+        if frame.get("frame_type") == "ready_result":
+            if self._events.get("ready_result"):
+                self._emit("ready_result", frame)
+            elif frame.get("association_status") == "rejected":
+                print(f"Storage association declaration rejected: {frame.get('association_warnings')}", file=sys.stderr)
+            return
         if frame.get("frame_type") == "receipt":
             self._receive_result(frame)
             self._emit("receipt", frame)
+            return
+        if frame.get("frame_type") == "stream_chunk":
+            consumer = self._stream_consumers.get(frame["seq"])
+            if consumer is not None:
+                consumer["chunks"].put_nowait(frame)
+            return
+        if frame.get("frame_type") == "stream_credit":
+            producer = self._stream_producers.get(frame["message_id"])
+            if producer is not None and producer["index"] == frame["index"]:
+                credit = producer["credit"]
+                if credit is not None and not credit.done():
+                    credit.set_result(None)
+            return
+        if frame.get("frame_type") == "cancel_invocation":
+            producer = self._stream_producers.get(frame["message_id"])
+            if producer is not None and not producer["cancelled"].done():
+                details = {"error": "stream_cancelled", "cause": frame["cause"]}
+                producer["cancelled"].set_result(details)
+                credit = producer["credit"]
+                if credit is not None and not credit.done():
+                    credit.set_exception(DomainExecutionFailed(details))
+            return
+        if frame.get("frame_type") != "deliver":
             return
         kind = SYSTEM_EVENTS.get((frame.get("target"), frame.get("message_type")))
         if kind is not None:
@@ -1028,6 +1198,7 @@ class AtelierDomain:
                 "target": target,
                 "future": self._loop.create_future(),
                 "waiters": 0,
+                "orphan": seq in self._orphans,
             }
             claimed = True
             if len(entry["ids"]) == len(entry["targets"]):
@@ -1036,10 +1207,11 @@ class AtelierDomain:
                 self._orphans.pop(seq, None)
         result = self._results.get(message_id)
         if result and result["target"] == target and not result["future"].done() and status in TERMINAL:
-            # 结果不自动过期：取走或用 forget_result 释放，寿命由域自己决定。
             result["future"].set_result(frame)
+            if result["orphan"] and not result["waiters"]:
+                self._results.pop(message_id)
         if not claimed and not result:
-            # 回执找不到任何归属（超出孤儿窗口、或来自其他代际）：计数，不静默。
+            # 回执找不到当前连接的待处理归属。
             self._stats["unmatched_receipts"] += 1
 
     async def _dispatch(self, frame):
@@ -1054,16 +1226,24 @@ class AtelierDomain:
             return
         self.report_receipt(message_id, target, "received")
         self.report_receipt(message_id, target, "started")
+        cancelled = None
+        if frame.get("result_mode") == "stream":
+            cancelled = asyncio.get_running_loop().create_future()
+            self._stream_producers[message_id] = {
+                "index": 0, "credit": None, "lock": asyncio.Lock(), "cancelled": cancelled,
+            }
         status = "completed"
         try:
             frame["data"] = await self._decode_files(frame.get("data"))
-            result = fn(_Message(frame))
+            result = fn(_Message(frame, cancelled))
             if asyncio.iscoroutine(result):
                 result = await result
         except DomainExecutionFailed as error:
             status, result = "execution_failed", error.payload
         except Exception as error:  # noqa: BLE001
             status, result = "execution_failed", _handler_exception(error)
+        finally:
+            self._stream_producers.pop(message_id, None)
         self._report_receipt(message_id, target, status, result, handler_result=True)
 
 
@@ -1080,6 +1260,7 @@ SYSTEM_EVENTS = {
     ("kernel.logger", "LogEvent"): "log",
     ("kernel.notify", "NotifyEvent"): "notify",
     ("kernel.observer", "ObservationEvent"): "observation",
+    ("kernel.events", "DomainEvent"): "domain_event",
     ("kernel.telemetry", "TelemetryEvent"): "telemetry",
 }
 
@@ -1087,12 +1268,29 @@ SYSTEM_EVENTS = {
 class _Message:
     """处理器收到的消息视图（只读）。"""
 
-    def __init__(self, frame):
+    def __init__(self, frame, cancelled=None):
         self._frame = frame
+        self._cancelled = cancelled
+
+    async def wait_cancelled(self):
+        """Wait for the kernel to cancel this streaming invocation."""
+        if self._cancelled is None:
+            raise ValueError("message has no active result stream")
+        return await asyncio.shield(self._cancelled)
 
     @property
     def message_id(self):
         return self._frame.get("message_id")
+
+    @property
+    def session_id(self):
+        """The kernel-assigned session ID for a session operation."""
+        return (self._frame.get("session") or {}).get("session_id")
+
+    @property
+    def opening(self):
+        """Whether this operation is opening the session."""
+        return (self._frame.get("session") or {}).get("opening", False)
 
     @property
     def target(self):

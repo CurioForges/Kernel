@@ -1,7 +1,15 @@
 use super::*;
+use atelier_kernel::AtelierKernel;
+
+fn cli(dir: &Path, flags: &[&str]) -> (bool, Value) {
+    let mut args = flags.to_vec();
+    args.extend(["--db", "kernel.db"]);
+    super::cli(dir, &args)
+}
 
 const SCRIPT: &str = r#"
 import asyncio
+import json
 import pathlib
 import sys
 from atelier_sdk import AtelierDomain, DomainExecutionFailed, DomainRequestError
@@ -17,7 +25,7 @@ contract = dict(purpose="Exercise association recovery", version=1, messages=[
 async def storage(msg):
     req = msg.data
     if req["op"] == "insert":
-        return await domain.storage_insert("row", "test", {"value": 1}, initialize_associations=True)
+        return await domain.storage_insert("row", "test", {"value": 1})
     if req["op"] == "query":
         return await domain.storage_association_query("group")
     if req["op"] == "read":
@@ -36,13 +44,19 @@ async def storage(msg):
         await asyncio.Event().wait()
     return result
 
+def bound(result):
+    pathlib.Path(name + ".binding").write_text(json.dumps(result))
+
+domain.on_ready_result(bound)
+
 async def ready():
+    if not (await domain.storage_query(record_id="row"))["items"]:
+        await domain.storage_insert("row", "test", {"value": 1})
     pathlib.Path(name + ".ready").touch()
     while name == "replica" and pathlib.Path("delay-replica").exists():
         await asyncio.sleep(0.01)
 
-members = [{"domain": member, "record_id": "row", "path": "/value"} for member in ("origin", "replica")]
-asyncio.run(domain.run_async(on_start=ready, storage_associations=[{"group_id":"group", "members":members}]))
+asyncio.run(domain.run_async(on_start=ready, storage_associations=[{"group_id":"group","record_id":"row","path":"/value"}]))
 "#;
 
 fn command() -> Command {
@@ -57,11 +71,16 @@ fn command() -> Command {
     command
 }
 
-fn start(dir: &Path) -> Child {
+fn start(dir: &Path, pipe: Option<&str>) -> Child {
     for domain in ["origin", "replica"] {
         let _ = fs::remove_file(dir.join(format!("{domain}.ready")));
+        let _ = fs::remove_file(dir.join(format!("{domain}.binding")));
     }
-    command()
+    let mut host = command();
+    if let Some(pipe) = pipe {
+        host.args(["--control-pipe", pipe]);
+    }
+    host.args(["--db", "kernel.db", "--root", "data"])
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(fs::File::create(dir.join("kernel.log")).unwrap())
@@ -70,9 +89,55 @@ fn start(dir: &Path) -> Child {
         .unwrap()
 }
 
-fn wait_ready(host: &mut Host) {
+fn wait_empty_host(host: &mut Host) {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let log = fs::read_to_string(host.dir.join("kernel.log")).unwrap_or_default();
+        if log.contains("Microkernel runtime active (0 domain(s) supervised)") {
+            return;
+        }
+        assert!(
+            host.child.try_wait().unwrap().is_none() && Instant::now() < deadline,
+            "{log}\n{}",
+            fs::read_to_string(host.dir.join("kernel.err")).unwrap_or_default()
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn wait_start_hooks(host: &mut Host) {
     for name in ["origin.ready", "replica.ready"] {
         wait_file(&host.dir, &mut host.child, name);
+    }
+}
+
+fn wait_published(host: &mut Host, expected: &[&str]) -> Vec<Value> {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let (ok, reply) = cli(
+            &host.dir,
+            &[
+                "call",
+                "kernel.registry",
+                r#"{"message_type":"QueryHandlers","params":{"scope":"business","view":"directory"}}"#,
+                "--envelope",
+            ],
+        );
+        assert!(ok, "{reply}");
+        let routes = reply["data"]["routes"].as_array().unwrap();
+        if expected
+            .iter()
+            .all(|target| routes.contains(&json!(target)))
+        {
+            return routes.clone();
+        }
+        assert!(
+            host.child.try_wait().unwrap().is_none() && Instant::now() < deadline,
+            "waiting for publication of {expected:?}: {reply}\n{}\n{}",
+            fs::read_to_string(host.dir.join("kernel.log")).unwrap_or_default(),
+            fs::read_to_string(host.dir.join("kernel.err")).unwrap_or_default(),
+        );
+        thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -110,7 +175,14 @@ fn request(dir: &Path, domain: &str, data: Value) -> Value {
 fn hold(dir: &Path, data: Value) -> Child {
     command()
         .current_dir(dir)
-        .args(["call", "origin.storage", &body(data), "--envelope"])
+        .args([
+            "call",
+            "origin.storage",
+            &body(data),
+            "--envelope",
+            "--db",
+            "kernel.db",
+        ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -140,14 +212,6 @@ fn boot_associations_recover_across_native_process_exit() {
             })
         })
         .collect();
-    fs::write(
-        dir.join("kernel_boot.json"),
-        json!({
-            "db_path":"kernel.db","project_root":"./data","domains":domains,
-        })
-        .to_string(),
-    )
-    .unwrap();
     let catalog = command()
         .args(["handlers", "--builtin", "--target", "kernel.storage"])
         .output()
@@ -163,53 +227,24 @@ fn boot_associations_recover_across_native_process_exit() {
             data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);",
     )
     .unwrap();
+    let pipe = format!("assoc-recovery-{}", uuid::Uuid::new_v4().simple());
     let mut host = Host {
-        child: start(&dir),
+        child: start(&dir, Some(&pipe)),
         dir,
     };
-    wait_ready(&mut host);
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
-        let (ok, reply) = cli(
-            &host.dir,
-            &[
-                "call",
-                "origin.storage",
-                &body(json!({"op":"query"})),
-                "--envelope",
-            ],
-        );
-        if ok
-            && reply["data"]["members"]
-                .as_array()
-                .is_some_and(|members| members.iter().all(|member| member["authorized"] == true))
-        {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "startup declarations pending: {reply}"
-        );
-        std::thread::sleep(Duration::from_millis(10));
+    let mut control = super::super::control_detach::ControlClient::for_host(&pipe);
+    for spec in domains {
+        assert_eq!(control.call("attach", json!({"spec":spec}))["ok"], true);
     }
+    drop(control);
+    wait_start_hooks(&mut host);
+    wait_published(&mut host, &["origin.storage", "replica.storage"]);
     for domain in ["origin", "replica"] {
-        let deadline = Instant::now() + TIMEOUT;
-        loop {
-            let (ok, reply) = cli(
-                &host.dir,
-                &[
-                    "call",
-                    &format!("{domain}.storage"),
-                    &body(json!({"op":"insert"})),
-                    "--envelope",
-                ],
-            );
-            if ok {
-                assert_eq!(reply["data"]["inserted"], true);
-                break;
-            }
-            assert!(Instant::now() < deadline, "{reply}");
-        }
+        wait_file(&host.dir, &mut host.child, &format!("{domain}.binding"));
+        let result: Value =
+            serde_json::from_slice(&fs::read(host.dir.join(format!("{domain}.binding"))).unwrap())
+                .unwrap();
+        assert_eq!(result["association_status"], "applied", "{result}");
     }
     let group = request(&host.dir, "origin", json!({"op":"query"}));
     assert_eq!(group["state"], "active");
@@ -235,12 +270,16 @@ fn boot_associations_recover_across_native_process_exit() {
     kill_process(&mut before);
     db.execute_batch("ROLLBACK;").unwrap();
     fs::write(host.dir.join("delay-replica"), "").unwrap();
-    host.child = start(&host.dir);
-    wait_ready(&mut host);
-    let suspended = request(&host.dir, "origin", json!({"op":"query"}));
-    assert_ne!(suspended["state"], "active");
+    host.child = start(&host.dir, None);
+    // The replica has entered on_start, but the gate still holds back its Ready.
+    wait_start_hooks(&mut host);
+    let routes = wait_published(&mut host, &["origin.storage"]);
+    assert!(!routes.contains(&json!("replica.storage")), "{routes:?}");
+    wait_file(&host.dir, &mut host.child, "origin.binding");
+    let partial = request(&host.dir, "origin", json!({"op":"query"}));
+    assert_eq!(partial["state"], "active");
     assert!(
-        suspended["members"]
+        partial["members"]
             .as_array()
             .unwrap()
             .iter()
@@ -252,20 +291,23 @@ fn boot_associations_recover_across_native_process_exit() {
                 ["value"],
             1
         );
-        let (ok, _) = cli(
-            &host.dir,
-            &[
-                "call",
-                &format!("{domain}.storage"),
-                &body(json!({
-                    "op":"update","value":9,"revision":suspended["revision"],
-                })),
-                "--envelope",
-            ],
-        );
-        assert!(!ok);
     }
+    assert_eq!(
+        request(
+            &host.dir,
+            "origin",
+            json!({
+                "op":"update","value":9,"revision":partial["revision"],
+            })
+        )["updated_count"],
+        1
+    );
+    assert_eq!(
+        request(&host.dir, "origin", json!({"op":"read","domain":"replica"}))["items"][0]["data"]["value"],
+        9
+    );
     fs::remove_file(host.dir.join("delay-replica")).unwrap();
+    wait_file(&host.dir, &mut host.child, "replica.binding");
     let deadline = Instant::now() + TIMEOUT;
     let active = loop {
         let group = request(&host.dir, "origin", json!({"op":"query"}));
@@ -282,9 +324,11 @@ fn boot_associations_recover_across_native_process_exit() {
     wait_file(&host.dir, &mut host.child, "committed");
     kill_process(&mut host.child);
     kill_process(&mut after);
-    host.child = start(&host.dir);
-    wait_ready(&mut host);
+    host.child = start(&host.dir, None);
+    wait_start_hooks(&mut host);
+    wait_published(&mut host, &["origin.storage", "replica.storage"]);
     let deadline = Instant::now() + TIMEOUT;
+    wait_file(&host.dir, &mut host.child, "replica.binding");
     let latest = loop {
         let group = request(&host.dir, "replica", json!({"op":"query"}));
         if group["state"] == "active" {
@@ -328,6 +372,7 @@ fn boot_associations_recover_across_native_process_exit() {
         let output = command()
             .current_dir(&host.dir)
             .args(flags)
+            .args(["--db", "kernel.db", "--root", "data"])
             .output()
             .unwrap();
         let report = format!(
@@ -343,4 +388,170 @@ fn boot_associations_recover_across_native_process_exit() {
         );
     }
     drop(db);
+}
+
+#[test]
+fn incompatible_association_schema_rejects_before_recovery_or_ddl() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("kernel.db");
+    drop(AtelierKernel::open_with_db_and_root(&path, dir.path()).unwrap());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "INSERT INTO messages VALUES ('live','logical',7,'origin','replica.echo','Echo','durable','sent',NULL,11,12);
+         INSERT INTO audit(message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at)
+           VALUES ('historical','history',1,'origin','replica.echo','Echo','durable','completed','{}',9);
+         DROP INDEX idx_messages_logical;
+         ALTER TABLE storage_associations RENAME COLUMN authority_json TO legacy_value;"
+    ).unwrap();
+    let message = json!({
+        "frame_type":"deliver","message_id":"live","logical_id":"logical","source_domain":"origin",
+        "target":"replica.echo","targets":["replica.echo"],"message_type":"Echo",
+        "delivery":"durable","params":{},"data":{},"timestamp":11
+    });
+    db.execute(
+        "INSERT INTO kernel_outbox(channel,delivery_id,priority,seq,frame)
+        VALUES ('replica-channel','live',1,7,?1)",
+        [message.to_string()],
+    )
+    .unwrap();
+
+    let snapshot = || -> Vec<String> {
+        [
+            "SELECT json_group_array(json_array(type,name,sql)) FROM (SELECT * FROM sqlite_schema ORDER BY name)",
+            "SELECT json_group_array(json_array(message_id,updated_at,status)) FROM (SELECT * FROM messages ORDER BY message_id)",
+            "SELECT json_group_array(json_array(id,message_id,created_at,status,data)) FROM (SELECT * FROM audit ORDER BY id)",
+            "SELECT json_group_array(json_array(id,channel,delivery_id,priority,seq,frame)) FROM (SELECT * FROM kernel_outbox ORDER BY id)",
+        ].into_iter().map(|sql| db.query_row(sql, [], |row| row.get(0)).unwrap()).collect()
+    };
+
+    let before = snapshot();
+    let refused = command()
+        .current_dir(dir.path())
+        .args(["--db", "kernel.db", "--root", "data"])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("storage_associations"));
+    assert_eq!(
+        snapshot(),
+        before,
+        "a refused startup changed schema or persisted work"
+    );
+
+    db.execute_batch(
+        "ALTER TABLE storage_associations RENAME COLUMN legacy_value TO authority_json;",
+    )
+    .unwrap();
+    drop(AtelierKernel::open_with_db_and_root(&path, dir.path()).unwrap());
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM messages", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM kernel_outbox", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT status FROM audit WHERE message_id='live'",
+            [],
+            |row| row.get::<_, String>(0)
+        )
+        .unwrap(),
+        "execution_failed"
+    );
+    assert!(
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='idx_messages_logical')",
+            [],
+            |row| row.get::<_, bool>(0)
+        )
+        .unwrap()
+    );
+}
+
+#[test]
+fn five_completed_empty_host_cycles_destroy_only_association_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("kernel.db");
+    let kernel = AtelierKernel::open_with_db_and_root(&path, dir.path()).unwrap();
+    kernel.storage().ensure_domain_table("origin").unwrap();
+    drop(kernel);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        r#"INSERT INTO store_origin VALUES ('row','seed','fixture','Insert','{}','{"value":7}',1,1);
+         INSERT INTO storage_associations VALUES ('group','active','revision','7',0,0);
+         INSERT INTO storage_association_members VALUES ('group','origin','row','/value');"#,
+    )
+    .unwrap();
+    let count = || {
+        db.query_row(
+            "SELECT empty_restart_count FROM storage_associations WHERE group_id='group'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+    };
+    let mut host = Host {
+        child: start(dir.path(), None),
+        dir: dir.path().to_owned(),
+    };
+    wait_empty_host(&mut host);
+    assert_eq!(count().unwrap(), 0);
+    kill_process(&mut host.child);
+
+    for expected in 1..=4 {
+        host.child = start(&host.dir, None);
+        wait_empty_host(&mut host);
+        assert_eq!(count().unwrap(), expected);
+        kill_process(&mut host.child);
+    }
+
+    db.execute_batch(
+        "CREATE TRIGGER reject_expiry BEFORE DELETE ON storage_associations
+         BEGIN SELECT RAISE(ABORT, 'cycle fixture'); END;",
+    )
+    .unwrap();
+    let rejected = command()
+        .current_dir(&host.dir)
+        .args(["--db", "kernel.db", "--root", "data"])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert_eq!(count().unwrap(), 4);
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM storage_association_members",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+    db.execute_batch("DROP TRIGGER reject_expiry;").unwrap();
+
+    host.child = start(&host.dir, None);
+    wait_empty_host(&mut host);
+    assert!(matches!(count(), Err(rusqlite::Error::QueryReturnedNoRows)));
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM storage_association_members",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT json_extract(data,'$.value') FROM store_origin WHERE record_id='row'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        7
+    );
 }

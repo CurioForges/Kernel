@@ -2,7 +2,7 @@
 
 用一个观察订阅就能拿到域状态，无需队列参数、恢复循环或定时查询。
 
-**顺序很关键：先注册 `on_observation` / `onObservation` 回调，再 `await subscribe_observer()`。** 内核一收到 `SubscribeObserver` 就**立刻推一条 `DomainStateSnapshot`**，然后才回订阅确认；而 SDK 在没有回调时直接丢弃事件（不缓存）。反过来写就会丢掉那条初始镜像。
+**先注册 `on_observation` / `onObservation` 回调，再等待 `subscribe_observer()` / `subscribeObserver()`。** 内核处理订阅时将 `DomainStateSnapshot` 放进该代际的出口合并槽，随后登记订阅终态。快照和回执按出口各自的优先级发送。SDK 收到事件时直接交给已注册的回调，因此回调应先就位。
 
 ## 实际状态转换
 

@@ -95,7 +95,7 @@ impl Fixture {
         let protected = self.tree.guard_failure().is_none();
         #[cfg(all(unix, not(target_os = "linux")))]
         let protected = true;
-        self.tree.terminate();
+        let _ = self.tree.terminate();
         let status = self.child.wait()?;
         expect(!status.success(), "fixture_did_not_terminate")?;
         // The leaf inherited stdout and signalled readiness through it. EOF
@@ -117,7 +117,7 @@ impl Drop for Fixture {
                 self.tree.release();
             }
             _ => {
-                self.tree.terminate();
+                let _ = self.tree.terminate();
                 let _ = self.child.kill();
                 let _ = self.child.wait();
             }

@@ -58,6 +58,11 @@ mod imp {
             Self { pid, job }
         }
 
+        // Closing the job after the leader exits releases any inherited output handles.
+        pub(crate) fn release(&mut self) {
+            self.job.take();
+        }
+
         pub(crate) fn has_job(&self) -> bool {
             self.job.is_some()
         }
@@ -68,14 +73,12 @@ mod imp {
         }
 
         /// 拆掉整棵树。可重复调用：Job 已经被拆或进程已退出时直接返回。
-        pub fn terminate(&self) {
+        pub fn terminate(&self) -> io::Result<()> {
             if let Some(job) = &self.job {
-                unsafe {
-                    let _ = TerminateJobObject(job.as_raw_handle() as HANDLE, 1);
-                }
-                return;
+                let ok = unsafe { TerminateJobObject(job.as_raw_handle() as HANDLE, 1) };
+                return if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) };
             }
-            unsafe { terminate_descendants(self.pid) };
+            unsafe { terminate_descendants(self.pid) }
         }
     }
 
@@ -110,21 +113,28 @@ mod imp {
     }
 
     /// 按父子关系收集 `root` 的全部后代，先杀叶子再杀根。
-    unsafe fn terminate_descendants(root: u32) {
+    unsafe fn terminate_descendants(root: u32) -> io::Result<()> {
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
         if snapshot == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
-            return;
+            return Err(io::Error::last_os_error());
         }
         let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
         let mut pairs: Vec<(u32, u32)> = Vec::new();
+        let mut first_error = None;
         if unsafe { Process32FirstW(snapshot, &mut entry) } != 0 {
             loop {
                 pairs.push((entry.th32ProcessID, entry.th32ParentProcessID));
                 if unsafe { Process32NextW(snapshot, &mut entry) } == 0 {
+                    let error = io::Error::last_os_error();
+                    if error.raw_os_error() != Some(windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES as i32) {
+                        first_error = Some(error);
+                    }
                     break;
                 }
             }
+        } else {
+            first_error = Some(io::Error::last_os_error());
         }
         unsafe { CloseHandle(snapshot) };
 
@@ -141,19 +151,24 @@ mod imp {
         ordered.push(root);
         for pid in ordered {
             let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
-            if !handle.is_null() {
-                unsafe {
-                    let _ = TerminateProcess(handle, 1);
-                    CloseHandle(handle);
+            if handle.is_null() {
+                first_error.get_or_insert_with(io::Error::last_os_error);
+            } else {
+                let ok = unsafe { TerminateProcess(handle, 1) };
+                if ok == 0 {
+                    first_error.get_or_insert_with(io::Error::last_os_error);
                 }
+                unsafe { CloseHandle(handle) };
             }
         }
+        first_error.map_or(Ok(()), Err)
     }
 }
 
 #[cfg(target_os = "linux")]
 mod imp {
     use super::super::linux_guard;
+    use super::terminate_group;
     use serde_json::Value;
     use std::os::fd::OwnedFd;
 
@@ -187,17 +202,20 @@ mod imp {
         }
 
         /// Called before reaping the Child, while its PID is still reserved.
-        pub fn terminate(&mut self) {
+        pub fn terminate(&mut self) -> std::io::Result<()> {
             if let Some(_lock) = self.lock.take() {
-                unsafe { libc::kill(-(self.pid as libc::pid_t), libc::SIGKILL) };
+                let result = terminate_group(self.pid);
                 self.status.take();
+                return result;
             }
+            Ok(())
         }
     }
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
 mod imp {
+    use super::terminate_group;
     use std::process::Child;
 
     pub struct DomainTree {
@@ -215,15 +233,22 @@ mod imp {
         }
 
         /// `setsid()` 之后进程组 id 就是域进程自己的 pid，杀整个组即杀整棵树。
-        pub fn terminate(&self) {
-            unsafe {
-                libc::kill(-(self.pid as i32), libc::SIGKILL);
-            }
+        pub fn terminate(&self) -> std::io::Result<()> {
+            terminate_group(self.pid)
         }
     }
 }
 
 #[cfg(not(any(windows, unix)))]
 compile_error!("DomainTree 只为 Windows 与 Unix 实现；新增平台需要先补进程树边界");
+
+#[cfg(unix)]
+fn terminate_group(pid: u32) -> std::io::Result<()> {
+    if unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) } == -1 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
 
 pub use imp::DomainTree;

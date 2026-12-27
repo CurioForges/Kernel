@@ -2,6 +2,38 @@ use atelier_kernel::{AtelierKernel, ContractStatus as S, KernelToDomainFrame as 
 use serde_json::json;
 
 #[test]
+fn fanout_passes_the_old_target_bound_and_preserves_first_seen_order() {
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let sender = kernel.attach_domain("sender");
+    let worker = kernel.attach_domain("worker");
+    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile"])]);
+    worker.drain_frames();
+    let mut targets = vec!["worker.run".to_string()];
+    targets.extend((0..1024).map(|i| format!("missing{i}.run")));
+    let mut submitted = targets.clone();
+    submitted.push("worker.run".into());
+    let ids = sender.send_with_seq(42, submitted, "Volatile", json!({}), json!({"payload":7}));
+    assert_eq!(ids.len(), targets.len());
+    assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), targets.len());
+    let frames = worker.drain_frames();
+    assert_eq!(frames.len(), 1);
+    let F::Deliver(delivery) = &frames[0] else {
+        panic!("expected a single delivery for the duplicate worker target");
+    };
+    assert_eq!(delivery.targets, targets);
+    assert_eq!(delivery.data, json!({"payload":7}));
+    assert_eq!(delivery.message_id, ids[0]);
+    let receipts = sender.drain_frames();
+    assert_eq!(receipts.len(), targets.len());
+    for ((frame, target), id) in receipts.into_iter().zip(&targets).zip(&ids) {
+        let F::Receipt(receipt) = frame else { panic!("expected receipt") };
+        assert_eq!(&receipt.target, target);
+        assert_eq!(&receipt.message_id, id);
+        assert_eq!(receipt.logical_id, delivery.logical_id);
+    }
+}
+
+#[test]
 fn fanout_has_distinct_ids_shared_logical_identity_and_ordered_replay() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let sender = k.attach_domain("sender");
@@ -155,7 +187,7 @@ fn child_receipts_cannot_cross_targets_or_overwrite_terminal_results() {
 }
 
 #[test]
-fn same_sequence_is_session_scoped_and_ids_survive_instance_collision_risk() {
+fn issue69_same_sequence_is_session_scoped_and_ids_survive_instance_collision_risk() {
     let mut all = std::collections::HashSet::new();
     for _ in 0..8 {
         let k = AtelierKernel::new_in_memory().unwrap();
@@ -201,64 +233,127 @@ fn malformed_submission_has_two_ids_and_replays_without_new_identity() {
     };
 }
 
-/// 高水位必须真的参与判定：seq 滑出 2048 去重窗口后重放，不能被当成新提交重新执行。
+
 #[test]
-fn stale_submission_beyond_the_dedup_window_is_rejected_instead_of_reexecuted() {
-    let k = AtelierKernel::new_in_memory().unwrap();
-    let sender = k.attach_domain("sender");
-    // 目标不存在 → 入口即终态，不产生投递压力；但提交身份照常占用去重窗口。
-    for seq in 1..=2_049u64 {
-        sender.send_with_seq(seq, vec!["missing.x".into()], "Volatile", json!({}), json!({}));
+fn issue69_active_and_completed_identities_outlive_the_old_boundary() {
+    for (kind, keeps_history) in [("Ephemeral", false), ("Volatile", true), ("Run", true)] {
+        let k = AtelierKernel::new_in_memory().unwrap();
+        let sender = k.attach_domain("sender");
+        let worker = k.attach_domain("worker");
+        worker.register_handlers(&[crate::handler_fixture::handler("run", &[kind])]);
+        worker.drain_frames();
+
+        let targets = vec!["missing.run".into(), "worker.run".into()];
+        let send = |seq| sender.send_with_seq(seq, targets.clone(), kind, json!({}), json!({}));
+        let ids = send(1);
+        let deliveries = worker.drain_frames();
+        let [F::Deliver(original)] = deliveries.as_slice() else {
+            panic!("expected one original delivery");
+        };
+        assert_eq!(original.message_id, ids[1]);
         sender.drain_frames();
+
+        // Keep the original in flight. Later submissions finish at ingress one by one.
+        for seq in 3..=2_051 {
+            sender.send_with_seq(seq, vec!["missing.run".into()], kind, json!({}), json!({}));
+            sender.drain_frames();
+        }
+        assert_eq!(k.ledger().retention_counts()["submissions"], 1);
+        assert_eq!(send(1), ids);
+        let replay = sender.drain_frames();
+        assert!(
+            replay
+                .iter()
+                .any(|frame| matches!(frame, F::Receipt(receipt)
+            if receipt.message_id == ids[1] && receipt.logical_id == original.logical_id
+            && receipt.status == S::Sent))
+        );
+        assert!(worker.drain_frames().is_empty());
+
+        worker.report_receipt(
+            &ids[1],
+            "worker.run",
+            S::Completed,
+            Some(json!({"original": true})),
+        );
+        sender.drain_frames();
+        assert_eq!(k.ledger().retention_counts()["submissions"], 0);
+        let next_ids = send(1);
+        if keeps_history {
+            assert_eq!(next_ids, ids);
+            assert!(worker.drain_frames().is_empty());
+            sender.drain_frames();
+            if kind == "Run" {
+                let receipt = k.ledger().receipts_for_message(&ids[1]).pop().unwrap();
+                assert_eq!(receipt.logical_id, original.logical_id);
+                assert_eq!(receipt.data, Some(json!({"original": true})));
+            } else {
+                assert!(k.ledger().get_persisted_record(&ids[1]).is_none());
+            }
+
+            let before = k.ledger().counters().0;
+            send(2);
+            let rejected = sender.drain_frames();
+            assert!(
+                matches!(rejected.as_slice(), [F::Receipt(first), F::Receipt(second)]
+                if [first, second].iter().all(|r| r.status == S::ContractInvalid
+                    && r.data.as_ref().unwrap()["error"] == "stale_submission"))
+            );
+            assert_eq!(k.ledger().counters().0, before);
+            assert!(worker.drain_frames().is_empty());
+        } else {
+            assert_ne!(next_ids, ids);
+            assert!(matches!(worker.drain_frames().as_slice(), [F::Deliver(msg)]
+                if msg.message_id == next_ids[1] && msg.logical_id != original.logical_id));
+        }
     }
-    // seq=1 已被窗口淘汰，但仍低于高水位：这是过期重放，只能显式拒绝。
-    let ids = sender.send_with_seq(1, vec!["missing.x".into()], "Volatile", json!({}), json!({}));
-    assert_eq!(ids.len(), 1);
-    let frames = sender.drain_frames();
-    let rejected = frames.iter().any(|f| {
-        matches!(
-            f,
-            F::Receipt(r) if r.status == S::ContractInvalid
-                && r.data
-                    .as_ref()
-                    .and_then(|d| d.get("error"))
-                    .and_then(|e| e.as_str())
-                    == Some("stale_submission")
-        )
-    });
-    assert!(rejected, "stale submission must be rejected explicitly; got {frames:?}");
 }
 
-/// 纯 Ephemeral 例外：宪法 C3:56 规定瞬态消息同序号重放是一次新的瞬态投递。
 #[test]
-fn ephemeral_replay_outside_the_window_is_not_treated_as_stale() {
-    let k = AtelierKernel::new_in_memory().unwrap();
-    let sender = k.attach_domain("sender");
-    for seq in 1..=2_049u64 {
-        sender.send_with_seq(seq, vec!["missing.x".into()], "Ephemeral", json!({}), json!({}));
+fn issue69_mixed_submission_keeps_ids_in_either_target_order() {
+    for targets in [
+        vec!["kernel.runtime".into(), "worker.run".into()],
+        vec!["worker.run".into(), "kernel.runtime".into()],
+    ] {
+        let k = AtelierKernel::new_in_memory().unwrap();
+        let sender = k.attach_domain("sender");
+        let worker = k.attach_domain("worker");
+        worker.register_handlers(&[crate::handler_fixture::handler("run", &["QueryRuntime"])]);
+        worker.drain_frames();
+        let send =
+            || sender.send_with_seq(1, targets.clone(), "QueryRuntime", json!({}), json!({}));
+        let ids = send();
+        let deliveries = worker.drain_frames();
+        let [F::Deliver(original)] = deliveries.as_slice() else {
+            panic!("expected one durable delivery");
+        };
+        assert_eq!(k.ledger().retention_counts()["submissions"], 1);
         sender.drain_frames();
+        assert_eq!(send(), ids);
+        assert!(worker.drain_frames().is_empty());
+        worker.report_receipt(
+            &original.message_id,
+            "worker.run",
+            S::Completed,
+            Some(json!({})),
+        );
+        sender.drain_frames();
+        assert_eq!(k.ledger().retention_counts()["submissions"], 0);
+        assert_eq!(send(), ids);
+        assert!(worker.drain_frames().is_empty());
+        let persisted = k
+            .ledger()
+            .get_persisted_record(&original.message_id)
+            .unwrap();
+        assert_eq!(persisted.logical_id, original.logical_id);
     }
-    let ids = sender.send_with_seq(1, vec!["missing.x".into()], "Ephemeral", json!({}), json!({}));
-    assert_eq!(ids.len(), 1);
-    let frames = sender.drain_frames();
-    let stale = frames.iter().any(|f| {
-        matches!(
-            f,
-            F::Receipt(r) if r.data
-                .as_ref()
-                .and_then(|d| d.get("error"))
-                .and_then(|e| e.as_str())
-                == Some("stale_submission")
-        )
-    });
-    assert!(!stale, "ephemeral replay must stay a fresh delivery; got {frames:?}");
 }
 
 /// C3:56：**完成后的** Ephemeral 不保留终态重放，同一序号再次提交是一次新瞬态投递。
 ///
 /// 覆盖两条终态路径：入口即终态（目标不存在）与正常投递后终态。
 #[test]
-fn completed_ephemeral_resubmission_allocates_a_fresh_identity() {
+fn issue69_completed_ephemeral_resubmission_allocates_a_fresh_identity() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let sender = k.attach_domain("eph_sender");
 
@@ -272,7 +367,7 @@ fn completed_ephemeral_resubmission_allocates_a_fresh_identity() {
         "ephemeral that terminated at ingress must not replay its old identity"
     );
 
-    // 路径 B：正常投递后终态（经过 Nucleus::advance 的 reclaim）
+    // 路径 B：正常投递后终态（由 Ledger 结算）
     let worker = k.attach_domain("eph_worker");
     worker.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]);
     worker.drain_frames();

@@ -34,7 +34,6 @@ echo "==> [4/5] Building Precompiled Rust Kernel Release Binary & Runtime Bundle
 
 cp "${ROOT_DIR}/target/release/atelier-kernel" "${RUNTIME_OUT}/atelier-kernel"
 chmod +x "${RUNTIME_OUT}/atelier-kernel"
-cp "${ROOT_DIR}/kernel_boot.json" "${RUNTIME_OUT}/kernel_boot.template.json"
 # 根目录只有 README（下面会重写为 bundle 说明）；契约、能力、SDK 文档与图标全部随 docs/ 打包。
 cp -R "${ROOT_DIR}/docs" "${RUNTIME_OUT}/docs"
 mkdir -p "${RUNTIME_OUT}/sdk/python" "${RUNTIME_OUT}/sdk/nodejs"
@@ -50,7 +49,6 @@ cat > "${RUNTIME_OUT}/README.md" <<EOF
 
 ## Contents
 - \`atelier-kernel\`: Precompiled Rust microkernel executable (zero external runtime dependencies)
-- \`kernel_boot.template.json\`: Default multi-domain startup configuration template
 - \`docs/\`: Constitution, architecture, capabilities and SDK docs — start at \`docs/INDEX.md\`
 - \`sdk/\`: Python wheel and Node.js package for domain development
 
@@ -65,9 +63,11 @@ cat > "${RUNTIME_OUT}/README.md" <<EOF
    pip install ./sdk/atelier_sdk-${VERSION}-py3-none-any.whl
    npm install ./sdk/atelier-sdk-${VERSION}.tgz
    \`\`\`
-3. Boot your variant (no HTTP listener is started):
+3. Boot your variant:
    \`\`\`bash
-   ./atelier-kernel --config ./my-variant/kernel_boot.json
+   ./atelier-kernel --db ./my-variant/kernel.db --root ./my-variant/data --control-pipe my-variant
+   # In a second terminal
+   ./atelier-kernel control attach --pipe my-variant --spec ./my-variant/sample_py.json
    \`\`\`
 EOF
 
@@ -77,13 +77,8 @@ ARCHIVE_NAME="atelier-kernel-runtime-${OS}-${ARCH}.tar.gz"
 tar -C "${DIST_DIR}" -czf "${DIST_DIR}/${ARCHIVE_NAME}" kernel-runtime
 
 echo "==> [5/5] Running End-to-End Variant Smoke Test (--init + --smoke-test)..."
-SMOKE_DIR="${DIST_DIR}/_smoke_variant"
-rm -rf "${SMOKE_DIR}"
-"${RUNTIME_OUT}/atelier-kernel" --init "${SMOKE_DIR}"
-PYTHONPATH="${SDK_OUT}/atelier_sdk-${VERSION}-py3-none-any.whl" \
-  "${RUNTIME_OUT}/atelier-kernel" --config "${SMOKE_DIR}/kernel_boot.json" \
-    --smoke-test --smoke-probe sample_py.ping ping "Received ping"
-rm -rf "${SMOKE_DIR}"
+python3 "${ROOT_DIR}/scripts/smoke_runtime.py" "${RUNTIME_OUT}/atelier-kernel" \
+  "${SDK_OUT}/atelier_sdk-${VERSION}-py3-none-any.whl"
 
 echo ""
 echo "================================================================"
@@ -91,6 +86,5 @@ echo "Atelier Kernel Automated Packaging & Verification Complete (v${VERSION})!"
 echo "  - Python SDK Wheel:   ${SDK_OUT}/atelier_sdk-${VERSION}-py3-none-any.whl"
 echo "  - Node.js SDK NPM:    ${SDK_OUT}/atelier-sdk-${VERSION}.tgz"
 echo "  - Kernel Binary:      ${RUNTIME_OUT}/atelier-kernel"
-echo "  - Config Template:    ${RUNTIME_OUT}/kernel_boot.template.json"
 echo "  - Full Release Tar:   ${DIST_DIR}/${ARCHIVE_NAME}"
 echo "================================================================"

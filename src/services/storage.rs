@@ -1,7 +1,7 @@
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::HashSet,
     path::Path,
-    sync::Arc,
+    sync::{Arc, OnceLock, Weak},
 };
 
 use parking_lot::Mutex;
@@ -17,6 +17,7 @@ use crate::core::protocol::{
     KernelMessage, MSG_STORAGE_ASSOCIATION_QUERY, MSG_STORAGE_DELETE, MSG_STORAGE_INSERT, MSG_STORAGE_QUERY,
     MSG_STORAGE_UPDATE, now_millis,
 };
+use crate::router::KernelRouter;
 use crate::services::ledger::DatabaseOwner;
 use crate::transactions::commit_after;
 
@@ -28,6 +29,14 @@ pub(crate) mod associations;
 pub enum StorageError {
     #[error("invalid storage query: {0}")]
     InvalidStorageQuery(String),
+    #[error("{reason}")]
+    AssociationDeclarationMember {
+        code: &'static str,
+        group_id: String,
+        record_id: String,
+        path: String,
+        reason: String,
+    },
     #[error("invalid storage association request: {0}")]
     InvalidAssociation(String),
     #[error("{reason}")]
@@ -37,8 +46,8 @@ pub enum StorageError {
     #[error("kernel resource exhausted: {0}")]
     ResourceExhausted(String),
     #[error(
-        "stale submission for '{key}': seq {seq} is below the high-water mark {high}; \
-         its dedup window has been reclaimed, so replaying it could execute twice"
+        "stale submission for '{key}': seq {seq} is at or below the high-water mark {high}; \
+         no accepted submission identity exists for this sequence"
     )]
     StaleSubmission { key: String, seq: u64, high: u64 },
     #[error("log persistence failure: {0}")]
@@ -47,6 +56,8 @@ pub enum StorageError {
     Io(#[from] std::io::Error),
     #[error("corrupt kernel ledger record '{0}': invalid status or JSON payload")]
     CorruptLedgerRecord(String),
+    #[error("invalid record in kernel domain assembly")]
+    CorruptAssemblyRecord,
     #[error("invalid domain identifier for table creation: {0}")]
     InvalidDomainName(String),
     #[error("sqlite error: {0}")]
@@ -165,6 +176,10 @@ impl Aggregate {
 pub struct DomainStorageEngine {
     conn: Mutex<Connection>,
     page_reader: Option<Mutex<Connection>>,
+    association_publication: Mutex<()>,
+    association_router: OnceLock<Weak<KernelRouter>>,
+    #[cfg(test)]
+    pub(crate) association_hooks: Mutex<associations::AssociationTestHooks>,
     cursor_signing_key: String,
     warned_missing_orders: Mutex<HashSet<String>>,
     // Drop both SQLite connections before releasing the database owner.
@@ -205,7 +220,7 @@ impl DomainStorageEngine {
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
         )?;
         conn.execute_batch(indexes::SCHEMA)?;
-        associations::initialize(&mut conn)?;
+        associations::initialize(&mut conn, owner.is_some())?;
         let cursor_signing_key = pagination::signing_key(&mut conn)?;
         let page_reader = path
             .map(|path| {
@@ -217,6 +232,10 @@ impl DomainStorageEngine {
         Ok(Self {
             conn: Mutex::new(conn),
             page_reader,
+            association_publication: Mutex::new(()),
+            association_router: OnceLock::new(),
+            #[cfg(test)]
+            association_hooks: Mutex::default(),
             cursor_signing_key,
             warned_missing_orders: Mutex::new(HashSet::new()),
             _owner: owner,
@@ -374,7 +393,7 @@ impl DomainStorageEngine {
             None
         };
         let mut data = msg.data.clone();
-        let initialized = associations::synchronize(
+        let facts = associations::synchronize(
             &tx,
             msg,
             record_id,
@@ -419,7 +438,7 @@ impl DomainStorageEngine {
                 ],
             )?;
         }
-        Self::commit_record_write(tx, table, &data, Some(&msg.params), initialized, true)?;
+        self.commit_record_write(tx, table, &data, Some(&msg.params), facts, true)?;
         if upserted {
             return Ok(json!({
                 "domain": domain,
@@ -738,7 +757,7 @@ impl DomainStorageEngine {
         };
 
         let now = now_millis();
-        let initialized = associations::synchronize(&tx, msg, record_id, Some(&existing_raw), &mut final_data, now, context)?;
+        let facts = associations::synchronize(&tx, msg, record_id, Some(&existing_raw), &mut final_data, now, context)?;
         let updated = tx.execute(
             &format!(
                 "UPDATE {table}
@@ -747,7 +766,7 @@ impl DomainStorageEngine {
             ),
             params![msg.message_id, serde_json::to_string(&final_data)?, now, record_id],
         )?;
-        Self::commit_record_write(tx, table, &final_data, None, initialized, updated != 0)?;
+        self.commit_record_write(tx, table, &final_data, None, facts, updated != 0)?;
 
         Ok(json!({
             "record_id": record_id,
@@ -757,22 +776,20 @@ impl DomainStorageEngine {
     }
 
     fn commit_record_write(
+        &self,
         tx: Transaction<'_>,
         table: &str,
         data: &Value,
         params: Option<&Value>,
-        initialized: BTreeSet<String>,
+        facts: Vec<associations::AssociationFact>,
         written: bool,
     ) -> Result<(), StorageError> {
         let discover = |tx: &Transaction<'_>| indexes::discover_write(tx, table, data, params);
-        let initialize =
-            |tx: &Transaction<'_>| associations::complete_initialization(tx, &initialized);
-        let steps: [&dyn Fn(&Transaction<'_>) -> Result<(), StorageError>; 2] =
-            [&discover, &initialize];
+        let steps = [discover];
         commit_after(
             tx,
             if written { &steps } else { &[] },
-            |tx| Ok(tx.commit()?),
+            |tx| self.commit_association_facts(tx, facts, None).map(|_| ()),
         )
     }
 

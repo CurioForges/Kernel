@@ -1,6 +1,6 @@
 # 控制通道（Control Pipe）：运行期域接入
 
-内核以**零域**启动，业务域的装配在运行期由外部逐条接入。控制通道是这条路径上唯一的入口，也是内核起来之后、任何业务域起来之前就存在的观测入口。
+新实例以零域启动。内核从该实例数据库恢复先前装配成功的域，安装方使用现有生命周期操作接入和更新业务域。控制通道可以在业务域尚未就绪时使用。
 
 - 实现：`src/frontend/control.rs`
 - 传输：复用 `src/edge/endpoint.rs` 的命名端点（Windows 命名管道 / Unix `AF_UNIX`），**不开放任何 TCP 端口**
@@ -27,11 +27,7 @@ atelier-kernel \
 | `--db <path>` | 是 | 账本路径。相对路径会按**内核自己的 cwd** 解析成绝对路径 |
 | `--root <path>` | 是 | C4 项目根（`project_root`）。同上 |
 
-三点必须知道：
-
-1. **`--config` 在这个模式下被忽略**：内核不解析任何域清单。`--check` / `--smoke-test` 仍走各自的 `--config` 路径，不受影响。
-2. **`--db` / `--root` 强制要求显式给出**，没有默认值。相对路径会随启动方的 cwd 漂移，静默读错账本比启动失败更糟。
-3. **空域也必须在启动时"记住" C4 根**。内核内部用 `boot_from_config` 完成这件事（它是 `files_root` 的唯一写入点，而 `files_root` 决定 `ATELIER_FILES_ROOT` 的注入）。少了这一步，之后 attach 进来的**每一个**域做 vfs 操作都会直接失败。
+数据库路径选择装配实例，C4 根经 `--root` 设置。两个参数均显式提供给使用控制通道的宿主，空实例也登记 C4 根。旧 `--config` 和启动域清单已移除。SQLite 数据库及其 WAL、备份应由宿主账户的私有文件权限保护。域规格中的 `env` 不出现在控制查询或内核生成的日志中。
 
 ---
 
@@ -63,21 +59,21 @@ UTF-8、一行一个 JSON、`\n` 分隔（`\r\n` 也接受）。
 | op | 入参 | `data` | 底层 |
 | :--- | :--- | :--- | :--- |
 | `hello` | `token?` | `{protocol, kernel_version, pid, started_at, uptime_ms}` | 握手（配了令牌时的唯一一次校验点） |
-| `attach` | `spec` | `{domain, pid}` | `supervisor.spawn_process_domain` |
-| `detach` | `domain` | `{domain, was_running}` | `supervisor.detach_process_domain`（停进程树、释放端口转发器并从运行态/观察快照中彻底卸载） |
-| `update` | `domain`, `spec?`, `probe_handler?`, `timeout_ms?` | `{domain, status, new_pid, old_pid, instance_id, association_warnings?}` | `supervisor.update_process_domain` |
+| `attach` | `spec` | `{domain, pid, operation_id, assembly_status:"pending"}` | Supervisor 进程挂接 |
+| `detach` | `domain` | `{domain, was_running, operation_id}` | `supervisor.detach_process_domain`（停进程树、释放端口转发器并从运行态/观察快照中彻底卸载） |
+| `update` | `domain`, `spec?`, `probe_handler?`, `timeout_ms?` | `{domain, status, new_pid, old_pid, instance_id, operation_id, association_warnings?}` | `supervisor.update_process_domain` |
 | `list` | — | `{domains:[{domain_id, pid, status, restarts}]}` | `list_specs` + router 状态 |
-| `snapshot` | — | `{domains, routes, messages, uptime_ms}` | `list_specs` + `all_domains` + observer 计数 |
+| `snapshot` | `domain?` | 省略域时为 `{domains, routes, messages, uptime_ms}`。指定域时为 `{domain_id, pid, status, restarts, operation_id}` | Supervisor、router 与 observer |
 | `handlers` | [发现参数](../protocol/SDK_CONTRACT.md#handler-discovery) | `{count, routes, handlers, description}` | registry 的共享描述和投影 |
 | `ping` | — | `{pong, uptime_ms}` | 存活探测 |
 
 ### 3.1 `attach` 的 `spec`
 
-与配置文件里的域对象**完全同构**（`DomainProcessSpec`：`domain_id` / `command` / `args` / `env` / `ports` / `working_dir` / `windows_job` / `auto_restart` / `max_restarts` / `restart_delay_ms`），并复用同一套校验：M1（`domain_id` 为 ASCII 字母数字下划线）、C1（`env` 不得含 `ATELIER_IPC_*` 等保留键）、M6（`ports` 名字唯一且端口非零、`working_dir` 必须真实存在）。
+使用 `DomainProcessSpec`（：`domain_id` / `command` / `args` / `env` / `ports` / `working_dir` / `windows_job` / `auto_restart` / `max_restarts` / `restart_delay_ms`），并复用同一套校验：M1（`domain_id` 为 ASCII 字母数字下划线）、C1（`env` 不得含 `ATELIER_IPC_*` 等保留键）、M6（`ports` 名字唯一且端口非零、`working_dir` 必须真实存在）。
 
 Windows 默认尝试把域及其后代纳入独立 Job Object。需要退出该管理的域可在自己的启动或 attach/update 规格顶层设置 `"windows_job": false`。设置随新进程代际生效。主动停域时内核按快照尽力清理后代，已脱离父子链的进程可能遗漏，内核崩溃时也无法保证自动回收。该选项不修改外层 Job 或系统设置，Unix 忽略此字段。
 
-> **`working_dir` 不补默认值。** 配置文件里的域会被自动补成配置文件所在目录（`config.rs`），动态接入的 spec **不会**——写相对路径会按内核 cwd 解析。调用方必须写绝对路径。
+> 相对路径依赖内核运行目录，裸命令名依赖宿主 PATH。安装脚本应为要稳定恢复的文件使用绝对路径。
 
 ### 3.2 重复 `attach` 会被拒
 
@@ -87,17 +83,19 @@ Windows 默认尝试把域及其后代纳入独立 Job Object。需要退出该�
 
 ### 3.3 `update` 不带 `spec`
 
-滚动更新期间旧代际继续服务。候选完成契约注册并报告应用启动成功后，内核切换业务路由、契约及已配置的端口。注册拒绝、启动报错、退出或就绪超时均导致更新失败，并保留原服务代际。详见 [SDK 启动握手](../protocol/SDK_CONTRACT.md#application-startup-handshake)。
+滚动更新期间旧代际继续服务。候选完成契约注册并报告应用启动成功后，内核切换业务路由、契约及已配置的端口。候选启动报错、退出或未能在期限内就绪时，更新失败并保留原服务代际。被拒绝的注册可在期限内重新提交。详见 [SDK 启动握手](../protocol/SDK_CONTRACT.md#application-startup-handshake)。
 
-- 该域**来自启动文件**（`--config` 起的内核）→ 重读启动文件，采用文件里的最新规格。文件里删掉了这个域，或文件读不出来 → 显式失败，旧代际保留。
-- 该域是**运行期动态接入**的（不在任何启动文件里）→ 用内存里的规格。
-- 内核压根没有启动文件（`--control-pipe` 模式）→ 用内存里的规格。
+目标没有活进程时，`update` 也要等注册、应用就绪和持久提交，成功时仍返回 `status:"started"` 和 `old_pid:null`。省略 `spec` 时采用上次提交的规格；首次失败且从未装配的域需要重新提交显式规格。
 
-进程接任后，控制面等本次关联声明得到存储结果再返回 `update`。候选失败沿用原回滚。正常接任后的遗漏或关联失效通过 `association_warnings` 和内核日志报告。每条告警有 `domain`、`reason` 和 `state`，可确定时附 `group_id`。新组没有建立时为 `not_declared`，无法确定时为 `unknown`。存储事务失败保留旧绑定和原业务数据，进程更新仍可成功。
+写入失败已确认回滚时，返回 `assembly_persistence_failed` 并保留旧规格；滚动更新的健康旧代际继续服务。提交结果不确定或提交后无法发布时，返回 `assembly_outcome_unknown` 或 `assembly_committed_runtime_failed`，停止受影响域，修复存储后重启实例，由数据库决定恢复规格。卸载先回收，再删记录；删除失败时域已停且仍登记，可重试 `detach`。
+
+进程接任后，控制面等本次关联声明得到存储结果再返回 `update`。候选失败沿用原回滚。正常接任后的遗漏或关联失效通过 `association_warnings` 和内核日志报告。每条告警有 `domain`、`reason` 和 `state`，可确定时附 `group_id`、`record_id`、`path` 和 `detail`。同一 Ready 的结果也沿原 IPC 管道送达声明域。新组没有建立时为 `not_declared`，无法确定时为 `unknown`。存储事务失败保留旧绑定和原业务数据，进程更新仍可成功。
 
 ### 3.4 `snapshot` 与 `list` 的区别
 
-`snapshot` 以 supervisor 的**已知域**为基准，刚 attach、还没 `register_handlers` 的域也在列表里（`status` 为 `spawning`）；`routes` 来自 router，所以未注册的域是空数组。`messages` 是观察流的事件计数（`emitted` / `dropped`），**不是**业务消息数——观察流有界且允许丢弃，所以两个数一起给。
+`snapshot` 以 supervisor 的**已知域**为基准，刚 attach、还没 `register_handlers` 的域也在列表里（`status` 为 `spawning`）；`routes` 来自 router，所以未注册的域是空数组。`messages.emitted` 是生命周期观察事件生成数，`messages.dropped` 是观察事件未能加入已选代际出口的次数。
+
+`attach` 在进程挂接后返回。异步故障使用回执的 `data.operation_id` 经 `kernel.logger.QueryLogs` 查询。同步失败在原回执的 `diagnostics` 提供阶段与操作 ID。定向 `snapshot` 返回当前挂接进程的操作 ID。字段和查询方法见[进程诊断](../capabilities/process-diagnostics.md)。
 
 ---
 
@@ -116,7 +114,7 @@ atelier-kernel handlers --builtin --target kernel.storage --message-type Storage
 
 Both discovery CLIs use an exact, case-sensitive `--message-type` filter. On matching targets, the directory lists only the selected literal type and the full view shows only that literal operation alongside any non-literal native frames or caller-defined operations. Directory capability flags remain visible. Other types do not select a target through a dispatcher fallback. Direct Control Pipe and SDK queries still return all operations of a matching contract.
 
-Full business text includes a request envelope built from the registered example and a command template for POSIX shells and PowerShell 7.3+ with Standard or Windows native argument passing. Replace `KERNEL_DB` with the selected running kernel's ledger path, or use `--config` with that instance's boot configuration. The same request can be built in JSON tools from the selected `contract.messages[]` entry's `message_type`, `example.params` and `example.data`. Review the operation before running the template. Built-in protocols have examples but have no business CLI invocation template.
+Full business text includes a request envelope built from the registered example and a command template for POSIX shells and PowerShell 7.3+ with Standard or Windows native argument passing. Replace `KERNEL_DB` with the selected running kernel's database path. The same request can be built in JSON tools from the selected `contract.messages[]` entry's `message_type`, `example.params` and `example.data`. Review the operation before running the template. Built-in protocols have examples but have no business CLI invocation template.
 
 **旧脚本迁移清单**
 
@@ -145,7 +143,7 @@ Full business text includes a request envelope built from the registered example
 
 ## 5. 连接语义
 
-- **有界并发**。每个控制端点最多同时服务 16 条会话。达到上限时，新连接可能在操作系统里等待，也可能返回连接忙或失败。已有会话正常断开后会释放名额，已接入的域继续运行。
+- **会话并发**。控制端点为接入的会话分别运行工作线程。连接等待与可用性沿用操作系统的命名端点语义。内核回收已断开的会话，并在关闭控制端点时等待工作线程结束。
 - **请求顺序**。同一会话按帧顺序返回响应。其他会话可以在滚动更新期间查询，或更新其他域。同域生命周期操作仍由 supervisor 串行执行。
 - **停机**。控制端点停止接入，读写等待中的会话关闭。已交给 supervisor 的操作按现有内核关闭流程收尾。Unix 控制宿主可用 SIGTERM 或 SIGINT 正常退出。
 - **每条连接独立握手**。`hello` 通过后同一连接后续帧无需携带令牌。令牌不符或未 `hello` 就发别的 op 会返回 `unauthorized` 并关闭该连接。

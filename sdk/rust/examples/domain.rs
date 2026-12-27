@@ -3,6 +3,8 @@ use serde_json::{Value, json};
 
 #[path = "support/strict_contract.rs"]
 mod strict_contract;
+#[path = "support/domain_events.rs"]
+mod domain_events;
 
 fn contract(purpose: &str, types: &[&str], data: (Value, Value), result: (Value, Value)) -> Value {
     let messages: Vec<_> = types.iter().map(|message_type| json!({
@@ -23,8 +25,10 @@ fn object(example: Value) -> (Value, Value) { (json!({"type": "object"}), exampl
 #[tokio::main]
 async fn main() -> Result<(),Box<dyn std::error::Error>>{
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some("--strict-contract-fixture") {
-        return strict_contract::run(args.collect()).await;
+    match args.next().as_deref() {
+        Some("--strict-contract-fixture") => return strict_contract::run(args.collect()).await,
+        Some("--domain-events-fixture") => return domain_events::run(args.collect()).await,
+        _ => {}
     }
     let domain=AtelierDomain::new("rust_sdk_test");
     domain.handler("echo", contract("Echo opaque JSON", &["echo", "Echo", "IntegrationTest"], opaque_json(), opaque_json()),|msg|async move{Ok(msg.data)});
@@ -51,11 +55,20 @@ async fn main() -> Result<(),Box<dyn std::error::Error>>{
         }
     });
     let d = domain.clone();
+    let association_observations = std::sync::Arc::new(std::sync::Mutex::new((Vec::new(), Vec::new())));
+    let observe_ready = association_observations.clone();
+    domain.on_ready_result(move |result| observe_ready.lock().unwrap().0.push(result));
+    let observe_event = association_observations.clone();
+    domain.on_domain_event(move |event| {
+        let observe_event = observe_event.clone();
+        async move { observe_event.lock().unwrap().1.push(event); }
+    });
     domain.handler(
         "association",
         contract("Exercise storage association methods", &["IntegrationTest"], opaque_json(), opaque_json()),
         move |msg| {
             let d = d.clone();
+            let association_observations = association_observations.clone();
             async move {
                 let input = msg.data;
                 let group_id = input["group"].as_str().unwrap_or_default();
@@ -67,6 +80,11 @@ async fn main() -> Result<(),Box<dyn std::error::Error>>{
                 };
                 let result = match input["op"].as_str() {
                     Some("query") => d.storage_association_query(group_id).await,
+                    Some("probe") => {
+                        let state = association_observations.lock().unwrap();
+                        return Ok(json!({"ready":state.0,"events":state.1}));
+                    }
+                    Some("delete") => d.storage_delete(json!({"record_id":record_id})).await,
                     Some("insert") => d.storage_insert_with_associations(
                         record_id, "associations", input["data"].clone(), true, options()?,
                     ).await,
@@ -132,6 +150,14 @@ async fn main() -> Result<(),Box<dyn std::error::Error>>{
         let error=|reason:String|DomainRequestError{status:"startup_failed".into(),data:json!({"reason":reason}),message_id:None};
         if mode=="bad"{return Err(error("intentional Rust startup failure".into()));}
         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        if let Ok(raw) = std::env::var("ATELIER_FIXTURE_ASSOCIATION_RECORD") {
+            let seed: Value = serde_json::from_str(&raw).map_err(|e|error(e.to_string()))?;
+            let id = seed["id"].as_str().unwrap();
+            if d.storage_query(json!({"record_id":id})).await?["items"].as_array().unwrap().is_empty() {
+                d.storage_insert(id, "associations", seed["data"].clone(), true).await?;
+            }
+            d.subscribe_domain_events().await?;
+        }
         if let Some(bindings)=d.bindings().as_object(){
             for ep in bindings.values(){
                 let host=ep["host"].as_str().unwrap();

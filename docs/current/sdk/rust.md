@@ -2,7 +2,7 @@
 独立 Cargo crate，单层 AtelierDomain、snake_case、Tokio 异步；不链接内核私有实现。
 
 ## 安装
-从 [v0.0.9 发行页](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9) 下载 `atelier-sdk-0.0.9.crate` 并核对 SHA-256。在域的 Cargo 项目中执行 `tar -xzf atelier-sdk-0.0.9.crate`，再声明 `atelier-sdk = { path = "atelier-sdk-0.0.9" }`。路径相对于使用方的 Cargo.toml。这不是 crates.io 安装项。开发时需要 Rust/Cargo，运行编译后的业务域无需额外语言运行时；kernel_boot.json 的 command 指向可执行文件。
+从 [v0.0.9 发行页](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9) 下载 `atelier-sdk-0.0.9.crate` 并核对 SHA-256。在域的 Cargo 项目中执行 `tar -xzf atelier-sdk-0.0.9.crate`，再声明 `atelier-sdk = { path = "atelier-sdk-0.0.9" }`。路径相对于使用方的 Cargo.toml。这不是 crates.io 安装项。开发时需要 Rust/Cargo，运行编译后的业务域无需额外语言运行时；单域进程规格的 `command` 指向可执行文件。
 
 以下示例使用包含处理器契约的内核和 SDK，另需 `serde_json = "1"` 和 `tokio = { version = "1", features = ["macros", "rt-multi-thread"] }`。
 
@@ -39,7 +39,7 @@ let result = domain.storage_query(serde_json::json!({"domain":"verifier","catego
 
 ## 原子数据关联
 
-有关启动声明、查询和条件写入参数，请见[原子数据关联](../capabilities/atomic-data-associations.md#sdk)。
+用 `run_with_associations` 传入本域 `StorageAssociationDeclaration`，在 Ready 前注册 `on_ready_result` 获取结果。有关查询和条件写入参数，请见[原子数据关联](../capabilities/atomic-data-associations.md#sdk)。
 
 ## 存储查询分页
 
@@ -65,6 +65,12 @@ Rust 不拦截 std::fs/tokio::fs，Drop 不自动归档。持久业务文件通�
 
 ## 验收
 [v0.0.9](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9) 已公开发行 SDK crate 和校验文件。支持的运行包平台见[分发指南](../operations/GITHUB_DISTRIBUTION.md)；实机测试范围以对应验收记录为准。
+
+## 流式结果（开发分支）
+
+调用 `request` 时可用 `RequestOptions::default().on_chunk(...)` 设置逐增量异步闭包。闭包完成后，SDK 才释放下一帧额度。处理器使用 `emit_stream` 并可通过 `msg.wait_cancelled()` 等待协作停止信号。
+
+会话双方订阅后，调用方可用 `open_session` 开启，通过同一 `request` 的 `RequestOptions::in_session` 提供会话 ID，再用 `close_session` 结束。 [会话与流式契约](../protocol/SDK_CONTRACT.md#handler-sessions-development)
 
 ## Handler discovery
 

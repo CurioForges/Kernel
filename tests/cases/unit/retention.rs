@@ -1,9 +1,8 @@
 //! Nonpersistent ledger retention acceptance.
 //!
-//! The nonpersistent ledger must stay bounded no matter how much history flows through it:
-//! completed `Volatile` / `Ephemeral` messages are never retained, `null` payloads must not
-//! escape the capacity accounting, and identity/session indexes must be reclaimed once the
-//! result has been published.
+//! Completed `Volatile` / `Ephemeral` messages leave the live ledger, including
+//! messages with a null payload. Settled Volatile submission identity remains in
+//! temporary generation history, and settled Ephemeral identity is reclaimed.
 
 use atelier_kernel::services::ledger::KernelLedger;
 use atelier_kernel::core::protocol::ContractStatus;
@@ -38,7 +37,7 @@ fn report(label: &str, ledger: &KernelLedger) -> Value {
     counts
 }
 
-/// 非持久账本不设 64MB 配额淘汰：在途 Ephemeral 由 MAX_LIVE 有界，到达终态即整体回收（含身份索引）。
+/// 非持久账本不设 64MB 配额淘汰：Ephemeral 在整组终态后回收身份。
 #[test]
 fn eviction_reclaims_identity_rows() {
     let ledger = KernelLedger::new();
@@ -67,10 +66,7 @@ fn eviction_reclaims_identity_rows() {
     assert_eq!(counts["resident_records"], 0, "{counts}");
     assert_eq!(counts["child_links"], 0, "{counts}");
     assert_eq!(counts["logical_groups"], 0, "{counts}");
-    assert!(
-        counts["submissions"].as_i64().unwrap() <= 2_048,
-        "{counts}"
-    );
+    assert_eq!(counts["submissions"].as_i64().unwrap(), 0);
 }
 
 /// 入口即终态的非持久消息（例如发往未注册目标的 Volatile）不得留在内存账本里。
@@ -95,9 +91,9 @@ fn terminal_at_ingress_volatile_does_not_leak() {
     assert_eq!(counts["volatile_records"], 0, "{counts}");
 }
 
-/// 一次 Ephemeral 查询完成，不能清掉其他来源用于重放的 Volatile 会话窗口。
+/// 一次 Ephemeral 查询完成，不能清掉其他来源用于重放的 Volatile 代际历史。
 #[test]
-fn ephemeral_completion_does_not_wipe_volatile_replay_window() {
+fn issue69_ephemeral_completion_does_not_wipe_volatile_history() {
     let ledger = KernelLedger::new();
     let (logical, ids, _) = ledger.allocate_submission("sender", 5, 1);
     ledger.record_initial_target_state(
@@ -145,7 +141,7 @@ fn ephemeral_completion_does_not_wipe_volatile_replay_window() {
     assert_eq!(
         ledger.allocate_submission("sender", 5, 1),
         (logical, ids, true),
-        "an unrelated ephemeral completion must not wipe the volatile replay window"
+        "an unrelated ephemeral completion must not wipe the volatile history"
     );
 }
 
@@ -161,10 +157,7 @@ fn volatile_history_does_not_grow_ledger() {
     }
     let counts = report("volatile final", &ledger);
     assert_eq!(counts["resident_records"], 0, "{counts}");
-    assert!(
-        counts["submissions"].as_i64().unwrap() <= 2_048,
-        "replay window must stay bounded: {counts}"
-    );
+    assert_eq!(counts["submissions"].as_i64().unwrap(), 0);
     assert_eq!(counts["child_links"], 0, "{counts}");
     assert_eq!(counts["logical_groups"], 0, "{counts}");
 }
@@ -178,10 +171,7 @@ fn null_data_messages_do_not_leak_capacity() {
     }
     let counts = report("null data final", &ledger);
     assert_eq!(counts["resident_records"], 0, "{counts}");
-    assert!(
-        counts["submissions"].as_i64().unwrap() <= 2_048,
-        "replay window must stay bounded: {counts}"
-    );
+    assert_eq!(counts["submissions"].as_i64().unwrap(), 0);
 }
 
 /// 在消息完成、回执发布后检查状态：不再需要的结果、身份、索引均被回收。
@@ -195,10 +185,7 @@ fn terminal_results_identities_indexes_are_reclaimed() {
     assert_eq!(counts["resident_records"], 0, "{counts}");
     assert_eq!(counts["child_links"], 0, "{counts}");
     assert_eq!(counts["logical_groups"], 0, "{counts}");
-    assert!(
-        counts["submissions"].as_i64().unwrap() <= 2_048,
-        "replay window must stay bounded: {counts}"
-    );
+    assert_eq!(counts["submissions"].as_i64().unwrap(), 0);
 }
 
 /// 持续运行并混合 Durable / Volatile / Ephemeral：非持久历史堆积不影响正常 Durable 投递。
@@ -215,10 +202,7 @@ fn mixed_policies_do_not_block_durable() {
     let counts = report("mixed final", &ledger);
     // 非持久历史不得堆积
     assert_eq!(counts["resident_records"], 0, "{counts}");
-    assert!(
-        counts["submissions"].as_i64().unwrap() <= 2_048,
-        "replay window must stay bounded: {counts}"
-    );
+    assert_eq!(counts["submissions"].as_i64().unwrap(), 0);
     // 混合压力之后，Durable 仍然可以正常投递
     let (logical, ids, _) = ledger.allocate_submission("sender", 999_999, 1);
     ledger.record_initial_target_state(

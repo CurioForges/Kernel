@@ -31,7 +31,7 @@ impl DomainLauncher {
                             if let Err(mpsc::SendError(Ok((mut child, mut tree)))) =
                                 reply.send(spawn_group(cmd))
                             {
-                                tree.terminate();
+                                let _ = tree.terminate();
                                 let _ = child.wait();
                             }
                         }

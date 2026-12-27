@@ -156,6 +156,12 @@
     "capabilities/domain-state-observation.md"
   ],
   [
+    "Guides",
+    "domain-events",
+    "Directed domain events",
+    "capabilities/domain-events.md"
+  ],
+  [
     "Reference",
     "message-identity",
     "Message identity",

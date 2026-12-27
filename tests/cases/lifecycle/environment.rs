@@ -1,4 +1,4 @@
-use atelier_kernel::{AtelierKernel, DomainProcessSpec, DomainStatus, KernelBootConfig};
+use atelier_kernel::{AtelierKernel, DomainProcessSpec, DomainStatus};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -95,8 +95,6 @@ fn defaults_and_invalid_environment_are_checked_before_spawn() {
         let spec: DomainProcessSpec = serde_json::from_value(v.clone()).unwrap();
         let k = AtelierKernel::new_in_memory().unwrap();
         assert!(k.spawn_process_domain(spec).is_err());
-        let config: KernelBootConfig = serde_json::from_value(json!({"domains":[v]})).unwrap();
-        assert!(config.validate("probe.json").is_err());
     }
     let mut v = base;
     v["env"] = json!({"Path":"a","PATH":"b"});
@@ -120,10 +118,8 @@ fn boot_manual_restart_and_saved_spec_preserve_environment_without_parent_mutati
         if cfg!(windows) { ';' } else { ':' }
     );
     s.env.insert("PATH".into(), path.clone());
-    let config: KernelBootConfig = serde_json::from_value(json!({"domains":[s.clone()]})).unwrap();
-    let results = k.supervisor().boot_from_config(&config);
-    let first = results[0].1.as_ref().unwrap();
-    let a = report(&root, *first);
+    let first = k.spawn_process_domain(s.clone()).unwrap();
+    let a = report(&root, first);
     ready(&k);
     assert_eq!(a["custom"], "literal $HOME ~ 权重=ok");
     assert_eq!(a["empty"], "");
@@ -143,7 +139,7 @@ fn boot_manual_restart_and_saved_spec_preserve_environment_without_parent_mutati
     assert!(in_pipe.starts_with(&pipe_prefix), "{in_pipe:?} vs {pipe_prefix:?}");
     assert!(out_pipe.starts_with(&pipe_prefix), "{out_pipe:?} vs {pipe_prefix:?}");
     let next = k.supervisor().respawn_domain("env_probe").unwrap();
-    assert_ne!(*first, next);
+    assert_ne!(first, next);
     assert_eq!(report(&root, next)["custom"], a["custom"]);
     ready(&k);
     k.supervisor().stop_process_domain("env_probe");
@@ -221,13 +217,7 @@ fn successful_update_and_failed_candidate_keep_correct_environment() {
 fn stale_parent_ipc_mode_is_not_inherited_by_unix_domain() {
     use std::process::{Command, Stdio};
     let root = work();
-    let config = root.join("boot.json");
-    std::fs::write(
-        &config,
-        json!({"db_path":root.join("probe.db"),"web_ui_enabled":false,"domains":[spec(&root)]})
-            .to_string(),
-    )
-    .unwrap();
+    let pipe = format!("probe-{}", uuid::Uuid::new_v4().simple());
     struct Host(std::process::Child);
     impl Drop for Host {
         fn drop(&mut self) {
@@ -237,7 +227,8 @@ fn stale_parent_ipc_mode_is_not_inherited_by_unix_domain() {
     }
     let _host = Host(
         Command::new(env!("CARGO_BIN_EXE_atelier-kernel"))
-            .args(["--headless", "--config", config.to_str().unwrap()])
+            .args(["--control-pipe", &pipe, "--db", "probe.db", "--root", "files"])
+            .current_dir(&root)
             .env("ATELIER_IPC_HANDLE_MODE", "win32")
             .env("ATELIER_IPC_READ_FD", "12345")
             .env("ATELIER_IPC_WRITE_FD", "12346")
@@ -247,16 +238,15 @@ fn stale_parent_ipc_mode_is_not_inherited_by_unix_domain() {
             .spawn()
             .unwrap(),
     );
+    let mut control = super::control_detach::ControlClient::for_host(&pipe);
+    assert_eq!(control.call("attach", json!({"spec":spec(&root)}))["ok"], true);
     let deadline = Instant::now() + Duration::from_secs(8);
     let file = loop {
         if let Some(file) = std::fs::read_dir(&root)
             .unwrap()
             .filter_map(Result::ok)
             .map(|e| e.path())
-            .find(|p| {
-                p.extension().is_some_and(|ext| ext == "json")
-                    && p.file_name().unwrap() != "boot.json"
-            })
+            .find(|p| p.extension().is_some_and(|ext| ext == "json"))
         {
             break file;
         }
@@ -270,57 +260,37 @@ fn stale_parent_ipc_mode_is_not_inherited_by_unix_domain() {
 }
 
 #[test]
-fn rolling_update_rereads_boot_file_and_rejects_invalid_or_missing_entry_without_stopping_old() {
+fn rolling_update_and_recovery_use_the_last_committed_spec() {
     let root = work();
-    let path = root.join("kernel_boot.json");
+    let db = root.join("kernel.db");
     let original = spec(&root);
-    let write_config = |s: &DomainProcessSpec| {
-        std::fs::write(&path, serde_json::to_vec(&json!({"domains":[s]})).unwrap()).unwrap();
-    };
-    write_config(&original);
-    let cfg = KernelBootConfig::load_from_file(&path).unwrap();
-    let k = AtelierKernel::new_in_memory().unwrap();
-    for (_, result) in k.supervisor().boot_from_config(&cfg) {
-        result.unwrap();
-    }
+    let k = AtelierKernel::open_with_db(&db).unwrap();
+    let old = k.spawn_process_domain(original.clone()).unwrap();
     ready(&k);
-    let old = k.supervisor().get_pid("env_probe").unwrap();
     let mut changed = original.clone();
     changed
         .env
-        .insert("ENV_PROBE_VALUE".into(), "from latest boot file".into());
-    write_config(&changed);
+        .insert("ENV_PROBE_VALUE".into(), "committed update".into());
     let result = k
         .supervisor()
-        .update_process_domain("env_probe", None, None, Duration::from_secs(5))
+        .update_process_domain("env_probe", Some(changed.clone()), None, Duration::from_secs(5))
         .unwrap();
     assert_ne!(old, result.new_pid);
     assert_eq!(
         report(&root, result.new_pid)["custom"],
-        "from latest boot file"
+        "committed update"
     );
-    let current = result.new_pid;
-    for content in ["{invalid", "{\"domains\":[]}"] {
-        std::fs::write(&path, content).unwrap();
-        assert!(
-            k.supervisor()
-                .update_process_domain("env_probe", None, None, Duration::from_secs(5))
-                .is_err()
-        );
-        assert_eq!(k.supervisor().get_pid("env_probe"), Some(current));
-    }
-    std::fs::remove_file(&path).unwrap();
-    assert!(
-        k.supervisor()
-            .update_process_domain("env_probe", None, None, Duration::from_secs(5))
-            .is_err()
-    );
-    assert_eq!(k.supervisor().get_pid("env_probe"), Some(current));
-    // Explicit caller specifications still override the file, including when it is absent.
-    let explicit = k
-        .supervisor()
-        .update_process_domain("env_probe", Some(original), None, Duration::from_secs(5))
-        .unwrap();
-    assert_ne!(explicit.new_pid, current);
+    let mut bad = changed.clone();
+    bad.env.insert("ENV_PROBE_REGISTER".into(), "no".into());
+    assert!(k.supervisor().update_process_domain("env_probe", Some(bad), None, Duration::from_millis(200)).is_err());
+    assert_eq!(k.supervisor().get_pid("env_probe"), Some(result.new_pid));
+    drop(k);
+
+    let k = AtelierKernel::open_with_db(&db).unwrap();
+    ready(&k);
+    let restored = k.supervisor().get_pid("env_probe").unwrap();
+    assert_eq!(report(&root, restored)["custom"], "committed update");
+    let reused = k.supervisor().update_process_domain("env_probe", None, None, Duration::from_secs(5)).unwrap();
+    assert_eq!(report(&root, reused.new_pid)["custom"], "committed update");
     k.supervisor().stop_process_domain("env_probe");
 }

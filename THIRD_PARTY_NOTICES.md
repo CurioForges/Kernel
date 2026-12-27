@@ -33,7 +33,6 @@ each crate's notices and separately bundled native code before the next release.
 | allocator-api2 | 0.2.21 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a |
 | ar_archive_writer | 0.5.3 | Apache-2.0 WITH LLVM-exception | b3ab415c1713 |
 | arrayvec | 0.7.8 | MIT OR Apache-2.0 | 954f335b8baf, 92c666480f81 |
-| ascii | 1.1.0 | Apache-2.0 OR MIT | e07c56fea52c, 46684c22dcda |
 | attribute-derive | 0.11.0 | MIT OR Apache-2.0 | 1aafbb76ce1d, 68708793d1ff |
 | attribute-derive-macro | 0.11.0 | MIT | c3a6f1c4421d |
 | autocfg | 1.5.1 | Apache-2.0 OR MIT | 954f335b8baf, 99afaa30c178 |
@@ -50,7 +49,6 @@ each crate's notices and separately bundled native code before the next release.
 | cfg-if | 1.0.5 | MIT OR Apache-2.0 | 954f335b8baf, 84e1bbfebd74 |
 | char_str | 0.0.4 | MIT | c8aa62424461 |
 | chrono | 0.4.45 | MIT OR Apache-2.0 | ce4a94c006fa |
-| chunked_transfer | 1.5.0 | MIT OR Apache-2.0 | 954f335b8baf, 60a4acac640f |
 | collection_literals | 1.0.3 | MIT | e0c0fbf3aa50 |
 | compact_str | 0.10.0 | MIT | 66316831909c |
 | core-foundation-sys | 0.8.7 | MIT OR Apache-2.0 | 954f335b8baf, 3bfacc197ff2 |
@@ -82,7 +80,6 @@ each crate's notices and separately bundled native code before the next release.
 | hashlink | 0.12.2 | MIT OR Apache-2.0 | 7e1b38c60796, e915669a595b |
 | heck | 0.5.0 | MIT OR Apache-2.0 | 954f335b8baf, 033a9383ff21 |
 | hmac | 0.12.1 | MIT OR Apache-2.0 | e8541ea93f02, 9c5127ab88e8 |
-| httpdate | 1.0.3 | MIT OR Apache-2.0 | 793b7448f5be, 8ee77b53f701 |
 | iana-time-zone | 0.1.65 | MIT OR Apache-2.0 | 793420c92f3c, 3444712f3370 |
 | icu_collections | 2.4.0 | Unicode-3.0 | cde87abe221f |
 | icu_locale_core | 2.4.0 | Unicode-3.0 | cde87abe221f |
@@ -101,7 +98,7 @@ each crate's notices and separately bundled native code before the next release.
 | jsonschema-regex | 0.66.0 | MIT | 19c8b10a10ca |
 | jsonschema-value | 0.66.0 | MIT | 19c8b10a10ca |
 | libc | 0.2.190 | MIT OR Apache-2.0 | 85ad950cce87, c96302294382 |
-| libsqlite3-sys | 0.38.2 | MIT | 6061b8ea5b16 |
+| libsqlite3-sys | 0.39.1 | MIT | 6061b8ea5b16 |
 | litemap | 0.8.3 | Unicode-3.0 | cde87abe221f |
 | lock_api | 0.4.14 | MIT OR Apache-2.0 | 954f335b8baf, 8d1f81ea4e87 |
 | log | 0.4.34 | MIT OR Apache-2.0 | 954f335b8baf, 14435fbcd271 |
@@ -167,7 +164,7 @@ each crate's notices and separately bundled native code before the next release.
 | ruff_python_trivia | 0.0.15 | MIT | aaa18222a108 |
 | ruff_source_file | 0.0.15 | MIT | aaa18222a108 |
 | ruff_text_size | 0.0.15 | MIT | aaa18222a108 |
-| rusqlite | 0.40.2 | MIT | 6061b8ea5b16 |
+| rusqlite | 0.41.1 | MIT | 6061b8ea5b16 |
 | rustc-hash | 2.1.3 | Apache-2.0 OR MIT | 85ad950cce87, 30fefc3a7d6a |
 | rustversion | 1.0.23 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a |
 | ryu | 1.0.23 | Apache-2.0 OR BSL-1.0 | 85ad950cce87, 8d8291caf1ce |
@@ -196,7 +193,6 @@ each crate's notices and separately bundled native code before the next release.
 | thin-vec | 0.2.21 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a |
 | thiserror-impl | 2.0.21 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a |
-| tiny_http | 0.12.0 | MIT OR Apache-2.0 | 954f335b8baf, 4f6ec25394d4 |
 | tinystr | 0.8.5 | Unicode-3.0 | cde87abe221f |
 | tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT | 283ea6cc2997, bccaa8b6c09f, 943f36fd309f |
 | typenum | 1.20.1 | MIT OR Apache-2.0 | db11fec99467, 65dc2a869ff7, 87ebb37988ef |

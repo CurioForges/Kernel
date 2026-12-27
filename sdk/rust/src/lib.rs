@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet},
     future::Future,
     io,
     pin::Pin,
@@ -14,10 +14,47 @@ use tokio::{
     sync::{mpsc, oneshot, watch},
 };
 
-const ORPHAN_LIMIT: usize = 4096;
+const MAX_IPC_FRAME: usize = 16 * 1024 * 1024;
 // One serialized transport buffer; no business admission quota or drop-on-full policy.
 const WRITE_BUFFER: usize = 1;
-struct Outbound { frame: Value, written: Option<oneshot::Sender<()>> }
+enum OutboundFrame {
+    Json(Value),
+    Encoded(Vec<u8>),
+}
+
+struct Outbound {
+    frame: OutboundFrame,
+    written: Option<oneshot::Sender<()>>,
+}
+
+impl Outbound {
+    fn encode(&mut self) -> serde_json::Result<Vec<u8>> {
+        let frame = match &mut self.frame {
+            OutboundFrame::Json(frame) => frame,
+            OutboundFrame::Encoded(bytes) => return Ok(std::mem::take(bytes)),
+        };
+        let mut bytes = serde_json::to_vec(&*frame)?;
+        let actual_bytes = bytes.len() + 1;
+        if actual_bytes > MAX_IPC_FRAME
+            && frame["frame_type"] == "receipt"
+            && matches!(
+                frame["status"].as_str(),
+                Some("completed" | "execution_failed")
+            )
+        {
+            frame["status"] = json!("execution_failed");
+            frame["data"] = json!({
+                "error": "response_too_large",
+                "actual_bytes": actual_bytes,
+                "limit_bytes": MAX_IPC_FRAME,
+            });
+            bytes.clear();
+            serde_json::to_writer(&mut bytes, frame)?;
+        }
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+}
 type Result<T> = std::result::Result<T, DomainRequestError>;
 type FutureResult = Pin<Box<dyn Future<Output = HandlerResult> + Send>>;
 type Handler = Arc<dyn Fn(Message) -> FutureResult + Send + Sync>;
@@ -57,6 +94,59 @@ pub struct Message {
     pub source_domain: String,
     #[serde(default)] pub params: Value,
     #[serde(default)] pub data: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub session: Option<SessionContext>,
+    #[serde(skip)] cancellation: Option<watch::Receiver<Option<Value>>>,
+}
+
+impl Message {
+    /// Wait for the kernel to cancel this stream. None means the stream is unavailable.
+    pub async fn wait_cancelled(&self) -> Option<Value> {
+        let mut cancellation = self.cancellation.clone()?;
+        let details = cancellation.wait_for(Option::is_some).await.ok()?;
+        details.clone()
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct SessionContext {
+    pub session_id: String,
+    pub opening: bool,
+}
+
+type ChunkConsumer<'a> = Box<dyn FnMut(Value) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> + Send + 'a>;
+
+#[derive(Default)]
+pub struct RequestOptions<'a> {
+    pub timeout: Option<Duration>,
+    session: Option<Value>,
+    on_chunk: Option<ChunkConsumer<'a>>,
+}
+
+impl<'a> RequestOptions<'a> {
+    pub fn in_session(mut self, session_id: impl Into<String>) -> Self {
+        self.session = Some(json!({"operation": "call", "session_id": session_id.into()}));
+        self
+    }
+
+    pub fn opening_session(mut self) -> Self {
+        self.session = Some(json!({"operation": "open"}));
+        self
+    }
+
+    pub fn on_chunk<F, Fut>(mut self, mut consume: F) -> Self
+    where
+        F: FnMut(Value) -> Fut + Send + 'a,
+        Fut: Future<Output = ()> + Send + 'a,
+    {
+        self.on_chunk = Some(Box::new(move |value| Box::pin(consume(value))));
+        self
+    }
+}
+
+impl From<Option<Duration>> for RequestOptions<'_> {
+    fn from(timeout: Option<Duration>) -> Self {
+        Self { timeout, ..Self::default() }
+    }
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Receipt {
@@ -93,15 +183,29 @@ type ReceiptResult = Result<Receipt>;
 struct Submission {
     targets: Vec<String>,
     ids: HashMap<String, String>,
-    tx: watch::Sender<Option<SubmissionResult>>,
-    orphan: bool,
+    tx: Option<watch::Sender<Option<SubmissionResult>>>,
 }
 struct Entry {
     target: String,
     tx: watch::Sender<Option<ReceiptResult>>,
     waiters: usize,
     consumed: bool,
+    orphan: bool,
 }
+
+#[derive(Deserialize)]
+struct StreamItem {
+    index: u64,
+    data: Value,
+}
+
+#[derive(Default)]
+struct StreamProducer {
+    next_index: tokio::sync::Mutex<u64>,
+    cancellation: watch::Sender<Option<Value>>,
+    credit: Mutex<Option<(u64, oneshot::Sender<()>)>>,
+}
+
 #[derive(Default)]
 struct State {
     next_seq: u64,
@@ -109,8 +213,10 @@ struct State {
     started: bool,
     closed: bool,
     pending: HashMap<u64, Submission>,
-    orphans: VecDeque<u64>,
+    orphans: usize,
     results: HashMap<String, Entry>,
+    stream_consumers: HashMap<u64, mpsc::Sender<StreamItem>>,
+    stream_producers: HashMap<String, Arc<StreamProducer>>,
     stats: TransportStats,
 }
 #[derive(Default)]
@@ -128,21 +234,24 @@ struct Inner {
 #[derive(Clone)]
 pub struct AtelierDomain(Arc<Inner>);
 
-struct SubmissionGuard { domain: AtelierDomain, seq: u64 }
+struct SubmissionGuard { domain: AtelierDomain, seq: u64, returned_ids: bool }
 impl Drop for SubmissionGuard {
     fn drop(&mut self) {
         let mut s = self.domain.0.state.lock().unwrap();
-        if let Some(p) = s.pending.get_mut(&self.seq) {
-            if p.orphan { return; }
-            p.orphan = true;
-            s.orphans.push_back(self.seq);
-            while s.orphans.len() > ORPHAN_LIMIT {
-                if let Some(seq) = s.orphans.pop_front() {
-                    if s.pending.remove(&seq).is_some() {
-                        s.stats.dropped_orphan_receipts += 1;
-                    }
+        let Some(mut submission) = s.pending.remove(&self.seq) else { return; };
+        if self.returned_ids { return; }
+        for id in submission.ids.values() {
+            if let Some(entry) = s.results.get_mut(id) {
+                entry.orphan = true;
+                if entry.waiters == 0 && entry.tx.borrow().is_some() {
+                    s.results.remove(id);
                 }
             }
+        }
+        if submission.ids.len() < submission.targets.len() {
+            submission.tx = None;
+            s.pending.insert(self.seq, submission);
+            s.orphans += 1;
         }
     }
 }
@@ -153,7 +262,7 @@ impl Drop for WaitGuard {
         if let Some(e) = s.results.get_mut(&self.id) {
             e.waiters -= 1;
             e.consumed |= self.observed;
-            if e.waiters == 0 && e.consumed {
+            if e.waiters == 0 && (e.consumed || (e.orphan && e.tx.borrow().is_some())) {
                 s.results.remove(&self.id);
             }
         }
@@ -162,6 +271,41 @@ impl Drop for WaitGuard {
 struct RunGuard(AtelierDomain);
 impl Drop for RunGuard {
     fn drop(&mut self) { self.0.close_transport("run ended", false); }
+}
+
+struct RequestGuard(AtelierDomain, String);
+impl Drop for RequestGuard {
+    fn drop(&mut self) {
+        let _ = self.0.forget_result(&self.1);
+    }
+}
+
+struct InvocationGuard {
+    domain: AtelierDomain,
+    seq: Option<u64>,
+    terminal: bool,
+}
+
+struct InvocationSubmission<'a> {
+    seq: Option<&'a mut Option<u64>>,
+    chunks: Option<mpsc::Sender<StreamItem>>,
+    session: Option<Value>,
+}
+
+impl Drop for InvocationGuard {
+    fn drop(&mut self) {
+        if let Some(seq) = self.seq {
+            self.domain.0.state.lock().unwrap().stream_consumers.remove(&seq);
+            if !self.terminal {
+                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                    let domain = self.domain.clone();
+                    runtime.spawn(async move {
+                        let _ = domain.write_frame(json!({"frame_type": "cancel_invocation", "seq": seq})).await;
+                    });
+                }
+            }
+        }
+    }
 }
 async fn wait_value<T: Clone>(mut rx: watch::Receiver<Option<Result<T>>>, timeout: Option<Duration>) -> Result<T> {
     let wait = async {
@@ -221,6 +365,20 @@ impl AtelierDomain {
     pub fn on_notify(&self, f: impl Fn(Value)+Send+Sync+'static) { self.on("notify", f); }
     /// Append a local observation callback. Set it before subscribing to receive the initial domain-state snapshot.
     pub fn on_observation(&self, f: impl Fn(Value)+Send+Sync+'static) { self.on("observation", f); }
+    /// Register before subscribing. Callback futures run independently of frame receipt.
+    pub fn on_domain_event<F, Fut>(&self, f: F)
+    where
+        F: Fn(Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.on("domain_event", move |event| {
+            tokio::spawn(f(event));
+        });
+    }
+    /// Listen for this generation's Ready association result without blocking startup.
+    pub fn on_ready_result(&self, f: impl Fn(Value) + Send + Sync + 'static) {
+        self.on("ready_result", f);
+    }
     /// Append a local telemetry callback. Use subscribe_telemetry to start delivery.
     pub fn on_telemetry(&self, f: impl Fn(Value)+Send+Sync+'static) { self.on("telemetry", f); }
     fn emit(&self, kind: &str, value: Value) {
@@ -233,8 +391,8 @@ impl AtelierDomain {
     pub fn stats(&self) -> TransportStats {
         let s = self.0.state.lock().unwrap();
         let mut t = s.stats.clone();
-        t.pending = s.pending.len() - s.orphans.len();
-        t.orphans = s.orphans.len();
+        t.pending = s.pending.len() - s.orphans;
+        t.orphans = s.orphans;
         t.results = s.results.len();
         t
     }
@@ -261,6 +419,10 @@ impl AtelierDomain {
         permit.map_err(|_|Self::reject_write(&mut self.0.state.lock().unwrap()))
     }
     async fn write_frame(&self, frame: Value) -> Result<()> {
+        self.write_outbound(OutboundFrame::Json(frame)).await
+    }
+
+    async fn write_outbound(&self, frame: OutboundFrame) -> Result<()> {
         let permit = self.write_permit(None).await?;
         let (tx,rx)=oneshot::channel();
         {
@@ -279,10 +441,21 @@ impl AtelierDomain {
     /// Return message IDs in deduplicated target order. An empty target list is invalid_request.
     /// The timeout covers both enqueue and initial receipts. None sets no deadline.
     pub async fn send_many(&self, targets: &[&str], message_type: &str, params: Value, data: Value, timeout: Option<Duration>) -> Result<Vec<String>> {
-        let mut names = Vec::new();
-        for t in targets {
-            if !names.iter().any(|n: &String| n.as_str() == *t) { names.push((*t).to_owned()); }
-        }
+        self.submit(targets, message_type, params, data, timeout, None).await
+    }
+
+    async fn submit(
+        &self,
+        targets: &[&str],
+        message_type: &str,
+        params: Value,
+        data: Value,
+        timeout: Option<Duration>,
+        invocation: Option<InvocationSubmission<'_>>,
+    ) -> Result<Vec<String>> {
+        let mut seen = HashSet::new();
+        let names: Vec<_> = targets.iter().copied().filter(|target| seen.insert(*target))
+            .map(str::to_owned).collect();
         if names.is_empty() {
             return Err(DomainRequestError::local("invalid_request", json!({"reason":"targets required"})));
         }
@@ -294,14 +467,31 @@ impl AtelierDomain {
             if s.closed { return Err(Self::reject_write(&mut s)); }
             let seq = s.next_seq;
             s.next_seq += 1;
-            let frame=json!({"frame_type":"send","seq":seq,"targets":names,"message_type":message_type,"params":params,"data":data});
-            s.pending.insert(seq, Submission { targets:names, ids:HashMap::new(), tx, orphan:false });
-            permit.send(Outbound{frame,written:None});
+            let mut frame = json!({
+                "frame_type": "send", "seq": seq, "targets": names,
+                "message_type": message_type, "params": params, "data": data,
+            });
+            if let Some(invocation) = invocation {
+                if let Some(tracking) = invocation.seq {
+                    *tracking = Some(seq);
+                }
+                if let Some(chunks) = invocation.chunks {
+                    s.stream_consumers.insert(seq, chunks);
+                    frame["accepts_stream"] = json!(true);
+                }
+                if let Some(session) = invocation.session {
+                    frame["session"] = session;
+                }
+            }
+            s.pending.insert(seq, Submission { targets:names, ids:HashMap::new(), tx:Some(tx) });
+            permit.send(Outbound { frame: OutboundFrame::Json(frame), written: None });
             seq
         };
-        let _guard = SubmissionGuard { domain:self.clone(), seq };
+        let mut guard = SubmissionGuard { domain:self.clone(), seq, returned_ids:false };
         // Once queued, delivery may be uncertain on timeout. Never authorize a blind resend.
-        wait_value(rx, timeout.map(|t|t.saturating_sub(started.elapsed()))).await
+        let result = wait_value(rx, timeout.map(|t|t.saturating_sub(started.elapsed()))).await;
+        guard.returned_ids = result.is_ok();
+        result
     }
     /// Return the completed receipt or DomainRequestError for an unknown ID or failed terminal receipt.
     /// None sets no deadline. A local timeout keeps the result available for a later wait.
@@ -344,20 +534,106 @@ impl AtelierDomain {
     /// Releases its local result slot on exit.
     /// The supplied duration applies separately to submission and the terminal wait.
     /// Use send and wait_result separately when a later wait is needed after a local timeout.
-    pub async fn request(&self, target: &str, message_type: &str, params: Value, data: Value, timeout: Option<Duration>) -> Result<Receipt> {
-        let id = self.send(target,message_type,params,data,timeout).await?;
-        // request owns its result. As in Python/Node, callers who need late receipts
-        // should use send + wait_result instead.
-        struct RequestGuard(AtelierDomain,String);
-        impl Drop for RequestGuard {
-            fn drop(&mut self) { let _=self.0.forget_result(&self.1); }
-        }
-        let _guard=RequestGuard(self.clone(),id.clone());
-        self.wait_result(&id,timeout).await.map_err(|mut e|{
-            if e.message_id.is_none(){ e.message_id=Some(id); }
-            e
+    pub async fn request<'a>(
+        &self, target: &str, message_type: &str, params: Value, data: Value,
+        options: impl Into<RequestOptions<'a>>,
+    ) -> Result<Receipt> {
+        let RequestOptions { timeout, session, mut on_chunk } = options.into();
+        let interaction = on_chunk.is_some() || session.as_ref().is_some_and(|s| s["operation"] != "close");
+        let mut invocation = InvocationGuard { domain: self.clone(), seq: None, terminal: !interaction };
+        let (chunks, mut increments) = match on_chunk {
+            Some(_) => {
+                let (tx, rx) = mpsc::channel(1);
+                (Some(tx), Some(rx))
+            }
+            None => (None, None),
+        };
+        let id = self.submit(&[target], message_type, params, data, timeout, Some(InvocationSubmission {
+            seq: interaction.then_some(&mut invocation.seq), chunks, session,
+        })).await?.remove(0);
+        let _request = RequestGuard(self.clone(), id.clone());
+        let terminal = self.wait_result(&id, timeout);
+        tokio::pin!(terminal);
+        let result = if let (Some(consume), Some(rx)) = (&mut on_chunk, &mut increments) {
+            loop {
+                let item = tokio::select! {
+                    biased;
+                    result = &mut terminal => break result,
+                    item = rx.recv() => match item {
+                        Some(item) => item,
+                        None => break terminal.await,
+                    },
+                };
+                tokio::select! {
+                    biased;
+                    result = &mut terminal => break result,
+                    () = consume(item.data) => {}
+                }
+                self.write_frame(json!({
+                    "frame_type": "stream_credit", "message_id": id, "index": item.index,
+                })).await?;
+            }
+        } else {
+            terminal.await
+        };
+        invocation.terminal |= !matches!(&result, Err(error) if error.status == "local_timeout");
+        result.map_err(|mut error| {
+            if error.message_id.is_none() {
+                error.message_id = Some(id.clone());
+            }
+            error
         })
     }
+
+    /// Open a session and return the completed receipt containing its ID.
+    pub async fn open_session(&self, target: &str, message_type: &str, params: Value, data: Value) -> Result<Receipt> {
+        self.request(target, message_type, params, data, RequestOptions::default().opening_session()).await
+    }
+
+    /// Close the session. An already absent session returns a completed receipt.
+    pub async fn close_session(&self, target: &str, session_id: &str) -> Result<Receipt> {
+        let options = RequestOptions {
+            session: Some(json!({"operation": "close", "session_id": session_id})),
+            ..RequestOptions::default()
+        };
+        self.request(target, "SessionClose", json!({}), json!({}), options).await
+    }
+
+    /// Emit an increment from a streaming handler and wait for the caller to consume it.
+    pub async fn emit_stream(
+        &self, message_id: &str, data: Value,
+    ) -> std::result::Result<(), DomainExecutionFailed> {
+        let producer = self.0.state.lock().unwrap().stream_producers.get(message_id).cloned()
+            .ok_or_else(|| DomainExecutionFailed(json!({"error": "no_active_result_stream"})))?;
+        let mut index = producer.next_index.lock().await;
+        let frame = json!({
+            "frame_type": "stream_chunk", "message_id": message_id, "index": *index, "data": data,
+        });
+        let mut bytes = serde_json::to_vec(&frame).expect("serialize JSON stream item");
+        bytes.push(b'\n');
+        if bytes.len() > MAX_IPC_FRAME {
+            return Err(DomainExecutionFailed(json!({
+                "error": "response_too_large", "actual_bytes": bytes.len(), "limit_bytes": MAX_IPC_FRAME,
+            })));
+        }
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut credit = producer.credit.lock().unwrap();
+            if let Some(details) = producer.cancellation.borrow().as_ref() {
+                return Err(DomainExecutionFailed(details.clone()));
+            }
+            *credit = Some((*index, tx));
+        }
+        self.write_outbound(OutboundFrame::Encoded(bytes)).await?;
+        if rx.await.is_err() {
+            let details = producer.cancellation.borrow().clone()
+                .unwrap_or_else(|| json!({"error": "stream_transport_closed"}));
+            return Err(DomainExecutionFailed(details));
+        }
+        *index += 1;
+        Ok(())
+    }
+
     /// Write a receipt frame and await transport write confirmation. Returns a transport error if the frame cannot be written.
     pub async fn report_receipt(&self, id: &str, target: &str, status: &str, data: Value) -> Result<()> {
         self.write_frame(json!({"frame_type":"receipt","message_id":id,"target":target,"status":status,"data":data})).await
@@ -369,29 +645,39 @@ impl AtelierDomain {
         }
         let mut claimed = false;
         if let Some(seq) = r.seq {
-            let mut finished = false;
+            let mut orphan = false;
+            let mut orphan_complete = false;
             if let Some(p) = s.pending.get_mut(&seq) {
                 if p.targets.contains(&r.target) && !p.ids.contains_key(&r.target) {
                     p.ids.insert(r.target.clone(),r.message_id.clone());
                     claimed = true;
-                    finished = p.ids.len() == p.targets.len();
+                    orphan = p.tx.is_none();
+                    if p.ids.len() == p.targets.len() {
+                        if let Some(tx) = &p.tx {
+                            let ids = p.targets.iter().map(|target| p.ids[target].clone()).collect();
+                            tx.send_replace(Some(Ok(ids)));
+                        } else {
+                            orphan_complete = true;
+                        }
+                    }
                 }
             }
             if claimed {
                 let (tx,_) = watch::channel(None);
-                s.results.insert(r.message_id.clone(), Entry { target:r.target.clone(),tx,waiters:0,consumed:false });
+                s.results.insert(r.message_id.clone(), Entry { target:r.target.clone(),tx,waiters:0,consumed:false,orphan });
             }
-            if finished {
-                if let Some(p) = s.pending.remove(&seq) {
-                    let ids = p.targets.iter().map(|t| p.ids[t].clone()).collect();
-                    p.tx.send_replace(Some(Ok(ids)));
-                    s.orphans.retain(|v| *v != seq);
-                }
+            if orphan_complete {
+                s.pending.remove(&seq);
+                s.orphans -= 1;
             }
         }
         if let Some(e) = s.results.get(&r.message_id) {
             if e.target == r.target && terminal(&r.status) && e.tx.borrow().is_none() {
-                e.tx.send_replace(Some(Ok(r)));
+                if e.orphan && e.waiters == 0 {
+                    s.results.remove(&r.message_id);
+                } else {
+                    e.tx.send_replace(Some(Ok(r)));
+                }
             }
         } else if !claimed {
             s.stats.unmatched_receipts += 1;
@@ -404,8 +690,16 @@ impl AtelierDomain {
         s.stats.transport_closed = failure;
         s.writer.take();
         let err = DomainRequestError::local("transport_closed", json!({"submitted":true,"reason":reason}));
-        for (_,p) in s.pending.drain() { p.tx.send_replace(Some(Err(err.clone()))); }
-        s.orphans.clear();
+        for (_,p) in s.pending.drain() {
+            if let Some(tx) = p.tx.filter(|tx| tx.borrow().is_none()) {
+                tx.send_replace(Some(Err(err.clone())));
+            }
+        }
+        s.orphans = 0;
+        s.stream_consumers.clear();
+        for (_, producer) in s.stream_producers.drain() {
+            producer.credit.lock().unwrap().take();
+        }
         for (_,e) in s.results.drain() {
             if e.tx.borrow().is_none() { e.tx.send_replace(Some(Err(err.clone()))); }
         }
@@ -414,6 +708,14 @@ impl AtelierDomain {
     /// Close local transport, wake the run wait and fail outstanding submission and result waits.
     pub fn shutdown(&self) { self.close_transport("sdk closed", false); }
     fn handle_frame(&self, frame: Value) {
+        if frame["frame_type"] == "ready_result" {
+            if self.0.callbacks.lock().unwrap().contains_key("ready_result") {
+                self.emit("ready_result", frame);
+            } else if frame["association_status"] == "rejected" {
+                eprintln!("Storage association declaration rejected: {}", frame["association_warnings"]);
+            }
+            return;
+        }
         if frame["frame_type"] == "receipt" {
             match serde_json::from_value::<Receipt>(frame.clone()) {
                 Ok(r) => { self.receive_receipt(r); self.emit("receipt",frame); }
@@ -421,15 +723,56 @@ impl AtelierDomain {
             }
             return;
         }
+        if frame["frame_type"] == "stream_chunk" {
+            let Some(seq) = frame["seq"].as_u64() else { return; };
+            let mut state = self.0.state.lock().unwrap();
+            if let Some(consumer) = state.stream_consumers.get(&seq) {
+                match serde_json::from_value(frame) {
+                    Ok(item) => { let _ = consumer.try_send(item); }
+                    Err(_) => state.stats.malformed_frames += 1,
+                }
+            }
+            return;
+        }
+        if frame["frame_type"] == "stream_credit" {
+            let state = self.0.state.lock().unwrap();
+            if let Some(producer) = frame["message_id"].as_str().and_then(|id| state.stream_producers.get(id)) {
+                let mut credit = producer.credit.lock().unwrap();
+                if credit.as_ref().is_some_and(|(index, _)| Some(*index) == frame["index"].as_u64()) {
+                    if let Some((_, tx)) = credit.take() {
+                        let _ = tx.send(());
+                    }
+                }
+            }
+            return;
+        }
+        if frame["frame_type"] == "cancel_invocation" {
+            let state = self.0.state.lock().unwrap();
+            if let Some(producer) = frame["message_id"].as_str().and_then(|id| state.stream_producers.get(id)) {
+                let mut credit = producer.credit.lock().unwrap();
+                producer.cancellation.send_replace(Some(json!({"error": "stream_cancelled", "cause": frame["cause"]})));
+                credit.take();
+            }
+            return;
+        }
+        if frame["frame_type"] != "deliver" {
+            return;
+        }
         let kind = match (frame["target"].as_str(), frame["message_type"].as_str()) {
             (Some("kernel.logger"), Some("LogEvent")) => Some("log"),
             (Some("kernel.notify"), Some("NotifyEvent")) => Some("notify"),
             (Some("kernel.observer"), Some("ObservationEvent" | "KernelStats")) => Some("observation"),
+            (Some("kernel.events"), Some("DomainEvent")) => Some("domain_event"),
             (Some("kernel.telemetry"), Some("TelemetryEvent")) => Some("telemetry"),
             _ => None,
         };
-        if let Some(kind) = kind { self.emit(kind, frame["data"].clone()); return; }
-        let msg: Message = match serde_json::from_value(frame) {
+        if let Some(kind) = kind {
+            let data = &frame["data"];
+            self.emit(kind, data.clone());
+            return;
+        }
+        let streaming = frame["result_mode"] == "stream";
+        let mut msg: Message = match serde_json::from_value(frame) {
             Ok(m) => m,
             Err(_) => { self.0.state.lock().unwrap().stats.malformed_frames += 1; return; }
         };
@@ -441,15 +784,29 @@ impl AtelierDomain {
             return;
         };
         let domain = self.clone();
+        if streaming {
+            let producer = Arc::new(StreamProducer::default());
+            msg.cancellation = Some(producer.cancellation.subscribe());
+            self.0.state.lock().unwrap().stream_producers.insert(msg.message_id.clone(), producer);
+        }
         tokio::spawn(async move {
             let (id,target) = (msg.message_id.clone(),msg.target.clone());
-            if domain.report_receipt(&id,&target,"received",json!({})).await.is_err() { return; }
-            if domain.report_receipt(&id,&target,"started",json!({})).await.is_err() { return; }
+            if domain.report_receipt(&id,&target,"received",json!({})).await.is_err()
+                || domain.report_receipt(&id,&target,"started",json!({})).await.is_err()
+            {
+                if streaming {
+                    domain.0.state.lock().unwrap().stream_producers.remove(&id);
+                }
+                return;
+            }
             let (status,data) = match tokio::spawn(async move { h(msg).await }).await {
                 Ok(Ok(data)) => ("completed",data),
                 Ok(Err(DomainExecutionFailed(data))) => ("execution_failed",data),
                 Err(e) => ("execution_failed",json!({"error":"handler_exception","reason":e.to_string()})),
             };
+            if streaming {
+                domain.0.state.lock().unwrap().stream_producers.remove(&id);
+            }
             let _ = domain.report_receipt(&id,&target,status,data).await;
         });
     }
@@ -471,11 +828,10 @@ impl AtelierDomain {
                 tokio::select! {
                     _ = stop.changed() => break,
                     value = rx.recv() => {
-                        let Some(outbound) = value else { break; };
-                        let mut bytes = match serde_json::to_vec(&outbound.frame) {
+                        let Some(mut outbound) = value else { break; };
+                        let bytes = match outbound.encode() {
                             Ok(v) => v, Err(e) => { d.0.state.lock().unwrap().stats.dropped_frames+=1; d.close_transport(&e.to_string(),true); break; }
                         };
-                        bytes.push(b'\n');
                         let write = async { writer.write_all(&bytes).await?; writer.flush().await };
                         let result=tokio::select! {
                             biased;
@@ -602,5 +958,5 @@ async fn connect() -> io::Result<(impl AsyncRead+Unpin+Send+'static, impl AsyncW
 mod facilities;
 mod describe;
 pub use describe::{describe, source_matches, VERSION};
-pub use facilities::{StorageAssociationDeclaration, StorageAssociationMember, StorageAssociationWriteOptions};
+pub use facilities::{StorageAssociationDeclaration, StorageAssociationWriteOptions};
 #[cfg(test)] mod tests;

@@ -5,10 +5,10 @@ The existing `kernel.logger` / `QueryLogs` request remains in use. No new handle
 ## Wire request
 
 ```json
-{"limit": 200, "before_id": 12345, "domain_id": "engines", "level": "INFO"}
+{"limit": 200, "before_id": 12345, "domain_id": "engines", "operation_id": "OPERATION_UUID"}
 ```
 
-Omit `before_id` (or use null) for the newest page. It must otherwise be a positive signed 64-bit integer. `limit` defaults to 200, must be positive, and is capped at 2000. Existing `level`, `layer`, `component`, `phase`, `since_ts`, and domain aliases remain available. Cursor IDs belong to the same database and unchanged filters; begin at the newest page after changing filters.
+Omit `before_id` (or use null) for the newest page. It must otherwise be a positive signed 64-bit integer. `limit` defaults to 200, must be positive, and is capped at 2000. Existing `level`, `layer`, `component`, `phase`, `since_ts`, and domain aliases remain available. Optional `operation_id` matches the kernel-assigned `lifecycle.operation_id` exactly. The optional `lifecycle` object also carries the operation, PID, generation and stage. Existing rows without association metadata remain available through the other filters. Cursor IDs belong to the same database and unchanged filters; begin at the newest page after changing filters.
 
 ## Wire response
 
@@ -35,7 +35,7 @@ while (page.has_more) {
 
 两个 SDK 都只有 `query_logs` / `queryLogs`，没有 `logger.query_logs_async` 这类门面，也没有 `queryLogsAsync`。
 
-**参数名必须用内核字段名（snake_case）**：`before_id`、`limit`、`since_ts`、`level`、`layer`、`component`、`phase`、`domain_id`。SDK 把 params 原样转给内核，不做 camelCase 转换 —— 传 `beforeId` 会被内核当成未知字段**静默忽略**，返回的是最新一页而不是游标页。`queryObserver` 的 `message_id` / `source_domain` 同理。
+**参数名必须用内核字段名（snake_case）**：`before_id`、`limit`、`since_ts`、`level`、`layer`、`component`、`phase`、`domain_id`、`operation_id`。SDK 把 params 原样转给内核，不做 camelCase 转换 —— 传 `beforeId` 会被内核当成未知字段**静默忽略**，返回的是最新一页而不是游标页。`queryObserver` 的 `message_id` / `source_domain` 同理。
 
 返回值就是内核响应的 `data`：`{logs, total, has_more, next_before_id}`。
 

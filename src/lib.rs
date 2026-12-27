@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-pub use diag::discipline::{ConstitutionReport, ConstitutionViolation, check_constitution};
+pub use diag::discipline::{ConstitutionReport, ConstitutionViolation, check_constitution, check_constitution_with_db};
 pub use frontend::interactive::InteractiveFrontendDomain;
 pub use services::ledger::{DeliveryRecord, KernelLedger, ReceiptTransition};
 pub use services::objects::{DeleteOutcome, FileObject, GetOutcome, ObjectHub};
@@ -27,12 +27,13 @@ pub use services::logs::logging::{KernelLogHub, LogPage, LogQuery, LogStore};
 pub use services::observer::KernelObserver;
 pub use core::protocol::{
     ContractStatus, DeliveryPolicy, DomainStatus, DomainToKernelFrame, HandlerDescriptor,
-    InboundReceipt, KERNEL_LOGGER_TARGET, KERNEL_NOTIFY_TARGET, KERNEL_OBSERVER_TARGET,
+    InboundReceipt, KERNEL_EVENTS_TARGET, KERNEL_LOGGER_TARGET, KERNEL_NOTIFY_TARGET, KERNEL_OBSERVER_TARGET,
     KERNEL_REGISTRY_TARGET, KERNEL_RUNTIME_TARGET, KERNEL_STORAGE_TARGET, KERNEL_SUPERVISOR_TARGET,
     KERNEL_TELEMETRY_TARGET, KernelMessage, KernelToDomainFrame, MSG_DELIVERY_DURABLE,
     MSG_DELIVERY_EPHEMERAL, MSG_DELIVERY_VOLATILE, MSG_QUERY_DOMAIN_ASSEMBLY, MSG_QUERY_HANDLERS,
     MSG_QUERY_LOGS, MSG_QUERY_OBSERVER, MSG_QUERY_PROGRESS, MSG_QUERY_RUNTIME,
     MSG_REGISTER_HANDLERS, MSG_RESTART_DOMAIN, MSG_START_DOMAIN, MSG_STOP_DOMAIN,
+    MSG_SUBSCRIBE_DOMAIN_EVENTS, MSG_SYSTEM_DOMAIN_EVENT, MSG_UNSUBSCRIBE_DOMAIN_EVENTS,
     MSG_STORAGE_ASSOCIATION_QUERY,
     MSG_STORAGE_DELETE, MSG_STORAGE_INSERT, MSG_STORAGE_OBJECT_COMMIT, MSG_STORAGE_OBJECT_DELETE,
     MSG_STORAGE_OBJECT_GET, MSG_STORAGE_OBJECT_LIST, MSG_STORAGE_OBJECT_PUT, MSG_STORAGE_QUERY,
@@ -49,7 +50,7 @@ pub use services::storage::associations::AssociationWarning;
 pub use supervisor::DomainSupervisor;
 pub use supervisor::client::DomainPipeClient;
 pub use supervisor::config::{
-    DomainProcessSpec, DomainUpdateResult, KernelBootConfig, SupervisorError,
+    DomainProcessSpec, DomainUpdateResult, SupervisorError,
 };
 
 /// Top-level Atelier Kernel host combining:
@@ -78,8 +79,8 @@ impl AtelierKernel {
         let logger = Arc::new(KernelLogHub::new(None)?);
         let project_root = std::env::temp_dir()
             .join(format!("atelier-files-{}", uuid::Uuid::new_v4()));
-        let object_hub = Arc::new(Mutex::new(ObjectHub::new(project_root)));
-        Ok(Self::from_components(ledger, storage, logger, object_hub))
+        let object_hub = Arc::new(Mutex::new(ObjectHub::new(project_root.clone())));
+        Ok(Self::from_components(ledger, storage, logger, object_hub, project_root, None))
     }
 
     /// Creates a new Atelier Kernel backed by a persistent SQLite database file.
@@ -100,7 +101,9 @@ impl AtelierKernel {
         db_path: impl AsRef<Path>,
         project_root: Option<std::path::PathBuf>,
     ) -> Result<Self, StorageError> {
-        Self::open_persistent(db_path.as_ref(), project_root, None)
+        let kernel = Self::open_persistent(db_path.as_ref(), project_root, None)?;
+        kernel.restore_domains()?;
+        Ok(kernel)
     }
 
     #[doc(hidden)]
@@ -120,6 +123,11 @@ impl AtelierKernel {
         preflight::fixture(mode)
     }
 
+    #[doc(hidden)]
+    pub fn restore_domains(&self) -> Result<(), StorageError> {
+        self.supervisor.recover_assembly()
+    }
+
     fn open_persistent(
         db_path: &Path,
         project_root: Option<std::path::PathBuf>,
@@ -133,6 +141,7 @@ impl AtelierKernel {
             .expect("file-backed database path");
         let db_dir = db.parent().unwrap_or(Path::new("."));
         preflight::runtime(db_dir, project_root.as_deref().unwrap_or(db_dir));
+        kernel.storage.begin_association_cycle()?;
         Ok(kernel)
     }
 
@@ -158,12 +167,15 @@ impl AtelierKernel {
         });
         let object_hub = Arc::new(Mutex::new(preflight::initialize(live, "objects", &path, || {
             ObjectHub::with_db_and_owner(
-                project_root,
+                project_root.clone(),
                 ledger.db_conn.as_ref().unwrap().clone(),
                 ledger.database_owner(),
             )
         })?));
-        Ok(Self::from_components(ledger, storage, logger, object_hub))
+        let assembly = preflight::initialize(live, "assembly", &path, || {
+            supervisor::assembly::AssemblyStore::open(&path)
+        })?;
+        Ok(Self::from_components(ledger, storage, logger, object_hub, project_root, Some(assembly)))
     }
 
     fn from_components(
@@ -171,6 +183,8 @@ impl AtelierKernel {
         storage: Arc<DomainStorageEngine>,
         logger: Arc<KernelLogHub>,
         object_hub: Arc<Mutex<ObjectHub>>,
+        project_root: std::path::PathBuf,
+        assembly: Option<supervisor::assembly::AssemblyStore>,
     ) -> Self {
         let observer = Arc::new(KernelObserver::default());
         let router = Arc::new(KernelRouter::new(
@@ -180,7 +194,8 @@ impl AtelierKernel {
             Arc::clone(&logger),
             Arc::clone(&object_hub),
         ));
-        let supervisor = Arc::new(DomainSupervisor::new(Arc::clone(&router)));
+        storage.attach_association_router(Arc::downgrade(&router));
+        let supervisor = Arc::new(DomainSupervisor::with_assembly(Arc::clone(&router), Some(project_root), assembly));
         router.set_supervisor(Arc::downgrade(&supervisor));
 
         Self {

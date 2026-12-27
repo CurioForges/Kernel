@@ -25,7 +25,7 @@ result = await domain.storage_query(domain="verifier", category="page", filter={
 
 ## 原子数据关联
 
-有关启动声明、查询和条件写入参数，请见[原子数据关联](../capabilities/atomic-data-associations.md#sdk)。
+用 `run_async(storage_associations=...)` 传入本域位置，在 Ready 前注册 `on_ready_result` 获取关联结果。有关启动声明、查询和条件写入参数，请见[原子数据关联](../capabilities/atomic-data-associations.md#sdk)。
 
 ## 存储查询分页
 
@@ -113,6 +113,12 @@ meta = await domain.get_object("out/clip.mp4")   # 文件对象：size / file_ty
 ## 版本
 
 内核与三语言 SDK 同版发布；改动须核对 [公共契约](../protocol/SDK_CONTRACT.md) 与 Python、Node.js、Rust 的实现。
+
+## 流式结果（开发分支）
+
+调用 `request` 时可传入 `on_chunk`。同步回调返回或异步回调完成后，SDK 才释放下一帧额度。处理器使用 `emit_stream`，并可通过 `msg.wait_cancelled()` 等待协作停止信号。
+
+会话双方订阅后，调用方可用 `open_session` 开启，通过同一 `request` 传入 `session={"operation": "call", "session_id": session_id}`，再用 `close_session` 结束。 [会话与流式契约](../protocol/SDK_CONTRACT.md#handler-sessions-development)
 
 ## Handler discovery
 

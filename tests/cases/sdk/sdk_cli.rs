@@ -108,8 +108,8 @@ fn node_help_explains_storage_overloads_and_supervisor_updates() {
     for fact in [
         "supplied spec",
         "domain_id and command",
-        "reread their boot config",
-        "use the saved spec",
+        "uses the saved spec",
+        "ready and committed",
         "forwarded as probe_handler",
         "ignored by the kernel",
         "preserves the active process",
@@ -299,4 +299,48 @@ fn sdk_install_rejects_other_versions_and_damaged_packages_before_project_mutati
     assert_eq!(status.code(), Some(2));
     assert_eq!(body["error"]["code"], "usage");
     assert_eq!(fs::read_dir(project).unwrap().count(), 0);
+}
+
+#[test]
+fn association_help_exposes_ready_results_and_the_unbounded_member_schema() {
+    let node = tempfile::tempdir().unwrap();
+    install_node_sources(node.path());
+    let (status, help) = cli(node.path(), &["node", "--help", "AtelierDomain.onReadyResult"]);
+    assert!(status.success(), "{help}");
+    assert!(help["entries"][0]["signature"].as_str().unwrap().contains("ReadyAssociationResult"));
+    let (status, help) = cli(node.path(), &["node", "--help", "StorageAssociationDeclaration"]);
+    assert!(status.success(), "{help}");
+    let declaration = help["entries"][0]["signature"].as_str().unwrap();
+    for key in ["group_id", "record_id", "path"] {
+        assert!(declaration.contains(key));
+    }
+    assert!(!declaration.contains("members"));
+
+    let python = tempfile::tempdir().unwrap();
+    let package = python_sdk_location(python.path());
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python/atelier_sdk");
+    for file in ["__init__.py", "_describe.py"] {
+        fs::copy(source.join(file), package.join(file)).unwrap();
+    }
+    let (status, help) = cli(python.path(), &["python", "--help", "AtelierDomain.on_ready_result"]);
+    assert!(status.success(), "{help}");
+    assert!(help["entries"][0]["documentation"].as_str().unwrap().contains("without blocking startup"));
+    let rust = atelier_sdk::describe(Some("AtelierDomain::on_ready_result")).unwrap();
+    assert!(rust["entries"][0]["documentation"].as_str().unwrap().contains("without blocking startup"));
+
+    let output = Command::new(env!("CARGO_BIN_EXE_atelier-kernel"))
+        .args(["handlers", "--builtin", "--target", "kernel.storage", "--json"])
+        .output().unwrap();
+    assert!(output.status.success());
+    let help: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let schema = help.to_string();
+    assert!(schema.contains("StorageAssociationQuery"));
+    assert!(!schema.contains("initialize_associations"));
+    assert!(!schema.contains("maxProperties"));
+    let output = Command::new(env!("CARGO_BIN_EXE_atelier-kernel"))
+        .args(["handlers", "--builtin", "--target", "kernel.events", "--json"])
+        .output().unwrap();
+    assert!(output.status.success());
+    let help: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(help.to_string().contains("snapshot_failed"));
 }

@@ -41,12 +41,13 @@ async def ready():
  event_loop=asyncio.get_running_loop()
  if tag=='slow': await asyncio.sleep(30)
  if tag=='bad_ready': raise RuntimeError('rejected fixture startup')
+ if tag=='bound': await d.storage_insert('row', 'fixture', {'value': 1})
  for endpoint in d.bindings.values():
   server=socketserver.ThreadingTCPServer((endpoint['host'],endpoint['port']),Handler)
   server.daemon_threads=True
   binding.append(server)
   threading.Thread(target=server.serve_forever,daemon=True).start()
-associations=[dict(group_id='cutover',members=[dict(domain=member,record_id='row',path='/value') for member in (name,'peer')])] if tag=='bound' else None
+associations=[dict(group_id='cutover',record_id='row',path='/value')] if tag=='bound' else None
 asyncio.run(d.run_async(on_start=ready,storage_associations=associations))
 "#;
 
@@ -66,6 +67,120 @@ fn specs(name: &str, tag: &str, ports: &[SocketAddr]) -> DomainProcessSpec {
         "ports":ports,
     }))
     .unwrap()
+}
+
+fn wait_for_assembly_route(kernel: &AtelierKernel, tag: &str) {
+    let target = format!("service.{tag}");
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !kernel.router().active_routes().contains(&target) {
+        assert!(Instant::now() < deadline, "missing restored route {target}");
+        thread::sleep(Duration::from_millis(15));
+    }
+}
+
+#[test]
+fn issue72_crash_restores_only_the_durable_decision() {
+    struct Host(Child);
+    impl Drop for Host {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    for (phase, expected) in [("before", "old"), ("after", "new")] {
+        let root = tempfile::tempdir().unwrap();
+        let mut host = Host(Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "supervisor::transaction_cutover::issue72_crash_fixture", "--nocapture"])
+            .env("ATELIER_TEST_ASSEMBLY_ROOT", root.path())
+            .env("ATELIER_TEST_ASSEMBLY_CRASH", phase)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn().unwrap());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !root.path().join("at_crash_boundary").exists() {
+            assert!(Instant::now() < deadline && host.0.try_wait().unwrap().is_none(), "fixture did not reach {phase}");
+            thread::sleep(Duration::from_millis(15));
+        }
+        host.0.kill().unwrap();
+        assert!(!host.0.wait().unwrap().success());
+
+        let kernel = AtelierKernel::open_with_db(root.path().join("kernel.db")).unwrap();
+        wait_for_assembly_route(&kernel, expected);
+        let reader = kernel.attach_domain("reader");
+        assert_eq!(query(&reader, "service.ping", "Ping", json!({}))["tag"], expected);
+    }
+}
+
+#[test]
+fn issue72_crash_fixture() {
+    let Some(root) = std::env::var_os("ATELIER_TEST_ASSEMBLY_ROOT") else { return };
+    let root = std::path::PathBuf::from(root);
+    let kernel = AtelierKernel::open_with_db(root.join("kernel.db")).unwrap();
+    let supervisor = kernel.supervisor();
+    supervisor.spawn_process_domain(specs("service", "old", &[])).unwrap();
+    wait_for_assembly_route(&kernel, "old");
+    let barrier = Box::new(move |_: &mut ManagedProcess| {
+        std::fs::write(root.join("at_crash_boundary"), "").unwrap();
+        let (_hold, wait) = mpsc::channel::<()>();
+        let _ = wait.recv();
+    });
+    let mut fixture = CutoverFixture::default();
+    match std::env::var("ATELIER_TEST_ASSEMBLY_CRASH").as_deref() {
+        Ok("before") => fixture.before_assembly_commit = Some(barrier),
+        Ok("after") => fixture.after_durable_decision = Some(barrier),
+        phase => panic!("unexpected crash fixture phase {phase:?}"),
+    }
+    *supervisor.inner.cutover_fixture.lock() = Some(fixture);
+    supervisor.update_process_domain(
+        "service", Some(specs("service", "new", &[])), None, Duration::from_secs(5),
+    ).unwrap();
+}
+
+#[test]
+fn issue72_uncertain_commit_and_unpublished_commit_stop_only_the_affected_domain() {
+    for lose_result in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("kernel.db");
+        let kernel = AtelierKernel::open_with_db(&path).unwrap();
+        let supervisor = kernel.supervisor();
+        supervisor.spawn_process_domain(specs("service", "old", &[])).unwrap();
+        wait_for_assembly_route(&kernel, "old");
+        let reader = kernel.attach_domain("reader");
+        let healthy = kernel.attach_domain("healthy");
+        healthy.register_handlers(&[crate::handler_fixture::handler("run", &["Ping"])]);
+
+        if lose_result {
+            supervisor.inner.assembly.as_ref().unwrap().lose_next_commit_result();
+        } else {
+            *supervisor.inner.cutover_fixture.lock() = Some(CutoverFixture {
+                reject_publication: true,
+                ..Default::default()
+            });
+        }
+        let error = supervisor.update_process_domain(
+            "service", Some(specs("service", "new", &[])), None, Duration::from_secs(5),
+        ).unwrap_err();
+        assert_eq!(error.assembly_code(), Some(if lose_result {
+            "assembly_outcome_unknown"
+        } else {
+            "assembly_committed_runtime_failed"
+        }));
+        assert_eq!(kernel.router().active_routes(), vec!["healthy.run"]);
+        assert_eq!(supervisor.respawn_domain("service").unwrap_err().assembly_code(), Some("assembly_outcome_unknown"));
+        assert!(matches!(
+            supervisor.detach_process_domain_result(
+                "service",
+                &ProcessDiagnostics::operation(kernel.logger(), "detach", Some("service"))
+            ),
+            DetachOutcome::AssemblyOutcomeUnknown
+        ));
+        drop(reader);
+        drop(healthy);
+        drop(kernel);
+        let recovered = AtelierKernel::open_with_db(&path).unwrap();
+        wait_for_assembly_route(&recovered, "new");
+    }
 }
 
 fn allocate_ports() -> [SocketAddr; 2] {
@@ -562,7 +677,7 @@ fn tx06_final_publish_does_not_wait_for_sqlite_or_observer_history() {
     db.busy_timeout(Duration::from_secs(3)).unwrap();
     let protected = || -> i64 {
         db.query_row(
-            "SELECT count(*) FROM storage_association_members WHERE group_id='cutover' AND domain='service' AND protected=1",
+            "SELECT count(*) FROM storage_association_members WHERE group_id='cutover' AND domain='service'",
             [], |row| row.get(0),
         ).unwrap()
     };
@@ -579,7 +694,7 @@ fn tx06_final_publish_does_not_wait_for_sqlite_or_observer_history() {
     let (resume, wait_resume) = mpsc::channel();
     let (installed, wait_installed) = mpsc::channel();
     *supervisor.inner.cutover_fixture.lock() = Some(CutoverFixture {
-        at_publish: Some(Box::new(move |candidate| {
+        after_durable_decision: Some(Box::new(move |candidate| {
             ready.send(candidate.pid).unwrap();
             wait_resume.recv_timeout(Duration::from_secs(8)).unwrap();
         })),

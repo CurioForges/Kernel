@@ -25,10 +25,10 @@
   1. **跨域业务消息投递策略（`target = "<domain>.<handler>"`，严格 4-stage 回执闭环）**：
      - 业务处理器必须显式登记用途和版本，并为每个支持的 `message_type` 提供 JSON Schema 2020-12 的 `params`、`data`、成功结果定义和符合定义的示例。缺少契约或批次中的任意定义无效时，内核拒绝整个批次。候选契约随路由原子切换，切换前只公开原服务代际。
      - 内核在逐目标投递前检查实际目标代际的调用契约，违约以 `ContractInvalid` 终结。成功回包按投递时绑定的同一契约校验。成功回包违约以 `ResponseContractInvalid` 终结，表示处理器已报告成功且业务可能已产生效果。业务失败继续用 `ExecutionFailed` 传递原失败载荷。内核和 SDK 不自动重试可能已执行的业务调用。完整定义见[处理器契约](../protocol/SDK_CONTRACT.md#business-handler-contracts)。
-     - `Durable`：写入 SQLite 持久投递账本（`messages` 活行 + `audit` 终态审计）；内存仅保留有界在途身份与故障反馈元信息，支持跨重启状态恢复与审计（未显式指定时默认按 `Durable` 处理）；
+     - `Durable`：写入 SQLite 持久投递账本（`messages` 活行 + `audit` 终态审计）；内存保留在途身份与故障反馈元信息，支持跨重启状态恢复与审计（未显式指定时默认按 `Durable` 处理）；
      - `Volatile`：仅进入内存账本与实时观察器（`KernelObserver`），**不写持久业务账本**；
      - `Ephemeral`：瞬态流式投递，不写持久业务账本，仅在途（In-Flight）驻留内存账本以完成四阶段回执，到达终态后立即自动从内存账本驱逐（不随已完成数量增长）。
-  2. **内核 8 大内置基础设施（`target = "kernel.*"`，SDK 原生方法调用，不对外作为业务路由暴露）**：
+  2. **内核内置基础设施（`target = "kernel.*"`，SDK 原生方法调用，不对外作为业务路由暴露）**：
      - `kernel.registry`：`RegisterHandlers`、`UnregisterHandlers`、`QueryHandlers`（元数据发现，默认返回业务契约，可显式包含内置描述）；
      - `kernel.storage`：`StorageInsert`、`StorageQuery`、`StorageUpdate`、`StorageDelete`（按域隔离存储）；
      - `kernel.logger`：`QueryLogs`、`QueryProgress`、`SubscribeLogs`、`UnsubscribeLogs`（日志与进度查询/监听）；
@@ -36,19 +36,20 @@
      - `kernel.notify`：`SubscribeNotify`、`UnsubscribeNotify`（系统告警通知广播）；
      - `kernel.runtime`：`QueryRuntime`、`QueryDomainAssembly`（域运行态拓扑与装配查询）；
      - `kernel.observer`：`QueryObserver`、`SubscribeObserver`、`UnsubscribeObserver`（生命周期观察与快照检索）；
+     - `kernel.events`：`SubscribeDomainEvents`、`UnsubscribeDomainEvents`（向实际参与代际定向交付已提交的权威运行时事件）；
      - `kernel.supervisor`：`StartDomain`、`StopDomain`、`RestartDomain`、`UpdateDomain`（域进程管控与滚动更新）。替换现有代际前，候选必须完成处理器注册和应用启动握手，即使没有托管端口。
   3. **系统事件推流与零发布订阅约束**：
      - 域间不做发布订阅。调用显式指定目标地址；`request` 只接受一个目标，`send` 支持[显式扇出](../protocol/MESSAGE_IDENTITY.md)，每个不同目标有独立消息身份和回执。
      - 仅有内核流（`LogEvent`、`TelemetryEvent`、`NotifyEvent`、`ObservationEvent`）由 SDK 原生方法监听，并强制采用 `DeliveryPolicy::Ephemeral` 瞬态直推（**零 Receipt 确认帧产生**，域断开或崩溃时内核自动解绑注销）。
      - SDK 按内核投递帧的目标和消息类型识别系统事件。同名消息投递到业务路由时，按该路由的处理器契约执行并产生业务回执。
-     - 观察流是允许丢失的尽力交付：内核内部限制历史字节数、订阅队列及向域管道转发的待写字节；慢消费者或过大事件可导致缺口，不阻塞业务消息。域退出时回收资源，限制和积压管理不暴露为订阅 API 参数。历史补查仅覆盖仍保留的窗口，非持久消息重放；本次不增加重连协议，现有 SDK 调用不变。**丢弃必须可观测**：每条转发的观察事件在 `data.stats` 中携带累计计数（`sent_total` / `terminal_total` / `emitted_total` / `dropped_total` / `kernel_instance`），`QueryRuntime` 亦返回 `observations.dropped_total`；订阅者不得把观察事件条数当作投递速率，速率计算用[同一计数器的跨时间差](../capabilities/observation.md#观察计数与速率)。
+     - 观察流由内核异步分发。普通事件超过代际出口的内存窗口时使用公共临时传输库；状态快照可合并。域退出时回收积压，历史补查仅覆盖仍保留的窗口。每条转发的生命周期观察事件在 `data.stats` 中携带累计计数（`sent_total` / `terminal_total` / `emitted_total` / `dropped_total` / `kernel_instance`），`QueryRuntime` 亦返回 `observations.dropped_total`。速率计算使用[同一计数器的跨时间差](../capabilities/observation.md#观察计数与速率)。
 
 ### C3 · 四阶段回执与零盲发契约
 
 - **域输出队列隔离与有界内存**：每个进程代际有独立发送出口。有效目标的 Durable 完整信封先写内核 `kernel_outbox`；回执走独立有界控制额度，Durable 回执积压超出额度时也转存待写表，存储故障反馈不依赖故障数据库，出口按有限窗口逐条写管道；业务信封由终态账本事务清除，控制回执在实际写完后清除；不在内存复制全部待发送载荷。Volatile/Ephemeral 不写持久投递账本；出口内存窗口不足时，由内核使用代际私有临时传输文件排队，写完或代际关闭后回收，不跨重启重放、不升级投递策略。正常大结果与积压不得因内存窗口大小关闭整个域。
 - **退出前已写回执先排空**：进程退出或发送端故障时，由原代际接收线程先处理当前已写入 IPC 的完整帧，再故障终结剩余在途消息。排空遇 EOF/当前无数据即结束，并受内核内部总量限制，不等待继承写端无限关闭；显式停止/重启仍可立即取消。持久终态提交后才回收在途身份，回执发送失败不得删除已提交结果；不承诺跨源进程自动补发。
 - **待写记录不是离线邮箱**：无效目标立即 TargetInvalid；域停止/连接故障时撤销路由并失败收敛在途消息，废弃该代际待写记录，严禁发往同名新进程。内核重启不盲目重放旧代际待写信封：保留账本诊断并将对应未结束消息明确终结为基础设施失败。完整信封是内核私有传输存储，不引入业务 Schema、业务域队列 API 或自动业务重试。
-- **日志订阅允许推送缺口**：日志内存订阅和向域出口的实时推送均有界，慢订阅者可丢实时副本，不阻塞业务；日志持久化与实时推送独立。普通持久日志采用下文独立 WAL 缓冲及原子游标导入契约；实时订阅的丢副本不得删除持久缓冲。
+- **日志实时分发与持久化独立**：实时推送使用订阅代际的临时传输出口。普通持久日志采用下文独立 WAL 缓冲及原子游标导入契约。
 
 - **持久化成功先于投递/成功确认**：Durable 记录或状态落库失败时，不向目标交付新消息，也不向发送方发布未持久化的成功状态；内核通过既有 ExecutionFailed 回执明确报告基础设施错误。内部索引和故障收敛由内核维护，业务域无需检查 SQLite、补写账本或管理重试状态。无法持久化的失败反馈仅为当前进程中的明确失败，不伪称其本身已有跨重启持久保证。
 - **进程回收状态真实**：故障、停止或重启撤销路由后，进程 PID 在 `wait` 和工作线程回收完成前仍保留；不能把执行槽位移出视为进程已消失。回收不持有域状态或路由查询锁。主进程槽位的 `wait` 被中断时重试，其他等待失败保留进程所有权供监护线程继续回收，不启动替代进程。滚动更新的 PID 表示当前代际，不作为旧代际回收凭据；业务域继续使用原 SDK，无需管理回收机制。
@@ -60,7 +61,7 @@
 - **StorageQuery 分页**：通过同一查询显式启用，沿用存储域访问规则、精确 JSON 过滤和 Ephemeral 回执。结果页与游标边界遵循 [StorageQuery 排序与游标分页](../capabilities/storage-query-pagination.md)。
 - **StorageQuery 聚合（开发分支，未随 v0.0.9 发布）**：同一只读查询可在单次读取视图中返回精确总数或存在性，沿用 M3、精确过滤和 Ephemeral 回执。查询不为后续写入预留资源。见[聚合契约](../capabilities/storage-query-pagination.md#精确聚合开发分支未发布)。
 - **只读基础设施结果不做重复常驻缓存**：registry/QueryHandlers、storage/StorageQuery、logger/QueryLogs/QueryProgress 与上述 runtime/observer 查询统一使用 Ephemeral 四阶段回执；完整查询结果交付请求方，其 Completed 观察事件仅携带有界条数元信息。存储写入、注册变更、业务消息的投递策略和数据本身不变。客户端需要重新读取时调用同一 SDK 查询方法，不依赖查询消息终态常驻。
-- **瞬态身份索引随在途生命周期回收**：Ephemeral 在途重复提交仍复用原 logical_id/message_id；每个子消息到达终态即清除该子消息的内存身份映射，全部子消息均为已结束的 Ephemeral 时，同时清除父提交与序号去重记录。完成后的 Ephemeral 不保证终态重放，同一序号再次提交是一次新瞬态投递；Durable/Volatile 及混合投递中的非瞬态子消息仍保留原去重与重放契约。已发出的回执/观察事件使用信封或回执自身的完整身份，不依赖已回收的内存索引。
+- **提交身份随来源代际和整组生命周期管理**：登记时一次确定 logical_id 及所有有序子 ID。全部子消息终态之前保留原身份。整组终态后，纯 Ephemeral 释放身份，含 Durable 或 Volatile 的提交将完整身份转入 Ledger 的代际临时 SQLite，覆盖该来源的整个代际，无数量或时间窗口。临时写入失败保留内存身份并记录内核错误，已成立的业务终态保持原语义。查询失败明确拒绝本次提交，只有确认身份不存在才适用高水位规则。代际退役清除内存身份、临时历史与高水位。历史身份只用于判重，各策略的结果与回执按原契约保留。详见[消息身份](../protocol/MESSAGE_IDENTITY.md)。
 - `QueryRuntime` / `QueryDomainAssembly` 的 `ledger` 是非原子诊断快照，不含业务载荷。`sent_total` 累计新分配身份的目标数，`terminal_total` 累计进入终态的消息数。两者相减不是速率，也不当作精确在途数。见[观察计数与速率](../capabilities/observation.md#观察计数与速率)。
 - 运行态快照在域表读锁内复制必要字段后，应先释放该读锁，再发布回执或事件；不得持读锁进入会再次读取域表的发送路径，避免注册/注销等待写锁时产生递归读锁死锁。
 - **标准四阶段回执**：业务消息的 `Sent` 表示内核的目标出口已接受该消息；Durable 先提交持久记录与信封，Volatile/Ephemeral 不写持久业务账本。`Sent` 不等待物理写入或目标读到。`Received` / `Started` 表示目标代际报告接收／开始执行；`Completed` 是目标处理器成功完成该次公开契约所定义操作的权威回执。其 `data` 是生产者给出的契约内权威结果，调用方直接使用。交付策略决定持久化保证，不改变成功结果的业务语义。也可进入异常终态 `TargetInvalid` / `ContractInvalid` / `ResponseContractInvalid` / `ExecutionFailed`。内置处理器由内核直接执行，不经业务域物理出口。
@@ -71,7 +72,7 @@
 ### C4 · 存储枢纽数据对象索引契约（大文件不走管道）
 
 - **对象即域的文件，不是消息载荷**：通过显式 C4 文件 API 或受支持的 `vfs://` 路径传输大文件，消息中传文件引用，不传文件字节。v0.0.9 不按 JSON 字节数自动归档为文件对象；历史方案中的 `LARGE_OBJECT_THRESHOLD`（1 MiB）不是本版已实施的阈值。JSON 消息、查询页及处理器注册各有自己的限额。
-- **逻辑路径 → 内核分配的唯一 id → 平铺物理文件**：启动配置只声明一个项目根 `project_root`（默认 `./data`）；域根 = `<project_root>/<域id>/`。物理落盘是平铺的唯一 id 文件 `<project_root>/<域id>/<object_id>`，无子目录；`object_id` 只在内核内部与物理文件名里出现，业务域只看见逻辑路径与文件对象。业务域的目录结构是虚拟映射，由索引承载：`(owner, virtual_path) → object_id → physical_path`。
+- **逻辑路径 → 内核分配的唯一 id → 平铺物理文件**：每个宿主使用一个文件根（`--root`，普通启动默认 `./data`）；域根 = `<project_root>/<域id>/`。物理落盘是平铺的唯一 id 文件 `<project_root>/<域id>/<object_id>`，无子目录；`object_id` 只在内核内部与物理文件名里出现，业务域只看见逻辑路径与文件对象。业务域的目录结构是虚拟映射，由索引承载：`(owner, virtual_path) → object_id → physical_path`。
 - **四个对象操作：put / get / delete / list**：`put` 在归属域自己的命名空间创建或覆盖（先建索引、再把暂存文件 rename 到物理路径，覆盖复用同一 id/路径）；`get`、`list`、`delete` 允许跨域（`owner` 缺省为调用域）；`delete` 即删除索引行与物理文件，幂等。没有单独的 commit、引用计数或 id 形式入口。
 - **元数据由内核维护**：`put` 与 `get` 各做一次 `stat`，记录 `size / file_mtime / file_type`（类型由逻辑路径后缀映射）；内核不读文件内容、不计算哈希，也不在读取时隐式清理索引。
 - **对象生命周期独立于消息**：不设 TTL；删除时机由业务域显式决定；域退出/故障不触发内核清理对象；不得出现「有文件无索引」的孤儿（`put` 先索引后 rename，失败不会留下未索引文件）。
@@ -90,7 +91,7 @@
 **项目级宪法检查内置于内核可执行文件中**，一条命令即可检查变体配置、数据库表结构与各语言业务域源码：
 
 ```bash
-atelier-kernel --check ./kernel_boot.json
+atelier-kernel --check ./sample_py.json --db ./data/atelier_kernel.db
 # 或直接指定变体/域目录：
 atelier-kernel --check .
 ```
@@ -104,7 +105,7 @@ atelier-kernel --check .
 | **M3** | **写权随域走（写隔离、读共享）** | 域只能提交本域 `store_<source_domain>` 的写入。内核可在同一事务内依据各成员域明确授权且有效的[原子数据关联](../capabilities/atomic-data-associations.md)，派生指定字段的等值同步写。`StorageQuery` 支持只读跨域查询 | — | 运行时 [`DomainStorageEngine`](../../../src/services/storage.rs) 校验写域和关联授权 |
 | **M4** | **进程即边界律（禁跨域私调与直连库）** | 各域为独立子进程，严禁在域源码中跨目录相对 `import` / `require` 其他域的私有文件，严禁业务域绕过 `kernel.storage` 直接读写内核 SQLite 数据库文件 | ✓ 检查已知跨域相对导入与直接 SQLite 访问，覆盖范围见[域源码静态检查](../operations/cli.md#域源码静态检查开发分支未随-v009-发布) | OS 独立进程地址空间物理隔离 |
 | **M5** | **协议端点纯净律（专用端点专管）** | 内核与域通过专用命名端点（`ATELIER_IPC_IN` / `ATELIER_IPC_OUT`）收发 JSON-Lines 协议帧，与 `stdout/stderr` 物理隔离；严禁业务域代码绕过 SDK 私自连接、读取或篡改这些端点 | ✓ 静态扫描业务域源码私自访问 `ATELIER_IPC_*`（旧 fd/HANDLE 名同在禁止列表） | SDK 独占端点，运行时非法帧立即拦截返回 `ContractInvalid` |
-| **M6** | **配置显式律** | `kernel_boot.json` 严禁包含未知字段（`deny_unknown_fields`），`domain_id` 不得重复，工作目录与入口脚本路径必须真实存在 | ✓ 严格反序列化与入口文件存在性校验 | 启动期 [`KernelBootConfig::load_from_file`](../../../src/supervisor/mod.rs) 即刻报错 |
+| **M6** | **规格显式律** | 单域 `DomainProcessSpec` 严禁未知字段，域身份、命令、环境和工作目录由内核校验。 | ✓ 检查单域规格和声明的入口文件 | 由 Supervisor 统一执行进程规格校验 |
 | **M7** | **两层存储防漂移律** | 内核核心表（`messages`、`audit`、`hub_logs`、`store_<domain>`）固定为上层契约列结构，启动时校验实表列结构完整性；实表结构漂移立即报错，绝不静默改表 | ✓ 若存在数据库文件则校验表结构 | 启动期与建表期 `PRAGMA table_info` 结构防漂移校验 |
 
 ### 第二级 · 行为规范（B1–B6）
@@ -125,7 +126,7 @@ atelier-kernel --check .
 ### 处理器契约发现
 
 - 内核从生产者已发布的业务契约与编译进内核的八项目标描述生成统一的目录和完整详情。查询不执行示例或发布路由。候选和排空代际的契约不进入发现结果。
-- SDK、原始域 IPC、本机 `call`、HTTP 调用入口和本地控制面共享投影规则。缺省返回业务域完整契约并保留旧回包。域 IPC 和本地控制面沿用既有授权与握手。本机 `call` 和 HTTP 经常规路由调用内置处理器。内置描述没有进程代际。
+- SDK、原始域 IPC、本机 `call` 和本地控制面共享投影规则。缺省返回业务域完整契约并保留旧回包。域 IPC 和本地控制面沿用既有授权与握手。本机 `call` 经常规路由调用内置处理器。内置描述没有进程代际。
 - 目录只投影摘要，完整详情保留 Schema 和例子。超出预算显式失败。详细参数和回包见 [SDK 契约](../protocol/SDK_CONTRACT.md#handler-discovery)。
 
 ### 持久日志缓冲契约（后续修复）
@@ -151,23 +152,15 @@ atelier-kernel --check .
 
 ### 临时传输溢出（2026-10-24）
 
-非观察帧超过出口内存窗口时允许内核临时磁盘暂存；该规则明确取代先前对 Volatile/Ephemeral 传输的绝对零磁盘承诺，不改变其非持久业务语义。SDK 无需拆包或分页。观察事件仍为有界、允许丢失的内存副本。单帧编解码仍需要与该帧大小相应的内存，不能宣称任意大消息恒定内存。
+非持久帧超过出口内存窗口时使用代际级临时磁盘暂存，涵盖普通观察事件。这些帧仍采用原投递策略。单帧编解码需要与该帧大小相应的内存，并受既有 IPC 帧边界约束。
 
 ### 启动配置与滚动更新
 
 域进程规格 `windows_job` 默认为 `true`。Windows 优先为该域附加独立 Job Object。设为 `false` 时跳过内核附加的 Job，与挂接失败时一样，在主动停域时按进程快照尽力清理后代。此模式不保证内核异常退出后自动回收后代，不改变外层宿主的 Job。Unix 仍使用独立进程组。
 
-文件装配的域执行无 spec 滚动更新时，必须由内核重新读取启动文件并采用目标域最新规格。读取或校验失败时保留旧代际，返回明确失败，不向业务域要求自行读取文件、拼装路径或处理回退。显式 spec 的更新继续使用调用者提供的规格。
+实例数据库是域装配规格的唯一权威。首次无记录以零域启动，有记录按已提交规格恢复；恢复失败保留记录。首装配和滚动更新在同一代际契约注册及应用 Ready 之后作持久决策，持久提交后才发布路由。无 spec 更新采用已经提交的规格。卸载在回收后删除记录；停止、重启和宿主退出保留规格。
 
-### 运行期域接入（2026-11-18）
-
-内核不以“解析域清单”为职责，以**零域**启动并由外部在运行期逐条接入业务域时：
-
-1. 控制平面**不属于域**：它不经过消息面、不进账本、不产生四阶段回执，直接操作监督器与路由器；它不开放任何 TCP 端口。
-2. 控制平面按 `domain_id` 操作，不读取任何域的实现，不破坏 B2 认知隔离。
-3. 零域启动**仍然必须完成 C4 根登记**：C4 文件根的唯一写入点是启动装载路径，缺了它，之后接入的每一个域的 vfs 操作都会失败。为此“空清单”是合法的启动输入，不得以“没有域要装”为由跳过该步骤。
-4. 无 spec 更新时，**只对文件装配的域**重读启动文件；启动文件里已删除该条目属于明确失败并保留旧代际。运行期动态接入的域不在任何启动文件里，其规格取自内核内存中的当前代际，不得因此返回“域不存在”。
-5. 重复接入同一个已有活进程的 `domain_id` 必须被显式拒绝，不得静默替换活进程。更换产物一律走滚动更新（候选就绪才切换，失败自动回滚）。
+控制平面按域操作 Supervisor，不进入消息账本。其异步挂接回执只确认挂接。重复 attach 已有活进程的域返回明确错误。
 
 ### 内核托管端口绑定
 
