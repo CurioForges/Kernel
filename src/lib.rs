@@ -253,5 +253,6 @@ impl Drop for AtelierKernel {
         // Signal while this host still owns its supervisor, independent of background Arcs.
         self.supervisor.shutdown();
         self.router.finish_shutdown();
+        self.logger.finish_acceptance();
     }
 }

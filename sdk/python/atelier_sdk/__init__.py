@@ -9,6 +9,9 @@ __version__ = "0.0.10"
 from ._describe import describe
 
 import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
+import re
 import inspect
 import io
 import json
@@ -19,6 +22,17 @@ import threading
 import time
 import uuid
 from typing import Any, Dict, List, Literal, Optional, TypedDict, Union
+
+
+_HANDLER_SCOPE = ContextVar("atelier_handler_scope", default=None)
+
+
+class _HandlerScope:
+    def __init__(self, domain, message_id):
+        self.domain = domain
+        self.message_id = message_id
+        self.active = True
+        self.next_period = 0
 
 
 class _OptionalHandlerDirectoryFields(TypedDict, total=False):
@@ -1001,17 +1015,84 @@ class AtelierDomain:
             self._seq += 1
         return seq
 
+    def _causal_context(self):
+        current = _HANDLER_SCOPE.get()
+        if current is None or current[0].domain is not self:
+            return {"root": True}
+        scope, period = current
+        context = {"message_id": scope.message_id}
+        if not scope.active:
+            context["expired"] = True
+        elif period is not None and period["active"]:
+            context["period_instance"] = period["id"]
+        return context
+
+    def _scope_event(self, event, scope, **fields):
+        try:
+            self._write({"frame_type": "log", "record": {}, "context": {
+                "event": event, "message_id": scope.message_id, **fields,
+            }})
+        except (OSError, ValueError):
+            self._stats["dropped_frames"] += 1
+
+    def capture_context(self):
+        """Capture the current handler scope for an explicitly scheduled task or thread."""
+        current = _HANDLER_SCOPE.get()
+        if current is None or current[0].domain is not self or not current[0].active:
+            raise RuntimeError("no active handler scope")
+
+        @contextmanager
+        def inherited():
+            token = _HANDLER_SCOPE.set(current)
+            try:
+                yield
+            finally:
+                _HANDLER_SCOPE.reset(token)
+
+        return inherited()
+
+    @contextmanager
+    def period(self, name):
+        """Observe one directly nested handler period."""
+        current = _HANDLER_SCOPE.get()
+        if current is None or current[0].domain is not self or not current[0].active or current[1] is not None:
+            raise RuntimeError("period requires an active handler and cannot be nested")
+        if not isinstance(name, str) or re.fullmatch(r"[A-Za-z0-9_-]+", name) is None:
+            raise ValueError("invalid period name")
+        scope = current[0]
+        scope.next_period += 1
+        instance = scope.next_period
+        period = {"id": instance, "active": True}
+        token = _HANDLER_SCOPE.set((scope, period))
+        self._scope_event("period_start", scope, period_instance=instance, name=name)
+        status = "failed"
+        try:
+            yield
+            status = "completed"
+        except asyncio.CancelledError:
+            status = "cancelled"
+            raise
+        finally:
+            period["active"] = False
+            _HANDLER_SCOPE.reset(token)
+            self._scope_event("period_finish", scope, period_instance=instance, status=status)
+
     # ── 传输 ──────────────────────────────────────────────────────────
     def _write(self, frame, *, handler_result=False):
         if self._closed or self._write_pipe is None:
             self._stats["dropped_frames"] += 1
             return False
+        if frame["frame_type"] == "send":
+            frame = {**frame, "context": self._causal_context()}
         try:
             encoded = json.dumps(
                 frame, ensure_ascii=False,
                 allow_nan=not (handler_result or frame["frame_type"] == "stream_chunk"),
             )
             line = (encoded + "\n").encode("utf-8")
+            if len(line) > _MAX_IPC_FRAME and "context" in frame and frame["frame_type"] in ("send", "log"):
+                frame = {key: value for key, value in frame.items() if key != "context"}
+                line = (json.dumps(frame, ensure_ascii=False) + "\n").encode("utf-8")
         except (TypeError, ValueError, RecursionError) as error:
             if not handler_result:
                 raise
@@ -1235,9 +1316,22 @@ class AtelierDomain:
         status = "completed"
         try:
             frame["data"] = await self._decode_files(frame.get("data"))
-            result = fn(_Message(frame, cancelled))
-            if asyncio.iscoroutine(result):
-                result = await result
+            scope = _HandlerScope(self, message_id)
+            token = _HANDLER_SCOPE.set((scope, None))
+            self._scope_event("handler_enter", scope)
+            outcome = "failed"
+            try:
+                result = fn(_Message(frame, cancelled))
+                if asyncio.iscoroutine(result):
+                    result = await result
+                outcome = "completed"
+            except asyncio.CancelledError:
+                outcome = "cancelled"
+                raise
+            finally:
+                scope.active = False
+                _HANDLER_SCOPE.reset(token)
+                self._scope_event("handler_exit", scope, status=outcome)
         except DomainExecutionFailed as error:
             status, result = "execution_failed", error.payload
         except Exception as error:  # noqa: BLE001
@@ -1331,7 +1425,9 @@ class _Logger:
             "message": message,
             **fields,
         }
-        self._domain._write({"frame_type": "log", "record": record})
+        self._domain._write({
+            "frame_type": "log", "record": record, "context": self._domain._causal_context(),
+        })
 
     def debug(self, message, **fields):
         """Write a DEBUG log frame with optional structured fields."""

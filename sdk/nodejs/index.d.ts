@@ -341,6 +341,8 @@ export declare class AtelierDomain {
    * set to next_before_id when has_more is true. Returns logs, total and the paging fields.
    */
   queryLogs(params?: Json): Promise<Json>;
+  captureContext(): <T>(callback: () => T) => T;
+  period<T>(name: string, callback: () => T | Promise<T>): Promise<T>;
   /** Read full business handler contracts by default. Optional selectors narrow the shared catalog. */
   queryHandlers(params?: HandlerQuery & { view?: "full"; scope?: "business" }): Promise<HandlerQueryResult<BusinessHandlerDetails>>;
   /** Read summarized handler rows, including literal message types and any applicable frame types. */

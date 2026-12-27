@@ -759,6 +759,7 @@ fn native_sessions_require_both_subscriptions_and_cancel_only_the_closed_session
         kernel.router().handle_frame_for_instance(
             domain, generation,
             DomainToKernelFrame::Send(OutboundMessage {
+                    context: serde_json::Value::Null,
                     session: Some(operation),
                     accepts_stream: false,
                     seq, targets: vec!["worker.work".into()],
@@ -871,6 +872,7 @@ fn native_sessions_require_both_subscriptions_and_cancel_only_the_closed_session
         ] {
             kernel.router().handle_frame_for_instance(
                 domain, generation, DomainToKernelFrame::Send(OutboundMessage {
+                    context: serde_json::Value::Null,
                     session: None,
                     accepts_stream: false,
                     seq, targets: vec![target.into()], message_type: kind.into(),
@@ -1036,6 +1038,7 @@ fn stream_increments_are_consumed_before_the_durable_terminal_receipt() {
     let open = |delivery| {
         let seq = caller.next_seq();
         let id = route_frame(&caller, DomainToKernelFrame::Send(OutboundMessage {
+            context: serde_json::Value::Null,
             session: None,
             accepts_stream: true,
             seq,
@@ -1769,6 +1772,7 @@ fn session_cutover_seals_old_work_and_preserves_ordinary_drain() {
     let submit = |client: &DomainPipeClient, operation, kind: &str, data, streaming| {
         kernel.router().handle_frame_for_instance(client.domain_id(), client.instance_id(),
             DomainToKernelFrame::Send(OutboundMessage {
+                    context: serde_json::Value::Null,
                     session: Some(operation),
                     accepts_stream: streaming,
                     seq: client.next_seq(), targets: vec!["fixture.session_work".into()],

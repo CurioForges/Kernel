@@ -82,6 +82,7 @@ impl DomainPipeClient {
         data: Value,
     ) -> Vec<String> {
         let outbound = OutboundMessage {
+            context: json!({"root":true}),
             session: None,
             accepts_stream: false,
             seq,

@@ -129,3 +129,7 @@ directory = await domain.query_handlers(view="directory", scope="all")
 ```
 
 Pass `target` for an exact address and `view: "full"` for its complete contract. Filters use the kernel field names, including `message_type` and `include_inactive`. See [query parameters, response shapes and errors](../protocol/SDK_CONTRACT.md#handler-discovery). Built-in descriptions refer to native SDK/IPC facilities. Discovery never runs examples.
+
+## Handler periods
+
+`with domain.period("name"):` observes one directly nested period in an active handler. Names are nonempty ASCII letters, digits, hyphens or underscores. Sends and dedicated log frames use the current native task context. For independently scheduled work use `domain.capture_context()` to capture the active context explicitly. Capturing a context does not extend the handler lifetime. Once the handler has exited, ordinary communication continues and its expired context is not a verified parent. The message still has only one direct message parent, including when its submission originated inside a period. Use [QueryLogs](../capabilities/log-query-pagination.md#message-and-period-observations) for the recorded evidence.

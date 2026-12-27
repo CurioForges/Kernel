@@ -216,6 +216,7 @@ pub(crate) fn check_existing_sqlite_structure(
         (AUDIT_TABLE, AUDIT_COLUMNS),
         ("kernel_outbox", crate::services::outbox::OUTBOX_COLUMNS),
         ("kernel_log_import", crate::services::logs::log_spool::CURSOR_COLUMNS),
+        (crate::services::logs::logging::LOGS_TABLE, crate::services::logs::logging::LOG_COLUMNS),
         (KERNEL_LEDGER_TABLE, KERNEL_LEDGER_COLUMNS),
     ];
     for (table, columns) in known_tables {

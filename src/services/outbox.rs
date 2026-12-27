@@ -302,6 +302,9 @@ impl PipeSender {
                 self.0.wake.notify_one();
             }
         }
+        if created {
+            ledger.capture_transition(&record, "kernel");
+        }
         Ok((record, created))
     }
     pub fn send(&self, frame: KernelToDomainFrame) -> Result<(), QueueError> {

@@ -68,3 +68,7 @@ Current reliability and compatibility evidence is recorded in
 The Python, Node.js and Rust SDKs expose async send returning kernel child IDs
 and result waits by those IDs. They learn identities from kernel receipts and
 retain results according to [SDK result ownership](SDK_CONTRACT.md#result-ownership).
+
+## Causal observations
+
+A new submission can carry a direct parent context belonging to the handler currently executing on the authenticated source generation and channel. The kernel fixes the verified edge after allocating the submission identities and before routing its children. The parent edge and Sent are separate facts. Fan-out shares the verified source context and each target keeps its own message ID. Receipt replays do not allocate another edge or execution attempt. A handler exit, authoritative terminal message status or generation loss closes eligibility for new verified edges. See [QueryLogs](../capabilities/log-query-pagination.md#message-and-period-observations) for evidence and paging.

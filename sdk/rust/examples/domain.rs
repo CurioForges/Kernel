@@ -31,6 +31,18 @@ async fn main() -> Result<(),Box<dyn std::error::Error>>{
         _ => {}
     }
     let domain=AtelierDomain::new("rust_sdk_test");
+    let d = domain.clone();
+    domain.handler("causal", contract("Observe a nested call", &["IntegrationTest"], opaque_json(), opaque_json()), move |msg| {
+        let d = d.clone();
+        async move {
+            d.period("nested", async {
+                d.log("info", "rust causal period", json!({})).await?;
+                let target = msg.data["target"].as_str().unwrap_or("rust_sdk_test.echo");
+                let result = d.request(target, "Echo", json!({}), json!({"value":"rust"}), None).await?;
+                Ok(json!({"child":result.message_id}))
+            }).await
+        }
+    });
     domain.handler("echo", contract("Echo opaque JSON", &["echo", "Echo", "IntegrationTest"], opaque_json(), opaque_json()),|msg|async move{Ok(msg.data)});
     let d=domain.clone();
     domain.handler("storage", contract("Storage roundtrip", &["IntegrationTest"], empty(), object(json!({"items": [{"data": {"value": 2}}], "count": 1}))),move|msg|{

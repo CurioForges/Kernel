@@ -51,3 +51,17 @@ Page JSON has a 2 MiB budget including space for metadata. Reaching the byte bud
 - A real-kernel Python/Node integration verifies the query methods, page metadata and invalid-cursor errors.
 - The native integration is included in the existing three-platform main CI SDK step.
 - Web integration and deployment are intentionally outside this change. Existing Web-only history window limits remain until its owner connects the new SDK fields.
+
+## Message and period observations
+
+Pass `message_id` as illustrated by the following QueryLogs request.
+
+    {"message_id":"MSG_ID","limit":200}
+
+This view returns persisted observations for the message, including committed stages, actual handler entry and exit, direct periods, and correlated ordinary logs. Supply `period_instance` to select a period within that message. `logical_id`, `source_route`, `producer_route`, `status`, `source_generation`, `producer_generation`, `execution_generation`, `since_ts` and `until_ts` also select causal observations. The ordinary history view continues to include normal logs, including ordinary logs with verified context. It omits the additional structured lifecycle rows unless a causal selector is supplied.
+
+To page relationships, use the same handler with `relation` set to `parent`, `children`, `ancestors` or `subtree` and a `message_id` anchor. Each page returns `nodes`, `total`, `has_more`, `next_relation_cursor`, `anchor_missing` and `evidence_incomplete`. Pass `next_relation_cursor` as `relation_cursor` to continue with identical relation and anchor. The cursor fixes an imported row upper bound. Traversal can return an empty page with a continuation when it is moving back up a deep branch. Select each node's `message_id` separately for its detailed timeline. A verified edge can point to a missing parent. The relation “root” is evidence from an explicit unscoped sender, while “unverified” includes absent SDK metadata and expired scope.
+
+Stable row IDs control history paging. The causal object also contains the internal observation sequence and event ID for ordering facts from one kernel instance, plus their observed timestamps. Outbox Sent, application handler entry and an actual terminal receipt are separate facts. A terminal receipt can precede the exit of an already running handler or the completion of its already accepted child. A new kernel instance cannot supply precise closing evidence for old scopes that never recorded their exit.
+
+The persistence boundary is the independent journal commit. Runtime Logger health reports `records_missed` and the latest persistence error. Before the journal accepts a record, a process exit or facility failure can leave a gap. A completed page describes the imported evidence available within its cursor bound.
