@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::core::packet::{Packet, Payload, inbound};
 use crate::edge::endpoint::{self, EndpointStream};
 use crate::{
     AtelierKernel, DomainPipeClient, DomainToKernelFrame, KernelToDomainFrame, MessageReceipt,
@@ -67,19 +68,12 @@ fn outbound(
 struct Invocation {
     client: DomainPipeClient,
     submit: Mutex<()>,
-    pending: Mutex<HashMap<u64, mpsc::Sender<KernelToDomainFrame>>>,
+    pending: Mutex<HashMap<u64, mpsc::Sender<Packet>>>,
     stopping: AtomicBool,
 }
 
 impl Invocation {
-    fn call(&self, message: OutboundMessage) -> io::Result<MessageReceipt> {
-        match self.begin(message)?.receive()? {
-            KernelToDomainFrame::Receipt(receipt) => Ok(receipt),
-            _ => Err(io::Error::new(io::ErrorKind::InvalidData, "expected a terminal receipt")),
-        }
-    }
-
-    fn begin(&self, mut message: OutboundMessage) -> io::Result<ActiveCall<'_>> {
+    fn begin(&self, mut message: OutboundMessage, payload: Option<Payload>) -> io::Result<ActiveCall<'_>> {
         let [_] = message.targets.as_slice() else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -102,7 +96,7 @@ impl Invocation {
             drop(pending);
             message.seq = seq;
             let frame = DomainToKernelFrame::Send(message);
-            let Some(id) = self.client.submit_frame(frame).and_then(|ids| ids.into_iter().next()) else {
+            let Some(id) = self.client.submit_packet(frame, payload).and_then(|ids| ids.into_iter().next()) else {
                 self.pending.lock().remove(&seq);
                 return Err(unavailable());
             };
@@ -113,15 +107,16 @@ impl Invocation {
 
     fn receive_receipts(&self) {
         while !self.stopping.load(Ordering::Acquire) {
-            match self.client.recv_frame_timeout(Duration::from_millis(100)) {
-                Ok(KernelToDomainFrame::Receipt(receipt)) if receipt.status.is_terminal() => {
-                    if let Some(waiter) = self.pending.lock().remove(&receipt.seq) {
-                        let _ = waiter.send(KernelToDomainFrame::Receipt(receipt));
-                    }
-                }
-                Ok(KernelToDomainFrame::StreamChunk(chunk)) => {
-                    if let Some(waiter) = self.pending.lock().get(&chunk.seq) {
-                        let _ = waiter.send(KernelToDomainFrame::StreamChunk(chunk));
+            match self.client.recv_packet(Duration::from_millis(100)) {
+                Ok(packet) => {
+                    let waiter = match &packet.frame {
+                        KernelToDomainFrame::Receipt(receipt) if receipt.status.is_terminal() =>
+                            self.pending.lock().remove(&receipt.seq),
+                        KernelToDomainFrame::StreamChunk(chunk) => self.pending.lock().get(&chunk.seq).cloned(),
+                        _ => None,
+                    };
+                    if let Some(waiter) = waiter {
+                        let _ = waiter.send(packet);
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -139,13 +134,13 @@ struct ActiveCall<'a> {
     message_id: String,
     streaming: bool,
     done: bool,
-    rx: mpsc::Receiver<KernelToDomainFrame>,
+    rx: mpsc::Receiver<Packet>,
 }
 
 impl ActiveCall<'_> {
-    fn receive(&mut self) -> io::Result<KernelToDomainFrame> {
+    fn receive(&mut self) -> io::Result<Packet> {
         let frame = self.rx.recv().map_err(|_| unavailable())?;
-        self.done = matches!(frame, KernelToDomainFrame::Receipt(_));
+        self.done = matches!(frame.frame, KernelToDomainFrame::Receipt(_));
         Ok(frame)
     }
 
@@ -256,15 +251,19 @@ fn write_frame<T: serde::Serialize>(stream: &mut impl Write, frame: &T) -> io::R
 }
 
 fn serve_ipc(invocation: &Invocation, mut stream: EndpointStream) -> io::Result<()> {
-    let DomainToKernelFrame::Send(message) = read_frame(&mut stream)? else {
+    let parts = atelier_sdk::wire::read(&mut stream)?.ok_or(io::ErrorKind::UnexpectedEof)?;
+    let (DomainToKernelFrame::Send(message), payload) = inbound(parts)? else {
         return Err(io::ErrorKind::InvalidData.into());
     };
-    if !message.accepts_stream {
-        let receipt = invocation.call(message)?;
-        write_frame(&mut stream, &KernelToDomainFrame::Receipt(receipt))?;
+    let mut call = invocation.begin(message, payload)?;
+    if !call.streaming {
+        let packet = call.receive()?;
+        if !call.done {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "expected a terminal receipt"));
+        }
+        packet.write(&mut stream)?;
         return stream.flush_response();
     }
-    let mut call = invocation.begin(message)?;
     let input = stream.invocation_reader()?;
     let seq = call.seq;
     let message_id = call.message_id.clone();
@@ -285,7 +284,7 @@ fn serve_ipc(invocation: &Invocation, mut stream: EndpointStream) -> io::Result<
         });
         let result = (|| {
             while !call.done {
-                write_frame(&mut stream, &call.receive()?)?;
+                call.receive()?.write(&mut stream)?;
                 stream.flush_response()?;
             }
             Ok(())

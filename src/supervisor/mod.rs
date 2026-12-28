@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 use parking_lot::{Mutex, MutexGuard, RwLock};
 use serde_json::{Value, json};
 
-use crate::core::protocol::{KernelToDomainFrame, LogRecord};
+#[cfg(test)]
+use crate::core::protocol::KernelToDomainFrame;
+use crate::core::protocol::LogRecord;
 use crate::services::events::{Fact, ObjectState};
 use crate::router::KernelRouter;
 
@@ -259,11 +261,11 @@ fn pump_lines_lossy(
 }
 fn write_frame<W: std::io::Write>(
     output: &mut W,
-    frame: &KernelToDomainFrame,
+    frame: &crate::core::packet::Packet,
     stop: &AtomicBool,
 ) -> std::io::Result<()> {
-    let parts = wire::Parts::encode(serde_json::to_value(frame)?)?;
-    for bytes in [&wire::header(parts.envelope.len(), parts.payload.len())[..], &parts.envelope, &parts.payload] {
+    let prefix = wire::header(frame.envelope.len(), frame.body().len());
+    for bytes in [&prefix[..], frame.envelope.as_bytes(), frame.body().as_bytes()] {
         write_section(output, bytes, stop)?;
     }
     output.flush()
@@ -906,10 +908,10 @@ impl DomainSupervisorInner {
                         };
                         diagnostics.connected(true);
                         while !stop.load(Ordering::Acquire) {
-                            match inbox.recv_timeout(Duration::from_millis(50)) {
+                            match inbox.recv_packet(Duration::from_millis(50)) {
                                 Ok(frame) => {
                                     let send = delivery_router.upgrade()
-                                        .is_some_and(|router| router.delivery_is_live(&frame));
+                                        .is_some_and(|router| router.delivery_is_live(&frame.frame));
                                     if send && let Err(error) = write_frame(&mut tx, &frame, &stop) {
                                         if !stop.load(Ordering::Acquire) {
                                             diagnostics.record("tx_write", io_error(&error), true);
@@ -988,18 +990,19 @@ impl DomainSupervisorInner {
                         };
                         diagnostics.connected(false);
                         let result = pump_frames(rx, &stop, Some(&drain), |parts| {
-                            let value = parts.decode()?;
-                            if value["frame_type"] == "ready" {
-                                if parts.envelope.len() >= 8192 && (value.get("storage_associations").is_none()
-                                    || value.get("error").and_then(Value::as_str).is_some()) {
+                            let size = parts.envelope.len();
+                            let (frame, payload) = crate::core::packet::inbound(parts)?;
+                            if let crate::DomainToKernelFrame::Ready { ref error, ref storage_associations } = frame {
+                                if size >= 8192 && (storage_associations.as_ref().is_none()
+                                    || error.as_deref().is_some()) {
                                     return Ok(());
                                 }
-                                if let Some(error)=value.get("error").and_then(Value::as_str) {
+                                if let Some(error)=error.as_deref() {
                                     diagnostics.record("application_startup",json!({"message":error}),true);
                                     drain.store(true,Ordering::Release);
                                 } else if !app_ready.load(Ordering::Acquire) {
-                                    let declaration = if parts.envelope.len() <= 256 * 1024 {
-                                        value.get("storage_associations")
+                                    let declaration = if size <= 256 * 1024 {
+                                        storage_associations.as_ref()
                                     } else {
                                         Some(&Value::Bool(false))
                                     };
@@ -1037,8 +1040,7 @@ impl DomainSupervisorInner {
                                     schedule_assembly();
                                 }
                             } else if let Some(router) = weak.upgrade() {
-                                let frame = serde_json::from_value(value).map_err(wire::invalid)?;
-                                router.handle_frame_for_instance(&domain, generation, frame);
+                                router.handle_packet_for_instance(&domain, generation, frame, payload);
                             }
                             Ok(())
                         });
@@ -2472,7 +2474,8 @@ mod diagnostic_pipe_tests {
             "status":"completed","timestamp":0,"data":null
         }))
         .unwrap();
-        let error = write_frame(&mut writer, &frame, &AtomicBool::new(false)).unwrap_err();
+        let packet = crate::core::packet::Packet::new(frame, None).unwrap();
+        let error = write_frame(&mut writer, &packet, &AtomicBool::new(false)).unwrap_err();
         #[cfg(unix)]
         assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
         let details = io_error(&error);

@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{RecvError, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
+use crate::core::packet::{Packet, Payload};
+
 pub const OUTBOX_COLUMNS: &[&str] = &["id", "channel", "delivery_id", "priority", "seq", "frame"];
 
 const MEMORY_BYTES: usize = 2 * 1024 * 1024;
@@ -34,8 +36,9 @@ pub(crate) fn insert_frame(
     db: &Connection,
     channel: &str,
     seq: u64,
-    frame: &KernelToDomainFrame,
+    packet: &Packet,
 ) -> Result<(), crate::services::storage::StorageError> {
+    let frame = &packet.frame;
     let (_, lane) = classify(frame);
     let id = match frame {
         KernelToDomainFrame::Deliver(m) => {
@@ -45,7 +48,7 @@ pub(crate) fn insert_frame(
     };
     db.execute(
         "INSERT INTO kernel_outbox(channel,delivery_id,priority,seq,frame) VALUES(?1,?2,?3,?4,?5)",
-        params![channel, id, lane as i64, seq as i64, serde_json::to_string(frame)?],
+        params![channel, id, lane as i64, seq as i64, packet.stored()],
     )?;
     Ok(())
 }
@@ -54,7 +57,7 @@ pub(crate) fn insert_frame(
 pub struct QueueError(pub String);
 
 struct MemoryItem {
-    frame: KernelToDomainFrame,
+    frame: Packet,
     bytes: usize,
     lane: usize,
     /// 业务帧（lane 1）的每通道单调序号；其他 lane 为 0。
@@ -70,7 +73,7 @@ struct State {
     memory: [VecDeque<MemoryItem>; 3],
     bytes: [usize; 3],
     counts: [usize; 3],
-    domain_snapshot: Option<KernelToDomainFrame>,
+    domain_snapshot: Option<(u64, Packet)>,
     snapshot_bytes: usize,
     snapshot_inflight: usize,
     temporary: Option<Connection>,
@@ -205,12 +208,11 @@ fn classify(frame: &KernelToDomainFrame) -> (bool, usize) {
 // durable ledger nor a replay queue; SQLite deletes its temporary file on close.
 fn enqueue_transient(
     s: &mut State,
-    frame: KernelToDomainFrame,
-    encoded: String,
+    frame: Packet,
     lane: usize,
     seq: u64,
 ) -> Result<(), QueueError> {
-    let bytes = encoded.len();
+    let bytes = frame.len();
     let limit = if lane == 2 {
         EVENT_BYTES.saturating_sub(s.snapshot_bytes.saturating_add(s.snapshot_inflight))
     } else {
@@ -228,7 +230,7 @@ fn enqueue_transient(
         let db = s.temporary.as_ref().unwrap();
         db.execute(
             "INSERT INTO frames(lane,seq,frame) VALUES(?1,?2,?3)",
-            params![lane as i64, seq as i64, encoded],
+            params![lane as i64, seq as i64, frame.stored()],
         )
         .map_err(|e| QueueError(format!("temporary transport write failed: {e}")))?;
         s.temporary_pending[lane] += 1;
@@ -265,11 +267,11 @@ fn take_temporary(
     inner: &Inner,
     s: &mut State,
     lane: usize,
-) -> Result<Option<KernelToDomainFrame>, RecvTimeoutError> {
+) -> Result<Option<Packet>, RecvTimeoutError> {
     if s.temporary_pending[lane] == 0 {
         return Ok(None);
     }
-    let result: Result<KernelToDomainFrame, String> = (|| {
+    let result: Result<Packet, String> = (|| {
         let (id, seq, text): (i64, i64, String) = s
             .temporary
             .as_ref()
@@ -280,7 +282,7 @@ fn take_temporary(
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .map_err(|e| e.to_string())?;
-        let frame = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        let frame = Packet::restore(&text).map_err(|e| e.to_string())?;
         s.lease = Some(Lease::Temporary(id, lane, seq as u64));
         Ok(frame)
     })();
@@ -293,7 +295,7 @@ fn take_temporary(
     }
 }
 
-fn take_event(inner: &Inner, s: &mut State) -> Result<Option<KernelToDomainFrame>, RecvTimeoutError> {
+fn take_event(inner: &Inner, s: &mut State) -> Result<Option<Packet>, RecvTimeoutError> {
     if let Some(item) = s.memory[2].pop_front() {
         s.lease = Some(Lease::Memory(item.lane, item.bytes, item.seq));
         return Ok(Some(item.frame));
@@ -318,13 +320,15 @@ impl PipeSender {
         contract: Arc<crate::handler_contracts::MessageContract>,
         target_instance: u64,
         routed_alias: bool,
+        payload: Payload,
     ) -> Result<(crate::services::ledger::DeliveryRecord, bool), QueueError> {
         let mut state = self.0.state.lock();
         if self.0.is_closed() || state.drain {
             return Err(QueueError("domain output disconnected".into()));
         }
         let channel_seq = state.business_seq;
-        let frame = KernelToDomainFrame::Deliver(msg.clone());
+        let frame = Packet::new(KernelToDomainFrame::Deliver(msg.clone()), Some(payload))
+            .map_err(|e| QueueError(e.to_string()))?;
         let (record, created) = ledger.record_delivery(
             msg, seq, &self.0.channel, channel_seq, contract, target_instance, routed_alias, &frame,
         );
@@ -334,9 +338,7 @@ impl PipeSender {
                 state.pending += 1;
                 self.0.wake.notify_one();
             } else {
-                let encoded = serde_json::to_string(&frame)
-                    .map_err(|e| QueueError(e.to_string()))?;
-                enqueue_transient(&mut state, frame, encoded, 1, channel_seq)?;
+                enqueue_transient(&mut state, frame, 1, channel_seq)?;
                 self.0.wake.notify_one();
             }
         }
@@ -346,7 +348,7 @@ impl PipeSender {
         Ok((record, created))
     }
     pub fn send(&self, frame: KernelToDomainFrame) -> Result<(), QueueError> {
-        self.send_inner(frame, false)
+        self.send_payload(frame, false, None)
     }
 
     /// Remove an unleased transient delivery. Durable deliveries are removed
@@ -371,57 +373,41 @@ impl PipeSender {
         Ok(())
     }
 
-    pub(crate) fn send_unpersisted_failure(
-        &self,
-        frame: KernelToDomainFrame,
-    ) -> Result<(), QueueError> {
-        self.send_inner(frame, true)
-    }
-    fn send_inner(&self, frame: KernelToDomainFrame, unpersisted: bool) -> Result<(), QueueError> {
-        let encoded = serde_json::to_string(&frame).map_err(|e| QueueError(e.to_string()))?;
-        self.send_encoded(frame, unpersisted, encoded)
-    }
-
-    fn send_encoded(
+    pub(crate) fn send_payload(
         &self,
         frame: KernelToDomainFrame,
         unpersisted: bool,
-        encoded: String,
+        payload: Option<Payload>,
     ) -> Result<(), QueueError> {
         let (mut durable, lane) = classify(&frame);
         durable &= !unpersisted;
+        let snapshot = match &frame {
+            KernelToDomainFrame::Deliver(m) if m.target == "kernel.observer"
+                && m.message_type == "ObservationEvent"
+                && m.data["message_type"] == "DomainStateSnapshot" =>
+                Some(m.data["details"]["revision"].as_u64().unwrap_or(0)),
+            _ => None,
+        };
+        let frame = Packet::new(frame, payload).map_err(|e| QueueError(e.to_string()))?;
         let mut s = self.0.state.lock();
         if let Some(failure) = self.0.failure() {
             return Err(QueueError(failure));
         }
-        // Current domain state is a replaceable state image, not a durable event queue.
-        if let KernelToDomainFrame::Deliver(message) = &frame {
-            if message.target == "kernel.observer"
-                && message.message_type == "ObservationEvent"
-                && message.data["message_type"] == "DomainStateSnapshot"
-            {
-                let revision = message.data["details"]["revision"].as_u64().unwrap_or(0);
-                let existing = s.domain_snapshot.as_ref().and_then(|f| match f {
-                    KernelToDomainFrame::Deliver(m) => m.data["details"]["revision"].as_u64(),
-                    _ => None,
-                });
-                if existing.is_none_or(|old| revision >= old) {
-                    s.snapshot_bytes = encoded.len();
-                    s.domain_snapshot = Some(frame);
-                    // Account for the image when admitting new events to memory.
-                    // Events already queued retain their order and payload.
-                    self.0.wake.notify_one();
-                }
-                return Ok(());
+        if let Some(revision) = snapshot {
+            if s.domain_snapshot.as_ref().is_none_or(|(old, _)| revision >= *old) {
+                s.snapshot_bytes = frame.len();
+                s.domain_snapshot = Some((revision, frame));
+                self.0.wake.notify_one();
             }
+            return Ok(());
         }
         // Receipt state/results are already authoritative in the ledger. Keep the ordinary
         // control path independent from SQLite; only backlog beyond its reserved window spools.
         if durable
             && lane == 0
             && s.pending_receipts == 0
-            && encoded.len() <= MEMORY_BYTES
-            && s.bytes[0] <= MEMORY_BYTES - encoded.len()
+            && frame.len() <= MEMORY_BYTES
+            && s.bytes[0] <= MEMORY_BYTES - frame.len()
             && s.counts[0] < MEMORY_ITEMS
         {
             durable = false;
@@ -448,7 +434,7 @@ impl PipeSender {
             }
         } else {
             let seq = if lane == 1 { s.business_seq } else { 0 };
-            if let Err(error) = enqueue_transient(&mut s, frame, encoded, lane, seq) {
+            if let Err(error) = enqueue_transient(&mut s, frame, lane, seq) {
                 if lane == 2 {
                     self.0.mark_closed(Some(error.0.clone()));
                     self.0.wake.notify_all();
@@ -500,6 +486,13 @@ impl PipeSender {
 }
 impl PipeReceiver {
     fn next(&self, timeout: Duration) -> Result<KernelToDomainFrame, RecvTimeoutError> {
+        self.recv_packet(timeout)?.materialize().map_err(|error| {
+            self.0.mark_closed(Some(format!("corrupt outbox: {error}")));
+            RecvTimeoutError::Disconnected
+        })
+    }
+
+    pub(crate) fn recv_packet(&self, timeout: Duration) -> Result<Packet, RecvTimeoutError> {
         let deadline = Instant::now() + timeout;
         let mut s = self.0.state.lock();
         loop {
@@ -518,7 +511,7 @@ impl PipeReceiver {
             if let Some(frame) = take_temporary(&self.0, &mut s, 0)? {
                 return Ok(frame);
             }
-            if let Some(frame) = s.domain_snapshot.take() {
+            if let Some((_, frame)) = s.domain_snapshot.take() {
                 s.snapshot_inflight = s.snapshot_bytes;
                 s.snapshot_bytes = 0;
                 s.lease = Some(Lease::StateSnapshot);
@@ -547,7 +540,7 @@ impl PipeReceiver {
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 ).optional();
                 match row {
-                    Ok(Some((id, text))) => match serde_json::from_str(&text) {
+                    Ok(Some((id, text))) => match Packet::restore(&text) {
                         Ok(frame) => {
                             s.lease = Some(Lease::Disk(id, true, 0));
                             return Ok(frame);
@@ -587,7 +580,7 @@ impl PipeReceiver {
     fn deliver_business(
         &self,
         s: &mut State,
-    ) -> Result<Option<KernelToDomainFrame>, RecvTimeoutError> {
+    ) -> Result<Option<Packet>, RecvTimeoutError> {
         let temp_seq = match peek_temp_seq(s, 1) {
             Ok(seq) => seq,
             Err(QueueError(error)) => {
@@ -643,7 +636,7 @@ impl PipeReceiver {
             1 => take_temporary(&self.0, s, 1),
             _ => {
                 let (seq, id, text) = disk.unwrap();
-                match serde_json::from_str::<KernelToDomainFrame>(&text) {
+                match Packet::restore(&text) {
                     Ok(frame) => {
                         s.lease = Some(Lease::Disk(id, false, seq));
                         Ok(Some(frame))
@@ -1195,7 +1188,8 @@ mod tests {
 
         let channel_id = uuid::Uuid::new_v4().to_string();
         let db = Connection::open(&path).unwrap();
-        insert_frame(&db, &channel_id, 0, &receipt).unwrap();
+        let packet = Packet::new(receipt, None).unwrap();
+        insert_frame(&db, &channel_id, 0, &packet).unwrap();
         drop(db);
 
         let reopened = crate::KernelLedger::open_with_db(Some(&path)).unwrap();
@@ -1207,7 +1201,7 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .unwrap();
-        assert_eq!(persisted, (0, None, serde_json::to_string(&receipt).unwrap()));
+        assert_eq!(persisted, (0, None, packet.stored()));
     }
 
     #[test]

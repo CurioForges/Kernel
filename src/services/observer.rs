@@ -1,5 +1,42 @@
 use crate::core::protocol::{ContractStatus, ObservationEvent, now_millis};
+use crate::core::packet::Payload;
 use parking_lot::Mutex;
+
+#[derive(Clone)]
+pub(crate) struct Observation {
+    pub event: ObservationEvent,
+    pub raw: Option<Payload>,
+}
+
+impl Observation {
+    fn materialize(&self) -> ObservationEvent {
+        let mut event = self.event.clone();
+        if let Some(body) = &self.raw {
+            event.details = serde_json::from_str(body).expect("validated receipt");
+        }
+        event
+    }
+
+    pub fn projection(&self, stats: Value) -> Payload {
+        let mut meta = serde_json::to_value(&self.event).unwrap();
+        meta["stats"] = stats;
+        let mut result = String::from(r#"{"params":{},"data":"#);
+        if let Some(body) = &self.raw {
+            meta.as_object_mut().unwrap().remove("details");
+            let encoded = serde_json::to_string(&meta).unwrap();
+            result.reserve(encoded.len() + body.len() + 16);
+            result.push_str(&encoded[..encoded.len()-1]);
+            result.push_str(r#","details":"#);
+            result.push_str(body);
+            result.push('}');
+        } else {
+            result.push_str(&serde_json::to_string(&meta).unwrap());
+        }
+        result.push('}');
+        std::sync::Arc::new(result)
+    }
+}
+
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
@@ -11,9 +48,10 @@ struct History {
     stream_id: String,
     domain_states: BTreeMap<String, Value>,
     state_subscribers: Vec<SyncSender<()>>,
-    events: VecDeque<(ObservationEvent, usize)>,
+    events: VecDeque<(Observation, usize)>,
     bytes: usize,
     subscribers: Vec<Sender<ObservationEvent>>,
+    fanout: Vec<Sender<Observation>>,
 }
 /// Observations own no delivery state. History retention and live fanout are independent.
 pub struct KernelObserver {
@@ -41,6 +79,7 @@ impl KernelObserver {
                 events: VecDeque::new(),
                 bytes: 0,
                 subscribers: Vec::new(),
+                fanout: Vec::new(),
             }),
             max_history: max_history.max(64),
             dropped_total: std::sync::atomic::AtomicU64::new(0),
@@ -154,6 +193,12 @@ impl KernelObserver {
         let _history = self.state.lock();
         f();
     }
+    pub(crate) fn subscribe_encoded(&self) -> Receiver<Observation> {
+        let (tx, rx) = mpsc::channel();
+        self.state.lock().fanout.push(tx);
+        rx
+    }
+
     pub fn subscribe(&self) -> Receiver<ObservationEvent> {
         let (tx, rx) = mpsc::channel();
         self.state.lock().subscribers.push(tx);
@@ -170,6 +215,14 @@ impl KernelObserver {
         kind: &str,
         status: ContractStatus,
         details: Option<Value>,
+    ) -> ObservationEvent {
+        self.emit_payload(source, target, message_id, logical_id, seq, kind, status, details, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn emit_payload(
+        &self, source: &str, target: &str, message_id: &str, logical_id: &str, seq: u64,
+        kind: &str, status: ContractStatus, details: Option<Value>, raw: Option<Payload>,
     ) -> ObservationEvent {
         let mut state = self.state.lock();
         let event = ObservationEvent {
@@ -202,7 +255,12 @@ impl KernelObserver {
             }
         }
         let mut size = Counter(0);
-        if serde_json::to_writer(&mut size, &event).is_ok() {
+        let item = Observation { event, raw };
+        let fits = serde_json::to_writer(&mut size, &item.event).is_ok();
+        if let Some(body) = &item.raw {
+            size.0 = size.0 - 4 + body.len(); // replace the metadata's null details
+        }
+        if fits && size.0 <= MAX_HISTORY_EVENT_BYTES {
             while state.events.len() >= self.max_history || state.bytes + size.0 > MAX_HISTORY_BYTES {
                 if let Some((_, bytes)) = state.events.pop_front() {
                     state.bytes -= bytes;
@@ -211,17 +269,21 @@ impl KernelObserver {
                 }
             }
             state.bytes += size.0;
-            state.events.push_back((event.clone(), size.0));
+            state.events.push_back((item.clone(), size.0));
         }
-        state.subscribers.retain(|tx| tx.send(event.clone()).is_ok());
-        event
+        state.fanout.retain(|tx| tx.send(item.clone()).is_ok());
+        if !state.subscribers.is_empty() {
+            let value = item.materialize();
+            state.subscribers.retain(|tx| tx.send(value.clone()).is_ok());
+        }
+        item.event
     }
     pub fn snapshot(&self) -> Vec<ObservationEvent> {
         self.state
             .lock()
             .events
             .iter()
-            .map(|(event, _)| event.clone())
+            .map(|(event, _)| event.materialize())
             .collect()
     }
     pub fn events_for_message(&self, id: &str) -> Vec<ObservationEvent> {
@@ -229,8 +291,8 @@ impl KernelObserver {
             .lock()
             .events
             .iter()
-            .filter(|(event, _)| event.message_id == id)
-            .map(|(event, _)| event.clone())
+            .filter(|(event, _)| event.event.message_id == id)
+            .map(|(event, _)| event.materialize())
             .collect()
     }
 }

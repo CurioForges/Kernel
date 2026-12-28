@@ -16,6 +16,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::core::packet::Payload;
 use crate::core::nucleus::{AuditRecord, Message, Nucleus, SubmissionEntry};
 use crate::core::protocol::{
     ContractStatus, DeliveryPolicy, InboundReceipt, KernelMessage, KernelToDomainFrame,
@@ -292,7 +293,7 @@ impl KernelLedger {
                 let delivery: Option<String> = row.get(1)?;
                 let priority: i64 = row.get(2)?;
                 let raw: String = row.get(3)?;
-                let valid = serde_json::from_str::<crate::core::protocol::KernelToDomainFrame>(&raw).is_ok_and(
+                let valid = crate::core::packet::Packet::recovery_frame(&raw).is_ok_and(
                     |frame| match frame {
                         KernelToDomainFrame::Deliver(message) => {
                             priority == 1
@@ -346,7 +347,7 @@ impl KernelLedger {
                     recovery_facts.push(Self::transition_fact(&node, &rec, "kernel", None));
                 }
                 tx.execute("DELETE FROM messages WHERE message_id=?1", [&rec.message_id])?;
-                insert_audit_tx(&tx, &rec)?;
+                insert_audit_tx(&tx, &rec, None)?;
             }
         }
         // These deliveries belong to disconnected generations, including historical orphans.
@@ -660,7 +661,7 @@ impl KernelLedger {
             (binding.target_instance, binding.channel_seq, binding.stream.is_some(), binding.session.is_some())
         };
         let record = record_from_message(self.state.lock().nucleus.get(id)?);
-        let terminal = self.commit_advance(id, &record, ContractStatus::ExecutionFailed, Some(data), "kernel");
+        let terminal = self.commit_advance(id, &record, ContractStatus::ExecutionFailed, Some(data), "kernel", None);
         Some(CancelledDelivery {
             source: terminal.source_domain.clone(),
             receipt: terminal.to_receipt(),
@@ -866,7 +867,7 @@ impl KernelLedger {
         contract: Arc<crate::handler_contracts::MessageContract>,
         target_instance: u64,
         routed_alias: bool,
-        frame: &KernelToDomainFrame,
+        frame: &crate::core::packet::Packet,
     ) -> (DeliveryRecord, bool) {
         let now = now_millis();
         let r = DeliveryRecord {
@@ -948,7 +949,7 @@ impl KernelLedger {
     ) -> ReceiptTransition {
         let gate = self.message_gate(id);
         let _mutation = gate.lock();
-        self.advance_status_locked(domain, id, target, status, data, domain)
+        self.advance_status_locked(domain, id, target, status, data, domain, &mut None)
     }
 
     pub(crate) fn advance_status_locked(
@@ -959,6 +960,7 @@ impl KernelLedger {
         status: ContractStatus,
         data: Option<Value>,
         producer: &str,
+        raw: &mut Option<Payload>,
     ) -> ReceiptTransition {
         let Some(old) = self.record_for_message(id) else {
             return ReceiptTransition::UnknownDelivery;
@@ -986,7 +988,10 @@ impl KernelLedger {
                 match contract.result.validate(&value) {
                     Ok(()) => {
                         let result = match session.filter(|session| session.opening) {
-                            Some(session) => json!({"session_id": session.session_id, "result": value}),
+                            Some(session) => {
+                                *raw = None;
+                                json!({"session_id": session.session_id, "result": value})
+                            }
                             None => value,
                         };
                         (status, Some(result))
@@ -1010,7 +1015,13 @@ impl KernelLedger {
             (status, data)
         };
         let producer = if reported_status == status { producer } else { "kernel" };
-        let r = self.commit_advance(id, &old, status, data, producer);
+        if reported_status != status {
+            *raw = None;
+        }
+        let r = self.commit_advance(id, &old, status, data, producer, raw.as_ref());
+        if self.has_unpersisted_failure(id) {
+            *raw = None;
+        }
         ReceiptTransition::Advanced {
             source_domain: r.source_domain.clone(),
             receipt: r.to_receipt(),
@@ -1025,15 +1036,20 @@ impl KernelLedger {
         status: ContractStatus,
         data: Option<Value>,
         producer: &str,
+        raw: Option<&Payload>,
     ) -> DeliveryRecord {
         let mut r = old.clone();
         r.status = status;
         r.updated_at = now_millis();
-        if data.is_some() {
+        if raw.is_some() && status.is_terminal() {
+            // The ledger writes the original JSON; terminal Nucleus advancement
+            // retires the live identity and retains no historical object tree.
+            r.data = None;
+        } else if data.is_some() {
             r.data = data;
         }
         if old.policy == DeliveryPolicy::Durable {
-            if let Err(e) = self.persist_advance(&r) {
+            if let Err(e) = self.persist_advance(&r, raw) {
                 return self.mark_unpersisted_failure(&r, e);
             }
         }
@@ -1216,7 +1232,7 @@ impl KernelLedger {
                 "reason": reason,
                 "execution_outcome": "unknown"
             }));
-            let r = self.commit_advance(&id, &old, ContractStatus::ExecutionFailed, data, "kernel");
+            let r = self.commit_advance(&id, &old, ContractStatus::ExecutionFailed, data, "kernel", None);
             notifications.push((r.source_domain.clone(), r.to_receipt()));
         }
         notifications
@@ -1293,20 +1309,20 @@ impl KernelLedger {
         write_messages_tx(&db, r)
     }
 
-    fn persist_advance(&self, r: &DeliveryRecord) -> Result<(), StorageError> {
+    fn persist_advance(&self, r: &DeliveryRecord, raw: Option<&Payload>) -> Result<(), StorageError> {
         let mut db = self.db_conn.as_ref().unwrap().lock();
         let _writer = acquire_writer(self.owner.as_deref());
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if r.status.is_terminal() {
             tx.execute("DELETE FROM messages WHERE message_id=?1", [&r.message_id])?;
             tx.execute("DELETE FROM kernel_outbox WHERE delivery_id=?1", [&r.message_id])?;
-            insert_audit_tx(&tx, r)?;
+            insert_audit_tx(&tx, r, raw)?;
         } else {
             tx.execute(
                 "UPDATE messages SET status=?1,data=?2,updated_at=?3 WHERE message_id=?4",
                 params![
                     status_str(r.status),
-                    r.data.as_ref().map(serde_json::to_string).transpose()?,
+                    encoded_data(r, raw)?,
                     r.updated_at,
                     r.message_id
                 ],
@@ -1319,7 +1335,7 @@ impl KernelLedger {
     fn append_audit_disk(&self, r: &DeliveryRecord) -> Result<(), StorageError> {
         let db = self.db_conn.as_ref().unwrap().lock();
         let _writer = acquire_writer(self.owner.as_deref());
-        insert_audit_tx(&db, r)
+        insert_audit_tx(&db, r, None)
     }
 
     fn set_persistence_failed(&self, id: &str) {
@@ -1514,7 +1530,14 @@ fn write_messages_tx(db: &Connection, r: &DeliveryRecord) -> Result<(), StorageE
     Ok(())
 }
 
-fn insert_audit_tx(db: &Connection, r: &DeliveryRecord) -> Result<(), StorageError> {
+fn encoded_data<'a>(r: &DeliveryRecord, raw: Option<&'a Payload>) -> serde_json::Result<Option<std::borrow::Cow<'a, str>>> {
+    match raw {
+        Some(body) => Ok(Some(std::borrow::Cow::Borrowed(body.as_str()))),
+        None => Ok(r.data.as_ref().map(serde_json::to_string).transpose()?.map(std::borrow::Cow::Owned)),
+    }
+}
+
+fn insert_audit_tx(db: &Connection, r: &DeliveryRecord, raw: Option<&Payload>) -> Result<(), StorageError> {
     db.execute(
         "INSERT INTO audit(message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at) \
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
@@ -1527,7 +1550,7 @@ fn insert_audit_tx(db: &Connection, r: &DeliveryRecord) -> Result<(), StorageErr
             r.message_type,
             policy_str(r.policy),
             status_str(r.status),
-            r.data.as_ref().map(serde_json::to_string).transpose()?,
+            encoded_data(r, raw)?,
             r.created_at
         ],
     )?;
