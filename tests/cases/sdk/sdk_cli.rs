@@ -337,6 +337,15 @@ fn association_help_exposes_ready_results_and_the_unbounded_member_schema() {
     assert!(schema.contains("StorageAssociationQuery"));
     assert!(!schema.contains("initialize_associations"));
     assert!(!schema.contains("maxProperties"));
+    let query = help["data"]["handlers"][0]["contract"]["messages"].as_array().unwrap()
+        .iter().find(|message| message["message_type"] == "StorageAssociationQuery").unwrap();
+    assert!(query["params_schema"].get("required").is_none());
+    assert_eq!(query["params_schema"]["additionalProperties"], false);
+    let results = &query["result_schema"]["oneOf"];
+    assert_eq!(results[0]["required"], serde_json::json!(["group_id", "state", "revision", "members"]));
+    assert_eq!(results[1]["required"], serde_json::json!(["groups"]));
+    assert_eq!(results[1]["properties"]["groups"]["items"], results[0]);
+    assert!(results[1]["properties"]["groups"].get("maxItems").is_none());
     let output = Command::new(env!("CARGO_BIN_EXE_atelier-kernel"))
         .args(["handlers", "--builtin", "--target", "kernel.events", "--json"])
         .output().unwrap();

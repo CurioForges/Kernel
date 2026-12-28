@@ -16,6 +16,36 @@ async fn push(w:&mut tokio::io::WriteHalf<DuplexStream>,v:Value){
     wire::Parts::encode(v).unwrap().write(&mut b).unwrap();
     w.write_all(&b).await.unwrap();
 }
+
+#[tokio::test]
+async fn storage_association_query_omits_an_unspecified_group() {
+    let domain = AtelierDomain::new("a");
+    let (mut reader, mut writer) = connect_mock(&domain);
+    for (index, (group, params, result)) in [
+        (None, json!({}), json!({"groups": []})),
+        (
+            Some("job-status"),
+            json!({"group_id":"job-status"}),
+            json!({"group_id":"job-status","state":"suspended","revision":"r1","members":[]}),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let caller = domain.clone();
+        let request = tokio::spawn(async move { caller.storage_association_query(group).await });
+        let frame = next(&mut reader).await;
+        assert_eq!(frame["targets"], json!(["kernel.storage"]));
+        assert_eq!(frame["message_type"], "StorageAssociationQuery");
+        assert_eq!(frame["params"], params);
+        assert_eq!(frame["data"], json!({}));
+        let id = format!("association-{index}");
+        push(&mut writer, json!({"frame_type":"receipt","message_id":id,"target":"kernel.storage","status":"sent","seq":frame["seq"]})).await;
+        push(&mut writer, json!({"frame_type":"receipt","message_id":id,"target":"kernel.storage","status":"completed","data":result})).await;
+        assert_eq!(request.await.unwrap().unwrap(), result);
+    }
+    domain.shutdown();
+}
 #[tokio::test]
 async fn request_and_nested_handler(){
     let d=AtelierDomain::new("a");

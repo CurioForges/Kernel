@@ -249,8 +249,10 @@ See the [StorageQuery contract](../capabilities/storage-query-pagination.md#ç²¾ç
 for result shapes, matching and snapshot scope.
 
 The three SDKs submit complete domain declarations and forward association queries
-and revision conditions to `kernel.storage`. The storage transaction owns authorization,
-alignment and synchronized writes. See [atomic data associations](../capabilities/atomic-data-associations.md).
+and revision conditions to `kernel.storage`. Any authenticated domain can omit
+`group_id` to discover all groups as `{"groups":[...]}` or pass a group ID to read
+its committed metadata. The storage transaction owns write authorization, alignment
+and synchronized writes. See [atomic data associations](../capabilities/atomic-data-associations.md).
 
 Request context is a read-only snapshot of the current kernel envelope identity:
 logical_id, message_id, source_domain, target and message_type. The SDK generates

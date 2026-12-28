@@ -235,6 +235,133 @@ fn association_snapshot_and_commit_take_both_orders_without_global_locks() {
 }
 
 #[test]
+fn association_discovery_sees_one_committed_binding_view_during_replacement() {
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let worker = setup_member(&kernel, "worker", 1);
+    let observer = kernel.attach_domain("observer");
+    let discover = || {
+        let result = call(
+            &observer,
+            "kernel.storage",
+            "StorageAssociationQuery",
+            json!({}),
+            json!({}),
+        );
+        assert_eq!(
+            result.status,
+            ContractStatus::Completed,
+            "{:?}",
+            result.data
+        );
+        result.data.unwrap()
+    };
+    bind(&kernel, &worker, "worker");
+    let before = discover();
+    assert_eq!(before["groups"][0]["group_id"], "group");
+    assert_eq!(before["groups"][0]["state"], "active");
+    assert_eq!(
+        before["groups"][0]["members"],
+        json!([
+            {"domain":"worker","record_id":"row","path":"/value","authorized":true}
+        ])
+    );
+    let failure = call(
+        &observer,
+        "kernel.storage",
+        "StorageUpdate",
+        json!({"domain":"worker","record_id":"row"}),
+        json!({"value":99}),
+    );
+    assert_eq!(failure.status, ContractStatus::ExecutionFailed);
+    assert!(
+        failure.data.unwrap()["reason"]
+            .as_str()
+            .unwrap()
+            .contains("cross-domain write forbidden")
+    );
+    assert_eq!(discover(), before);
+
+    let router = kernel.router();
+    drop(worker);
+    let worker = kernel.attach_domain("worker");
+    crate::receipt_fixture::registered(
+        &worker,
+        &worker.register_handlers(&[crate::handler_fixture::handler("echo", &["Echo"])]),
+    );
+    let generation = worker.instance_id();
+    let declaration = router
+        .stage_association_declaration(
+            "worker",
+            generation,
+            Some(&json!([{"group_id":"replacement","record_id":"row","path":"/value"}])),
+        )
+        .unwrap();
+    let (committed, wait_commit) = mpsc::channel();
+    let (resume, wait_resume) = mpsc::channel();
+    kernel.storage().association_hooks.lock().committed = Some(Box::new(move || {
+        committed.send(()).unwrap();
+        wait_resume.recv_timeout(WAIT).unwrap();
+    }));
+    let result = thread::scope(|scope| {
+        let writer = scope
+            .spawn(|| router.confirm_association_declaration("worker", generation, &declaration));
+        wait_commit.recv_timeout(WAIT).unwrap();
+        let id = observer.send_one(
+            vec!["kernel.storage".into()],
+            "StorageAssociationQuery",
+            json!({}),
+            json!({}),
+        );
+        loop {
+            if let KernelToDomainFrame::Receipt(receipt) =
+                observer.recv_frame_timeout(WAIT).unwrap()
+                && receipt.message_id == id
+                && receipt.status == ContractStatus::Started
+            {
+                break;
+            }
+        }
+        resume.send(()).unwrap();
+        let warnings = writer.join().unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].reason, "association_omitted_at_startup");
+        loop {
+            if let KernelToDomainFrame::Receipt(receipt) =
+                observer.recv_frame_timeout(WAIT).unwrap()
+                && receipt.message_id == id
+                && receipt.status.is_terminal()
+            {
+                assert_eq!(
+                    receipt.status,
+                    ContractStatus::Completed,
+                    "{:?}",
+                    receipt.data
+                );
+                break receipt.data.unwrap();
+            }
+        }
+    });
+    assert_eq!(result, discover());
+    let groups = result["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0]["group_id"], "group");
+    assert_eq!(groups[0]["state"], "suspended");
+    assert_ne!(groups[0]["revision"], before["groups"][0]["revision"]);
+    assert_eq!(groups[0]["members"], json!([]));
+    assert_eq!(groups[1]["group_id"], "replacement");
+    assert_eq!(groups[1]["state"], "active");
+    assert_eq!(groups[1]["members"], before["groups"][0]["members"]);
+    let record = call(
+        &observer,
+        "kernel.storage",
+        "StorageQuery",
+        json!({"domain":"worker","record_id":"row"}),
+        json!({}),
+    );
+    assert_eq!(record.data.unwrap()["items"][0]["data"], json!({"value":1}));
+}
+
+#[test]
 fn deferred_commit_failure_has_no_fact_and_expiry_hands_off_a_real_destruction() {
     let dir = tempfile::tempdir().unwrap();
     let kernel =

@@ -146,6 +146,20 @@ pub(super) fn exercise(
             .iter()
             .all(|m| m["authorized"] == true)
     );
+    for (domain, foreign_group, count) in [(RUST, "alone", 1), (PYTHON, "alone", 1), (NODE, "null", 2)] {
+        let discovery = request(client, domain, json!({"op":"query"}));
+        let groups = discovery["groups"].as_array().unwrap();
+        assert_eq!(groups.iter().map(|g| g["group_id"].as_str().unwrap()).collect::<Vec<_>>(),
+                   ["alone", "null", "values"]);
+        let foreign = groups.iter().find(|g| g["group_id"] == foreign_group).unwrap();
+        let members = foreign["members"].as_array().unwrap();
+        assert_eq!(members.len(), count);
+        assert!(members.iter().all(|m| m["domain"] != domain && m["authorized"] == true));
+        assert_eq!(&query(client, domain, foreign["group_id"].as_str().unwrap()), foreign);
+        assert_eq!(query(client, domain, "unknown")["data"]["error"], "association_not_found");
+    }
+    assert_eq!(query(client, RUST, "values"), group);
+    assert_eq!(snapshot(), (1, 1, 1));
 
     let update = |value: i64, revision: &Value| {
         request(
@@ -291,6 +305,11 @@ pub(super) fn exercise(
     let transition = event(&suspended, "AssociationSuspended", "alone").unwrap();
     assert_eq!(transition["state"]["state"], "suspended");
     assert!(changed["sequence"].as_u64() < transition["sequence"].as_u64());
+    let alone = query(client, RUST, "alone");
+    assert_eq!(alone["state"], "suspended");
+    assert_eq!(alone["members"], json!([]));
+    assert!(request(client, RUST, json!({"op":"query"}))["groups"]
+        .as_array().unwrap().contains(&alone));
     assert_eq!(
         request(
             client,
@@ -417,13 +436,15 @@ pub(super) fn exercise(
     wait_route(kernel, "scale_peer");
     let scale = wait_probe(client, "scale_peer", ready);
     assert_eq!(scale["ready"][0]["association_status"], "applied");
+    let discovery = request(client, RUST, json!({"op":"query"}));
+    let groups = discovery["groups"].as_array().unwrap();
     assert_eq!(
-        query(client, "scale_peer", "scale0")["members"]
-            .as_array()
-            .unwrap()
-            .len(),
-        9
+        groups.iter().filter(|group| group["group_id"].as_str().unwrap().starts_with("scale")).count(),
+        1025
     );
+    let first = groups.iter().find(|group| group["group_id"] == "scale0").unwrap();
+    assert_eq!(first["members"].as_array().unwrap().len(), 9);
+    assert_eq!(&query(client, RUST, first["group_id"].as_str().unwrap()), first);
     let budget_before = query(client, "scale_peer", "byte-budget");
     let oversized = request(
         client,

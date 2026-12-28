@@ -16,6 +16,9 @@ async function main(): Promise<void> {
     path: "/status",
   }];
   const association = await domain.storageAssociationQuery("order-status");
+  const discovered = await domain.storageAssociationQuery();
+  const discoveredId: string | undefined = discovered.groups[0]?.group_id;
+  void discoveredId;
   await domain.storageUpdate("order1", { status: "paid" }, true, {
     expected_revision: { "order-status": association.revision },
   });

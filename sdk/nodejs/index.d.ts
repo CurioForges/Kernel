@@ -316,7 +316,9 @@ export declare class AtelierDomain {
    * Returns updated_count and, when updated, the resulting data. Association conflicts reject the write.
    */
   storageUpdate(recordId: string, data: Json, patch?: boolean, options?: StorageAssociationWriteOptions): Promise<Json>;
-  /** Read the group's state, revision and visible members. An unknown group rejects with association_not_found in the error data. */
+  /** Discover all groups and their member bindings. */
+  storageAssociationQuery(groupId?: undefined): Promise<{ groups: StorageAssociation[] }>;
+  /** Read one group's state, revision and member bindings. An unknown group rejects with association_not_found in the error data. */
   storageAssociationQuery(groupId: string): Promise<StorageAssociation>;
   /** Delete from the calling domain's store and return deleted_count. recordId takes precedence over
    * category. Supply at least one selector. A match protected by an association rejects the whole delete.
