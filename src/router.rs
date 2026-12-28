@@ -1838,12 +1838,12 @@ impl KernelRouter {
         let gate = self.ledger.message_gate(&msg.message_id);
         let _publication = gate.lock();
         let target = msg.target.clone();
+        let address = if operation.is_none() { routed_target(&target, &msg.message_type) } else { &target };
 
         // Snapshot the pipe and contract under the same locks as registration and cutover.
         let route = {
             let domains = self.domains.read();
             let routes = self.routes.read();
-            let address = if operation.is_none() { routed_target(&target, &msg.message_type) } else { &target };
             routes.get(address).and_then(|domain| {
                 let entry = domains.get(domain)?;
                 let (_, handler) = parse_target_address(address)?;
@@ -1941,7 +1941,7 @@ impl KernelRouter {
 
         // Reliable admission commits the record and complete envelope in the same transaction.
         let (sent_rec, created) = match target_pipe.accept(
-            &self.ledger, &msg, seq, contract, instance,
+            &self.ledger, &msg, seq, contract, instance, address != target,
         ) {
             Ok(result) => result,
             Err(error) => {
@@ -1957,7 +1957,7 @@ impl KernelRouter {
                     Some(json!({"error":"target_output_unavailable","reason":error.0})),
                 );
                 if !failed.status.is_terminal() {
-                    if let Some((owner, _)) = parse_target_address(routed_target(&target, &msg.message_type)) {
+                    if let Some((owner, _)) = parse_target_address(address) {
                         if let ReceiptTransition::Advanced { receipt, .. } =
                             self.ledger.advance_status_locked(
                                 owner,

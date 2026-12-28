@@ -180,6 +180,7 @@ struct Binding {
     stream: Option<StreamBinding>,
     session: Option<SessionContext>,
     target_instance: u64,
+    routed_alias: bool,
     channel_seq: u64,
     persistence_failed: bool,
     /// 该 id 已提交终态。写入时标记，代际退役据此清理，不需要回查历史。
@@ -943,6 +944,7 @@ impl KernelLedger {
         channel_seq: u64,
         contract: Arc<crate::handler_contracts::MessageContract>,
         target_instance: u64,
+        routed_alias: bool,
         frame: &KernelToDomainFrame,
     ) -> (DeliveryRecord, bool) {
         let now = now_millis();
@@ -965,6 +967,7 @@ impl KernelLedger {
             let binding = b.entry(msg.message_id.clone()).or_default();
             binding.channel = Some(channel.to_string());
             binding.target_instance = target_instance;
+            binding.routed_alias = routed_alias;
             binding.channel_seq = channel_seq;
             binding.session = msg.session.clone();
             binding.stream = streaming.then_some(StreamBinding {
@@ -1039,10 +1042,7 @@ impl KernelLedger {
         let Some(old) = self.record_for_message(id) else {
             return ReceiptTransition::UnknownDelivery;
         };
-        if old.target != target
-            || parse_target_address(crate::core::protocol::routed_target(target, &old.message_type))
-                .is_none_or(|(owner, _)| owner != domain)
-        {
+        if old.target != target || !self.delivery_owned_by(&old, domain) {
             return ReceiptTransition::UnauthorizedTarget;
         }
         if old.status.is_terminal() || status.stage_rank() <= old.status.stage_rank() {
@@ -1299,9 +1299,7 @@ impl KernelLedger {
             if old.status.is_terminal() {
                 continue;
             }
-            if parse_target_address(crate::core::protocol::routed_target(&old.target, &old.message_type))
-                .is_none_or(|(owner, _)| owner != domain)
-            {
+            if !self.delivery_owned_by(&old, domain) {
                 continue;
             }
             let data = Some(json!({
@@ -1314,6 +1312,16 @@ impl KernelLedger {
             notifications.push((r.source_domain.clone(), r.to_receipt()));
         }
         notifications
+    }
+
+    fn delivery_owned_by(&self, record: &DeliveryRecord, reporting_domain: &str) -> bool {
+        let routed_alias = self.bindings.lock().get(&record.message_id).is_some_and(|b| b.routed_alias);
+        let target = if routed_alias {
+            crate::core::protocol::routed_target(&record.target, &record.message_type)
+        } else {
+            &record.target
+        };
+        parse_target_address(target).is_some_and(|(owner, _)| owner == reporting_domain)
     }
 
     /// 统一读路径：在途看核，终态看盘。

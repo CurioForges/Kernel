@@ -792,6 +792,43 @@ fn caller_defined_types_use_the_published_input_and_result_contract() {
 }
 
 #[test]
+fn a_session_bound_to_an_application_route_keeps_its_actual_receipt_owner() {
+    use atelier_kernel::core::protocol::{DomainToKernelFrame, OutboundMessage, SessionOperation};
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let caller = kernel.attach_domain("session_caller");
+    let worker = kernel.attach_domain("web_ui");
+    let target = "web_ui.work";
+    let registration = worker.register_handlers(&[json!({
+        "name":"work", "purpose":"Exercise session routing across a compatibility address", "version":1,
+        "messages":[{"message_type":"Run", "interaction_mode":"session", "params_schema":true,
+            "data_schema":true, "result_schema":true, "example":{"params":{},"data":{},"result":{}}}],
+    })]);
+    receipt(&worker, &registration, Some(Status::Completed));
+    for client in [&caller, &worker] {
+        assert_eq!(call(client, "kernel.events", "SubscribeDomainEvents", json!({})).status, Status::Completed);
+    }
+    let submit = |operation| {
+        kernel.router().handle_frame_for_instance(caller.domain_id(), caller.instance_id(), DomainToKernelFrame::Send(OutboundMessage {
+            context: json!({"root":true}), session: Some(operation), accepts_stream: false,
+            seq: caller.next_seq(), targets: vec![target.into()], message_type: "Run".into(), delivery: None,
+            params: json!({}), data: json!({}),
+        })).unwrap().pop().unwrap()
+    };
+    let opening = submit(SessionOperation::Open);
+    loop {
+        if matches!(worker.recv_frame_timeout(Duration::from_secs(5)).unwrap(), KernelToDomainFrame::Deliver(m) if m.message_id == opening) {
+            break;
+        }
+    }
+    for status in [Status::Received, Status::Started, Status::Completed] {
+        worker.report_receipt(&opening, target, status, (status == Status::Completed).then(|| json!({})));
+    }
+    let opened = receipt(&caller, &opening, Some(Status::Completed)).data.unwrap();
+    let closed = submit(SessionOperation::Close { session_id: opened["session_id"].as_str().unwrap().into() });
+    assert_eq!(receipt(&caller, &closed, Some(Status::Completed)).data, Some(json!({"closed":true})));
+}
+
+#[test]
 fn native_sessions_require_both_subscriptions_and_cancel_only_the_closed_session() {
     use atelier_kernel::core::protocol::{SessionOperation};
     use atelier_kernel::{DeliveryPolicy, DomainToKernelFrame, OutboundMessage};

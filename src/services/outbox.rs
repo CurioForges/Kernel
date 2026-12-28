@@ -292,6 +292,7 @@ impl PipeSender {
         seq: u64,
         contract: Arc<crate::handler_contracts::MessageContract>,
         target_instance: u64,
+        routed_alias: bool,
     ) -> Result<(crate::services::ledger::DeliveryRecord, bool), QueueError> {
         let mut state = self.0.state.lock();
         if state.closed || state.drain {
@@ -300,7 +301,7 @@ impl PipeSender {
         let channel_seq = state.business_seq;
         let frame = KernelToDomainFrame::Deliver(msg.clone());
         let (record, created) = ledger.record_delivery(
-            msg, seq, &self.0.channel, channel_seq, contract, target_instance, &frame,
+            msg, seq, &self.0.channel, channel_seq, contract, target_instance, routed_alias, &frame,
         );
         if created {
             state.business_seq += 1;
