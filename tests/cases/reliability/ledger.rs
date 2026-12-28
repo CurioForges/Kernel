@@ -53,7 +53,16 @@ fn crash_after_physical_write_fixture() {
         }
         ids.push(id);
     }
+    let pending = sender.send_one(
+        vec!["worker.run".into()], "Durable", json!({}), json!("x".repeat(17 * 1024 * 1024)),
+    );
     let db = rusqlite::Connection::open(&path).unwrap();
+    let length: i64 = db.query_row(
+        "SELECT length(CAST(frame AS BLOB)) FROM kernel_outbox WHERE delivery_id=? AND priority=1",
+        [&pending], |row| row.get(0),
+    ).unwrap();
+    assert!(length > 16 * 1024 * 1024);
+    ids.push(pending);
     let retained: i64 = db
         .query_row(
             "SELECT count(*) FROM kernel_outbox WHERE delivery_id IS NOT NULL",
@@ -62,7 +71,7 @@ fn crash_after_physical_write_fixture() {
         )
         .unwrap();
     assert_eq!(
-        retained, 2,
+        retained, 3,
         "physical acknowledgement must not delete unconfirmed business envelopes"
     );
     std::fs::write(format!("{path}.ids"), serde_json::to_vec(&ids).unwrap()).unwrap();
@@ -85,7 +94,7 @@ fn process_recovery_closes_every_old_nonterminal_and_clears_old_terminal_rows() 
     let ids: Vec<String> =
         serde_json::from_slice(&std::fs::read(format!("{}.ids", path.display())).unwrap()).unwrap();
     let k = AtelierKernel::open_with_db(&path).unwrap();
-    for id in &ids[..2] {
+    for id in [&ids[0], &ids[1], &ids[3]] {
         let r = k.ledger().get_persisted_record(id).unwrap();
         assert_eq!(r.status, ContractStatus::ExecutionFailed);
         assert_eq!(r.data.unwrap()["execution_outcome"], "unknown");
@@ -297,16 +306,16 @@ fn corrupt_persisted_transport_is_rejected_before_startup_cleanup() {
 }
 #[cfg(unix)]
 #[test]
-fn overlong_unterminated_ipc_frame_is_bounded_and_terminates_only_its_owner() {
+fn malformed_frame_terminates_only_its_owner() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let query = k.attach_domain("query");
-    let spec:DomainProcessSpec=serde_json::from_value(json!({"domain_id":"oversized","command":"python3","args":["-c","import os,socket,time; s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ['ATELIER_IPC_OUT']); b=b'x'*8192\ntry:\n for _ in range(2050): s.sendall(b)\nexcept OSError: pass\ntime.sleep(5)"],"auto_restart":false})).unwrap();
+    let spec:DomainProcessSpec=serde_json::from_value(json!({"domain_id":"malformed","command":"python3","args":["-c","import os,socket,time; s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ['ATELIER_IPC_OUT']); s.sendall(bytes([255,10])); time.sleep(5)"],"auto_restart":false})).unwrap();
     let pid = k.spawn_process_domain(spec).unwrap();
     let deadline = Instant::now() + Duration::from_secs(4);
-    while k.supervisor().get_pid("oversized").is_some() && Instant::now() < deadline {
+    while k.supervisor().get_pid("malformed").is_some() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(k.supervisor().get_pid("oversized"), None);
+    assert_eq!(k.supervisor().get_pid("malformed"), None);
     assert!(!PathBuf::from(format!("/proc/{pid}")).exists());
     let ids = query.send(
         vec!["kernel.runtime".into()],

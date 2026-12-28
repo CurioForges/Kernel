@@ -1,7 +1,6 @@
 //! Per-generation transport queues. Durable payloads are spooled, never an unbounded RAM channel.
 use crate::core::protocol::{
     DeliveryPolicy, KERNEL_EVENTS_TARGET, KernelToDomainFrame, MSG_SYSTEM_DOMAIN_EVENT,
-    MAX_IPC_FRAME, StreamResult,
 };
 use parking_lot::{Condvar, Mutex};
 
@@ -54,11 +53,6 @@ pub(crate) fn insert_frame(
 #[derive(Debug)]
 pub struct QueueError(pub String);
 
-pub(crate) enum StreamQueueError {
-    Oversized(usize),
-    Queue(QueueError),
-}
-
 struct MemoryItem {
     frame: KernelToDomainFrame,
     bytes: usize,
@@ -98,7 +92,6 @@ struct OutputStatus {
 }
 struct Inner {
     channel: String,
-    uses_ipc: bool,
     db: Arc<Mutex<Connection>>,
     owner: Option<Arc<DatabaseOwner>>,
     state: Mutex<State>,
@@ -146,21 +139,19 @@ impl Drop for PipeSender {
 }
 
 pub fn channel(db: Arc<Mutex<Connection>>) -> (PipeSender, PipeReceiver) {
-    make_channel(db, None, false)
+    make_channel(db, None)
 }
 
-pub(crate) fn hosted_channel(ledger: &KernelLedger, uses_ipc: bool) -> (PipeSender, PipeReceiver) {
-    make_channel(ledger.db_conn.as_ref().unwrap().clone(), ledger.database_owner(), uses_ipc)
+pub(crate) fn hosted_channel(ledger: &KernelLedger) -> (PipeSender, PipeReceiver) {
+    make_channel(ledger.db_conn.as_ref().unwrap().clone(), ledger.database_owner())
 }
 
 fn make_channel(
     db: Arc<Mutex<Connection>>,
     owner: Option<Arc<DatabaseOwner>>,
-    uses_ipc: bool,
 ) -> (PipeSender, PipeReceiver) {
     let inner = Arc::new(Inner {
         channel: uuid::Uuid::new_v4().to_string(),
-        uses_ipc,
         db,
         owner,
         state: Mutex::new(State {
@@ -380,17 +371,6 @@ impl PipeSender {
         Ok(())
     }
 
-    pub(crate) fn send_stream_result(&self, result: StreamResult) -> Result<(), StreamQueueError> {
-        let frame = KernelToDomainFrame::StreamChunk(result);
-        let encoded = serde_json::to_string(&frame)
-            .map_err(|error| StreamQueueError::Queue(QueueError(error.to_string())))?;
-        let bytes = encoded.len() + 1;
-        if self.uses_ipc() && bytes > MAX_IPC_FRAME {
-            return Err(StreamQueueError::Oversized(bytes));
-        }
-        self.send_encoded(frame, false, encoded).map_err(StreamQueueError::Queue)
-    }
-
     pub(crate) fn send_unpersisted_failure(
         &self,
         frame: KernelToDomainFrame,
@@ -484,9 +464,6 @@ impl PipeSender {
     }
     pub(crate) fn channel_id(&self) -> &str {
         &self.0.channel
-    }
-    pub(crate) fn uses_ipc(&self) -> bool {
-        self.0.uses_ipc
     }
     pub fn failure(&self) -> Option<String> {
         self.0.failure()

@@ -75,7 +75,6 @@ def _open_endpoint(path, mode):
     return sock.makefile("wb" if "w" in mode else "rb", buffering=0)
 
 TERMINAL = {"completed", "execution_failed", "target_invalid", "contract_invalid", "response_contract_invalid"}
-_MAX_IPC_FRAME = 16 * 1024 * 1024
 # Submitted identities survive local waiting deadlines until receipts or connection close.
 _UNSET: Any = object()
 
@@ -1090,30 +1089,11 @@ class AtelierDomain:
                 allow_nan=not (handler_result or frame["frame_type"] == "stream_chunk"),
             )
             line = (encoded + "\n").encode("utf-8")
-            if len(line) > _MAX_IPC_FRAME and "context" in frame and frame["frame_type"] in ("send", "log"):
-                frame = {key: value for key, value in frame.items() if key != "context"}
-                line = (json.dumps(frame, ensure_ascii=False) + "\n").encode("utf-8")
         except (TypeError, ValueError, RecursionError) as error:
             if not handler_result:
                 raise
             failure = {**frame, "status": "execution_failed", "data": _handler_exception(error)}
             line = (json.dumps(failure, ensure_ascii=False) + "\n").encode("utf-8")
-        if (len(line) > _MAX_IPC_FRAME and frame["frame_type"] == "receipt"
-                and frame["status"] in ("completed", "execution_failed")):
-            failure = {
-                **frame,
-                "status": "execution_failed",
-                "data": {
-                    "error": "response_too_large",
-                    "actual_bytes": len(line),
-                    "limit_bytes": _MAX_IPC_FRAME,
-                },
-            }
-            line = (json.dumps(failure, ensure_ascii=False) + "\n").encode("utf-8")
-        if len(line) > _MAX_IPC_FRAME and frame["frame_type"] == "stream_chunk":
-            raise DomainExecutionFailed({
-                "error": "response_too_large", "actual_bytes": len(line), "limit_bytes": _MAX_IPC_FRAME,
-            })
         with self._lock:
             self._write_pipe.write(line)
         return True

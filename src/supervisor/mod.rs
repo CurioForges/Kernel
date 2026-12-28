@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use parking_lot::{Mutex, MutexGuard, RwLock};
 use serde_json::{Value, json};
 
-use crate::core::protocol::{KernelToDomainFrame, LogRecord, MAX_IPC_FRAME};
+use crate::core::protocol::{KernelToDomainFrame, LogRecord};
 use crate::services::events::{Fact, ObjectState};
 use crate::router::KernelRouter;
 
@@ -186,6 +186,9 @@ fn pump_lines_lossy<R: std::io::Read>(
     pump_lines_impl(input, stop, drain, true, line)
 }
 
+const MAX_DIAGNOSTIC_LINE: usize = 16 * 1024 * 1024;
+const FAILURE_DRAIN_BYTES: usize = 16 * 1024 * 1024;
+
 fn pump_lines_impl<R: std::io::Read>(
     mut input: R,
     stop: &AtomicBool,
@@ -218,12 +221,12 @@ fn pump_lines_impl<R: std::io::Read>(
             Ok(n) => {
                 if drain.is_some_and(|flag| flag.load(Ordering::Acquire)) {
                     drained += n;
-                    if drained > MAX_IPC_FRAME {
+                    if drained > FAILURE_DRAIN_BYTES {
                         return Err(std::io::Error::other("IPC failure drain exceeds limit"));
                     }
                 }
                 for part in chunk[..n].split_inclusive(|b| *b == b'\n') {
-                    if bytes.len() + part.len() > MAX_IPC_FRAME {
+                    if lossy && bytes.len() + part.len() > MAX_DIAGNOSTIC_LINE {
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::InvalidData,
                             "IPC/diagnostic frame exceeds limit",
@@ -258,16 +261,6 @@ fn write_frame<W: std::io::Write>(
 ) -> std::io::Result<()> {
     let mut bytes = serde_json::to_vec(frame).map_err(std::io::Error::other)?;
     bytes.push(b'\n');
-    if bytes.len() > MAX_IPC_FRAME {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!(
-                "outbound frame exceeds IPC limit: {} bytes > {}",
-                bytes.len(),
-                MAX_IPC_FRAME
-            ),
-        ));
-    }
     let mut offset = 0;
     while offset < bytes.len() {
         if stop.load(Ordering::Acquire) {
@@ -843,7 +836,7 @@ impl DomainSupervisorInner {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let (sender, inbox) =
-            outbox::hosted_channel(self.router.ledger(), true);
+            outbox::hosted_channel(self.router.ledger());
         sender.set_process_diagnostics(diagnostics);
         let generation = if candidate {
             self.router.attach_candidate_pipe(id, sender.clone())
@@ -1898,7 +1891,7 @@ impl DomainSupervisor {
     }
     pub fn attach_in_process_domain(&self, id: &str) -> DomainPipeClient {
         let (tx, rx) =
-            outbox::hosted_channel(self.inner.router.ledger(), false);
+            outbox::hosted_channel(self.inner.router.ledger());
         let generation = self.inner.router.attach_domain_pipe(id, tx);
         DomainPipeClient::new(id.into(), generation, self.inner.router.clone(), Mutex::new(rx))
     }
@@ -2418,14 +2411,14 @@ mod log_decode_tests {
 
     #[test]
     fn log_pump_keeps_its_existing_line_limit() {
-        let mut input = vec![b'x'; MAX_IPC_FRAME];
-        input[MAX_IPC_FRAME - 1] = b'\n';
-        input.extend(std::iter::repeat_n(b'x', MAX_IPC_FRAME + 1));
+        let mut input = vec![b'x'; MAX_DIAGNOSTIC_LINE];
+        input[MAX_DIAGNOSTIC_LINE - 1] = b'\n';
+        input.extend(std::iter::repeat_n(b'x', MAX_DIAGNOSTIC_LINE + 1));
         let mut lines = Vec::new();
         let result = pump_lines_lossy(&input[..], &AtomicBool::new(false), None, |line| {
             lines.push(line.len());
         });
-        assert_eq!(lines, [MAX_IPC_FRAME]);
+        assert_eq!(lines, [MAX_DIAGNOSTIC_LINE]);
         assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
     }
 

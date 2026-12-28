@@ -152,16 +152,13 @@ fn natural_child_signal_is_observed_before_cleanup() {
 
 #[cfg(unix)]
 #[test]
-fn oversized_rx_records_original_error_before_cleanup() {
+fn malformed_rx_records_original_error_before_cleanup() {
     let row = probe(
-        &format!("{IPC_OPEN}\nimport time\nw.write(b'x'*(16*1024*1024+1)); time.sleep(30)"),
+        &format!("{IPC_OPEN}\nimport time\nw.write(bytes([255,10])); time.sleep(30)"),
         &["rx_read"],
     );
     assert_eq!(message(&row)["kind"], "InvalidData");
-    assert_eq!(
-        message(&row)["message"],
-        "IPC/diagnostic frame exceeds limit"
-    );
+    assert!(message(&row)["message"].as_str().unwrap().contains("utf-8"));
 }
 
 #[test]

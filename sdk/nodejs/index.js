@@ -10,7 +10,6 @@ const os = require("os");
 const path = require("path");
 
 const TERMINAL = new Set(["completed", "execution_failed", "target_invalid", "contract_invalid", "response_contract_invalid"]);
-const MAX_IPC_FRAME = 16 * 1024 * 1024;
 // Submitted identities survive local waiting deadlines until receipts or connection close.
 const SYSTEM_EVENTS = new Map([
   ["LogEvent", { target: "kernel.logger", kind: "log" }],
@@ -853,27 +852,9 @@ class AtelierDomain {
     let line;
     try {
       line = JSON.stringify(frame);
-      if (frame.context && (frame.frame_type === "send" || frame.frame_type === "log")
-          && Buffer.byteLength(line, "utf8") + 1 > MAX_IPC_FRAME) {
-        const { context, ...original } = frame;
-        line = JSON.stringify(original);
-      }
     } catch (error) {
       if (!handlerResult) throw error;
       line = JSON.stringify({ ...frame, status: "execution_failed", data: handlerException(error) });
-    }
-    const terminal = frame.frame_type === "receipt" && (frame.status === "completed" || frame.status === "execution_failed");
-    if (terminal || frame.frame_type === "stream_chunk") {
-      const actualBytes = Buffer.byteLength(line, "utf8") + 1;
-      if (actualBytes > MAX_IPC_FRAME) {
-        const data = { error: "response_too_large", actual_bytes: actualBytes, limit_bytes: MAX_IPC_FRAME };
-        if (!terminal) throw new DomainExecutionFailed(data);
-        line = JSON.stringify({
-          ...frame,
-          status: "execution_failed",
-          data,
-        });
-      }
     }
     this._output.write(line + "\n");
     return true;

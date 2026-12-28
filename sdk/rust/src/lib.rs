@@ -14,7 +14,6 @@ use tokio::{
     sync::{mpsc, oneshot, watch},
 };
 
-const MAX_IPC_FRAME: usize = 16 * 1024 * 1024;
 // One serialized transport buffer; no business admission quota or drop-on-full policy.
 const WRITE_BUFFER: usize = 1;
 enum OutboundFrame {
@@ -34,30 +33,6 @@ impl Outbound {
             OutboundFrame::Encoded(bytes) => return Ok(std::mem::take(bytes)),
         };
         let mut bytes = serde_json::to_vec(&*frame)?;
-        if bytes.len() + 1 > MAX_IPC_FRAME
-            && matches!(frame["frame_type"].as_str(), Some("send" | "log"))
-            && frame.as_object_mut().is_some_and(|fields| fields.remove("context").is_some())
-        {
-            bytes.clear();
-            serde_json::to_writer(&mut bytes, &*frame)?;
-        }
-        let actual_bytes = bytes.len() + 1;
-        if actual_bytes > MAX_IPC_FRAME
-            && frame["frame_type"] == "receipt"
-            && matches!(
-                frame["status"].as_str(),
-                Some("completed" | "execution_failed")
-            )
-        {
-            frame["status"] = json!("execution_failed");
-            frame["data"] = json!({
-                "error": "response_too_large",
-                "actual_bytes": actual_bytes,
-                "limit_bytes": MAX_IPC_FRAME,
-            });
-            bytes.clear();
-            serde_json::to_writer(&mut bytes, frame)?;
-        }
         bytes.push(b'\n');
         Ok(bytes)
     }
@@ -619,11 +594,6 @@ impl AtelierDomain {
         });
         let mut bytes = serde_json::to_vec(&frame).expect("serialize JSON stream item");
         bytes.push(b'\n');
-        if bytes.len() > MAX_IPC_FRAME {
-            return Err(DomainExecutionFailed(json!({
-                "error": "response_too_large", "actual_bytes": bytes.len(), "limit_bytes": MAX_IPC_FRAME,
-            })));
-        }
         let (tx, rx) = oneshot::channel();
         {
             let mut credit = producer.credit.lock().unwrap();

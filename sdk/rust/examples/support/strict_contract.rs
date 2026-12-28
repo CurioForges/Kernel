@@ -233,14 +233,7 @@ pub async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                     },
                     "sized_response" => {
                         let failure = msg.data["failure"] == true;
-                        let frame = json!({
-                            "frame_type": "receipt", "message_id": msg.message_id, "target": msg.target,
-                            "status": if failure { "execution_failed" } else { "completed" },
-                            "data": {"payload": ""},
-                        });
-                        let size = msg.data["wire_bytes"].as_u64().unwrap() as usize
-                            - serde_json::to_vec(&frame).unwrap().len()
-                            - 1;
+                        let size = msg.data["wire_bytes"].as_u64().unwrap() as usize;
                         let payload = json!({"payload": "\u{e9}".repeat(size / 2) + &"x".repeat(size % 2)});
                         if failure {
                             Err(DomainExecutionFailed(payload))

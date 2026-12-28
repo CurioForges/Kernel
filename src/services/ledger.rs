@@ -292,20 +292,16 @@ impl KernelLedger {
                 let delivery: Option<String> = row.get(1)?;
                 let priority: i64 = row.get(2)?;
                 let raw: String = row.get(3)?;
-                let valid = if raw.len() > 16 * 1024 * 1024 {
-                    false
-                } else {
-                    serde_json::from_str::<crate::core::protocol::KernelToDomainFrame>(&raw).is_ok_and(
-                        |frame| match frame {
-                            KernelToDomainFrame::Deliver(message) => {
-                                priority == 1
-                                    && delivery.as_deref() == Some(message.message_id.as_str())
-                            }
-                            KernelToDomainFrame::Receipt(_) => priority == 0 && delivery.is_none(),
-                            _ => false,
-                        },
-                    )
-                };
+                let valid = serde_json::from_str::<crate::core::protocol::KernelToDomainFrame>(&raw).is_ok_and(
+                    |frame| match frame {
+                        KernelToDomainFrame::Deliver(message) => {
+                            priority == 1
+                                && delivery.as_deref() == Some(message.message_id.as_str())
+                        }
+                        KernelToDomainFrame::Receipt(_) => priority == 0 && delivery.is_none(),
+                        _ => false,
+                    },
+                );
                 if !valid {
                     return Err(StorageError::CorruptLedgerRecord(format!("outbox:{id}")));
                 }
@@ -664,7 +660,7 @@ impl KernelLedger {
             (binding.target_instance, binding.channel_seq, binding.stream.is_some(), binding.session.is_some())
         };
         let record = record_from_message(self.state.lock().nucleus.get(id)?);
-        let terminal = self.commit_advance(id, &record, ContractStatus::ExecutionFailed, Some(data), false, "kernel");
+        let terminal = self.commit_advance(id, &record, ContractStatus::ExecutionFailed, Some(data), "kernel");
         Some(CancelledDelivery {
             source: terminal.source_domain.clone(),
             receipt: terminal.to_receipt(),
@@ -952,7 +948,7 @@ impl KernelLedger {
     ) -> ReceiptTransition {
         let gate = self.message_gate(id);
         let _mutation = gate.lock();
-        self.advance_status_locked(domain, id, target, status, data, domain, |_| false)
+        self.advance_status_locked(domain, id, target, status, data, domain)
     }
 
     pub(crate) fn advance_status_locked(
@@ -963,7 +959,6 @@ impl KernelLedger {
         status: ContractStatus,
         data: Option<Value>,
         producer: &str,
-        response_uses_ipc: impl FnOnce(&str) -> bool,
     ) -> ReceiptTransition {
         let Some(old) = self.record_for_message(id) else {
             return ReceiptTransition::UnknownDelivery;
@@ -1014,12 +1009,8 @@ impl KernelLedger {
         } else {
             (status, data)
         };
-        let check_ipc_frame = matches!(
-            status,
-            ContractStatus::Completed | ContractStatus::ExecutionFailed
-        ) && response_uses_ipc(&old.source_domain);
         let producer = if reported_status == status { producer } else { "kernel" };
-        let r = self.commit_advance(id, &old, status, data, check_ipc_frame, producer);
+        let r = self.commit_advance(id, &old, status, data, producer);
         ReceiptTransition::Advanced {
             source_domain: r.source_domain.clone(),
             receipt: r.to_receipt(),
@@ -1033,7 +1024,6 @@ impl KernelLedger {
         old: &DeliveryRecord,
         status: ContractStatus,
         data: Option<Value>,
-        check_ipc_frame: bool,
         producer: &str,
     ) -> DeliveryRecord {
         let mut r = old.clone();
@@ -1042,21 +1032,13 @@ impl KernelLedger {
         if data.is_some() {
             r.data = data;
         }
-        if check_ipc_frame {
-            let data = r.data.take();
-            let mut receipt = r.to_receipt();
-            receipt.data = data;
-            let receipt = receipt.fit_ipc_frame();
-            r.status = receipt.status;
-            r.data = receipt.data;
-        }
         if old.policy == DeliveryPolicy::Durable {
             if let Err(e) = self.persist_advance(&r) {
                 return self.mark_unpersisted_failure(&r, e);
             }
         }
         self.state.lock().nucleus.advance_message(id, r.status, r.data.clone());
-        self.capture_transition(&r, if r.status == status { producer } else { "kernel" });
+        self.capture_transition(&r, producer);
         if r.status.is_terminal() {
             self.finish_submission_child(&r);
             // 终态已提交：写入时就地打标记，代际退役时零回查（历史在盘上，不该为清理去翻它）。
@@ -1234,7 +1216,7 @@ impl KernelLedger {
                 "reason": reason,
                 "execution_outcome": "unknown"
             }));
-            let r = self.commit_advance(&id, &old, ContractStatus::ExecutionFailed, data, false, "kernel");
+            let r = self.commit_advance(&id, &old, ContractStatus::ExecutionFailed, data, "kernel");
             notifications.push((r.source_domain.clone(), r.to_receipt()));
         }
         notifications

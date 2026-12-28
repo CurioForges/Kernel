@@ -2,7 +2,7 @@ use crate::services::logs::causal::{self, Capture, Node, Parent};
 use crate::diag::process_diagnostics::ProcessDiagnostics;
 mod sessions;
 use sessions::{Participant, Session, Sessions};
-use crate::services::outbox::{PipeSender, StreamQueueError};
+use crate::services::outbox::PipeSender;
 use crate::handler_contracts::{self, Handlers};
 use crate::handler_discovery;
 use std::collections::{HashMap, HashSet};
@@ -24,7 +24,7 @@ use crate::core::protocol::{
     ContractStatus, DeliveryPolicy, DomainStatus, DomainToKernelFrame, HandlerDescriptor,
     InboundReceipt, KERNEL_LOGGER_TARGET, KERNEL_NOTIFY_TARGET, KERNEL_OBSERVER_TARGET,
     KERNEL_TELEMETRY_TARGET, KernelMessage, KernelToDomainFrame, MSG_SYSTEM_LOG_EVENT,
-    MSG_SYSTEM_OBSERVER_EVENT, MAX_IPC_FRAME, MessageReceipt, OutboundMessage, SessionContext, SessionOperation,
+    MSG_SYSTEM_OBSERVER_EVENT, MessageReceipt, OutboundMessage, SessionContext, SessionOperation,
     StreamChunk, StreamPosition,
     StreamResult, now_millis, parse_target_address, routed_target,
 };
@@ -1798,7 +1798,6 @@ impl KernelRouter {
                 stage,
                 None,
                 "kernel",
-                |_| false,
             ) {
                 self.observer.emit(
                     source_domain,
@@ -1966,7 +1965,6 @@ impl KernelRouter {
                                 ContractStatus::ExecutionFailed,
                                 Some(json!({"error":"target_output_unavailable","reason":error.0})),
                                 "kernel",
-                                |_| false,
                             )
                         {
                             failed.status = receipt.status;
@@ -2117,12 +2115,6 @@ impl KernelRouter {
             inbound.status,
             inbound.data,
             producer,
-            |source| {
-                self.ledger
-                    .source_instance(&inbound.message_id)
-                    .and_then(|instance| self.pipe_for_instance(source, instance))
-                    .is_some_and(|pipe| pipe.uses_ipc())
-            },
         ) {
             ReceiptTransition::Advanced {
                 source_domain,
@@ -2362,14 +2354,8 @@ impl KernelRouter {
         };
         let message_id = chunk.position.message_id.clone();
         let failure = if let Some(pipe) = self.pipe_for_instance(&source, source_instance) {
-            pipe.send_stream_result(StreamResult { chunk, seq }).err().map(|error| match error {
-                StreamQueueError::Oversized(bytes) => json!({
-                    "error": "response_too_large", "actual_bytes": bytes, "limit_bytes": MAX_IPC_FRAME
-                }),
-                StreamQueueError::Queue(error) => {
-                    json!({"error": "stream_output_unavailable", "reason": error.0})
-                }
-            })
+            pipe.send(KernelToDomainFrame::StreamChunk(StreamResult { chunk, seq }))
+                .err().map(|error| json!({"error": "stream_output_unavailable", "reason": error.0}))
         } else {
             Some(json!({"error": "stream_source_disconnected"}))
         };

@@ -83,9 +83,7 @@ async def sized_response(msg):
         domain._write_pipe.close()
         await asyncio.sleep(60)
     failure = msg.data.get("failure", False)
-    frame = {"frame_type": "receipt", "message_id": msg.message_id, "target": msg.target,
-             "status": "execution_failed" if failure else "completed", "data": {"payload": ""}}
-    size = msg.data["wire_bytes"] - len(json.dumps(frame).encode("utf-8")) - 1
+    size = msg.data["wire_bytes"]
     payload = {"payload": "\u00e9" * (size // 2) + "x" * (size % 2)}
     if failure:
         raise DomainExecutionFailed(payload)
@@ -337,9 +335,7 @@ function terminalEncoding(msg) {
 }
 function sizedResponse(msg) {
     const { wire_bytes: wireBytes, failure } = msg.data;
-    const frame = { frame_type: "receipt", message_id: msg.message_id, target: msg.target,
-        status: failure ? "execution_failed" : "completed", data: { payload: "" } };
-    const size = wireBytes - Buffer.byteLength(JSON.stringify(frame), "utf8") - 1;
+    const size = wireBytes;
     const payload = { payload: "\u00e9".repeat(Math.floor(size / 2)) + "x".repeat(size % 2) };
     if (failure) throw new DomainExecutionFailed(payload);
     return payload;
@@ -1782,14 +1778,16 @@ fn sdk_stream_consumption_and_terminal_results() {
         }
         let abandoned = call(&client, target, "Consume", json!("abort"));
         assert_eq!(abandoned.data, Some(json!({"status": "abandoned"})), "{sdk:?}");
-        let oversized = call(&client, target, "Consume", json!("oversize"));
+        let large_id = client.send_one(vec![target.into()], "Consume", json!({}), json!("oversize"));
+        let oversized = receipt_with_timeout(&client, &large_id, None, Duration::from_secs(60));
         assert_eq!(oversized.status, Status::Completed, "{sdk:?} {oversized:?}");
         let outcome = oversized.data.unwrap();
-        assert_eq!(outcome["status"], "execution_failed", "{sdk:?}: {outcome}");
-        assert_eq!(outcome["values"], json!([]), "{sdk:?}: {outcome}");
-        assert_eq!(outcome["terminal"]["error"], "response_too_large", "{sdk:?}: {outcome}");
-        let bytes = outcome["terminal"]["actual_bytes"].as_u64().unwrap();
-        assert!(bytes > 16 * 1024 * 1024, "{sdk:?}: {outcome}");
+        assert_eq!(outcome["status"], "completed");
+        assert_eq!(outcome["terminal"], 2);
+        assert_eq!(outcome["values"][0][0].as_str().unwrap(), "x".repeat(16 * 1024 * 1024));
+        assert_eq!(outcome["values"][0][1], 0);
+        assert_eq!(outcome["values"][1], json!([7,1]));
+        assert_eq!(outcome["values"][2], json!([9,2]));
 
         let next = call(&client, target, "Consume", json!("pair"));
         assert_eq!(next.status, Status::Completed, "{sdk:?}: {next:?}");
@@ -2220,7 +2218,7 @@ fn sdk_handler_terminal_receipts() {
 
 #[test]
 #[ignore = "requires built Rust SDK example and Python/Node runtimes; invoked by Rust SDK CI"]
-fn sdk_ipc_response_limit_isolates_the_original_call() {
+fn sdk_ipc_large_responses_keep_original_status_and_content() {
     const LIMIT: usize = 16 * 1024 * 1024;
     let target = "fixture.sized_response";
     for sdk in [Sdk::Python, Sdk::Node, Sdk::Rust] {
@@ -2269,25 +2267,22 @@ fn sdk_ipc_response_limit_isolates_the_original_call() {
         );
         receipt(&client, &concurrent, Some(Status::Started));
         for (wire_bytes, failure) in [(LIMIT + 1, false), (LIMIT + 1024, true)] {
-            let rejected = call(
-                &client,
-                target,
-                "SizedResponse",
+            let id = client.send_one(
+                vec![target.into()], "SizedResponse", json!({}),
                 json!({"wire_bytes": wire_bytes, "failure": failure}),
             );
-            let expected = json!({
-                "error": "response_too_large", "actual_bytes": wire_bytes, "limit_bytes": LIMIT,
-            });
-            assert_eq!(rejected.status, Status::ExecutionFailed);
-            assert_eq!(rejected.target, target);
-            assert_eq!(rejected.data.as_ref(), Some(&expected));
+            let result = receipt_with_timeout(&client, &id, None, Duration::from_secs(45));
+            assert_eq!(result.status, if failure { Status::ExecutionFailed } else { Status::Completed });
+            assert_eq!(result.target, target);
+            let payload = result.data.as_ref().unwrap()["payload"].as_str().unwrap();
+            assert_eq!(payload, "é".repeat(wire_bytes / 2) + &"x".repeat(wire_bytes % 2));
             let stored = kernel
                 .ledger()
-                .get_persisted_record(&rejected.message_id)
+                .get_persisted_record(&result.message_id)
                 .unwrap();
             assert_eq!(
                 (stored.status, stored.data),
-                (rejected.status, rejected.data)
+                (result.status, result.data)
             );
             assert_eq!(
                 kernel
@@ -2295,10 +2290,10 @@ fn sdk_ipc_response_limit_isolates_the_original_call() {
                     .snapshot()
                     .iter()
                     .filter(|event| {
-                        event.message_id == rejected.message_id && event.status.is_terminal()
+                        event.message_id == result.message_id && event.status.is_terminal()
                     })
                     .count(),
-                1
+                0, "result exceeds the independent observer history window"
             );
         }
 
@@ -2306,23 +2301,13 @@ fn sdk_ipc_response_limit_isolates_the_original_call() {
             vec!["fixture.sized_bridge".into()],
             "SizedBridge",
             json!({}),
-            json!({"wire_bytes": LIMIT}),
+            json!({"wire_bytes": LIMIT + 1024 * 1024}),
         );
         let forwarded = receipt_with_timeout(&client, &forwarded_id, None, Duration::from_secs(45));
         assert_eq!(forwarded.status, Status::Completed);
         let forwarded = forwarded.data.unwrap();
-        assert_eq!(forwarded["status"], "execution_failed");
-        let error = &forwarded["data"];
-        assert_eq!(error["error"], "response_too_large");
-        assert_eq!(error["limit_bytes"], LIMIT);
-        let actual = error["actual_bytes"].as_u64().unwrap();
-        assert!(actual > LIMIT as u64, "{sdk:?}: {forwarded}");
-        let stored = kernel
-            .ledger()
-            .get_persisted_record(forwarded["message_id"].as_str().unwrap())
-            .unwrap();
-        assert_eq!(stored.status, Status::ExecutionFailed);
-        assert_eq!(stored.data.as_ref(), Some(error));
+        assert_eq!(forwarded["status"], "completed");
+        assert_eq!(forwarded["payload_bytes"], LIMIT + 1024 * 1024);
 
         std::fs::write(dir.path().join("size.reply"), "").unwrap();
         let unaffected = receipt(&client, &concurrent, None);
@@ -2337,12 +2322,7 @@ fn sdk_ipc_response_limit_isolates_the_original_call() {
             Some(generation)
         );
         assert_eq!(kernel.router().active_routes(), routes);
-        eprintln!(
-            "{sdk:?}: SDK rejected {} and {} bytes, kernel envelope rejected {actual} bytes, \
-             PID {pid} and generation {generation} kept their routes",
-            LIMIT + 1,
-            LIMIT + 1024
-        );
+        eprintln!("{sdk:?}: 17 MiB forwarded; PID {pid} generation {generation} unchanged");
     }
 }
 

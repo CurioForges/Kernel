@@ -13,7 +13,6 @@ use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::core::protocol::MAX_IPC_FRAME;
 use crate::edge::endpoint::{self, EndpointStream};
 use crate::{
     AtelierKernel, DomainPipeClient, DomainToKernelFrame, KernelToDomainFrame, MessageReceipt,
@@ -250,7 +249,6 @@ impl Drop for InvocationHost {
 fn read_frame<T: serde::de::DeserializeOwned>(stream: &mut impl Read) -> io::Result<T> {
     let mut line = Vec::new();
     BufReader::new(stream)
-        .take(MAX_IPC_FRAME as u64)
         .read_until(b'\n', &mut line)?;
     if line.last() != Some(&b'\n') {
         return Err(io::Error::new(
@@ -264,12 +262,6 @@ fn read_frame<T: serde::de::DeserializeOwned>(stream: &mut impl Read) -> io::Res
 fn write_frame<T: serde::Serialize>(stream: &mut impl Write, frame: &T) -> io::Result<()> {
     let mut line = serde_json::to_vec(frame).map_err(io::Error::other)?;
     line.push(b'\n');
-    if line.len() > MAX_IPC_FRAME {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invocation IPC frame exceeds limit",
-        ));
-    }
     stream.write_all(&line)
 }
 
