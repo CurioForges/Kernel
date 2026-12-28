@@ -146,6 +146,14 @@ class CapabilityRoutingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(frame["message_type"], "QueryLogs")
         self.assertEqual(frame["params"], {"limit": 5})
 
+    async def test_storage_association_query_omits_an_unspecified_group(self):
+        for args, params in [((), {}), (("job-status",), {"group_id": "job-status"})]:
+            frame = await self._capture(self.domain.storage_association_query(*args))
+            self.assertEqual(frame["targets"], ["kernel.storage"])
+            self.assertEqual(frame["message_type"], "StorageAssociationQuery")
+            self.assertEqual(frame["params"], params)
+            self.assertEqual(frame["data"], {})
+
     async def test_supervisor_restart_routes(self):
         frame = await self._capture(self.domain.supervisor_restart("web"))
         self.assertEqual(frame["targets"], ["kernel.supervisor"])

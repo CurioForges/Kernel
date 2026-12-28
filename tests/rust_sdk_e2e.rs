@@ -67,10 +67,12 @@ async def storage_page(msg):
 @d.handler("association", contract("IntegrationTest"))
 async def association(msg):
     data = msg.data
-    group = data.get("group")
     try:
         match data["op"]:
-            case "query": return await d.storage_association_query(group)
+            case "query":
+                if "group" in data:
+                    return await d.storage_association_query(data["group"])
+                return await d.storage_association_query()
             case "probe": return {"ready":ready_results, "events":association_events}
             case "insert": return await d.storage_insert(data["id"], "associations", data["data"], **data.get("options", {}))
             case "update": return await d.storage_update(data["id"], data["data"], data.get("patch", True), **data.get("options", {}))

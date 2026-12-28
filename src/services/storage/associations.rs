@@ -238,7 +238,22 @@ struct LocalDeclaration {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GroupRef {
+    group_id: Option<String>,
+}
+
+#[derive(Serialize)]
+struct AssociationMetadata {
     group_id: String,
+    state: String,
+    revision: String,
+    members: Vec<AssociationMemberMetadata>,
+}
+
+#[derive(Serialize)]
+struct AssociationMemberMetadata {
+    #[serde(flatten)]
+    member: Member,
+    authorized: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -389,19 +404,6 @@ impl Group {
     fn state(&self) -> &str {
         &self.state
     }
-
-    fn view(&self, id: &str) -> Value {
-        let members: Vec<_> = self
-            .members
-            .iter()
-            .map(|entry| {
-                let m = &entry.member;
-                json!({"domain":m.domain,"record_id":m.record_id,"path":m.path,
-                   "authorized":entry.granted})
-            })
-            .collect();
-        json!({"group_id":id, "state":self.state(), "revision":self.revision, "members":members})
-    }
 }
 
 fn require_group(conn: &Connection, id: &str) -> Result<Group, StorageError> {
@@ -459,11 +461,70 @@ impl DomainStorageEngine {
         if !msg.data.as_object().is_some_and(|data| data.is_empty()) {
             return Err(invalid("data must be an empty object"));
         }
-        // Live grants are a TEMP table on the association owner's connection.
-        let conn = self.conn.lock();
         let GroupRef { group_id } = parse(&msg.params)?;
-        let group = authorized_group(&conn, &group_id, &msg.source_domain)?;
-        Ok(group.view(&group_id))
+        if let Some(id) = group_id.as_deref() {
+            validate_id(id)?;
+        }
+        let mut groups = self.association_metadata(group_id.as_deref())?;
+        if group_id.is_some() {
+            let group = groups
+                .pop()
+                .ok_or_else(|| rejected("association_not_found", "association group not found"))?;
+            Ok(serde_json::to_value(group)?)
+        } else {
+            Ok(json!({"groups": groups}))
+        }
+    }
+
+    fn association_metadata(
+        &self,
+        group_id: Option<&str>,
+    ) -> Result<Vec<AssociationMetadata>, StorageError> {
+        let filter = if group_id.is_some() {
+            "WHERE a.group_id=?1"
+        } else {
+            ""
+        };
+        // One statement reads committed topology and the grants on their owning connection.
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT a.group_id, a.state, a.revision, m.domain, m.record_id, m.path,
+                    g.domain IS NOT NULL
+             FROM storage_associations a
+             LEFT JOIN storage_association_members m ON m.group_id=a.group_id
+             LEFT JOIN storage_association_grants g
+                 ON g.domain=m.domain COLLATE BINARY AND g.group_id=m.group_id
+             {filter}
+             ORDER BY a.group_id, m.domain COLLATE BINARY, m.record_id, m.path",
+        ))?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(group_id))?;
+        let mut groups: Vec<AssociationMetadata> = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let group = match groups.last_mut() {
+                Some(group) if group.group_id == id => group,
+                _ => {
+                    groups.push(AssociationMetadata {
+                        group_id: id,
+                        state: row.get(1)?,
+                        revision: row.get(2)?,
+                        members: Vec::new(),
+                    });
+                    groups.last_mut().unwrap()
+                }
+            };
+            if let Some(domain) = row.get::<_, Option<String>>(3)? {
+                group.members.push(AssociationMemberMetadata {
+                    member: Member {
+                        domain,
+                        record_id: row.get(4)?,
+                        path: row.get(5)?,
+                    },
+                    authorized: row.get(6)?,
+                });
+            }
+        }
+        Ok(groups)
     }
 }
 
@@ -809,18 +870,6 @@ fn drop_table_protection(conn: &Connection, table: &str) -> rusqlite::Result<()>
 fn parse<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T, StorageError> {
     serde_json::from_value(params.clone())
         .map_err(|_| invalid("parameters do not match the association contract"))
-}
-
-fn authorized_group(conn: &Connection, id: &str, domain: &str) -> Result<Group, StorageError> {
-    validate_id(id)?;
-    let group = require_group(conn, id)?;
-    if !group.members.iter().any(|m| m.member.domain == domain) {
-        return Err(rejected(
-            "association_not_authorized",
-            "caller is not a member of the association",
-        ));
-    }
-    Ok(group)
 }
 
 fn read_data(

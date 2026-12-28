@@ -406,7 +406,8 @@ class AtelierDomain {
     return this._storage(messageType, params, data);
   }
   async storageAssociationQuery(groupId) {
-    return this._storage("StorageAssociationQuery", { group_id: groupId });
+    const params = groupId === undefined ? {} : { group_id: groupId };
+    return this._storage("StorageAssociationQuery", params);
   }
   async storageDelete(recordId, category) {
     const params = {};

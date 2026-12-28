@@ -28,6 +28,8 @@ async def storage(msg):
         return await domain.storage_insert("row", "test", {"value": 1})
     if req["op"] == "query":
         return await domain.storage_association_query("group")
+    if req["op"] == "discover":
+        return await domain.storage_association_query()
     if req["op"] == "read":
         return await domain.storage_query(domain=req["domain"], record_id="row")
     if req["op"] == "hold-before":
@@ -50,13 +52,16 @@ def bound(result):
 domain.on_ready_result(bound)
 
 async def ready():
+    if name == "observer":
+        return
     if not (await domain.storage_query(record_id="row"))["items"]:
         await domain.storage_insert("row", "test", {"value": 1})
     pathlib.Path(name + ".ready").touch()
     while name == "replica" and pathlib.Path("delay-replica").exists():
         await asyncio.sleep(0.01)
 
-asyncio.run(domain.run_async(on_start=ready, storage_associations=[{"group_id":"group","record_id":"row","path":"/value"}]))
+bindings = [] if name == "observer" else [{"group_id":"group","record_id":"row","path":"/value"}]
+asyncio.run(domain.run_async(on_start=ready, storage_associations=bindings))
 "#;
 
 fn command() -> Command {
@@ -201,17 +206,14 @@ fn boot_associations_recover_across_native_process_exit() {
     let dir = std::env::temp_dir().join(format!("atelier-assoc-recovery-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&dir).unwrap();
     fs::write(dir.join("recovery.py"), SCRIPT).unwrap();
-    let domains: Vec<_> = ["origin", "replica"]
-        .into_iter()
-        .map(|name| {
-            json!({
-                "domain_id":name, "command":if cfg!(windows) {"python"} else {"python3"},
-                "args":["-u", "recovery.py", name],
-                "env":{"PYTHONPATH":Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python")},
-                "auto_restart":false
-            })
+    let domains = ["observer", "origin", "replica"].map(|name| {
+        json!({
+            "domain_id":name, "command":if cfg!(windows) {"python"} else {"python3"},
+            "args":["-u", "recovery.py", name],
+            "env":{"PYTHONPATH":Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python")},
+            "auto_restart":false
         })
-        .collect();
+    });
     let catalog = command()
         .args(["handlers", "--builtin", "--target", "kernel.storage"])
         .output()
@@ -233,7 +235,10 @@ fn boot_associations_recover_across_native_process_exit() {
         dir,
     };
     let mut control = super::super::control_detach::ControlClient::for_host(&pipe);
-    for spec in domains {
+    assert_eq!(control.call("attach", json!({"spec":domains[0]}))["ok"], true);
+    wait_published(&mut host, &["observer.storage"]);
+    assert_eq!(request(&host.dir, "observer", json!({"op":"discover"})), json!({"groups":[]}));
+    for spec in &domains[1..] {
         assert_eq!(control.call("attach", json!({"spec":spec}))["ok"], true);
     }
     drop(control);
@@ -273,11 +278,15 @@ fn boot_associations_recover_across_native_process_exit() {
     host.child = start(&host.dir, None);
     // The replica has entered on_start, but the gate still holds back its Ready.
     wait_start_hooks(&mut host);
-    let routes = wait_published(&mut host, &["origin.storage"]);
+    let routes = wait_published(&mut host, &["origin.storage", "observer.storage"]);
     assert!(!routes.contains(&json!("replica.storage")), "{routes:?}");
     wait_file(&host.dir, &mut host.child, "origin.binding");
     let partial = request(&host.dir, "origin", json!({"op":"query"}));
     assert_eq!(partial["state"], "active");
+    assert_eq!(
+        request(&host.dir, "observer", json!({"op":"discover"})),
+        json!({"groups":[partial]})
+    );
     assert!(
         partial["members"]
             .as_array()
@@ -340,6 +349,10 @@ fn boot_associations_recover_across_native_process_exit() {
         );
     };
     assert_ne!(latest["revision"], group["revision"]);
+    assert_eq!(
+        request(&host.dir, "observer", json!({"op":"discover"})),
+        json!({"groups":[latest]})
+    );
     for domain in ["origin", "replica"] {
         assert_eq!(
             request(&host.dir, "origin", json!({"op":"read","domain":domain}))["items"][0]["data"]

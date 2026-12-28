@@ -86,7 +86,7 @@ async fn main() -> Result<(),Box<dyn std::error::Error>>{
             let association_observations = association_observations.clone();
             async move {
                 let input = msg.data;
-                let group_id = input["group"].as_str().unwrap_or_default();
+                let group_id = input["group"].as_str();
                 let record_id = input["id"].as_str().unwrap_or_default();
                 let options = || -> Result<StorageAssociationWriteOptions, DomainExecutionFailed> {
                     serde_json::from_value(input["options"].clone()).or_else(|error| {

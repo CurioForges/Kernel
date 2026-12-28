@@ -484,24 +484,26 @@ fn association_query() -> Value {
         "required":["domain","record_id","path"],
         "properties":{"domain":{"type":"string","pattern":"^[A-Za-z0-9_]+$","maxLength":MAX_ID},
         "record_id":id,"path":{"type":"string","pattern":"^(/([^~/]|~[01])*)+$","maxLength":MAX_PATH}}});
-    let reference = json!({"type":"object","required":["group_id"],"additionalProperties":false,
-        "properties":{"group_id":id}});
+    let params = json!({"type":"object","additionalProperties":false,
+        "properties":{"group_id":id},"examples":[{},{"group_id":"job-status"}]});
     member["required"].as_array_mut().unwrap().push(json!("authorized"));
     member["properties"]["authorized"] = boolean();
-    let result = |states: &[&str]| json!({"type":"object","additionalProperties":false,
+    let group = json!({"type":"object","additionalProperties":false,
         "required":["group_id","state","revision","members"],"properties":{
-        "group_id":id,"state":{"enum":states},"revision":string(),
+        "group_id":id,"state":{"enum":["active","suspended"]},"revision":string(),
         "members":{"type":"array","items":member}}});
+    let result = json!({"oneOf":[group, {
+        "type":"object","additionalProperties":false,"required":["groups"],
+        "properties":{"groups":array(group)},"examples":[{"groups":[]}]
+    }]});
     let active = json!({"group_id":"job-status","state":"active","revision":"9fb2ce64-fe85-4499-a901-4effc600ce11","members":[
         {"domain":"dashboard","record_id":"row9","path":"/item/status","authorized":false},
         {"domain":"worker","record_id":"r1","path":"/state","authorized":true},
     ]});
-    let states = ["active", "suspended"];
-    let reference_example = json!({"group_id":"job-status"});
     message(MSG_STORAGE_ASSOCIATION_QUERY,
-        "Read a member's startup-declared association metadata and revision without business values. Uses ephemeral delivery by default.",
-        reference, exact(json!({})), result(&states),
-        example(reference_example, json!({}), active))
+        "Discover all association groups and member bindings as groups (empty when none), or pass group_id for one group's state, revision and bindings. Any authenticated domain can read committed metadata, including offline members and suspended groups. An unknown group returns association_not_found. Uses ephemeral delivery by default.",
+        params, exact(json!({})), result,
+        example(json!({"group_id":"job-status"}), json!({}), active))
 
 }
 

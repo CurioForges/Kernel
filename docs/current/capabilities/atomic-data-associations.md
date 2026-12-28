@@ -22,7 +22,14 @@
 
 ## 查询、写入和回收
 
-`kernel.storage` 的 `StorageAssociationQuery` 使用 `params.group_id` 和空对象 data，默认 Ephemeral。它向已绑定成员返回当前 `state`、不透明 `revision` 及附 `authorized` 的成员表。组状态通常为 `active`，没有有效确认时为 `suspended`。活动组的单个有效成员即可写入，未恢复确认的源、候选或退役代不能借旧绑定修改被保护字段。
+`kernel.storage` 的 `StorageAssociationQuery` 接受可选的 `params.group_id`，data 为空对象，默认 Ephemeral。任何已认证业务域均可查询。
+
+- `params={}` 返回 `{"groups":[...]}`，其中包含所有关联组及成员绑定概览。没有关联组时返回 `{"groups":[]}`。
+- `params={"group_id":"job-status"}` 直接返回该组的 `group_id`、`state`、不透明 `revision` 和 `members`。未知组返回 `association_not_found`。
+
+概览和详情使用同一组结构。每个成员包含 `domain`、`record_id`、`path` 和 `authorized`。成员位置来自已提交的绑定；`authorized` 表示当前宿主周期中该成员所属域是否已确认该组的写入授权。进程离线不会自动解除绑定。查询可见离线成员和 `suspended` 组，包括没有成员的保留组。单次响应来自同一已提交视图，只包含关联元数据，不读取业务字段值。查询没有关联专属数量上限，使用公共传输与运行时资源约束。
+
+活动组的单个有效成员即可写入，未恢复确认的源、候选或退役代不能借旧绑定修改被保护字段。
 
 `StorageInsert` 和 `StorageUpdate` 可用 `expected_revision` 对本次记录涉及的组作条件写入。任一条件不满足时整次写入失败。写入必须保留关联路径和 JSON 类型，同一次写入对一个组的提议值必须一致。受保护记录不可删除。派生写入保留副本的原消息 ID 和其他列。32 MiB 的现有关联读写展开预算继续适用，耗尽会明确报错。
 
@@ -36,7 +43,8 @@
 | --- | --- | --- | --- |
 | 声明本域位置 | `run_async(storage_associations=...)` | `runAsync({ storageAssociations })` | `run_with_associations` 的 `StorageAssociationDeclaration` 列表 |
 | 原 Ready 结果 | `on_ready_result` | `onReadyResult` | `on_ready_result` |
-| 查询 | `storage_association_query` | `storageAssociationQuery` | `storage_association_query` |
+| 发现全部关联组 | `storage_association_query()` | `storageAssociationQuery()` | `storage_association_query(None)` |
+| 查询指定组 | `storage_association_query(group_id)` | `storageAssociationQuery(groupId)` | `storage_association_query(Some(group_id))` |
 | 条件写入 | `storage_insert/storage_update` 的 `expected_revision` | `storageInsert/storageUpdate` 的 options | `StorageAssociationWriteOptions` |
 
 ## 数据库维护

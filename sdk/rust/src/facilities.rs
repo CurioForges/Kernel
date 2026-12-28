@@ -61,11 +61,16 @@ impl AtelierDomain {
         }
         self.call("kernel.storage", kind, params, data).await
     }
-    /// Read group state, revision and visible members. An unknown group returns
-    /// association_not_found in the error data.
-    pub async fn storage_association_query(&self, group_id: &str) -> Result<Value> {
-        self.call("kernel.storage", "StorageAssociationQuery",
-            json!({"group_id": group_id}), json!({})).await
+    /// Discover all groups as `{"groups": [...]}` with None. Use Some(group_id)
+    /// for one group's state, revision and member bindings. An unknown group
+    /// returns association_not_found in the error data.
+    pub async fn storage_association_query(&self, group_id: Option<&str>) -> Result<Value> {
+        let params = match group_id {
+            Some(id) => json!({"group_id": id}),
+            None => json!({}),
+        };
+        self.call("kernel.storage", "StorageAssociationQuery", params, json!({}))
+            .await
     }
     /// Delete matches from the calling domain and return deleted_count. Supply
     /// record_id or category, with record_id taking precedence. A match protected

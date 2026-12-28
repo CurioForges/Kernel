@@ -495,9 +495,14 @@ class AtelierDomain:
             params["expected_revision"] = expected_revision
         return await self._storage(kind, params, data)
 
-    async def storage_association_query(self, group_id):
-        """Read state, revision and visible members of a group. Unknown groups return association_not_found in the error data."""
-        return await self._storage("StorageAssociationQuery", {"group_id": group_id})
+    async def storage_association_query(self, group_id=None):
+        """Discover groups or read one group's state, revision and member bindings.
+
+        Omit group_id to return {"groups": [...]}. An unknown group returns
+        association_not_found in the error data.
+        """
+        params = {} if group_id is None else {"group_id": group_id}
+        return await self._storage("StorageAssociationQuery", params)
 
     async def storage_delete(self, record_id=None, category=None):
         """Delete matches from the calling domain and return deleted_count.

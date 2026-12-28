@@ -130,6 +130,17 @@ test("queryLogs routes to kernel.logger", async () => {
   assert.equal(frame.message_type, "QueryLogs");
 });
 
+test("storageAssociationQuery omits an unspecified group", async () => {
+  const domain = makeDomain();
+  for (const [args, params] of [[[], {}], [["job-status"], { group_id: "job-status" }]]) {
+    const frame = await capture(domain, domain.storageAssociationQuery(...args));
+    assert.deepEqual(frame.targets, ["kernel.storage"]);
+    assert.equal(frame.message_type, "StorageAssociationQuery");
+    assert.deepEqual(frame.params, params);
+    assert.deepEqual(frame.data, {});
+  }
+});
+
 test("supervisorRestart routes to kernel.supervisor", async () => {
   const domain = makeDomain();
   const frame = await capture(domain, domain.supervisorRestart("web"));
