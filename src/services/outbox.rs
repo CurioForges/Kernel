@@ -4,6 +4,9 @@ use crate::core::protocol::{
     MAX_IPC_FRAME, StreamResult,
 };
 use parking_lot::{Condvar, Mutex};
+
+use super::database::{DatabaseOwner, acquire_writer};
+use super::ledger::KernelLedger;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -86,6 +89,10 @@ struct State {
     pending_receipts: usize,
     turn: usize,
     lease: Option<Lease>,
+    drain: bool,
+}
+#[derive(Default)]
+struct OutputStatus {
     closed: bool,
     failure: Option<String>,
 }
@@ -93,10 +100,35 @@ struct Inner {
     channel: String,
     uses_ipc: bool,
     db: Arc<Mutex<Connection>>,
+    owner: Option<Arc<DatabaseOwner>>,
     state: Mutex<State>,
+    // Candidate eligibility reads this during an assembly transaction.
+    // Keep it independent of queue I/O and the database writer permit.
+    status: Mutex<OutputStatus>,
     wake: Condvar,
     senders: AtomicUsize,
+    diagnostics: std::sync::OnceLock<std::sync::Weak<crate::diag::process_diagnostics::ProcessDiagnostics>>,
 }
+impl Inner {
+    fn is_closed(&self) -> bool {
+        self.status.lock().closed
+    }
+
+    // Call while holding state, so receivers cannot miss a close wakeup.
+    fn mark_closed(&self, failure: Option<String>) {
+        let mut status = self.status.lock();
+        status.closed = true;
+        if status.failure.is_none() {
+            status.failure = failure;
+        }
+    }
+
+    fn failure(&self) -> Option<String> {
+        let status = self.status.lock();
+        status.failure.clone().or_else(|| status.closed.then(|| "domain output disconnected".into()))
+    }
+}
+
 pub struct PipeSender(Arc<Inner>);
 pub struct PipeReceiver(Arc<Inner>);
 impl Clone for PipeSender {
@@ -114,18 +146,23 @@ impl Drop for PipeSender {
 }
 
 pub fn channel(db: Arc<Mutex<Connection>>) -> (PipeSender, PipeReceiver) {
-    make_channel(db, false)
+    make_channel(db, None, false)
 }
 
-pub(crate) fn ipc_channel(db: Arc<Mutex<Connection>>) -> (PipeSender, PipeReceiver) {
-    make_channel(db, true)
+pub(crate) fn hosted_channel(ledger: &KernelLedger, uses_ipc: bool) -> (PipeSender, PipeReceiver) {
+    make_channel(ledger.db_conn.as_ref().unwrap().clone(), ledger.database_owner(), uses_ipc)
 }
 
-fn make_channel(db: Arc<Mutex<Connection>>, uses_ipc: bool) -> (PipeSender, PipeReceiver) {
+fn make_channel(
+    db: Arc<Mutex<Connection>>,
+    owner: Option<Arc<DatabaseOwner>>,
+    uses_ipc: bool,
+) -> (PipeSender, PipeReceiver) {
     let inner = Arc::new(Inner {
         channel: uuid::Uuid::new_v4().to_string(),
         uses_ipc,
         db,
+        owner,
         state: Mutex::new(State {
             memory: std::array::from_fn(|_| VecDeque::new()),
             bytes: [0; 3],
@@ -142,11 +179,12 @@ fn make_channel(db: Arc<Mutex<Connection>>, uses_ipc: bool) -> (PipeSender, Pipe
             pending_receipts: 0,
             turn: 0,
             lease: None,
-            closed: false,
-            failure: None,
+            drain: false,
         }),
+        status: Mutex::default(),
         wake: Condvar::new(),
         senders: AtomicUsize::new(1),
+        diagnostics: std::sync::OnceLock::new(),
     });
     (PipeSender(inner.clone()), PipeReceiver(inner))
 }
@@ -233,6 +271,7 @@ fn peek_temp_seq(s: &State, lane: usize) -> Result<Option<u64>, QueueError> {
 }
 
 fn take_temporary(
+    inner: &Inner,
     s: &mut State,
     lane: usize,
 ) -> Result<Option<KernelToDomainFrame>, RecvTimeoutError> {
@@ -257,22 +296,29 @@ fn take_temporary(
     match result {
         Ok(frame) => Ok(Some(frame)),
         Err(e) => {
-            s.failure = Some(format!("temporary transport read failed: {e}"));
-            s.closed = true;
+            inner.mark_closed(Some(format!("temporary transport read failed: {e}")));
             Err(RecvTimeoutError::Disconnected)
         }
     }
 }
 
-fn take_event(s: &mut State) -> Result<Option<KernelToDomainFrame>, RecvTimeoutError> {
+fn take_event(inner: &Inner, s: &mut State) -> Result<Option<KernelToDomainFrame>, RecvTimeoutError> {
     if let Some(item) = s.memory[2].pop_front() {
         s.lease = Some(Lease::Memory(item.lane, item.bytes, item.seq));
         return Ok(Some(item.frame));
     }
-    take_temporary(s, 2)
+    take_temporary(inner, s, 2)
 }
 
 impl PipeSender {
+    pub(crate) fn set_process_diagnostics(&self, diagnostics: &Arc<crate::diag::process_diagnostics::ProcessDiagnostics>) {
+        let _ = self.0.diagnostics.set(Arc::downgrade(diagnostics));
+    }
+
+    pub(crate) fn process_diagnostics(&self) -> Option<Arc<crate::diag::process_diagnostics::ProcessDiagnostics>> {
+        self.0.diagnostics.get()?.upgrade()
+    }
+
     pub(crate) fn accept(
         &self,
         ledger: &crate::services::ledger::KernelLedger,
@@ -280,15 +326,16 @@ impl PipeSender {
         seq: u64,
         contract: Arc<crate::handler_contracts::MessageContract>,
         target_instance: u64,
+        routed_alias: bool,
     ) -> Result<(crate::services::ledger::DeliveryRecord, bool), QueueError> {
         let mut state = self.0.state.lock();
-        if state.closed {
+        if self.0.is_closed() || state.drain {
             return Err(QueueError("domain output disconnected".into()));
         }
         let channel_seq = state.business_seq;
         let frame = KernelToDomainFrame::Deliver(msg.clone());
         let (record, created) = ledger.record_delivery(
-            msg, seq, &self.0.channel, channel_seq, contract, target_instance, &frame,
+            msg, seq, &self.0.channel, channel_seq, contract, target_instance, routed_alias, &frame,
         );
         if created {
             state.business_seq += 1;
@@ -315,7 +362,7 @@ impl PipeSender {
     /// by the ledger terminal transaction.
     pub(crate) fn discard_transient_delivery(&self, seq: u64) -> Result<(), QueueError> {
         let mut state = self.0.state.lock();
-        if state.closed || matches!(state.lease, Some(Lease::Temporary(_, 1, leased)) if leased == seq) {
+        if self.0.is_closed() || matches!(state.lease, Some(Lease::Temporary(_, 1, leased)) if leased == seq) {
             return Ok(());
         }
         if let Some(index) = state.memory[1].iter().position(|item| item.seq == seq) {
@@ -364,12 +411,8 @@ impl PipeSender {
         let (mut durable, lane) = classify(&frame);
         durable &= !unpersisted;
         let mut s = self.0.state.lock();
-        if s.closed {
-            return Err(QueueError(
-                s.failure
-                    .clone()
-                    .unwrap_or_else(|| "domain output disconnected".into()),
-            ));
+        if let Some(failure) = self.0.failure() {
+            return Err(QueueError(failure));
         }
         // Current domain state is a replaceable state image, not a durable event queue.
         if let KernelToDomainFrame::Deliver(message) = &frame {
@@ -405,11 +448,14 @@ impl PipeSender {
         }
         if durable {
             let seq = if lane == 1 { s.business_seq } else { 0 };
-            let result = insert_frame(&self.0.db.lock(), &self.0.channel, seq, &frame);
+            let result = {
+                let db = self.0.db.lock();
+                let _writer = acquire_writer(self.0.owner.as_deref());
+                insert_frame(&db, &self.0.channel, seq, &frame)
+            };
             if let Err(e) = result {
                 let error = format!("kernel_outbox_persistence_failed: {e}");
-                s.failure = Some(error.clone());
-                s.closed = true;
+                self.0.mark_closed(Some(error.clone()));
                 self.0.wake.notify_all();
                 return Err(QueueError(error));
             }
@@ -424,8 +470,7 @@ impl PipeSender {
             let seq = if lane == 1 { s.business_seq } else { 0 };
             if let Err(error) = enqueue_transient(&mut s, frame, encoded, lane, seq) {
                 if lane == 2 {
-                    s.failure = Some(error.0.clone());
-                    s.closed = true;
+                    self.0.mark_closed(Some(error.0.clone()));
                     self.0.wake.notify_all();
                 }
                 return Err(error);
@@ -444,19 +489,26 @@ impl PipeSender {
         self.0.uses_ipc
     }
     pub fn failure(&self) -> Option<String> {
-        let s = self.0.state.lock();
-        s.failure
-            .clone()
-            .or_else(|| s.closed.then(|| "domain output disconnected".into()))
+        self.0.failure()
     }
     pub fn close(&self) {
         close(&self.0);
     }
-    pub(crate) fn fail(&self, reason: &str) {
+    /// Wake the receiver and end reception when the existing queue is empty.
+    pub(crate) fn finish_receiving(&self) {
         let mut state = self.0.state.lock();
-        if !state.closed {
-            state.failure = Some(reason.into());
-            state.closed = true;
+        state.drain = true;
+        self.0.wake.notify_all();
+    }
+
+    pub(crate) fn finished_receiving(&self) -> bool {
+        let state = self.0.state.lock();
+        state.drain && !self.0.is_closed()
+    }
+    pub(crate) fn fail(&self, reason: &str) {
+        let _state = self.0.state.lock();
+        if !self.0.is_closed() {
+            self.0.mark_closed(Some(reason.into()));
             self.0.wake.notify_all();
         }
     }
@@ -474,7 +526,7 @@ impl PipeReceiver {
         let deadline = Instant::now() + timeout;
         let mut s = self.0.state.lock();
         loop {
-            if s.closed {
+            if self.0.is_closed() {
                 return Err(RecvTimeoutError::Disconnected);
             }
             assert!(
@@ -486,7 +538,7 @@ impl PipeReceiver {
                 s.lease = Some(Lease::Memory(item.lane, item.bytes, item.seq));
                 return Ok(item.frame);
             }
-            if let Some(frame) = take_temporary(&mut s, 0)? {
+            if let Some(frame) = take_temporary(&self.0, &mut s, 0)? {
                 return Ok(frame);
             }
             if let Some(frame) = s.domain_snapshot.take() {
@@ -505,7 +557,7 @@ impl PipeReceiver {
                         if let Some(frame) = self.deliver_business(&mut s)? {
                             return Ok(frame);
                         }
-                    } else if let Some(frame) = take_event(&mut s)? {
+                    } else if let Some(frame) = take_event(&self.0, &mut s)? {
                         return Ok(frame);
                     }
                 }
@@ -524,17 +576,14 @@ impl PipeReceiver {
                             return Ok(frame);
                         }
                         Err(e) => {
-                            s.failure = Some(format!("corrupt outbox: {e}"));
-                            s.closed = true;
+                            self.0.mark_closed(Some(format!("corrupt outbox: {e}")));
                         }
                     },
                     Ok(None) => {
-                        s.failure = Some("outbox pending row missing".into());
-                        s.closed = true;
+                        self.0.mark_closed(Some("outbox pending row missing".into()));
                     }
                     Err(e) => {
-                        s.failure = Some(format!("outbox read failed: {e}"));
-                        s.closed = true;
+                        self.0.mark_closed(Some(format!("outbox read failed: {e}")));
                     }
                 }
                 continue;
@@ -542,10 +591,10 @@ impl PipeReceiver {
             if let Some(frame) = self.deliver_business(&mut s)? {
                 return Ok(frame);
             }
-            if let Some(frame) = take_event(&mut s)? {
+            if let Some(frame) = take_event(&self.0, &mut s)? {
                 return Ok(frame);
             }
-            if self.0.senders.load(Ordering::Acquire) == 0 {
+            if s.drain || self.0.senders.load(Ordering::Acquire) == 0 {
                 return Err(RecvTimeoutError::Disconnected);
             }
             let now = Instant::now();
@@ -565,12 +614,11 @@ impl PipeReceiver {
         let temp_seq = match peek_temp_seq(s, 1) {
             Ok(seq) => seq,
             Err(QueueError(error)) => {
-                s.failure = Some(error);
-                s.closed = true;
+                self.0.mark_closed(Some(error));
                 return Err(RecvTimeoutError::Disconnected);
             }
         };
-        let disk = {
+        let disk = if s.pending > s.pending_receipts {
             let db = self.0.db.lock();
             db.query_row(
                 "SELECT seq,id,frame FROM kernel_outbox WHERE channel=?1 AND priority=1 AND seq>?2 ORDER BY seq,id LIMIT 1",
@@ -578,12 +626,19 @@ impl PipeReceiver {
                 |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)),
             )
             .optional()
+        } else {
+            Ok(None)
         };
         let disk = match disk {
+            Ok(None) => {
+                // Terminal settlement can delete an envelope before the receiver leases it.
+                // This scan ran with the queue locked, so there is no uncounted admission.
+                s.pending = s.pending_receipts;
+                None
+            }
             Ok(row) => row,
             Err(e) => {
-                s.failure = Some(format!("outbox read failed: {e}"));
-                s.closed = true;
+                self.0.mark_closed(Some(format!("outbox read failed: {e}")));
                 return Err(RecvTimeoutError::Disconnected);
             }
         };
@@ -608,7 +663,7 @@ impl PipeReceiver {
                 s.lease = Some(Lease::Memory(item.lane, item.bytes, item.seq));
                 Ok(Some(item.frame))
             }
-            1 => take_temporary(s, 1),
+            1 => take_temporary(&self.0, s, 1),
             _ => {
                 let (seq, id, text) = disk.unwrap();
                 match serde_json::from_str::<KernelToDomainFrame>(&text) {
@@ -617,8 +672,7 @@ impl PipeReceiver {
                         Ok(Some(frame))
                     }
                     Err(e) => {
-                        s.failure = Some(format!("corrupt outbox: {e}"));
-                        s.closed = true;
+                        self.0.mark_closed(Some(format!("corrupt outbox: {e}")));
                         Err(RecvTimeoutError::Disconnected)
                     }
                 }
@@ -647,13 +701,17 @@ impl PipeReceiver {
         let mut s = self.0.state.lock();
         match s.lease.take() {
             Some(Lease::Disk(id, receipt, seq)) => {
-                if let Err(e) = self.0.db.lock().execute(
-                    "DELETE FROM kernel_outbox WHERE id=?1 AND channel=?2 AND (delivery_id IS NULL OR NOT EXISTS(SELECT 1 FROM messages WHERE message_id=delivery_id))",
-                    params![id, self.0.channel],
-                ) {
+                let acknowledged = {
+                    let db = self.0.db.lock();
+                    let _writer = acquire_writer(self.0.owner.as_deref());
+                    db.execute(
+                        "DELETE FROM kernel_outbox WHERE id=?1 AND channel=?2 AND (delivery_id IS NULL OR NOT EXISTS(SELECT 1 FROM messages WHERE message_id=delivery_id))",
+                        params![id, self.0.channel],
+                    )
+                };
+                if let Err(e) = acknowledged {
                     let error = format!("outbox acknowledgement failed: {e}");
-                    s.failure = Some(error.clone());
-                    s.closed = true;
+                    self.0.mark_closed(Some(error.clone()));
                     return Err(QueueError(error));
                 }
                 if receipt {
@@ -697,7 +755,7 @@ impl PipeReceiver {
 }
 fn close(inner: &Inner) {
     let mut s = inner.state.lock();
-    s.closed = true;
+    inner.mark_closed(None);
     s.memory.iter_mut().for_each(VecDeque::clear);
     s.bytes = [0; 3];
     s.counts = [0; 3];
@@ -709,11 +767,16 @@ fn close(inner: &Inner) {
     s.temporary_pending = [0; 3];
     // Only already committed terminal envelopes are cleaned here. The ledger closes live
     // deliveries after transport closure and removes their envelopes in the terminal transaction.
-    if let Err(e) = inner.db.lock().execute(
-        "DELETE FROM kernel_outbox WHERE channel=?1 AND (delivery_id IS NULL OR NOT EXISTS(SELECT 1 FROM messages WHERE message_id=delivery_id))",
-        [&inner.channel],
-    ) {
-        s.failure.get_or_insert_with(|| format!("outbox cleanup failed: {e}"));
+    let cleaned = {
+        let db = inner.db.lock();
+        let _writer = acquire_writer(inner.owner.as_deref());
+        db.execute(
+            "DELETE FROM kernel_outbox WHERE channel=?1 AND (delivery_id IS NULL OR NOT EXISTS(SELECT 1 FROM messages WHERE message_id=delivery_id))",
+            [&inner.channel],
+        )
+    };
+    if let Err(e) = cleaned {
+        inner.mark_closed(Some(format!("outbox cleanup failed: {e}")));
     } else {
         s.pending = 0;
         s.pending_receipts = 0;
@@ -1090,8 +1153,7 @@ mod tests {
         let kernel = AtelierKernel::new_in_memory().unwrap();
         let sender = kernel.attach_domain("sender");
         let worker = kernel.attach_domain("worker");
-        worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-        worker.drain_frames();
+        crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
         let ids = sender.send(
             vec!["worker.run".into()],
             "Durable",
@@ -1099,7 +1161,7 @@ mod tests {
             json!({"secret":"original"}),
         );
         let replacement = kernel.attach_domain("worker");
-        replacement.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
+        crate::receipt_fixture::registered(&replacement, &replacement.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
         assert!(
             !replacement
                 .drain_frames()
@@ -1141,7 +1203,7 @@ mod tests {
                 .unwrap();
             let caller = kernel.attach_domain("caller");
             let target = kernel.attach_domain("worker");
-            target.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
+            crate::receipt_fixture::registered(&target, &target.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
             let id = caller.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));
             target.report_receipt(&id, "worker.run", ContractStatus::Completed, Some(json!(7)));
             caller
@@ -1241,7 +1303,7 @@ mod first_failure_diagnostics_test {
         let db = Arc::new(Mutex::new(Connection::open_in_memory().unwrap()));
         initialize(&db.lock()).unwrap();
         let (tx, _rx) = channel(db.clone());
-        tx.0.state.lock().failure = Some("original output failure".into());
+        tx.fail("original output failure");
         db.lock().execute_batch("DROP TABLE kernel_outbox").unwrap();
         tx.close();
         assert_eq!(tx.failure().as_deref(), Some("original output failure"));

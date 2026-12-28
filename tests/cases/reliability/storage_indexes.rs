@@ -36,18 +36,12 @@ fn assert_built(config: &Path, count: usize) {
     );
 }
 
-fn terminal(frames: Vec<KernelToDomainFrame>) -> MessageReceipt {
-    frames
-        .into_iter()
-        .find_map(|frame| match frame {
-            KernelToDomainFrame::Receipt(receipt) if receipt.status.is_terminal() => Some(receipt),
-            _ => None,
-        })
-        .expect("one terminal storage receipt")
+fn terminal(client: &atelier_kernel::DomainPipeClient) -> MessageReceipt {
+    crate::receipt_fixture::terminal(client, None)
 }
 
-fn completed(frames: Vec<KernelToDomainFrame>) -> Value {
-    let receipt = terminal(frames);
+fn completed(client: &atelier_kernel::DomainPipeClient) -> Value {
+    let receipt = terminal(client);
     assert_eq!(receipt.status, ContractStatus::Completed, "{receipt:?}");
     receipt.data.unwrap()
 }
@@ -127,24 +121,24 @@ fn storage_index_discovery_tracks_normal_writes_and_maintenance_respects_owner()
         json!({"record_id":"live","category":"work","params_only":true}),
         json!({"first":1}),
     );
-    completed(domain.drain_frames());
+    completed(&domain);
     domain.storage_update(json!({"record_id":"live"}), json!({"patch_only":2}));
     assert_eq!(
-        completed(domain.drain_frames())["data"],
+        completed(&domain)["data"],
         json!({"first":1,"patch_only":2})
     );
     domain.storage_update(
         json!({"record_id":"live","patch":false}),
         json!({"replace_only":3}),
     );
-    completed(domain.drain_frames());
+    completed(&domain);
     domain.storage_insert(
         json!({"record_id":"live","category":"work","upsert":true,"upsert_param":true}),
         json!({"upsert_data":4}),
     );
-    assert_eq!(completed(domain.drain_frames())["upserted"], true);
+    assert_eq!(completed(&domain)["upserted"], true);
     domain.storage_update(json!({"record_id":"missing"}), json!({"ignored":1}));
-    assert_eq!(completed(domain.drain_frames())["updated_count"], 0);
+    assert_eq!(completed(&domain)["updated_count"], 0);
 
     let db = Connection::open(&path).unwrap();
     assert!(native_indexes(&db, "store_index_owner").is_empty());
@@ -176,9 +170,9 @@ fn storage_index_discovery_tracks_normal_writes_and_maintenance_respects_owner()
     let kernel = AtelierKernel::open_with_db(&path).unwrap();
     let domain = kernel.attach_domain("index_owner");
     domain.storage_insert(json!({"record_id":"later"}), json!({"next_release":1}));
-    completed(domain.drain_frames());
+    completed(&domain);
     domain.storage_delete(json!({"record_id":"live"}));
-    assert_eq!(completed(domain.drain_frames())["deleted_count"], 1);
+    assert_eq!(completed(&domain)["deleted_count"], 1);
     drop(domain);
     drop(kernel);
     assert_built(&config, 1);
@@ -203,7 +197,7 @@ fn storage_index_discovery_and_record_changes_roll_back_together() {
     let kernel = AtelierKernel::open_with_db(&path).unwrap();
     let domain = kernel.attach_domain("index_owner");
     domain.storage_insert(json!({"record_id":"live"}), json!({"original":1}));
-    completed(domain.drain_frames());
+    completed(&domain);
     let db = Connection::open(&path).unwrap();
     db.execute_batch("CREATE TRIGGER reject_field BEFORE INSERT ON kernel_storage_index_fields
         WHEN NEW.field_key = 'zz_reject' BEGIN SELECT RAISE(ABORT, 'test persistence failure'); END").unwrap();
@@ -214,17 +208,17 @@ fn storage_index_discovery_and_record_changes_roll_back_together() {
             json!({"aa_first":2,"zz_reject":3}),
         );
         assert_eq!(
-            terminal(domain.drain_frames()).status,
+            terminal(&domain).status,
             ContractStatus::ExecutionFailed
         );
     }
     domain.storage_update(json!({"record_id":"live"}), json!({"zz_reject":3}));
     assert_eq!(
-        terminal(domain.drain_frames()).status,
+        terminal(&domain).status,
         ContractStatus::ExecutionFailed
     );
     domain.storage_query(json!({}));
-    let payload = completed(domain.drain_frames());
+    let payload = completed(&domain);
     assert_eq!(payload["count"], 1);
     assert_eq!(payload["items"][0]["data"], json!({"original":1}));
     assert!(!db.query_row("SELECT EXISTS(SELECT 1 FROM kernel_storage_index_fields WHERE field_key IN ('aa_first','zz_reject','upsert'))", [], |row| row.get::<_, bool>(0)).unwrap());
@@ -240,7 +234,7 @@ fn storage_index_discovery_and_record_changes_roll_back_together() {
     )
     .unwrap();
     domain.storage_update(json!({"record_id":"live"}), json!({"zz_reject":3}));
-    let failed = terminal(domain.drain_frames());
+    let failed = terminal(&domain);
     assert_eq!(failed.status, ContractStatus::ExecutionFailed);
     assert!(
         failed.data.unwrap()["reason"]
@@ -260,7 +254,7 @@ fn storage_index_discovery_and_record_changes_roll_back_together() {
     assert_eq!(committed, (r#"{"original":1}"#.to_owned(), false, false));
     db.execute_batch("DROP TRIGGER reject_commit").unwrap();
     domain.storage_update(json!({"record_id":"live"}), json!({"zz_reject":3}));
-    completed(domain.drain_frames());
+    completed(&domain);
     drop(db);
     drop(domain);
     drop(kernel);
@@ -279,8 +273,7 @@ fn assert_aggregates(
     ] {
         selectors["aggregate"] = json!(mode);
         let id = reader.storage_query(selectors.clone());
-        let receipts: Vec<_> = reader
-            .drain_frames()
+        let receipts: Vec<_> = crate::receipt_fixture::through_terminal(&reader, Some(&id))
             .into_iter()
             .filter_map(|frame| match frame {
                 KernelToDomainFrame::Receipt(r) => Some(r),
@@ -343,11 +336,11 @@ fn storage_aggregates_exceed_page_rows_and_bytes_in_one_query() {
     assert_aggregates(&owner, selectors.clone(), "history", 1);
     for n in [0, 2001] {
         owner.storage_update(json!({"record_id":"r2001"}), json!({"n":n}));
-        completed(owner.drain_frames());
+        completed(&owner);
         assert_aggregates(&owner, selectors.clone(), "history", usize::from(n == 2001));
     }
     owner.storage_delete(json!({"record_id":"r2001"}));
-    completed(owner.drain_frames());
+    completed(&owner);
     assert_aggregates(&owner, selectors, "history", 0);
     assert_aggregates(&owner, json!({}), "history", 2000);
 }
@@ -368,7 +361,7 @@ fn storage_aggregates_reject_invalid_modes_and_incompatible_selectors() {
         json!({"aggregate":"exists","domain":"bad.name"}),
     ] {
         reader.storage_query(invalid.clone());
-        let error = terminal(reader.drain_frames());
+        let error = terminal(&reader);
         assert_eq!(error.status, ContractStatus::ContractInvalid, "{invalid}");
         assert_eq!(error.data.unwrap()["error"], "invalid_storage_query");
     }
@@ -381,7 +374,7 @@ fn query_ids(db: &Path, queries: &[Value]) -> Vec<Vec<String>> {
         .iter()
         .map(|query| {
             reader.storage_query(query.clone());
-            let list = completed(reader.drain_frames());
+            let list = completed(&reader);
             let matches = ids(&list);
             if query.get("limit").is_none() {
                 assert_aggregates(
@@ -470,7 +463,7 @@ fn storage_index_candidates_match_unindexed_queries_and_use_both_partial_indexes
             params["record_id"] = json!(id);
             params["category"] = json!(if id == "c" { "archive" } else { "work" });
             domain.storage_insert(params, data);
-            completed(domain.drain_frames());
+            completed(&domain);
         }
     }
     let db = Connection::open(&path).unwrap();
@@ -562,7 +555,7 @@ fn storage_index_candidates_fall_back_when_a_column_is_pending_or_an_index_is_mi
         let kernel = AtelierKernel::open_with_db(&path).unwrap();
         let domain = kernel.attach_domain("filters");
         domain.storage_insert(json!({"record_id":"new","status":"ready"}), json!({}));
-        completed(domain.drain_frames());
+        completed(&domain);
     }
     assert_eq!(
         query_ids(&path, std::slice::from_ref(&query)),
@@ -573,17 +566,17 @@ fn storage_index_candidates_fall_back_when_a_column_is_pending_or_an_index_is_mi
         let kernel = AtelierKernel::open_with_db(&path).unwrap();
         let domain = kernel.attach_domain("filters");
         domain.storage_update(json!({"record_id":"old"}), json!({"status":"waiting"}));
-        completed(domain.drain_frames());
+        completed(&domain);
         domain.storage_query(query.clone());
-        let receipt = completed(domain.drain_frames());
+        let receipt = completed(&domain);
         assert_eq!(receipt["count"], 1);
         assert_eq!(receipt["items"][0]["record_id"], "new");
         domain.storage_delete(json!({"record_id":"new"}));
-        completed(domain.drain_frames());
+        completed(&domain);
         domain.storage_query(query.clone());
-        assert_eq!(completed(domain.drain_frames())["count"], 0);
+        assert_eq!(completed(&domain)["count"], 0);
         domain.storage_insert(json!({"record_id":"second","status":"ready"}), json!({}));
-        completed(domain.drain_frames());
+        completed(&domain);
     }
     let db = Connection::open(&path).unwrap();
     let params_status: String = db.query_row(
@@ -603,7 +596,7 @@ fn storage_index_candidates_fall_back_when_a_column_is_pending_or_an_index_is_mi
 
 fn insert(domain: &atelier_kernel::DomainPipeClient, id: &str, category: &str, value: Value) {
     domain.storage_insert(json!({"record_id": id, "category": category, "tag": "in_params"}), value);
-    completed(domain.drain_frames());
+    completed(&domain);
 }
 
 fn query(
@@ -611,7 +604,7 @@ fn query(
     params: &Value,
 ) -> Value {
     domain.storage_query(params.clone());
-    completed(domain.drain_frames())
+    completed(&domain)
 }
 
 fn ids(page: &Value) -> Vec<&str> {
@@ -673,13 +666,13 @@ fn storage_pages_keep_exact_json_matches_and_ties_before_and_after_maintenance()
         }
         insert(&writer, "missing", "work", json!({"flag":1}));
         writer.storage_insert(json!({"record_id":"params_match","category":"work","flag":1}), json!({(key):"中文"}));
-        completed(writer.drain_frames());
+        completed(&writer);
         let reader = kernel.attach_domain("reader");
         let mut legacy = query(&reader, &json!({"domain":"pages","record_id":"max","limit":0}));
         assert_eq!(ids(&legacy), ["max"]);
         assert!(legacy.as_object_mut().unwrap().remove("has_more").is_none());
         reader.storage_delete(json!({"domain":"pages","record_id":"max"}));
-        assert_eq!(terminal(reader.drain_frames()).status, ContractStatus::ExecutionFailed);
+        assert_eq!(terminal(&reader).status, ContractStatus::ExecutionFailed);
 
         first = query(&reader, &options);
         continuation["cursor"] = first["next_cursor"].clone();
@@ -751,7 +744,7 @@ fn storage_order_registry_tracks_only_discovered_fields_and_sort_shapes() {
         assert_eq!(pending_orders, 65);
 
         writer.storage_insert(json!({"record_id":"params","category":"work","new":7}), json!({}));
-        completed(writer.drain_frames());
+        completed(&writer);
         assert!(ids(&query(&writer, &options)).is_empty());
         assert_eq!(count_orders(), 0, "params discovery must not register data ordering");
 
@@ -864,11 +857,11 @@ fn storage_cursor_is_scoped_and_continues_after_restart_and_record_changes() {
         options["cursor"] = first["next_cursor"].clone();
         insert(&domain, "new_head", "work", json!({"rank":6,"keep":true}));
         domain.storage_delete(json!({"record_id":"c"}));
-        completed(domain.drain_frames());
+        completed(&domain);
         domain.storage_update(json!({"record_id":"a"}), json!({"rank":0}));
-        completed(domain.drain_frames());
+        completed(&domain);
         domain.storage_update(json!({"record_id":"d"}), json!({"keep":false}));
-        completed(domain.drain_frames());
+        completed(&domain);
     }
     options["limit"] = json!(10);
     options["filter"] = json!({"tag":"in_params","keep":true});
@@ -896,14 +889,14 @@ fn storage_cursor_is_scoped_and_continues_after_restart_and_record_changes() {
         let mut invalid = options.clone();
         invalid[key] = value;
         domain.storage_query(invalid);
-        let error = terminal(domain.drain_frames());
+        let error = terminal(&domain);
         assert_eq!(error.status, ContractStatus::ContractInvalid, "{key}: {error:?}");
         assert_eq!(error.data.unwrap()["error"], "invalid_storage_query");
     }
     let other = AtelierKernel::new_in_memory().unwrap();
     let other_domain = other.attach_domain("pages");
     other_domain.storage_query(options);
-    assert_eq!(terminal(other_domain.drain_frames()).status, ContractStatus::ContractInvalid);
+    assert_eq!(terminal(&other_domain).status, ContractStatus::ContractInvalid);
 }
 
 #[test]
@@ -960,7 +953,7 @@ fn storage_page_budget_keeps_the_unreturned_record_at_the_next_boundary() {
         options["cursor"] = page["next_cursor"].clone();
     }
     domain.storage_query(options);
-    let failed = terminal(domain.drain_frames());
+    let failed = terminal(&domain);
     assert_eq!(failed.status, ContractStatus::ExecutionFailed);
     assert_eq!(failed.data.unwrap()["error"], "resource_exhausted");
 }
@@ -1091,7 +1084,7 @@ fn check_page_scope(rows: i64, samples_per_case: usize, without_rowid: bool) {
                 json!({}),
             );
             assert_eq!(
-                terminal(writer.drain_frames()).status,
+                terminal(&writer).status,
                 ContractStatus::Completed
             );
         }
@@ -1493,7 +1486,7 @@ fn storage_unindexed_concurrency_probe() {
                 let start = Instant::now();
                 runtime(&unrelated);
                 let ms = elapsed_ms(start);
-                completed(unrelated.drain_frames());
+                completed(&unrelated);
                 ms
             });
             let same = scope.spawn(|| {

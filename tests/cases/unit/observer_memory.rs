@@ -11,11 +11,11 @@ fn storage_read_results_are_returned_without_accumulating_query_payloads() {
     kernel.logger().set_console_enabled(false);
     let client = kernel.attach_domain("storage_memory_probe");
     let payload = json!({"text":"x".repeat(256 * 1024)});
-    client.storage_insert(
+    let inserted = client.storage_insert(
         json!({"record_id":"large", "category":"probe"}),
         payload.clone(),
     );
-    client.drain_frames();
+    assert_eq!(crate::receipt_fixture::terminal(&client, Some(&inserted)).status, ContractStatus::Completed);
     for _ in 0..16 {
         let ids = client.send(
             vec![KERNEL_STORAGE_TARGET.into()],
@@ -23,8 +23,7 @@ fn storage_read_results_are_returned_without_accumulating_query_payloads() {
             json!({"record_id":"large"}),
             json!({}),
         );
-        let receipts: Vec<_> = client
-            .drain_frames()
+        let receipts: Vec<_> = crate::receipt_fixture::through_terminal(&client, Some(&ids[0]))
             .into_iter()
             .filter_map(|f| match f {
                 KernelToDomainFrame::Receipt(r) if r.message_id == ids[0] => Some(r),
@@ -75,7 +74,7 @@ fn observer_queries_do_not_recursively_capture_previous_snapshots() {
             json!({"limit":32}),
             json!({}),
         );
-        let frames = client.drain_frames();
+        let frames = crate::receipt_fixture::through_terminal(&client, Some(&ids[0]));
         let stages: Vec<_> = frames
             .iter()
             .filter_map(|frame| match frame {
@@ -175,7 +174,7 @@ fn read_only_runtime_and_observer_queries_are_transient_without_changing_busines
             json!({}),
             json!({}),
         );
-        assert!(client.drain_frames().iter().any(|frame|matches!(frame,
+        assert!(crate::receipt_fixture::through_terminal(&client, Some(&ids[0])).iter().any(|frame|matches!(frame,
             KernelToDomainFrame::Receipt(receipt) if receipt.message_id==ids[0] && receipt.status==ContractStatus::Completed)));
     }
     assert_eq!(kernel.ledger().persisted_count(), 0);

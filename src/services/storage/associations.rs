@@ -206,17 +206,25 @@ pub(super) fn protect_new_table(
     domain: &str,
     table: &str,
 ) -> Result<(), StorageError> {
+    if table_needs_protection(conn, domain, table)? {
+        protect_table(conn, table)?;
+    }
+    Ok(())
+}
+
+pub(super) fn table_needs_protection(
+    conn: &Connection,
+    domain: &str,
+    table: &str,
+) -> rusqlite::Result<bool> {
     // The no-association case is a single indexed lookup. Existing triggers are
     // installed when the member is declared; this also covers a table created later.
-    if conn.query_row(
+    conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM storage_association_members WHERE domain=?1)
            AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=?2 COLLATE NOCASE)",
         params![domain, format!("assoc_guard_{table}_INSERT")],
         |row| row.get::<_, bool>(0),
-    )? {
-        protect_table(conn, table)?;
-    }
-    Ok(())
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -451,6 +459,7 @@ impl DomainStorageEngine {
         if !msg.data.as_object().is_some_and(|data| data.is_empty()) {
             return Err(invalid("data must be an empty object"));
         }
+        // Live grants are a TEMP table on the association owner's connection.
         let conn = self.conn.lock();
         let GroupRef { group_id } = parse(&msg.params)?;
         let group = authorized_group(&conn, &group_id, &msg.source_domain)?;
@@ -566,6 +575,7 @@ impl DomainStorageEngine {
             return Ok(declaration.claim_commit().then(Vec::new));
         }
 
+        let (_publication, mut writer) = self.association_write();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut warnings = Vec::new();
         if affected.values().any(Option::is_none) {
@@ -749,7 +759,7 @@ impl DomainStorageEngine {
             let after = require_group(&tx, id)?;
             facts.extend(binding_facts(id, before.as_ref(), &after));
         }
-        if !self.commit_association_facts(tx, facts, Some((domain, declaration)))? {
+        if !self.commit_association_facts(tx, &mut writer, facts, Some((domain, declaration)))? {
             return Ok(None);
         }
         Ok(Some(warnings))
@@ -1193,6 +1203,7 @@ pub(super) fn synchronize(
 impl DomainStorageEngine {
     pub(crate) fn begin_association_cycle(&self) -> Result<(), StorageError> {
         let mut conn = self.conn.lock();
+        let (_publication, mut writer) = self.association_write();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let expired_ids = {
             let mut query = tx.prepare(
@@ -1247,7 +1258,7 @@ impl DomainStorageEngine {
         )? {
             tx.execute_batch("DROP TRIGGER IF EXISTS assoc_guard_legacy_host;")?;
         }
-        self.commit_association_facts(tx, facts, None).map(|_| ())
+        self.commit_association_facts(tx, &mut writer, facts, None).map(|_| ())
     }
 }
 
@@ -1347,16 +1358,10 @@ impl DomainStorageEngine {
         let _ = self.association_router.set(router);
     }
 
-    pub(super) fn commit_association_facts(
-        &self,
-        tx: Transaction<'_>,
-        facts: Vec<AssociationFact>,
-        declaration: Option<(&str, &PreparedAssociationDeclaration)>,
-    ) -> Result<bool, StorageError> {
-        if facts.is_empty() && declaration.is_none() {
-            tx.commit()?;
-            return Ok(true);
-        }
+    // The caller holds the storage connection, as in the snapshot path.
+    // Wait for publication before joining the database writer queue: a
+    // snapshot may hand off to an Outbox with an earlier writer waiting.
+    pub(super) fn association_write(&self) -> (parking_lot::MutexGuard<'_, ()>, Option<WritePermit<'_>>) {
         #[cfg(test)]
         {
             let hook = self.association_hooks.lock().writer_waiting.take();
@@ -1364,7 +1369,22 @@ impl DomainStorageEngine {
                 hook();
             }
         }
-        let _publication = self.association_publication.lock();
+        let publication = self.association_publication.lock();
+        (publication, acquire_writer(self._owner.as_deref()))
+    }
+
+    pub(super) fn commit_association_facts(
+        &self,
+        tx: Transaction<'_>,
+        writer: &mut Option<WritePermit<'_>>,
+        facts: Vec<AssociationFact>,
+        declaration: Option<(&str, &PreparedAssociationDeclaration)>,
+    ) -> Result<bool, StorageError> {
+        if facts.is_empty() && declaration.is_none() {
+            tx.commit()?;
+            drop(writer.take());
+            return Ok(true);
+        }
         let router = self.association_router.get().and_then(Weak::upgrade);
         if let Some((domain, declaration)) = declaration {
             let claimed = match &router {
@@ -1376,6 +1396,7 @@ impl DomainStorageEngine {
             }
         }
         tx.commit()?;
+        drop(writer.take());
         #[cfg(test)]
         {
             let hook = self.association_hooks.lock().committed.take();
@@ -1391,7 +1412,9 @@ impl DomainStorageEngine {
 
     #[cfg(test)]
     pub(crate) fn association_test_sql(&self, sql: &str) -> rusqlite::Result<()> {
-        self.conn.lock().execute_batch(sql)
+        let conn = self.conn.lock();
+        let _writer = acquire_writer(self._owner.as_deref());
+        conn.execute_batch(sql)
     }
 
     // Acquire the reader before the publication guard. Read only committed
@@ -1401,7 +1424,7 @@ impl DomainStorageEngine {
         domain: &str,
         handoff: impl FnOnce(Result<Vec<ObjectState>, StorageError>) -> T,
     ) -> T {
-        let reader = self.page_reader.as_ref().unwrap_or(&self.conn).lock();
+        let reader = self.read_connection().lock();
         #[cfg(test)]
         {
             let hook = self.association_hooks.lock().reader_waiting.take();

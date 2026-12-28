@@ -46,10 +46,11 @@
 | **出口持久化与有界队列** | `src/services/outbox.rs` | `kernel_outbox` 持久 spool、三通道优先级、内存上界与临时磁盘溢出、「实际写完才清除」。 |
 | **全局消息观察组件** | `src/services/observer.rs` | 独立旁路观察器 `KernelObserver`，多订阅者实时流式观测与历史快照检索，不阻塞主投递链路。 |
 | **定向域事件** | `src/services/events.rs` | 绑定订阅与接收代际，排序快照和已提交事实，经公共 Outbox 发送。 |
-| **按域存储引擎** | `src/services/storage.rs` | 基于 SQLite 的按域建表与「写隔离、读可跨表」存储引擎，响应 `StorageInsert`、`StorageQuery`、`StorageUpdate`、`StorageDelete` 并产生标准四阶段回执。 |
+| **按域存储引擎** | `src/services/storage.rs` | 基于 SQLite 的按域建表、写隔离和跨域读取。持有存储与关联事务的提交权威。 |
 | **结构化日志与游标查询** | `src/services/logs/` | 同步 WAL 缓冲 + 批量导入 `hub_logs`、游标分页查询、实时订阅推流。 |
 | **对外端口托管** | `src/services/ports.rs` | 独立薄 TCP 转发进程、代际后端切换、连接排空与故障恢复。 |
-| **契约校验与自动路由器** | `src/router.rs` | 维护 `<domain>.<handler>` 路由表、`TargetInvalid` 零盲发拦截、内置设施分发、系统流扇出与原子候选路由交接。 |
+| **契约校验与自动路由器** | `src/router.rs` | 认证来源代际，维护 `<domain>.<handler>` 路由表，校验契约并提交到目标 Outbox。处理系统流交付、候选路由交接和回执发布。 |
+| **进程内 kernel 域** | `src/kernel_domain/` | 首先由宿主装配。经 `DomainPipeClient` 接收内置处理器调用，由独立任务执行并报告回执。调用权威服务完成具体操作。 |
 | **处理器契约发现** | `src/handler_discovery.rs`、`src/handler_discovery/builtin.rs` | 对已发布业务契约与编译进内核的内置描述执行同一筛选、排序和有界投影。域 IPC、控制面和离线 CLI 共享描述，CLI 渲染文本。 |
 | **域宿主与代际生命周期** | `src/supervisor/mod.rs` | 创建端点并拉起子进程、物理绑定 `domain_id` 身份、代际隔离、崩溃自动恢复，以及候选注册就绪、路由切换与失败回滚。 |
 | **域的进程回收边界** | `src/supervisor/job.rs` · `src/supervisor/linux_guard.rs` | Windows 用 Job Object（`KILL_ON_JOB_CLOSE`，挂接失败或域指定 `windows_job: false` 时退回快照遍历），Unix 按代际建立和清理进程组。Linux 另有同会话、独立进程组的守护进程处理内核意外退出。详见 [进程回收](../capabilities/process-reaping.md)。 |
@@ -62,11 +63,13 @@
 
 ## 三、内核内置基础设施规范
 
-内核内置目标不属于任何业务域，由内核路由器直接接管处理，不向外界暴露为业务路由：
+内置目标属于宿主装配的进程内 `kernel` 域。它和外部域共用身份、契约校验、Outbox 和 Ledger。来源的帧入口锁在投递边界释放，内置处理器在独立任务中执行。`Received` 由该域实际接收后报告，`Started` 由执行任务报告。
+
+宿主先装配 `kernel`，关闭时先停止接收新提交，再排空已接纳的内置任务并释放资源。业务域无法挂载、替换、卸载、停止、重启或滚动更新 `kernel`。运行时查询可以查看其实际代际和路由，默认的应用路由目录沿用既有查询范围。
 
 ### 1. `kernel.registry`（服务注册与元数据发现）
 - **说明**。域启动时通过 SDK 提交[处理器契约](../protocol/SDK_CONTRACT.md#business-handler-contracts)。调用 `QueryHandlers` 可查询当前路由及其运行代际的契约。
-- **发现范围**。默认返回完整业务契约，显式使用 `scope=builtin` 或 `scope=all` 可查看内置描述。拓扑列表仍只列业务路由。完整协议以[发现接口](../protocol/SDK_CONTRACT.md#handler-discovery)输出为准。
+- **发现范围**。默认返回完整应用契约，显式使用 `scope=builtin` 或 `scope=all` 可查看内置描述。在线注册与离线帮助共享内置声明。完整协议见[发现接口](../protocol/SDK_CONTRACT.md#handler-discovery)。
 
 ### 2. `kernel.storage`（按域隔离存储即消息）
 - **说明**：按域自动建立 `store_<domain_id>` SQLite 数据表。域提交本域写入，内核按[原子数据关联](../capabilities/atomic-data-associations.md)在同一事务内同步获授权的字段。读取类操作通过 `params.domain` 支持跨域只读查询。

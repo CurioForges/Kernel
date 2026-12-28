@@ -77,6 +77,224 @@ fn obsolete_log_structure_is_rejected_without_migration() {
     }
 }
 
+#[test]
+fn slow_native_handler_does_not_hold_the_callers_ingress_or_block_fanout() {
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let caller = kernel.attach_domain("caller");
+    let worker = kernel.attach_domain("worker");
+    let target = "kernel.storage";
+    let kind = "StorageObjectList";
+    let registration = worker.register_handlers(&[crate::handler_fixture::handler("work", &[kind])]);
+    let wait_receipt = |client: &atelier_kernel::DomainPipeClient, id: &str, status| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let frame = client.recv_frame_timeout(deadline.saturating_duration_since(std::time::Instant::now())).unwrap();
+            if matches!(frame, KernelToDomainFrame::Receipt(r) if r.message_id == id && r.status == status) {
+                break;
+            }
+        }
+    };
+    wait_receipt(&worker, &registration, ContractStatus::Completed);
+
+    std::thread::scope(|scope| {
+        let guard = kernel.object_hub().lock();
+        let (result, ids) = std::sync::mpsc::channel();
+        let source = &caller;
+        scope.spawn(move || {
+            result.send(source.send(vec![target.into(), "worker.work".into()], kind, json!({}), json!({}))).unwrap();
+        });
+        let ids = ids.recv_timeout(Duration::from_secs(5)).expect("fan-out waited for native business execution");
+        wait_receipt(&caller, &ids[0], ContractStatus::Started);
+        assert_eq!(kernel.ledger().get_record(&ids[0], target).unwrap().status, ContractStatus::Started);
+        let KernelToDomainFrame::Deliver(first) = worker.recv_frame_timeout(Duration::from_secs(5)).unwrap() else {
+            panic!("expected the ordinary fan-out delivery");
+        };
+        assert_eq!(first.message_id, ids[1]);
+
+        let (result, other) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            result.send(source.send_one(vec!["worker.work".into()], kind, json!({}), json!({}))).unwrap();
+        });
+        let other = other.recv_timeout(Duration::from_secs(5)).expect("the source's next message was blocked");
+        let KernelToDomainFrame::Deliver(delivered) = worker.recv_frame_timeout(Duration::from_secs(5)).unwrap() else {
+            panic!("expected the ordinary delivery");
+        };
+        assert_eq!(delivered.message_id, other);
+        worker.report_receipt(&other, "worker.work", ContractStatus::Received, None);
+        worker.report_receipt(&other, "worker.work", ContractStatus::Started, None);
+        worker.report_receipt(&other, "worker.work", ContractStatus::Completed, Some(json!({})));
+        wait_receipt(&caller, &other, ContractStatus::Completed);
+        drop(guard);
+        wait_receipt(&caller, &ids[0], ContractStatus::Completed);
+    });
+}
+
+#[test]
+fn hosted_kernel_serves_all_nine_facilities_and_rejects_domain_management() {
+    use atelier_kernel::core::protocol::*;
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let generation = kernel.router().domain_instance_id("kernel").unwrap();
+    let caller = kernel.attach_domain("native_fixture");
+    assert!(generation < caller.instance_id());
+    let registration = caller.register_handlers(&[crate::handler_fixture::handler("work", &["Work"])]);
+    crate::receipt_fixture::registered(&caller, &registration);
+
+    let call = |target: &str, kind: &str, params, expected| {
+        let id = caller.send_one(vec![target.into()], kind, params, json!({}));
+        let frames = crate::receipt_fixture::through_terminal(&caller, Some(&id));
+        let receipts: Vec<_> = frames.iter().filter_map(|frame| match frame {
+            KernelToDomainFrame::Receipt(r) if r.message_id == id => Some(r),
+            _ => None,
+        }).collect();
+        assert_eq!(receipts.iter().map(|receipt| receipt.status).collect::<Vec<_>>(),
+            [ContractStatus::Sent, ContractStatus::Received, ContractStatus::Started, expected], "{target} {kind}: {receipts:?}");
+        assert!(receipts.iter().all(|receipt| receipt.target == target));
+        receipts.last().unwrap().data.clone().unwrap()
+    };
+    let done = ContractStatus::Completed;
+    let builtin = json!({"scope":"builtin", "view":"directory"});
+    assert_eq!(call(KERNEL_REGISTRY_TARGET, MSG_QUERY_HANDLERS, builtin.clone(), done),
+        atelier_kernel::handler_discovery::query_builtin_handlers(&builtin).unwrap());
+    assert_eq!(call(KERNEL_STORAGE_TARGET, MSG_STORAGE_QUERY, json!({}), done)["count"], 0);
+    assert_eq!(call(KERNEL_LOGGER_TARGET, MSG_QUERY_PROGRESS, json!({}), done)["count"], 0);
+    assert_eq!(call(KERNEL_TELEMETRY_TARGET, "FixtureMetric", json!({}), done)["telemetry_type"], "FixtureMetric");
+    assert_eq!(call(KERNEL_NOTIFY_TARGET, "FixtureNotice", json!({}), done)["notification_type"], "FixtureNotice");
+    let runtime = call(KERNEL_RUNTIME_TARGET, MSG_QUERY_RUNTIME, json!({"domain":"kernel"}), done);
+    assert_eq!(runtime["domain"]["routes"].as_array().unwrap().len(), 9);
+    assert_eq!(runtime["domain"]["instance_id"], generation);
+    let events = call(KERNEL_EVENTS_TARGET, MSG_SUBSCRIBE_DOMAIN_EVENTS, json!({}), done);
+    assert_eq!(events["status"], "subscribed");
+    assert_eq!(call(KERNEL_EVENTS_TARGET, MSG_UNSUBSCRIBE_DOMAIN_EVENTS, json!({}), done)["status"], "unsubscribed");
+    assert!(call(KERNEL_OBSERVER_TARGET, MSG_QUERY_OBSERVER, json!({}), done)["events"].is_array());
+    assert_eq!(call("web_ui.metric_tick", "AliasMetric", json!({}), done)["telemetry_type"], "AliasMetric");
+    assert_eq!(call("web_ui.push_alert", "AliasNotice", json!({}), done)["notification_type"], "AliasNotice");
+
+    for kind in [MSG_START_DOMAIN, MSG_STOP_DOMAIN, MSG_RESTART_DOMAIN, MSG_UPDATE_DOMAIN] {
+        let denied = call(KERNEL_SUPERVISOR_TARGET, kind, json!({"domain":"kernel"}), ContractStatus::ExecutionFailed);
+        assert_eq!(denied["error"], "kernel_domain_managed_by_host");
+    }
+    assert_eq!(kernel.attach_domain("kernel").instance_id(), 0);
+    assert!(!kernel.supervisor().detach_process_domain("kernel"));
+    assert_eq!(kernel.router().domain_instance_id("kernel"), Some(generation));
+    assert_eq!(kernel.router().domain_status("kernel"), Some(DomainStatus::Active));
+}
+
+#[test]
+fn host_shutdown_drains_admitted_native_work_after_closing_admission() {
+    use atelier_kernel::core::protocol::*;
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let caller = kernel.attach_domain("shutdown_fixture");
+    let router = kernel.router().clone();
+    let hub = kernel.object_hub().clone();
+    let lock = hub.lock();
+    let ids = router.handle_frame_for_instance(caller.domain_id(), caller.instance_id(), DomainToKernelFrame::Send(OutboundMessage {
+        context: json!({"root":true}), session: None, accepts_stream: false, seq: caller.next_seq(),
+        targets: vec![KERNEL_STORAGE_TARGET.into()], message_type: MSG_STORAGE_OBJECT_LIST.into(),
+        delivery: Some(DeliveryPolicy::Durable), params: json!({}), data: json!({}),
+    })).unwrap();
+    loop {
+        if matches!(caller.recv_frame_timeout(Duration::from_secs(5)).unwrap(), KernelToDomainFrame::Receipt(r)
+            if r.message_id == ids[0] && r.status == ContractStatus::Started) {
+            break;
+        }
+    }
+    let host = std::thread::spawn(move || drop(kernel));
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let admission_closed = loop {
+        if caller.send_one(vec![KERNEL_RUNTIME_TARGET.into()], MSG_QUERY_RUNTIME, json!({}), json!({})).is_empty() {
+            break true;
+        }
+        if std::time::Instant::now() >= deadline {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    drop(lock);
+    assert!(admission_closed);
+    assert_eq!(crate::receipt_fixture::terminal(&caller, Some(&ids[0])).status, ContractStatus::Completed);
+    host.join().unwrap();
+    assert_eq!(router.domain_status("kernel"), Some(DomainStatus::Stopped));
+    assert_eq!(router.ledger().get_persisted_record(&ids[0]).unwrap().status, ContractStatus::Completed);
+}
+
+#[test]
+fn registry_mutations_preserve_caller_order_while_runtime_queries_continue() {
+    use atelier_kernel::core::protocol::*;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("registry.db");
+    let kernel = AtelierKernel::open_with_db(&path).unwrap();
+    let caller = kernel.attach_domain("ordered_registry");
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let register = caller.register_handlers(&[crate::handler_fixture::handler("work", &["Work"])]);
+    loop {
+        if matches!(caller.recv_frame_timeout(Duration::from_secs(5)).unwrap(), KernelToDomainFrame::Receipt(r)
+            if r.message_id == register && r.status == ContractStatus::Started) {
+            break;
+        }
+    }
+    let remove = caller.send_one(vec![KERNEL_REGISTRY_TARGET.into()], MSG_UNREGISTER_HANDLERS, json!({}), json!({}));
+    let query = caller.send_one(vec![KERNEL_RUNTIME_TARGET.into()], MSG_QUERY_RUNTIME, json!({}), json!({}));
+    let frames = crate::receipt_fixture::through_terminal(&caller, Some(&query));
+    db.execute_batch("ROLLBACK").unwrap();
+    assert!(frames.iter().any(|f| matches!(f, KernelToDomainFrame::Receipt(r) if r.message_id == query && r.status == ContractStatus::Completed)));
+    assert!(!frames.iter().any(|f| matches!(f, KernelToDomainFrame::Receipt(r) if r.message_id == remove && r.status == ContractStatus::Started)));
+    let registered = crate::receipt_fixture::terminal(&caller, Some(&register));
+    let removed = crate::receipt_fixture::terminal(&caller, Some(&remove));
+    assert_eq!(registered.status, ContractStatus::Completed);
+    assert_eq!(removed.status, ContractStatus::Completed);
+    assert_eq!(removed.data.unwrap()["unregistered_routes"], json!(["ordered_registry.work"]));
+    assert!(kernel.router().active_routes().is_empty());
+}
+
+#[test]
+fn blocked_storage_writer_leaves_existing_reads_and_same_source_routes_available() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("writers.db");
+    let kernel = AtelierKernel::open_with_db(&path).unwrap();
+    let caller = kernel.attach_domain("writer");
+    let reader = kernel.attach_domain("reader");
+    let worker = kernel.attach_domain("worker");
+    let registration = worker.register_handlers(&[crate::handler_fixture::handler(
+        "work",
+        &[MSG_DELIVERY_VOLATILE],
+    )]);
+    crate::receipt_fixture::registered(&worker, &registration);
+    let seed = caller.storage_insert(json!({"record_id":"seed"}), json!({"v":1}));
+    assert_eq!(crate::receipt_fixture::terminal(&caller, Some(&seed)).status, ContractStatus::Completed);
+
+    let external = rusqlite::Connection::open(&path).unwrap();
+    external.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let blocked = caller.storage_insert(json!({"record_id":"blocked"}), json!({"v":2}));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let frame = caller.recv_frame_timeout(deadline.saturating_duration_since(std::time::Instant::now())).unwrap();
+        if matches!(frame, KernelToDomainFrame::Receipt(r) if r.message_id == blocked && r.status == ContractStatus::Started) {
+            break;
+        }
+    }
+
+    let ordinary = caller.send_one(vec!["worker.work".into()], MSG_DELIVERY_VOLATILE, json!({}), json!({}));
+    let KernelToDomainFrame::Deliver(delivery) = worker.recv_frame_timeout(Duration::from_secs(5)).unwrap() else {
+        panic!("expected the same caller's ordinary message while its write was waiting");
+    };
+    assert_eq!(delivery.message_id, ordinary);
+    worker.report_receipt(&ordinary, "worker.work", ContractStatus::Received, None);
+    worker.report_receipt(&ordinary, "worker.work", ContractStatus::Started, None);
+    worker.report_receipt(&ordinary, "worker.work", ContractStatus::Completed, Some(json!({})));
+    let ordinary_frames = crate::receipt_fixture::through_terminal(&caller, Some(&ordinary));
+    assert!(ordinary_frames.iter().all(|frame| !matches!(frame, KernelToDomainFrame::Receipt(r)
+        if r.message_id == blocked && r.status.is_terminal())));
+    assert!(matches!(ordinary_frames.last(), Some(KernelToDomainFrame::Receipt(r)) if r.status == ContractStatus::Completed));
+
+    let query = reader.storage_query(json!({"target_domain":"writer"}));
+    let result = crate::receipt_fixture::terminal(&reader, Some(&query));
+    external.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(result.status, ContractStatus::Completed);
+    assert_eq!(result.data.unwrap()["count"], 1);
+    assert_eq!(crate::receipt_fixture::terminal(&caller, Some(&blocked)).status, ContractStatus::Completed);
+}
+
 /// 1. Tests domain handler registration, `<domain>.<handler>` routing, and `TargetInvalid` pre-send interception.
 #[test]
 fn test_registration_routing_and_target_invalid_interception() {
@@ -109,8 +327,7 @@ fn test_registration_routing_and_target_invalid_interception() {
     }
 
     // Now `billing` registers handlers `["charge", "refund"]`
-    worker.register_handlers(&[crate::handler_fixture::handler("charge", &["ProcessPayment"]), crate::handler_fixture::handler("refund", &["ProcessPayment"])]);
-    let _ = worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("charge", &["ProcessPayment"]), crate::handler_fixture::handler("refund", &["ProcessPayment"])]));
     assert_eq!(
         kernel.router().domain_status("billing"),
         Some(DomainStatus::Active)
@@ -167,8 +384,8 @@ fn test_four_stage_receipts_and_kernel_idempotency() {
     let inventory = kernel.attach_domain("inventory");
     let rogue = kernel.attach_domain("rogue");
 
-    inventory.register_handlers(&[crate::handler_fixture::handler("reserve", &["ReserveStock"])]);
-    rogue.register_handlers(&[crate::handler_fixture::handler("noop", &["Probe"])]);
+    crate::receipt_fixture::registered(&inventory, &inventory.register_handlers(&[crate::handler_fixture::handler("reserve", &["ReserveStock"])]));
+    crate::receipt_fixture::registered(&rogue, &rogue.register_handlers(&[crate::handler_fixture::handler("noop", &["Probe"])]));
     let _ = inventory.drain_frames();
     let _ = rogue.drain_frames();
 
@@ -287,8 +504,7 @@ fn test_storage_as_messaging_and_domain_isolation() {
         json!({"name": "Lin", "role": "architect"}),
     );
 
-    let insert_receipts: Vec<_> = user_domain
-        .drain_frames()
+    let insert_receipts: Vec<_> = crate::receipt_fixture::through_terminal(&user_domain, None)
         .into_iter()
         .filter_map(|f| match f {
             KernelToDomainFrame::Receipt(r) => Some(r.status),
@@ -315,7 +531,7 @@ fn test_storage_as_messaging_and_domain_isolation() {
             "version": 2
         }),
     );
-    let _ = user_domain.drain_frames();
+    let _ = crate::receipt_fixture::through_terminal(&user_domain, None);
 
     // 3. Query from `user` domain using JSON filter
     user_domain.storage_query(json!({
@@ -323,7 +539,7 @@ fn test_storage_as_messaging_and_domain_isolation() {
         "filter": {"role": "chief_architect"}
     }));
 
-    let query_frames = user_domain.drain_frames();
+    let query_frames = crate::receipt_fixture::through_terminal(&user_domain, None);
     let completed = query_frames
         .into_iter()
         .find_map(|f| match f {
@@ -347,8 +563,7 @@ fn test_storage_as_messaging_and_domain_isolation() {
     other_domain.storage_query(json!({
         "record_id": "u_1001"
     }));
-    let own_query_completed = other_domain
-        .drain_frames()
+    let own_query_completed = crate::receipt_fixture::through_terminal(&other_domain, None)
         .into_iter()
         .find_map(|f| match f {
             KernelToDomainFrame::Receipt(r) if r.status == ContractStatus::Completed => r.data,
@@ -363,8 +578,7 @@ fn test_storage_as_messaging_and_domain_isolation() {
         "domain": "user",
         "record_id": "u_1001"
     }));
-    let cross_read_completed = other_domain
-        .drain_frames()
+    let cross_read_completed = crate::receipt_fixture::through_terminal(&other_domain, None)
         .into_iter()
         .find_map(|f| match f {
             KernelToDomainFrame::Receipt(r) if r.status == ContractStatus::Completed => r.data,
@@ -380,8 +594,7 @@ fn test_storage_as_messaging_and_domain_isolation() {
         json!({"domain": "user", "record_id": "u_1001", "patch": true}),
         json!({"role": "hacked"}),
     );
-    let cross_update_failed = other_domain
-        .drain_frames()
+    let cross_update_failed = crate::receipt_fixture::through_terminal(&other_domain, None)
         .into_iter()
         .find_map(|f| match f {
             KernelToDomainFrame::Receipt(r) if r.status == ContractStatus::ExecutionFailed => {
@@ -397,8 +610,7 @@ fn test_storage_as_messaging_and_domain_isolation() {
     );
 
     other_domain.storage_delete(json!({"target_domain": "user", "record_id": "u_1001"}));
-    let cross_delete_failed = other_domain
-        .drain_frames()
+    let cross_delete_failed = crate::receipt_fixture::through_terminal(&other_domain, None)
         .into_iter()
         .find_map(|f| match f {
             KernelToDomainFrame::Receipt(r) if r.status == ContractStatus::ExecutionFailed => {
@@ -415,8 +627,7 @@ fn test_storage_as_messaging_and_domain_isolation() {
 
     // 7. Owner domain (`user`) can delete its own record via `StorageDelete`
     user_domain.storage_delete(json!({"record_id": "u_1001"}));
-    let delete_completed = user_domain
-        .drain_frames()
+    let delete_completed = crate::receipt_fixture::through_terminal(&user_domain, None)
         .into_iter()
         .find_map(|f| match f {
             KernelToDomainFrame::Receipt(r)
@@ -541,11 +752,11 @@ fn unregister_handlers_withdraws_the_same_routes_from_discovery_and_delivery() {
     let kernel = AtelierKernel::new_in_memory().unwrap();
     let worker = kernel.attach_domain("worker");
     let caller = kernel.attach_domain("caller");
-    worker.register_handlers(&[
+    let registration = worker.register_handlers(&[
         crate::handler_fixture::handler("first", &["Probe"]),
         crate::handler_fixture::handler("second", &["Probe"]),
     ]);
-    worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &registration);
     let directory = || {
         kernel
             .router()
@@ -560,8 +771,7 @@ fn unregister_handlers_withdraws_the_same_routes_from_discovery_and_delivery() {
         json!({}),
         json!({}),
     );
-    let removed = worker
-        .drain_frames()
+    let removed = crate::receipt_fixture::through_terminal(&worker, Some(&id))
         .into_iter()
         .find_map(|frame| match frame {
             KernelToDomainFrame::Receipt(receipt)
@@ -599,8 +809,7 @@ fn test_stale_instance_fault_does_not_revoke_new_domain_instance() {
         .router()
         .domain_instance_id("worker")
         .expect("Expected instance_id for worker v1");
-    worker_v1.register_handlers(&[crate::handler_fixture::handler("job_v1", &["Probe"])]);
-    let _ = worker_v1.drain_frames();
+    crate::receipt_fixture::registered(&worker_v1, &worker_v1.register_handlers(&[crate::handler_fixture::handler("job_v1", &["Probe"])]));
     assert_eq!(
         kernel.router().domain_status("worker"),
         Some(DomainStatus::Active)
@@ -613,8 +822,7 @@ fn test_stale_instance_fault_does_not_revoke_new_domain_instance() {
         .domain_instance_id("worker")
         .expect("Expected instance_id for worker v2");
     assert!(inst_2 > inst_1);
-    worker_v2.register_handlers(&[crate::handler_fixture::handler("job_v2", &["Probe"])]);
-    let _ = worker_v2.drain_frames();
+    crate::receipt_fixture::registered(&worker_v2, &worker_v2.register_handlers(&[crate::handler_fixture::handler("job_v2", &["Probe"])]));
 
     // Now simulate delayed reader thread exit from Instance 1 calling `mark_domain_faulted_for_instance`
     let revoked = kernel.router().mark_domain_faulted_for_instance(
@@ -751,10 +959,10 @@ fn test_unified_multi_state_logging_and_hub_logs_persistence() {
     assert!(kernel.logger().active_progress().is_empty());
 
     // 4. Test ingestion of structured log frame from child domain pipe
-    let _domain_pipe = kernel.attach_domain("order");
+    let domain_pipe = kernel.attach_domain("order");
     kernel.router().handle_raw_pipe_line_for_instance(
         "order",
-        1,
+        domain_pipe.instance_id(),
         r#"{"frame_type":"log","record":{"source_domain":"spoofed","level":"INFO","layer":"DOMAIN","component":"order","message":"Order #1001 processed","phase":"finish"}}"#,
     );
 
@@ -1107,8 +1315,7 @@ fn test_delivery_persistence_message_types_durable_volatile_ephemeral() {
         let kernel = AtelierKernel::open_with_db(&db_path).unwrap();
         let sender = kernel.attach_domain("sender");
         let worker = kernel.attach_domain("worker");
-        worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable", "Volatile", "Ephemeral"])]);
-        let _ = worker.drain_frames();
+        crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable", "Volatile", "Ephemeral"])]));
 
         // 1. Durable message: persisted in SQLite `kernel_ledger` and retained in memory
         durable_id = sender.send_one(
@@ -1267,8 +1474,7 @@ fn test_concurrent_multidomain_stress() {
     for w_idx in 0..num_workers {
         let w_name = format!("worker_{w_idx}");
         let client = kernel.attach_domain(&w_name);
-        client.register_handlers(&[crate::handler_fixture::handler("process", &["Durable", "Volatile", "Ephemeral"])]);
-        let _ = client.drain_frames();
+        crate::receipt_fixture::registered(&client, &client.register_handlers(&[crate::handler_fixture::handler("process", &["Durable", "Volatile", "Ephemeral"])]));
 
         let expected_deliveries = (num_senders * msgs_per_sender) / num_workers;
         let probe = Arc::clone(&kernel);
@@ -1276,13 +1482,9 @@ fn test_concurrent_multidomain_stress() {
             let mut handled = 0usize;
             let deadline = std::time::Instant::now() + Duration::from_secs(15);
             while handled < expected_deliveries && std::time::Instant::now() < deadline {
-                let frames = client.drain_frames();
-                if frames.is_empty() {
-                    std::thread::yield_now();
-                    continue;
-                }
-                for frame in frames {
-                    if let KernelToDomainFrame::Deliver(msg) = frame {
+                if let Ok(KernelToDomainFrame::Deliver(msg)) = client.recv_frame_timeout(
+                    deadline.saturating_duration_since(std::time::Instant::now()),
+                ) {
                         client.report_receipt(
                             &msg.message_id,
                             &msg.target,
@@ -1301,8 +1503,7 @@ fn test_concurrent_multidomain_stress() {
                             ContractStatus::Completed,
                             Some(json!({"worker": w_name, "seq": handled})),
                         );
-                        handled += 1;
-                    }
+                    handled += 1;
                 }
             }
             if handled != expected_deliveries {
@@ -1352,8 +1553,7 @@ fn test_concurrent_multidomain_stress() {
         sender_handles.push(std::thread::spawn(move || {
             let s_name = format!("sender_{s_idx}");
             let client = k.attach_domain(&s_name);
-            client.register_handlers(&[crate::handler_fixture::handler("noop", &["Probe"])]);
-            let _ = client.drain_frames();
+            crate::receipt_fixture::registered(&client, &client.register_handlers(&[crate::handler_fixture::handler("noop", &["Probe"])]));
 
             let mut durable_ids = Vec::new();
             let mut volatile_ids = Vec::new();
@@ -1392,6 +1592,7 @@ fn test_concurrent_multidomain_stress() {
 
             // Wait until all 4-stage `Completed` receipts arrive at this sender
             let mut completed_count = 0usize;
+            let mut failed = Vec::new();
             // Expect `msgs_per_sender` worker completions + `msgs_per_sender / 10` storage completions
             let expected_completed = msgs_per_sender + (msgs_per_sender / 10);
             let deadline = std::time::Instant::now() + Duration::from_secs(15);
@@ -1402,16 +1603,18 @@ fn test_concurrent_multidomain_stress() {
                     continue;
                 }
                 for frame in frames {
-                    if let KernelToDomainFrame::Receipt(r) = frame
-                        && r.status == ContractStatus::Completed
-                    {
-                        completed_count += 1;
+                    if let KernelToDomainFrame::Receipt(r) = frame {
+                        if r.status == ContractStatus::Completed {
+                            completed_count += 1;
+                        } else if r.status.is_terminal() {
+                            failed.push(r);
+                        }
                     }
                 }
             }
             assert_eq!(
                 completed_count, expected_completed,
-                "Sender {s_name} did not receive all Completed receipts"
+                "Sender {s_name} did not receive all Completed receipts: {failed:?}"
             );
 
             (durable_ids, volatile_ids, ephemeral_ids)
@@ -1728,7 +1931,7 @@ fn test_query_available_handlers_and_declared_contracts() {
         json!({}),
         json!({}),
     );
-    let frames = caller.drain_frames();
+    let frames = crate::receipt_fixture::through_terminal(&caller, Some(&query_all_ids[0]));
     let completed = frames
         .into_iter()
         .filter_map(|f| match f {
@@ -1753,7 +1956,7 @@ fn test_query_available_handlers_and_declared_contracts() {
         json!({ "target": "inventory.deduct" }),
         json!({}),
     );
-    let one_frames = caller.drain_frames();
+    let one_frames = crate::receipt_fixture::through_terminal(&caller, Some(&query_one_ids[0]));
     let one_completed = one_frames
         .into_iter()
         .filter_map(|f| match f {
@@ -1829,7 +2032,7 @@ fn test_kernel_built_in_processors_logger_telemetry_notify() {
             json!({ "limit": 20 }),
             json!({}),
         );
-        let frames = client.drain_frames();
+        let frames = crate::receipt_fixture::through_terminal(&client, Some(&log_msg_ids[0]));
         let completed_log = frames.into_iter().find_map(|f| match f {
             KernelToDomainFrame::Receipt(r)
                 if r.message_id == log_msg_ids[0] && r.status == ContractStatus::Completed =>
@@ -1870,7 +2073,7 @@ fn test_kernel_built_in_processors_logger_telemetry_notify() {
             json!({}),
             json!({}),
         );
-        let prog_frames = client.drain_frames();
+        let prog_frames = crate::receipt_fixture::through_terminal(&client, Some(&prog_msg_ids[0]));
         let completed_prog = prog_frames.into_iter().find_map(|f| match f {
             KernelToDomainFrame::Receipt(r)
                 if r.message_id == prog_msg_ids[0] && r.status == ContractStatus::Completed =>
@@ -1908,7 +2111,7 @@ fn test_kernel_built_in_processors_logger_telemetry_notify() {
         json!({ "warehouse": "WH-01" }),
         json!({ "sku": "ATELIER-01", "stock": 120 }),
     );
-    let telem_frames = client.drain_frames();
+    let telem_frames = crate::receipt_fixture::through_terminal(&client, Some(&telem_msg_ids[0]));
     let telem_receipts: Vec<ContractStatus> = telem_frames
         .into_iter()
         .filter_map(|f| match f {
@@ -1943,7 +2146,7 @@ fn test_kernel_built_in_processors_logger_telemetry_notify() {
         json!({ "severity": "warning" }),
         json!({ "text": "Storage threshold exceeded 90%" }),
     );
-    let notify_frames = client.drain_frames();
+    let notify_frames = crate::receipt_fixture::through_terminal(&client, Some(&notify_msg_ids[0]));
     let notify_receipts: Vec<ContractStatus> = notify_frames
         .into_iter()
         .filter_map(|f| match f {
@@ -1979,19 +2182,12 @@ fn test_kernel_built_in_processors_logger_telemetry_notify() {
         json!({}),
         json!({ "legacy": true }),
     );
-    let alias_frames = client.drain_frames();
-    let mut alias_completed = 0;
-    for f in alias_frames {
-        if let KernelToDomainFrame::Receipt(r) = f {
-            if alias_ids.contains(&r.message_id) && r.status == ContractStatus::Completed {
-                alias_completed += 1;
-            }
-        }
+    let mut remaining: std::collections::HashSet<_> = alias_ids.into_iter().collect();
+    while !remaining.is_empty() {
+        let receipt = crate::receipt_fixture::terminal(&client, None);
+        assert_eq!(receipt.status, ContractStatus::Completed);
+        assert!(remaining.remove(&receipt.message_id));
     }
-    assert_eq!(
-        alias_completed, 2,
-        "Both legacy web_ui.* aliases must route and complete successfully"
-    );
 }
 
 /// 17. Tests kernel native event subscriptions (`kernel.logger`, `kernel.telemetry`, `kernel.notify`),
@@ -2021,7 +2217,7 @@ fn test_kernel_processor_event_subscriptions_and_auto_cleanup() {
         json!({ "level": "WARNING" }),
         json!({}),
     );
-    let sub_log_receipts = sub_client.drain_frames();
+    let sub_log_receipts = crate::receipt_fixture::through_terminal(&sub_client, Some(&sub_log_ids[0]));
     assert!(
         sub_log_receipts.into_iter().any(|f| match f {
             KernelToDomainFrame::Receipt(r) =>
@@ -2079,7 +2275,7 @@ fn test_kernel_processor_event_subscriptions_and_auto_cleanup() {
         json!({}),
         json!({}),
     );
-    let _ = sub_client.drain_frames();
+    assert_eq!(crate::receipt_fixture::terminal(&sub_client, None).status, ContractStatus::Completed);
     assert_eq!(kernel.router().telemetry_subscribers_count(), 1);
 
     // 5. Another domain emits telemetry
@@ -2129,7 +2325,7 @@ fn test_kernel_processor_event_subscriptions_and_auto_cleanup() {
         json!({}),
         json!({}),
     );
-    let _ = sub_client.drain_frames();
+    assert_eq!(crate::receipt_fixture::terminal(&sub_client, None).status, ContractStatus::Completed);
     assert_eq!(kernel.router().notify_subscribers_count(), 1);
 
     // Emitter emits alert
@@ -2280,7 +2476,7 @@ for line in ipc_in:
         json!({ "domain": "worker_roll" }),
         json!({}),
     );
-    let q_frames = client.drain_frames();
+    let q_frames = crate::receipt_fixture::through_terminal(&client, Some(&q_ids[0]));
     let q_completed = q_frames
         .iter()
         .find_map(|f| match f {
@@ -2308,7 +2504,7 @@ for line in ipc_in:
         json!({}),
         json!({}),
     );
-    let sub_obs_frames = client.drain_frames();
+    let sub_obs_frames = crate::receipt_fixture::through_terminal(&client, Some(&sub_obs_ids[0]));
     assert!(sub_obs_frames.iter().any(|f| match f {
         KernelToDomainFrame::Receipt(r) =>
             r.message_id == sub_obs_ids[0] && r.status == ContractStatus::Completed,
@@ -2371,7 +2567,7 @@ for line in ipc_in:
         json!({ "limit": 10 }),
         json!({}),
     );
-    let q_obs_frames = client.drain_frames();
+    let q_obs_frames = crate::receipt_fixture::through_terminal(&client, Some(&q_obs_ids[0]));
     let q_obs_data = q_obs_frames
         .iter()
         .find_map(|f| match f {
@@ -2392,7 +2588,7 @@ for line in ipc_in:
         json!({}),
         json!({}),
     );
-    let unsub_frames = client.drain_frames();
+    let unsub_frames = crate::receipt_fixture::through_terminal(&client, Some(&unsub_obs_ids[0]));
     assert!(unsub_frames.iter().any(|f| match f {
         KernelToDomainFrame::Receipt(r) =>
             r.message_id == unsub_obs_ids[0] && r.status == ContractStatus::Completed,

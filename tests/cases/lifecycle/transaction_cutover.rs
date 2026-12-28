@@ -148,7 +148,7 @@ fn issue72_uncertain_commit_and_unpublished_commit_stop_only_the_affected_domain
         wait_for_assembly_route(&kernel, "old");
         let reader = kernel.attach_domain("reader");
         let healthy = kernel.attach_domain("healthy");
-        healthy.register_handlers(&[crate::handler_fixture::handler("run", &["Ping"])]);
+        crate::receipt_fixture::registered(&healthy, &healthy.register_handlers(&[crate::handler_fixture::handler("run", &["Ping"])]));
 
         if lose_result {
             supervisor.inner.assembly.as_ref().unwrap().lose_next_commit_result();

@@ -99,8 +99,7 @@ d.run(on_start=start)
             json!({"domain":"service"}),
             json!({}),
         );
-        reader
-            .drain_frames()
+        crate::receipt_fixture::through_terminal(&reader, Some(&id))
             .into_iter()
             .find_map(|frame| match frame {
                 KernelToDomainFrame::Receipt(r)

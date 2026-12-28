@@ -228,7 +228,7 @@ fn runtime_queries_finish_while_handler_registration_writes_the_domain_table() {
                 } else {
                     client.register_handlers(&[crate::handler_fixture::handler("ping", &["Ping"])])
                 };
-                assert!(client.drain_frames().iter().any(|frame| matches!(frame,
+                assert!(crate::receipt_fixture::through_terminal(&client, Some(&id)).iter().any(|frame| matches!(frame,
                     KernelToDomainFrame::Receipt(r) if r.message_id == id && r.status == ContractStatus::Completed)));
             }
             done.send(()).unwrap();

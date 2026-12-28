@@ -18,7 +18,7 @@ fn logger_memory_pressure_and_journal_fault_leave_business_running() {
         Arc::new(Mutex::new(ObjectHub::new(root.path().join("objects")))),
         root.path().to_owned(),
         None,
-    );
+    ).unwrap();
     let caller = host.attach_domain("logger_memory_probe");
     let submit = |record_id: &str| {
         let id = caller.send_one(
@@ -27,7 +27,7 @@ fn logger_memory_pressure_and_journal_fault_leave_business_running() {
             json!({"record_id": record_id, "category": "probe"}),
             json!({"value": 18}),
         );
-        assert!(caller.drain_frames().into_iter().any(|frame| matches!(frame,
+        assert!(crate::receipt_fixture::through_terminal(&caller, Some(&id)).into_iter().any(|frame| matches!(frame,
             KernelToDomainFrame::Receipt(receipt) if receipt.message_id == id && receipt.status == ContractStatus::Completed
         )));
         id
@@ -44,7 +44,6 @@ fn logger_memory_pressure_and_journal_fault_leave_business_running() {
 
     let limited = submit("complete_under_simulated_pressure");
     assert!(logger.missed() > 0);
-    let simulated_misses = logger.missed();
     assert!(observations(&limited).is_empty());
 
     headroom.store(1024 * 1024, Ordering::Relaxed);
@@ -56,6 +55,8 @@ fn logger_memory_pressure_and_journal_fault_leave_business_running() {
         );
         thread::sleep(Duration::from_millis(10));
     }
+    logger.flush(Duration::from_secs(6)).unwrap();
+    let simulated_misses = logger.missed();
     let accepted = submit("complete_after_resource_recovery");
     logger.flush(Duration::from_secs(6)).unwrap();
     assert!(!observations(&accepted).is_empty());

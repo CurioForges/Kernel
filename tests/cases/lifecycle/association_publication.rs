@@ -41,7 +41,7 @@ fn from_candidate(pipe: &PipeReceiver) -> KernelToDomainFrame {
 
 fn setup_member(kernel: &AtelierKernel, name: &str, value: i64) -> DomainPipeClient {
     let client = kernel.attach_domain(name);
-    client.register_handlers(&[crate::handler_fixture::handler("echo", &["Echo"])]);
+    crate::receipt_fixture::registered(&client, &client.register_handlers(&[crate::handler_fixture::handler("echo", &["Echo"])]));
     assert_eq!(
         call(
             &client,
@@ -408,12 +408,12 @@ fn a_successful_transient_binding_resets_the_completed_empty_cycle_count() {
     };
     assert_eq!(count(), (2, true));
     let worker = kernel.attach_domain("worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("echo", &["Echo"])]);
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("echo", &["Echo"])]));
     bind(&kernel, &worker, "worker");
     assert_eq!(count(), (2, false));
     drop(worker);
     let releasing_generation = kernel.attach_domain("worker");
-    releasing_generation.register_handlers(&[crate::handler_fixture::handler("echo", &["Echo"])]);
+    crate::receipt_fixture::registered(&releasing_generation, &releasing_generation.register_handlers(&[crate::handler_fixture::handler("echo", &["Echo"])]));
     let declaration = kernel
         .router()
         .stage_association_declaration(
@@ -485,3 +485,4 @@ fn ready_result_stays_on_the_original_pipe_after_a_committed_handoff_race() {
         Err(std::sync::mpsc::TryRecvError::Empty)
     ));
 }
+use crate::core::protocol::{KERNEL_EVENTS_TARGET, MSG_SUBSCRIBE_DOMAIN_EVENTS};

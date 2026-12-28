@@ -32,3 +32,6 @@ mod parent_death;
 
 #[path = "cases/lifecycle/preflight.rs"]
 mod preflight;
+
+#[path = "cases/receipt_fixture.rs"]
+mod receipt_fixture;

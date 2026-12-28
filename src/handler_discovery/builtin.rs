@@ -1,5 +1,4 @@
-//! Descriptions of the native domain protocols. These schemas document the
-//! dispatcher behavior and are not part of business message admission.
+//! Native handler contracts and the adjacent frame and event protocols.
 use std::sync::LazyLock;
 
 use serde_json::{Value, json};
@@ -68,6 +67,24 @@ pub(super) fn catalog() -> &'static [(&'static str, Value, usize)] {
         .collect()
     });
     &CATALOG
+}
+
+pub(crate) fn handler_definitions() -> Value {
+    Value::Array(catalog().iter().map(|(_, description, _)| {
+        let mut definition = description.clone();
+        let messages = definition["messages"].as_array_mut().unwrap();
+        messages.retain(|message| message["protocol"] == "domain_message");
+        // QueryObserver has historically advertised its fixed name and the
+        // same schema for other caller-defined names in a single entry.
+        if let Some(shared) = messages.iter().find(|message| message["accepts_other_message_types"] == true) {
+            let mut fallback = shared.clone();
+            let fields = fallback.as_object_mut().unwrap();
+            fields.remove("message_type");
+            fields.insert("message_type_mode".into(), json!("caller_defined"));
+            messages.push(fallback);
+        }
+        definition
+    }).collect())
 }
 
 fn object(required: &[&str], properties: Value) -> Value {
@@ -244,25 +261,7 @@ fn registry() -> Vec<Value> {
         query(
             MSG_REGISTER_HANDLERS,
             "Compile a nonempty batch of strict business contracts and publish it atomically for the calling generation. Candidate routes stay private until cutover. Schemas use JSON Schema 2020-12 with bounded local references. Each example must validate.",
-            object(
-                &["handlers"],
-                json!({"handlers": {
-                    "type":"array","minItems":1,"maxItems":128,"items":object(
-                        &["name","purpose","version","messages"], json!({
-                        "name":{"type":"string","minLength":1,"pattern":"^[^.]+$"},
-                        "purpose":{"type":"string","pattern":"\\S"},
-                        "version":{"type":"integer","minimum":1},
-                        "messages":{"type":"array","minItems":1,"maxItems":32,"items":object(
-                            &["message_type","params_schema","data_schema","result_schema","example"], json!({
-                            "message_type":{"type":"string","minLength":1},
-                            "params_schema":{"type":["object","boolean"]},
-                            "data_schema":{"type":["object","boolean"]},
-                            "result_schema":{"type":["object","boolean"]},
-                            "example":object(&["params","data","result"],json!({})),
-                        }))},
-                    }))
-                }}),
-            ),
+            object(&[], json!({"handlers":{"description":"Batch of named handler contracts. The registration compiler checks the whole batch and returns detailed registration errors."}})),
             object(
                 &["domain", "status", "registered_routes", "handlers"],
                 json!({
@@ -293,10 +292,11 @@ fn registry() -> Vec<Value> {
             "Describe registered business and built-in handlers. Default full/business preserves the legacy response. Candidate generations are private. Empty string filters are unset; message_type selects targets declaring that literal type, preserving each matching contract in full.",
             object(
                 &[],
-                json!({"view":{"enum":["directory","full"],"default":"full"},
-                "scope":{"enum":["business","builtin","all"],"default":"business"},
-                "domain":string(),"target":string(),"handler":string(),"message_type":string(),
-                "include_inactive":{"type":"boolean","default":false}}),
+                json!({"view":{"examples":["directory","full"],"default":"full"},
+                "scope":{"examples":["business","builtin","all"],"default":"business"},
+                "domain":{"description":"Domain ID filter."},"target":{"description":"Full address filter."},
+                "handler":{"description":"Handler name filter."},"message_type":{"description":"Literal message type filter."},
+                "include_inactive":{"default":false}}),
             ),
             object(
                 &["count", "routes", "handlers", "description"],
@@ -345,8 +345,8 @@ fn storage() -> Vec<Value> {
         "size":3,"file_type":file_type_for("out/clip.bin"),"created_at":1700000000000_i64,"updated_at":1700000000000_i64});
     let id = json!({"type":"string","pattern":"\\S"});
     let owner_path = object(
-        &["virtual_path"],
-        json!({"owner":string(),"virtual_path":string()}),
+        &[],
+        json!({"owner":{"description":"Defaults to the caller."},"virtual_path":{"description":"Required logical path for the object."}}),
     );
     let page_order = json!({
         "type":"object","additionalProperties":false,"required":["column"],
@@ -358,6 +358,7 @@ fn storage() -> Vec<Value> {
     });
     let query_params = json!({
         "type":"object",
+        "x-atelier-rejection-code":"invalid_storage_query",
         "properties":{"domain":string(),"target_domain":string(),"record_id":string(),
             "category":string(),"filter":{"type":"object"},"page":boolean(),"limit":{"type":"integer","minimum":0,"description":"Defaults to 500 for lists and pages only."},
             "order_by":page_order,"cursor":{"type":["string","null"]},"aggregate":{"enum":["count","exists"]}},
@@ -434,8 +435,8 @@ fn storage() -> Vec<Value> {
             MSG_STORAGE_OBJECT_PUT,
             "Publish a file staged below <project_root>/.staging/<caller>/ under the calling domain's virtual path. Creates or replaces the object.",
             object(
-                &["virtual_path", "staging_path"],
-                json!({"virtual_path":string(),"staging_path":string()}),
+                &[],
+                json!({"virtual_path":{"description":"Required logical path."},"staging_path":{"description":"Required path in the caller's staging directory."}}),
             ),
             file.clone(),
             json!({"virtual_path":"out/clip.bin","staging_path":"/project/.staging/worker/clip.bin"}),
@@ -460,7 +461,7 @@ fn storage() -> Vec<Value> {
         query(
             MSG_STORAGE_OBJECT_LIST,
             "List file objects for the caller or selected owner.",
-            object(&[], json!({"owner":string()})),
+            object(&[], json!({"owner":{"description":"Defaults to the caller."}})),
             object(&["objects"], json!({"objects":array(file)})),
             json!({"owner":"worker"}),
             json!({"objects":[file_example]}),
@@ -655,7 +656,7 @@ fn stream(target: &str) -> Vec<Value> {
             MSG_UNSUBSCRIBE_NOTIFY,
             MSG_SYSTEM_NOTIFY_EVENT,
             "Send a notification under a caller-selected type. severity (alias level) defaults to info. The first of text, greeting or message supplies the log text, with message type as fallback.",
-            object(&[], json!({"severity":string(),"level":string()})),
+            object(&[], json!({"severity":{"description":"Severity string, defaults to info."},"level":{"description":"Alias for severity."}})),
             object(
                 &["status", "notification_type", "source"],
                 json!({"status":{"const":"delivered"},"notification_type":string(),"source":string()}),
@@ -837,14 +838,6 @@ fn observer() -> Vec<Value> {
 }
 
 fn supervisor() -> Vec<Value> {
-    let spec = json!({
-        "type":"object","additionalProperties":false,"required":["domain_id","command"],
-        "properties":{"domain_id":string(),"command":string(),"args":array(string()),
-            "env":{"type":"object","additionalProperties":string()},
-            "ports":array(object(&["name","listen"],json!({"name":string(),"listen":string()}))),
-            "working_dir":{"type":["string","null"]},"windows_job":boolean(),"auto_restart":boolean(),
-            "max_restarts":{"type":["integer","null"],"minimum":0},"restart_delay_ms":count()},
-    });
     [
         (MSG_START_DOMAIN,"Start a managed process with a supplied spec or its saved spec. A spec-bearing start may report pending durable assembly.","started"),
         (MSG_STOP_DOMAIN,"Stop the domain and retain its saved spec.","stopped"),
@@ -853,10 +846,10 @@ fn supervisor() -> Vec<Value> {
     ].into_iter().map(|(name,purpose,status)| {
         let mut fields = json!({"domain":string(),"domain_id":string()});
         if matches!(name, MSG_START_DOMAIN | MSG_UPDATE_DOMAIN) {
-            fields["spec"] = spec.clone();
+            fields["spec"] = json!({"description":"Optional DomainProcessSpec. The supervisor validates the specification and reports lifecycle diagnostics on failure."});
         }
         if name == MSG_UPDATE_DOMAIN {
-            fields["timeout_ms"] = json!({"type":"integer","minimum":0,"default":5000});
+            fields["timeout_ms"] = json!({"default":5000,"description":"Nonnegative timeout in milliseconds."});
             fields["probe_handler"] = string();
         }
         let (result, output) = match name {
@@ -877,7 +870,7 @@ fn supervisor() -> Vec<Value> {
             _ => (object(&["domain_id","status","pid"],json!({"domain_id":string(),"status":{"const":status},"pid":count(),"operation_id":string()})),
                 json!({"domain_id":"worker","status":status,"pid":7000})),
         };
-        let mut description = message(name,purpose,object(&[],fields.clone()),object(&[],fields),result,
+        let mut description = message(name,purpose,object(&[],fields),json!({"description":"Optional fallback fields when omitted from params."}),result,
             example(json!({"domain":"worker"}),json!({}),output));
         description["input_constraints"] = json!("Supply domain or domain_id in params or data. Params take precedence. A supplied spec's domain_id is overwritten by the selected domain. Existing process configuration and port rules apply.");
         description
@@ -887,6 +880,25 @@ fn supervisor() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_handler_contracts_compile_with_the_ordinary_compiler() {
+        let handlers = crate::handler_contracts::compile_native(&handler_definitions())
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(handlers.len(), catalog().len());
+        for (handler, fixed, event) in [
+            ("telemetry", MSG_SUBSCRIBE_TELEMETRY, MSG_SYSTEM_TELEMETRY_EVENT),
+            ("notify", MSG_SUBSCRIBE_NOTIFY, MSG_SYSTEM_NOTIFY_EVENT),
+            ("observer", MSG_QUERY_OBSERVER, MSG_SYSTEM_OBSERVER_EVENT),
+        ] {
+            let handler = &handlers[handler];
+            let fixed = handler.message(fixed).unwrap();
+            let dynamic = handler.message("ApplicationMessageType").unwrap();
+            assert!(!std::sync::Arc::ptr_eq(&fixed, &dynamic));
+            assert!(std::sync::Arc::ptr_eq(&dynamic, &handler.message(event).unwrap()));
+        }
+        assert!(handlers["logger"].message(MSG_SYSTEM_LOG_EVENT).is_none());
+    }
 
     #[test]
     fn catalog_examples_are_valid_descriptions_without_executing_messages() {

@@ -115,6 +115,9 @@ impl DomainProcessSpec {
     }
 
     pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.domain_id == crate::core::protocol::KERNEL_DOMAIN_ID {
+            return Err("the kernel domain is owned by the host".into());
+        }
         if !Self::valid_id(&self.domain_id) {
             return Err(format!(
                 "[M1] invalid domain_id {:?}: expected non-empty ASCII alphanumeric or '_'",

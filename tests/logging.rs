@@ -7,3 +7,5 @@ mod backlog;
 
 #[path = "cases/logging/causal.rs"]
 mod causal;
+#[path = "cases/receipt_fixture.rs"]
+mod receipt_fixture;

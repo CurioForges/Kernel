@@ -5,7 +5,7 @@ use crate::diag::process_diagnostics::{ProcessDiagnostics, io_error};
 use job::DomainTree;
 use std::collections::HashMap;
 use std::net::{SocketAddr, TcpListener};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -316,20 +316,45 @@ struct ManagedProcess {
     bindings: Vec<(Arc<Forwarder>, SocketAddr)>,
     ingress_active: bool,
 }
+
+struct ExitObservation {
+    child: Option<std::io::Result<Option<ExitStatus>>>,
+    output_failure: Option<String>,
+    tx_finished: bool,
+    rx_finished: bool,
+}
+
+impl ExitObservation {
+    fn should_drain(&self) -> bool {
+        !matches!(self.child, Some(Ok(None))) || self.tx_finished || self.output_failure.is_some()
+    }
+}
+
 impl ManagedProcess {
     fn exited(&mut self) -> bool {
+        let exit = self.poll_exit();
+        self.apply_exit(exit)
+    }
+
+    fn poll_exit(&mut self) -> ExitObservation {
+        ExitObservation {
+            child: self.poll_child(),
+            output_failure: self.output.failure(),
+            tx_finished: self.workers.first().is_some_and(|w| w.is_finished()),
+            rx_finished: self.workers.get(1).is_some_and(|w| w.is_finished()),
+        }
+    }
+
+    fn apply_exit(&mut self, exit: ExitObservation) -> bool {
         // Process exit and writer failure are not proof that the receive pipe is empty.
         // Let its sole reader consume buffered frames before revoking this generation.
-        let exited = self.observe_exit();
-        let output_failure = self.output.failure();
-        if let Some(reason) = &output_failure {
+        let should_drain = exit.should_drain();
+        self.observe_child(exit.child);
+        if let Some(reason) = &exit.output_failure {
             self.diagnostics
                 .record_once("outbox", json!({"message":reason}), true);
         }
-        if self.workers.first().is_some_and(|w| w.is_finished())
-            || output_failure.is_some()
-            || exited
-        {
+        if should_drain {
             self.drain.store(true, Ordering::Release);
         }
         // The startup can fail before connecting its reader. No buffered
@@ -340,10 +365,22 @@ impl ManagedProcess {
         {
             cancel_worker(worker);
         }
-        self.workers.get(1).is_some_and(|w| w.is_finished())
+        exit.rx_finished || self.workers.get(1).is_some_and(|w| w.is_finished())
     }
 
     fn observe_exit(&mut self) -> bool {
+        let child = self.poll_child();
+        self.observe_child(child)
+    }
+
+    fn poll_child(&mut self) -> Option<std::io::Result<Option<ExitStatus>>> {
+        if let Some(status) = self.exit_status {
+            return Some(Ok(Some(status)));
+        }
+        self.child.as_mut().map(|child| child.try_wait())
+    }
+
+    fn observe_child(&mut self, child: Option<std::io::Result<Option<ExitStatus>>>) -> bool {
         if self.exit_status.is_some() {
             return true;
         }
@@ -351,7 +388,7 @@ impl ManagedProcess {
         if let Some(failure) = self.tree.guard_failure() {
             self.diagnostics.record("process_group_guard", failure, true);
         }
-        match self.child.as_mut().map(|c| c.try_wait()) {
+        match child {
             Some(Ok(Some(status))) => {
                 #[cfg(target_os = "linux")]
                 self.tree.release();
@@ -806,7 +843,8 @@ impl DomainSupervisorInner {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let (sender, inbox) =
-            outbox::ipc_channel(self.router.ledger().db_conn.as_ref().unwrap().clone());
+            outbox::hosted_channel(self.router.ledger(), true);
+        sender.set_process_diagnostics(diagnostics);
         let generation = if candidate {
             self.router.attach_candidate_pipe(id, sender.clone())
         } else {
@@ -901,31 +939,40 @@ impl DomainSupervisorInner {
             let domain = id.clone();
             let drain = process.drain.clone();
             let app_ready = process.app_ready.clone();
+            let schedule_assembly = Arc::new({
+                let weak = weak.clone();
+                let app_ready = app_ready.clone();
+                let drain = drain.clone();
+                let diagnostics = diagnostics.clone();
+                let domain = domain.clone();
+                let scheduled = AtomicBool::new(false);
+                move || {
+                    if !notify_assembly || !app_ready.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let Some(router) = weak.upgrade() else { return };
+                    if !router.is_candidate_ready(&domain, generation) || scheduled.swap(true, Ordering::AcqRel) {
+                        return;
+                    }
+                    let owner = weak.clone();
+                    let domain = domain.clone();
+                    if let Err(error) = router.spawn_lifecycle(move || {
+                        if let Some(supervisor) = owner.upgrade().and_then(|router| router.supervisor()) {
+                            supervisor.finish_pending_assembly(&domain, generation);
+                        }
+                    }) {
+                        diagnostics.record_error("assembly_worker", &error, true);
+                        drain.store(true, Ordering::Release);
+                    }
+                }
+            });
+            if notify_assembly {
+                self.router.on_candidate_registered(id, generation, schedule_assembly.clone());
+            }
             process.workers.push(
                 thread::Builder::new()
                     .name(format!("kernel-rx-{id}-{generation}"))
                     .spawn(move || {
-                        let mut scheduled = false;
-                        let mut schedule_assembly = || {
-                            if !notify_assembly || scheduled || !app_ready.load(Ordering::Acquire) {
-                                return;
-                            }
-                            let Some(router) = weak.upgrade() else { return };
-                            if !router.is_candidate_ready(&domain, generation) {
-                                return;
-                            }
-                            let owner = Arc::downgrade(&router);
-                            let domain = domain.clone();
-                            scheduled = true;
-                            if let Err(error) = router.spawn_lifecycle(move || {
-                                if let Some(supervisor) = owner.upgrade().and_then(|router| router.supervisor()) {
-                                    supervisor.finish_pending_assembly(&domain, generation);
-                                }
-                            }) {
-                                diagnostics.record_error("assembly_worker", &error, true);
-                                drain.store(true, Ordering::Release);
-                            }
-                        };
                         let rx = match accept_reader(out_listener, &stop, notify_assembly.then_some(drain.as_ref())) {
                             Ok(Some(reader)) => reader,
                             Ok(None) => return,
@@ -992,9 +1039,8 @@ impl DomainSupervisorInner {
                                 }
                             }
                             if let Some(router) = weak.upgrade() {
-                                router.handle_managed_pipe_line(&domain, generation, line, &diagnostics);
+                                router.handle_raw_pipe_line_for_instance(&domain, generation, line);
                             }
-                            schedule_assembly();
                         });
                         if !stop.load(Ordering::Acquire) {
                             drain.store(true, Ordering::Release);
@@ -1517,10 +1563,17 @@ impl DomainSupervisor {
     pub(crate) fn recover_assembly(&self) -> Result<(), crate::StorageError> {
         let Some(assembly) = &self.inner.assembly else { return Ok(()) };
         let specs = assembly.load()?;
-        let domains: Vec<_> = specs.into_iter().map(|spec| {
+        let domains: Vec<_> = specs.into_iter().filter_map(|spec| {
+            if spec.domain_id == crate::core::protocol::KERNEL_DOMAIN_ID {
+                let diagnostics = ProcessDiagnostics::operation(self.router().logger(), "restore", Some(&spec.domain_id));
+                if let Err(error) = DomainSupervisorInner::validate_spec(&spec) {
+                    diagnostics.record_error("restore_failed", &error, true);
+                }
+                return None;
+            }
             let control = self.inner.ensure_control(&spec);
             control.state.lock().assembled = true;
-            (spec, control)
+            Some((spec, control))
         }).collect();
         for (spec, control) in domains {
             let id = spec.domain_id.clone();
@@ -1734,6 +1787,9 @@ impl DomainSupervisor {
     }
 
     pub(crate) fn stop_operation(&self, id: &str, diagnostics: &Arc<ProcessDiagnostics>) -> bool {
+        if id == crate::core::protocol::KERNEL_DOMAIN_ID {
+            return false;
+        }
         let Some(control) = self.inner.control(id) else {
             return false;
         };
@@ -1788,6 +1844,9 @@ impl DomainSupervisor {
         id: &str,
         diagnostics: &Arc<ProcessDiagnostics>,
     ) -> DetachOutcome {
+        if id == crate::core::protocol::KERNEL_DOMAIN_ID {
+            return DetachOutcome::UnknownDomain;
+        }
         let Some(control) = self.inner.control(id) else {
             return DetachOutcome::UnknownDomain;
         };
@@ -1839,7 +1898,7 @@ impl DomainSupervisor {
     }
     pub fn attach_in_process_domain(&self, id: &str) -> DomainPipeClient {
         let (tx, rx) =
-            outbox::channel(self.inner.router.ledger().db_conn.as_ref().unwrap().clone());
+            outbox::hosted_channel(self.inner.router.ledger(), false);
         let generation = self.inner.router.attach_domain_pipe(id, tx);
         DomainPipeClient::new(id.into(), generation, self.inner.router.clone(), Mutex::new(rx))
     }
@@ -2063,18 +2122,28 @@ impl DomainSupervisor {
             // durable decision. The runtime publication keeps the existing lock order.
             let gate = self.inner.router.domain_gate(id);
             let _frames = gate.lock();
+            let registration = self.inner.router.registration_publication_gate(id);
+            let _registration = registration.lock();
             let process = candidate.as_mut().unwrap();
             #[cfg(test)]
             if let Some(at_publish) = fixture.at_publish.take() {
                 at_publish(process);
             }
+            let mut exit_observation = None;
             let mut eligible = || {
                 #[cfg(test)]
                 if let Some(before_commit) = fixture.before_assembly_commit.take() {
                     before_commit(process);
                 }
-                if self.is_shutting_down()
-                    || process.exited()
+                if self.is_shutting_down() {
+                    return Err(failure("candidate lost readiness before commit".into()));
+                }
+                // Keep the liveness check inside the durable decision. Recording
+                // diagnostics can open a recovered log store and needs its own write.
+                let observed = process.poll_exit();
+                let disconnected = observed.rx_finished || observed.should_drain();
+                exit_observation = Some(observed);
+                if disconnected
                     || process.drain.load(Ordering::Acquire)
                     || !self.inner.router.is_candidate_ready(id, generation)
                 {
@@ -2082,11 +2151,15 @@ impl DomainSupervisor {
                 }
                 Ok(())
             };
-            if save_spec {
-                self.inner.assembly.as_ref().unwrap().change(id, Some(&spec), eligible)?;
+            let decision = if save_spec {
+                self.inner.assembly.as_ref().unwrap().change(id, Some(&spec), eligible)
             } else {
-                eligible()?;
+                eligible()
+            };
+            if let Some(observed) = exit_observation {
+                process.apply_exit(observed);
             }
+            decision?;
             #[cfg(test)]
             if let Some(after_decision) = fixture.after_durable_decision.take() {
                 after_decision(process);
@@ -2454,15 +2527,11 @@ mod process_reaping_tests {
             assert_eq!(kernel.ledger().retention_counts()["resident_records"], count);
             Ok(())
         }).unwrap();
-        kernel.router().finish_shutdown();
-        let completions: std::collections::HashSet<_> = caller.drain_frames().into_iter()
-            .map(|frame| match frame {
-                KernelToDomainFrame::Receipt(receipt) => {
-                    assert_eq!(receipt.status, ContractStatus::Completed);
-                    receipt.message_id
-                }
-                _ => panic!("expected lifecycle completion"),
-            }).collect();
+        let completions: std::collections::HashSet<_> = (0..count).map(|_| {
+            let receipt = crate::receipt_fixture::terminal(&caller, None);
+            assert_eq!(receipt.status, ContractStatus::Completed);
+            receipt.message_id
+        }).collect();
         assert_eq!(completions, ids);
         assert_eq!(kernel.ledger().retention_counts()["resident_records"], 0);
     }
@@ -2600,11 +2669,8 @@ time.sleep(30)
                 json!({}),
                 json!({}),
             );
-            let runtime_ok = observer.drain_frames().iter().any(|frame| {
-                matches!(frame,
-                KernelToDomainFrame::Receipt(receipt) if receipt.message_id == ids[0]
-                    && receipt.status == crate::core::protocol::ContractStatus::Completed)
-            });
+            let runtime_ok = crate::receipt_fixture::terminal(&observer, Some(&ids[0])).status
+                == crate::core::protocol::ContractStatus::Completed;
             let _ = answer_tx.send((pid, runtime_ok));
         });
         let answer = answer_rx.recv_timeout(Duration::from_secs(1));

@@ -534,6 +534,10 @@ fn definitions(version: u64) -> Value {
             "message_type": "Scalar", "params_schema": {"const": {}}, "data_schema": {"type": ["null", "boolean"]},
             "result_schema": {"type": ["null", "boolean"]},
             "example": {"params": {}, "data": false, "result": false},
+        }, {
+            "message_type_mode": "caller_defined", "params_schema": {"const": {}},
+            "data_schema": {"const": false}, "result_schema": {"const": false},
+            "example": {"params": {}, "data": false, "result": false},
         }]},
     ])
 }
@@ -732,6 +736,96 @@ fn receipt_with_timeout(
 fn call(client: &DomainPipeClient, target: &str, kind: &str, data: Value) -> MessageReceipt {
     let id = client.send_one(vec![target.into()], kind, json!({}), data);
     receipt(client, &id, None)
+}
+
+#[test]
+fn caller_defined_types_use_the_published_input_and_result_contract() {
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let worker = kernel.attach_domain("worker");
+    let caller = kernel.attach_domain("caller");
+    let registration = worker.register_handlers(&[json!({
+        "name": "work", "version": 1, "purpose": "Exercise fixed and caller-defined types",
+        "messages": [{
+            "message_type": "Fixed", "params_schema": {"const": {}},
+            "data_schema": {"const": 1}, "result_schema": {"const": 2},
+            "example": {"params": {}, "data": 1, "result": 2},
+        }, {
+            "message_type_mode": "caller_defined", "params_schema": {"const": {"label": "test"}},
+            "data_schema": {"const": "input"}, "result_schema": {"const": "output"},
+            "example": {"params": {"label": "test"}, "data": "input", "result": "output"},
+        }],
+    })]);
+    receipt(&worker, &registration, Some(Status::Completed));
+    let help = kernel.router().query_handlers(&json!({"target":"worker.work", "view":"directory"})).unwrap();
+    assert_eq!(help["handlers"][0]["message_types"], json!(["Fixed"]));
+    assert_eq!(help["handlers"][0]["caller_defined_message_types"], true);
+
+    let target = "worker.work";
+    let send = |kind, params, data| caller.send_one(vec![target.into()], kind, params, data);
+    for (kind, params, data, field) in [
+        ("Custom", json!({}), json!("input"), "params"),
+        ("Custom", json!({"label":"test"}), json!(1), "data"),
+        ("Fixed", json!({"label":"test"}), json!("input"), "params"),
+    ] {
+        let id = send(kind, params, data);
+        let failure = receipt(&caller, &id, Some(Status::ContractInvalid));
+        assert_eq!(failure.data.unwrap()["field"], field);
+    }
+    assert!(worker.drain_frames().is_empty());
+
+    for (kind, params, data, output, status) in [
+        ("Fixed", json!({}), json!(1), json!(2), Status::Completed),
+        ("Custom", json!({"label":"test"}), json!("input"), json!("output"), Status::Completed),
+        ("Custom", json!({"label":"test"}), json!("input"), json!(2), Status::ResponseContractInvalid),
+    ] {
+        let id = send(kind, params, data);
+        let KernelToDomainFrame::Deliver(delivered) = worker.recv_frame_timeout(Duration::from_secs(5)).unwrap() else {
+            panic!("expected an invocation");
+        };
+        assert_eq!(delivered.message_id, id);
+        assert_eq!(delivered.message_type, kind);
+        worker.report_receipt(&id, target, Status::Received, None);
+        worker.report_receipt(&id, target, Status::Started, None);
+        worker.report_receipt(&id, target, Status::Completed, Some(output));
+        receipt(&caller, &id, Some(status));
+    }
+}
+
+#[test]
+fn a_session_bound_to_an_application_route_keeps_its_actual_receipt_owner() {
+    use atelier_kernel::core::protocol::{DomainToKernelFrame, OutboundMessage, SessionOperation};
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let caller = kernel.attach_domain("session_caller");
+    let worker = kernel.attach_domain("web_ui");
+    let target = "web_ui.work";
+    let registration = worker.register_handlers(&[json!({
+        "name":"work", "purpose":"Exercise session routing across a compatibility address", "version":1,
+        "messages":[{"message_type":"Run", "interaction_mode":"session", "params_schema":true,
+            "data_schema":true, "result_schema":true, "example":{"params":{},"data":{},"result":{}}}],
+    })]);
+    receipt(&worker, &registration, Some(Status::Completed));
+    for client in [&caller, &worker] {
+        assert_eq!(call(client, "kernel.events", "SubscribeDomainEvents", json!({})).status, Status::Completed);
+    }
+    let submit = |operation| {
+        kernel.router().handle_frame_for_instance(caller.domain_id(), caller.instance_id(), DomainToKernelFrame::Send(OutboundMessage {
+            context: json!({"root":true}), session: Some(operation), accepts_stream: false,
+            seq: caller.next_seq(), targets: vec![target.into()], message_type: "Run".into(), delivery: None,
+            params: json!({}), data: json!({}),
+        })).unwrap().pop().unwrap()
+    };
+    let opening = submit(SessionOperation::Open);
+    loop {
+        if matches!(worker.recv_frame_timeout(Duration::from_secs(5)).unwrap(), KernelToDomainFrame::Deliver(m) if m.message_id == opening) {
+            break;
+        }
+    }
+    for status in [Status::Received, Status::Started, Status::Completed] {
+        worker.report_receipt(&opening, target, status, (status == Status::Completed).then(|| json!({})));
+    }
+    let opened = receipt(&caller, &opening, Some(Status::Completed)).data.unwrap();
+    let closed = submit(SessionOperation::Close { session_id: opened["session_id"].as_str().unwrap().into() });
+    assert_eq!(receipt(&caller, &closed, Some(Status::Completed)).data, Some(json!({"closed":true})));
 }
 
 #[test]
@@ -1259,6 +1353,11 @@ fn conformance(sdk: Sdk) {
         atelier_kernel::handler_discovery::query_builtin_handlers(&json!({"target":"kernel.storage","message_type":"StorageQuery"})).unwrap());
     assert_eq!(discover(json!({"view":"wrong"})),json!({"status":"contract_invalid","error":"invalid_handler_view"}));
     assert_eq!(discover(json!({"target":"fixture.missing"}))["count"], 0);
+    let dynamic = discover(json!({"target":"fixture.scalar","view":"directory"}));
+    assert_eq!(dynamic["handlers"][0]["caller_defined_message_types"], true);
+    assert_eq!(call(&client, "fixture.scalar", "CallerSelected", json!(false)).data, Some(json!(false)));
+    assert_eq!(call(&client, "fixture.scalar", "CallerSelected", json!(true)).status, Status::ContractInvalid);
+    assert_eq!(call(&client, "fixture.scalar", "Scalar", json!(true)).data, Some(json!(true)));
     assert_eq!(
         call(&client, "fixture.read", "Read", json!({}))
             .data

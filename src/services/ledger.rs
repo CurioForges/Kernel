@@ -3,6 +3,7 @@
 //! database owns settled submission identities without storing their outcomes.
 
 mod causal;
+use super::database::{DatabaseOwner, acquire_database_owner, acquire_writer};
 use crate::services::logs::causal::{Node, Parent};
 
 use std::collections::{HashMap, HashSet, hash_map::Entry};
@@ -180,6 +181,7 @@ struct Binding {
     stream: Option<StreamBinding>,
     session: Option<SessionContext>,
     target_instance: u64,
+    routed_alias: bool,
     channel_seq: u64,
     persistence_failed: bool,
     /// 该 id 已提交终态。写入时标记，代际退役据此清理，不需要回查历史。
@@ -249,82 +251,6 @@ fn record_from_audit(a: &AuditRecord) -> DeliveryRecord {
         created_at: a.created_at,
         updated_at: a.created_at,
     }
-}
-
-pub(crate) struct DatabaseOwner(std::fs::File);
-
-impl Drop for DatabaseOwner {
-    fn drop(&mut self) {
-        // A forked child can still hold this open file description before exec.
-        // Unlock explicitly instead of relying on the last descriptor closing.
-        let _ = self.0.unlock();
-    }
-}
-
-pub(crate) fn acquire_database_owner(
-    path: &Path,
-) -> Result<(std::path::PathBuf, DatabaseOwner), StorageError> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)?;
-    let canonical = path.canonicalize()?;
-    // SQLite WAL 数据库必须是单一文件系统名；硬链接别名有不同 WAL/lock 名，拒绝。
-    #[cfg(unix)]
-    let metadata = std::fs::metadata(&canonical)?;
-    #[cfg(unix)]
-    let links = { use std::os::unix::fs::MetadataExt; metadata.nlink() };
-    #[cfg(windows)]
-    let links = {
-        use std::os::windows::io::AsRawHandle;
-        #[repr(C)]
-        #[derive(Default)]
-        struct FileInformation {
-            attributes: u32, creation: [u32; 2], access: [u32; 2], write: [u32; 2],
-            volume: u32, size_high: u32, size_low: u32, links: u32, index_high: u32, index_low: u32,
-        }
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn GetFileInformationByHandle(handle: *mut std::ffi::c_void, info: *mut FileInformation) -> i32;
-        }
-        let file = std::fs::File::open(&canonical)?;
-        let mut info = FileInformation::default();
-        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        info.links as u64
-    };
-    #[cfg(not(any(unix, windows)))]
-    let links = 1;
-    if links > 1 {
-        return Err(StorageError::Io(std::io::Error::other(
-            "hard-linked SQLite database is unsafe; use its canonical path or a symbolic link",
-        )));
-    }
-    let mut lock_path = canonical.as_os_str().to_os_string();
-    lock_path.push(".kernel-owner.lock");
-    let owner = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(std::path::PathBuf::from(lock_path))?;
-    owner.try_lock().map_err(|error| {
-        let kind = match &error {
-            std::fs::TryLockError::WouldBlock => std::io::ErrorKind::WouldBlock,
-            std::fs::TryLockError::Error(error) => error.kind(),
-        };
-        StorageError::Io(std::io::Error::new(kind, format!(
-            "cannot acquire exclusive kernel database owner for {}: {error}",
-            canonical.display()
-        )))
-    })?;
-    Ok((canonical, DatabaseOwner(owner)))
 }
 
 impl KernelLedger {
@@ -943,6 +869,7 @@ impl KernelLedger {
         channel_seq: u64,
         contract: Arc<crate::handler_contracts::MessageContract>,
         target_instance: u64,
+        routed_alias: bool,
         frame: &KernelToDomainFrame,
     ) -> (DeliveryRecord, bool) {
         let now = now_millis();
@@ -965,6 +892,7 @@ impl KernelLedger {
             let binding = b.entry(msg.message_id.clone()).or_default();
             binding.channel = Some(channel.to_string());
             binding.target_instance = target_instance;
+            binding.routed_alias = routed_alias;
             binding.channel_seq = channel_seq;
             binding.session = msg.session.clone();
             binding.stream = streaming.then_some(StreamBinding {
@@ -995,6 +923,7 @@ impl KernelLedger {
             // 持久化成功先于投递（C3）：账本行与完整信封同一事务落盘。
             let result = (|| -> Result<(), StorageError> {
                 let mut db = self.db_conn.as_ref().unwrap().lock();
+                let _writer = acquire_writer(self.owner.as_deref());
                 let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 write_messages_tx(&tx, &r)?;
                 crate::services::outbox::insert_frame(
@@ -1036,15 +965,10 @@ impl KernelLedger {
         producer: &str,
         response_uses_ipc: impl FnOnce(&str) -> bool,
     ) -> ReceiptTransition {
-        let kernel_alias =
-            domain == "kernel" && (target == "web_ui" || target.starts_with("web_ui."));
-        if !kernel_alias && parse_target_address(target).is_none_or(|(owner, _)| owner != domain) {
-            return ReceiptTransition::UnauthorizedTarget;
-        }
         let Some(old) = self.record_for_message(id) else {
             return ReceiptTransition::UnknownDelivery;
         };
-        if old.target != target {
+        if old.target != target || !self.delivery_owned_by(&old, domain) {
             return ReceiptTransition::UnauthorizedTarget;
         }
         if old.status.is_terminal() || status.stage_rank() <= old.status.stage_rank() {
@@ -1301,7 +1225,7 @@ impl KernelLedger {
             if old.status.is_terminal() {
                 continue;
             }
-            if parse_target_address(&old.target).is_none_or(|(owner, _)| owner != domain) {
+            if !self.delivery_owned_by(&old, domain) {
                 continue;
             }
             let data = Some(json!({
@@ -1314,6 +1238,16 @@ impl KernelLedger {
             notifications.push((r.source_domain.clone(), r.to_receipt()));
         }
         notifications
+    }
+
+    fn delivery_owned_by(&self, record: &DeliveryRecord, reporting_domain: &str) -> bool {
+        let routed_alias = self.bindings.lock().get(&record.message_id).is_some_and(|b| b.routed_alias);
+        let target = if routed_alias {
+            crate::core::protocol::routed_target(&record.target, &record.message_type)
+        } else {
+            &record.target
+        };
+        parse_target_address(target).is_some_and(|(owner, _)| owner == reporting_domain)
     }
 
     /// 统一读路径：在途看核，终态看盘。
@@ -1373,11 +1307,13 @@ impl KernelLedger {
 
     fn persist_live(&self, r: &DeliveryRecord) -> Result<(), StorageError> {
         let db = self.db_conn.as_ref().unwrap().lock();
+        let _writer = acquire_writer(self.owner.as_deref());
         write_messages_tx(&db, r)
     }
 
     fn persist_advance(&self, r: &DeliveryRecord) -> Result<(), StorageError> {
         let mut db = self.db_conn.as_ref().unwrap().lock();
+        let _writer = acquire_writer(self.owner.as_deref());
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if r.status.is_terminal() {
             tx.execute("DELETE FROM messages WHERE message_id=?1", [&r.message_id])?;
@@ -1400,6 +1336,7 @@ impl KernelLedger {
 
     fn append_audit_disk(&self, r: &DeliveryRecord) -> Result<(), StorageError> {
         let db = self.db_conn.as_ref().unwrap().lock();
+        let _writer = acquire_writer(self.owner.as_deref());
         insert_audit_tx(&db, r)
     }
 
@@ -1881,7 +1818,7 @@ mod tests {
             (old_logical, old_ids, true),
         );
 
-        let (tx, _rx) = crate::services::outbox::channel(ledger.db_conn.as_ref().unwrap().clone());
+        let (tx, rx) = crate::services::outbox::channel(ledger.db_conn.as_ref().unwrap().clone());
         let candidate = router.attach_candidate_pipe("sender", tx);
         let (new_logical, new_ids) = seed(candidate);
         let registration = crate::core::protocol::DomainToKernelFrame::Send(
@@ -1902,6 +1839,8 @@ mod tests {
                 .handle_frame_for_instance("sender", candidate, registration)
                 .is_some()
         );
+        let client = crate::DomainPipeClient::new("sender".into(), candidate, router.clone(), Mutex::new(rx));
+        assert_eq!(crate::receipt_fixture::terminal(&client, None).status, ContractStatus::Completed);
         assert!(router.commit_candidate("sender", candidate));
         router.cleanup_draining_instance("sender", active.instance_id());
         {
@@ -2033,11 +1972,11 @@ mod tests {
         let kernel = crate::AtelierKernel::new_in_memory().unwrap();
         let sender = kernel.attach_domain("sender");
         let worker = kernel.attach_domain("worker");
-        worker.register_handlers(&[crate::handler_fixture::handler(
+        let registration = worker.register_handlers(&[crate::handler_fixture::handler(
             "run",
             &["Run", "Ephemeral"],
         )]);
-        worker.drain_frames();
+        crate::receipt_fixture::registered(&worker, &registration);
         let source = format!("sender#{}", sender.instance_id());
         let ledger = kernel.ledger();
         let (logical, ids, _) = ledger.try_allocate_submission(&source, 3, 1, true).unwrap();
@@ -2098,8 +2037,7 @@ mod tests {
             let kernel = crate::AtelierKernel::new_in_memory().unwrap();
             let sender = kernel.attach_domain("sender");
             let worker = kernel.attach_domain("worker");
-            worker.register_handlers(&[crate::handler_fixture::handler("run", &["Run"])]);
-            worker.drain_frames();
+            crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Run"])]));
             let ledger = kernel.ledger();
             let source = format!("sender#{}", sender.instance_id());
             let table = if failure_point == "record" {

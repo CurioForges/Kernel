@@ -70,9 +70,13 @@ This is one entry of `params.handlers` for a handler with an empty `params` and 
 
 - Each batch contains 1–128 unique handler names, each without a dot, and at most 1 MiB of
   serialized declarations per generation. Each handler has a nonblank `purpose`, a positive
-  integer producer `version`, and 1–32 unique message types. Names and message types are at most
+  integer producer `version`, and 1–32 message definitions. Names and fixed message types are at most
   128 UTF-8 bytes, with no surrounding whitespace or control characters.
-- Each message type has three JSON Schema 2020-12 schemas and one example with all three fields.
+- Declare fixed types with unique `message_type` values. A handler may also declare one
+  `message_type_mode: "caller_defined"` definition without `message_type`. The kernel uses the
+  fixed definition when it matches and the caller-defined contract for any remaining type. The
+  delivered message retains the caller's original `message_type`.
+- Each definition has three JSON Schema 2020-12 schemas and one example with all three fields.
   Objects are required for envelope `params`; `data` and successful results can be any JSON value.
   The kernel fixes the dialect to 2020-12; omit `$schema` or use the canonical draft URI. The kernel
   supports document-local JSON Pointer references such as `#/$defs/value`. The schema profile
@@ -90,8 +94,8 @@ This is one entry of `params.handlers` for a handler with an empty `params` and 
   embedding request or result values. `execution_failed` still carries original domain failures.
 
 Name-only registration and inferred descriptions are unsupported. Migrate producers and callers
-as part of the same deployment. Built-in operations and kernel event subscriptions retain their
-own protocols.
+as part of the same deployment. Built-in operations use the same handler admission, delivery and
+receipt mechanisms. One-way native frames and events retain their transport protocols.
 
 ### Streaming results (development)
 
@@ -169,12 +173,12 @@ Send `QueryHandlers` to `kernel.registry` using authenticated domain IPC or loca
 
 The body has `count`, `routes`, `handlers` and `description`. Results sort by target; `routes` contains the selected target names and `description` contains the purpose of the sole match or null. An empty match has count zero. Each row has `target`, `domain`, `handler` and `description`. Business rows carry `status` and `instance_id`. Directory and mixed full rows identify `kind`; the full/business response preserves the historical business row shape. A full built-in row has `kind: "builtin"` and carries no generation or process state.
 
-Directory rows keep literal types in `message_types`. Built-in rows also report `frame_types` when they accept native frames, `caller_defined_message_types: true` when callers can publish under their own type, and `accepts_other_message_types: true` when other types use a dispatcher fallback. These optional fields describe capabilities. The literal `message_type` filter still matches only `message_types`.
+Directory rows keep literal types in `message_types` and report `caller_defined_message_types: true` for a caller-defined contract. Built-in rows report `frame_types` for native frames and preserve `accepts_other_message_types: true` for the observer query fallback. The literal `message_type` filter still matches only `message_types`.
 Business directory rows with matched modes also list their types in
 `streaming_message_types` and `session_message_types`. Full rows include the declarations,
 increment schemas and examples.
 
-Built-in messages identify their native protocol and whether they return a completed receipt. Caller-defined message types are marked explicitly, and one-way frames or events have no result. These schemas describe the native protocol. Business schema admission still applies only to business handlers. Discovery displays examples as data and never invokes them. Local `atelier-kernel call` sends messages through the existing dispatchers and waits for a terminal receipt.
+Built-in declarations identify their protocol and whether they return a completed receipt. The host registers the `domain_message` declarations with the ordinary compiler and uses their schemas for admission and successful replies. One-way frames and events have no result. Discovery displays examples as data. Local `atelier-kernel call` uses ordinary routing and waits for a terminal receipt.
 
 Invalid view, scope and filter types return `invalid_handler_view`, `invalid_handler_scope` and `invalid_handler_filter`. When a projection exceeds the 3 MiB discovery budget, the kernel returns `handler_discovery_limit`; choose directory or narrow a filter. The existing full business size accounting and transport budgets still apply. No partial result is returned.
 
@@ -187,6 +191,8 @@ For CLI usage and JSON migration see [Control Pipe handler discovery](../operati
 ### Lifecycle operation diagnostics
 
 `kernel.supervisor` StartDomain, RestartDomain, and UpdateDomain may return an `operation_id` in successful receipt data. A failed call can carry `data.diagnostics` alongside its existing error and reason. Python, Node.js, and Rust expose that payload as `DomainRequestError.data`. StopDomain retains its existing `completed` envelope and can include diagnostics when process cleanup remains incomplete. Use `kernel.logger.QueryLogs` with `operation_id` to retrieve associated lifecycle records and subprocess output through existing Logger access. See [process diagnostics](../capabilities/process-diagnostics.md).
+
+The host owns the `kernel` domain lifecycle. Domain management requests targeting `kernel` are rejected. Ordinary calls to its published handlers use the caller's normal causal context.
 
 ## Event Stream Delivery Contract
 

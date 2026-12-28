@@ -16,7 +16,7 @@ fn invalid_target_is_terminal_and_never_becomes_pending_work() {
     );
     assert!(sender.drain_frames().iter().any(|f|matches!(f,Frame::Receipt(r) if r.message_id==ids[0] && r.status==ContractStatus::TargetInvalid)));
     let new = k.attach_domain("absent");
-    new.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
+    crate::receipt_fixture::registered(&new, &new.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
     assert!(
         !new.drain_frames()
             .iter()
@@ -84,8 +84,7 @@ fn business_read_fault_ends_only_the_affected_real_transport() {
     let generation = k.router().domain_instance_id("broken").unwrap();
     let sender = k.attach_domain("sender");
     let healthy = k.attach_domain("healthy");
-    healthy.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-    healthy.drain_frames();
+    crate::receipt_fixture::registered(&healthy, &healthy.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
 
     let durable = sender.send_one(vec!["broken.run".into()], "Durable", json!({}), json!({}));
     let fallback = sender.send_one(vec!["broken.run".into()], "Volatile", json!({}), json!({}));
@@ -220,8 +219,7 @@ fn unread_real_process_spools_durable_work_without_blocking_other_domains() {
     let _stop = Stop(&k);
     let sender = k.attach_domain("sender");
     let fast = k.attach_domain("fast");
-    fast.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]);
-    fast.drain_frames();
+    crate::receipt_fixture::registered(&fast, &fast.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]));
     let before = std::fs::read_to_string("/proc/self/status").unwrap();
     let start = Instant::now();
     let mut ids = Vec::new();
@@ -284,8 +282,7 @@ fn transient_backlog_preserves_delivery_without_persistent_ledger_upgrade() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let sender = k.attach_domain("sender");
     let slow = k.attach_domain("slow");
-    slow.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile"])]);
-    slow.drain_frames();
+    crate::receipt_fixture::registered(&slow, &slow.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile"])]));
     let mut ids = Vec::new();
     for _ in 0..100 {
         ids.extend(sender.send(
@@ -341,8 +338,7 @@ fn real_transient_backlog_keeps_generation_alive() {
         Some(DomainStatus::Active)
     );
     let fast = k.attach_domain("fast");
-    fast.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]);
-    fast.drain_frames();
+    crate::receipt_fixture::registered(&fast, &fast.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]));
     sender.send(vec!["fast.run".into()], "Ephemeral", json!({}), json!({}));
     assert!(
         fast.drain_frames()
@@ -361,8 +357,7 @@ fn abrupt_exit_fixture() {
     #[cfg(not(target_os = "linux"))]
     let _worker = {
         let worker = k.attach_domain("worker");
-        worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-        worker.drain_frames();
+        crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
         worker
     };
 
@@ -537,7 +532,7 @@ fn actual_host_restart_preserves_failure_record_without_replaying_old_generation
     {
         assert_eq!(count("SELECT count(*) FROM messages"), 0);
         let worker = k.attach_domain("worker");
-        worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
+        crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
         assert!(!worker.drain_frames().iter().any(|f| matches!(f, Frame::Deliver(_))));
         let fresh = sender.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));
         assert!(worker.drain_frames().iter().any(|f| matches!(f, Frame::Deliver(m) if m.message_id == fresh)));

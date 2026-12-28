@@ -3,7 +3,7 @@
 //! 读写查询删可跨域，创建只写本域；删除对象 = 删物理文件 + 删索引行。
 
 use atelier_kernel::{
-    AtelierKernel, ContractStatus as S, DomainPipeClient, KernelToDomainFrame as F,
+    AtelierKernel, ContractStatus as S, DomainPipeClient,
     MSG_STORAGE_OBJECT_DELETE, MSG_STORAGE_OBJECT_GET, MSG_STORAGE_OBJECT_LIST,
     MSG_STORAGE_OBJECT_PUT,
 };
@@ -11,14 +11,8 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-fn terminal(frames: Vec<F>) -> atelier_kernel::MessageReceipt {
-    frames
-        .into_iter()
-        .find_map(|f| match f {
-            F::Receipt(r) if r.status.is_terminal() => Some(r),
-            _ => None,
-        })
-        .unwrap()
+fn terminal(client: &atelier_kernel::DomainPipeClient) -> atelier_kernel::MessageReceipt {
+    crate::receipt_fixture::terminal(client, None)
 }
 
 fn temp_root(tag: &str) -> PathBuf {
@@ -47,7 +41,7 @@ fn put(
         json!({"virtual_path": virtual_path, "staging_path": staging}),
         json!({}),
     );
-    let rec = terminal(client.drain_frames());
+    let rec = terminal(client);
     assert_eq!(rec.status, S::Completed, "put failed: {:?}", rec.data);
     rec.data.unwrap()
 }
@@ -67,7 +61,7 @@ fn get(
         params,
         json!({}),
     );
-    terminal(client.drain_frames())
+    terminal(client)
 }
 
 fn delete(
@@ -85,7 +79,7 @@ fn delete(
         params,
         json!({}),
     );
-    terminal(client.drain_frames())
+    terminal(client)
 }
 
 fn kernel_with_root(root: &Path) -> AtelierKernel {
@@ -136,7 +130,7 @@ fn logical_path_is_the_only_address_and_ids_stay_inside_the_kernel() {
         json!({"owner": "producer"}),
         json!({}),
     );
-    let listed = terminal(consumer.drain_frames());
+    let listed = terminal(&consumer);
     assert_eq!(listed.status, S::Completed);
     let objects = listed.data.unwrap()["objects"].as_array().unwrap().clone();
     assert_eq!(objects.len(), 1);

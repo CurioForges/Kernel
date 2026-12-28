@@ -24,8 +24,7 @@ fn crash_after_physical_write_fixture() {
     k.logger().set_console_enabled(false);
     let sender = k.attach_domain("sender");
     let worker = k.attach_domain("worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-    worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
     let mut ids = Vec::new();
     for status in [
         ContractStatus::Sent,
@@ -97,7 +96,7 @@ fn process_recovery_closes_every_old_nonterminal_and_clears_old_terminal_rows() 
         ContractStatus::Completed
     );
     let worker = k.attach_domain("worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
     assert!(
         !worker
             .drain_frames()
@@ -112,8 +111,7 @@ fn outbox_and_ledger_admission_are_one_transaction_and_failure_replay_does_not_e
     let k = AtelierKernel::open_with_db(&path).unwrap();
     let sender = k.attach_domain("sender");
     let worker = k.attach_domain("worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-    worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch("CREATE TRIGGER reject_frame BEFORE INSERT ON kernel_outbox BEGIN SELECT RAISE(FAIL,'injected envelope write failure'); END;").unwrap();
     let ids = sender.send_with_seq(
@@ -158,8 +156,7 @@ fn locked_durable_writer_does_not_hold_unrelated_runtime_query_or_routes() {
     let k = Arc::new(AtelierKernel::open_with_db(&path).unwrap());
     let sender = k.attach_domain("sender");
     let worker = k.attach_domain("worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-    worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
     let query = k.attach_domain("query");
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch("BEGIN IMMEDIATE;").unwrap();
@@ -177,8 +174,9 @@ fn locked_durable_writer_does_not_hold_unrelated_runtime_query_or_routes() {
         json!({}),
         json!({}),
     );
+    let frames = crate::receipt_fixture::through_terminal(&query, Some(&ids[0]));
     let elapsed = at.elapsed();
-    let completed=query.drain_frames().iter().any(|f|matches!(f,Frame::Receipt(r) if r.message_id==ids[0] && r.status==ContractStatus::Completed));
+    let completed=frames.iter().any(|f|matches!(f,Frame::Receipt(r) if r.message_id==ids[0] && r.status==ContractStatus::Completed));
     db.execute_batch("ROLLBACK;").unwrap();
     job.join().unwrap();
     eprintln!("unrelated QueryRuntime: {elapsed:?}");
@@ -193,8 +191,7 @@ fn completed_durable_history_keeps_results_on_disk_without_live_identity_growth(
     let k = AtelierKernel::new_in_memory().unwrap();
     let sender = k.attach_domain("sender");
     let worker = k.attach_domain("worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-    worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
     let before = k.ledger().retention_counts();
     let payload = json!({"result":"x".repeat(65536)});
     let mut last = String::new();
@@ -225,8 +222,7 @@ fn late_target_result_is_not_delivered_to_replacement_source_process() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let old = k.attach_domain("sender");
     let worker = k.attach_domain("worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-    worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
     let id = old.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));
     worker.drain_frames();
     old.drain_frames();
@@ -318,7 +314,7 @@ fn overlong_unterminated_ipc_frame_is_bounded_and_terminates_only_its_owner() {
         json!({}),
         json!({}),
     );
-    assert!(query.drain_frames().iter().any(|f|matches!(f,Frame::Receipt(r) if r.message_id==ids[0] && r.status==ContractStatus::Completed)));
+    assert_eq!(crate::receipt_fixture::terminal(&query, Some(&ids[0])).status, ContractStatus::Completed);
 }
 #[cfg(unix)]
 #[test]
@@ -366,7 +362,7 @@ fn concurrent_stop_and_failed_update_reclaim_both_children_without_global_query_
         json!({}),
     );
     assert!(at.elapsed() < Duration::from_millis(300));
-    assert!(client.drain_frames().iter().any(|f|matches!(f,Frame::Receipt(r) if r.message_id==ids[0] && r.status==ContractStatus::Completed)));
+    assert_eq!(crate::receipt_fixture::terminal(&client, Some(&ids[0])).status, ContractStatus::Completed);
     std::fs::write(marker.with_extension("release"), b"finish candidate").unwrap();
     assert!(update.join().unwrap().is_err());
     assert!(stop.join().unwrap());

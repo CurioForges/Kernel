@@ -23,12 +23,12 @@
 - **内层为业务数据包（`data`）**。业务域定义结构和版本，负责业务语义、授权和脱敏。内核按生产者声明的契约统一校验调用边界的 JSON 结构。[按域存储索引](../capabilities/storage-indexes.md) 由内核按通用 JSON 规则维护。
 - **`message_type` 与内置基础设施契约**：
   1. **跨域业务消息投递策略（`target = "<domain>.<handler>"`，严格 4-stage 回执闭环）**：
-     - 业务处理器必须显式登记用途和版本，并为每个支持的 `message_type` 提供 JSON Schema 2020-12 的 `params`、`data`、成功结果定义和符合定义的示例。缺少契约或批次中的任意定义无效时，内核拒绝整个批次。候选契约随路由原子切换，切换前只公开原服务代际。
+     - 处理器必须显式登记用途和版本，并为固定类型或调用方自定义类型提供 JSON Schema 2020-12 的 `params`、`data`、成功结果定义和符合定义的示例。固定类型优先，其余类型使用已声明的通用契约。缺少契约或批次中的任意定义无效时，内核拒绝整个批次。候选契约随路由原子切换，切换前只公开原服务代际。
      - 内核在逐目标投递前检查实际目标代际的调用契约，违约以 `ContractInvalid` 终结。成功回包按投递时绑定的同一契约校验。成功回包违约以 `ResponseContractInvalid` 终结，表示处理器已报告成功且业务可能已产生效果。业务失败继续用 `ExecutionFailed` 传递原失败载荷。内核和 SDK 不自动重试可能已执行的业务调用。完整定义见[处理器契约](../protocol/SDK_CONTRACT.md#business-handler-contracts)。
      - `Durable`：写入 SQLite 持久投递账本（`messages` 活行 + `audit` 终态审计）；内存保留在途身份与故障反馈元信息，支持跨重启状态恢复与审计（未显式指定时默认按 `Durable` 处理）；
      - `Volatile`：仅进入内存账本与实时观察器（`KernelObserver`），**不写持久业务账本**；
      - `Ephemeral`：瞬态流式投递，不写持久业务账本，仅在途（In-Flight）驻留内存账本以完成四阶段回执，到达终态后立即自动从内存账本驱逐（不随已完成数量增长）。
-  2. **内核内置基础设施（`target = "kernel.*"`，SDK 原生方法调用，不对外作为业务路由暴露）**：
+  2. **内核内置基础设施（`target = "kernel.*"`，宿主装配的进程内业务域，支持 SDK 原生方法调用）**：
      - `kernel.registry`：`RegisterHandlers`、`UnregisterHandlers`、`QueryHandlers`（元数据发现，默认返回业务契约，可显式包含内置描述）；
      - `kernel.storage`：`StorageInsert`、`StorageQuery`、`StorageUpdate`、`StorageDelete`（按域隔离存储）；
      - `kernel.logger`：`QueryLogs`、`QueryProgress`、`SubscribeLogs`、`UnsubscribeLogs`（日志与进度查询/监听）；
@@ -64,7 +64,7 @@
 - **提交身份随来源代际和整组生命周期管理**：登记时一次确定 logical_id 及所有有序子 ID。全部子消息终态之前保留原身份。整组终态后，纯 Ephemeral 释放身份，含 Durable 或 Volatile 的提交将完整身份转入 Ledger 的代际临时 SQLite，覆盖该来源的整个代际，无数量或时间窗口。临时写入失败保留内存身份并记录内核错误，已成立的业务终态保持原语义。查询失败明确拒绝本次提交，只有确认身份不存在才适用高水位规则。代际退役清除内存身份、临时历史与高水位。历史身份只用于判重，各策略的结果与回执按原契约保留。详见[消息身份](../protocol/MESSAGE_IDENTITY.md)。
 - `QueryRuntime` / `QueryDomainAssembly` 的 `ledger` 是非原子诊断快照，不含业务载荷。`sent_total` 累计新分配身份的目标数，`terminal_total` 累计进入终态的消息数。两者相减不是速率，也不当作精确在途数。见[观察计数与速率](../capabilities/observation.md#观察计数与速率)。
 - 运行态快照在域表读锁内复制必要字段后，应先释放该读锁，再发布回执或事件；不得持读锁进入会再次读取域表的发送路径，避免注册/注销等待写锁时产生递归读锁死锁。
-- **标准四阶段回执**：业务消息的 `Sent` 表示内核的目标出口已接受该消息；Durable 先提交持久记录与信封，Volatile/Ephemeral 不写持久业务账本。`Sent` 不等待物理写入或目标读到。`Received` / `Started` 表示目标代际报告接收／开始执行；`Completed` 是目标处理器成功完成该次公开契约所定义操作的权威回执。其 `data` 是生产者给出的契约内权威结果，调用方直接使用。交付策略决定持久化保证，不改变成功结果的业务语义。也可进入异常终态 `TargetInvalid` / `ContractInvalid` / `ResponseContractInvalid` / `ExecutionFailed`。内置处理器由内核直接执行，不经业务域物理出口。
+- **标准四阶段回执**：业务消息的 `Sent` 表示内核的目标出口已接受该消息；Durable 先提交持久记录与信封，Volatile/Ephemeral 不写持久业务账本。`Sent` 不等待物理写入或目标读到。`Received` / `Started` 表示目标代际报告接收／开始执行；`Completed` 是目标处理器成功完成该次公开契约所定义操作的权威回执。其 `data` 是生产者给出的契约内权威结果，调用方直接使用。交付策略决定持久化保证，不改变成功结果的业务语义。也可进入异常终态 `TargetInvalid` / `ContractInvalid` / `ResponseContractInvalid` / `ExecutionFailed`。内置处理器与跨进程处理器共用目标 Outbox 和账本。进程内 `kernel` 域消费该出口，并报告实际接收、开始和执行结果。
 - **发布顺序与账本一致**：两条独立的单向命名端点的收发线程并行工作；初次投递、回执推进与故障终结在内核内串行完成状态推进和回执发布，保证发送端和观察器均不先看到后续阶段再看到 `Sent`。串行区不执行域业务，不等待子进程实际读写管道；SDK 不承担回执重排。
   观察流允许丢失时，订阅者可能只看到部分阶段；四阶段完整回执保证属于发送端的业务消息契约，不由观察流承担。保留下来的同一消息事件不因补偿逻辑重排，不为补齐观察事件增加持久投递。
 - **零盲发前置拦截**：当目标 `<domain>.<handler>` 不存在或目标域未处于 `Active` 就绪态时，内核**绝不向管道盲发消息**，立即前置拦截并向发送端返回 `TargetInvalid`。
