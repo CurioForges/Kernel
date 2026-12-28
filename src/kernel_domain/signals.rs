@@ -47,8 +47,6 @@ impl KernelHandlers {
                 );
             }
             _ => {
-                self.router.push_ui_inbox(msg.clone());
-
                 let subs: Vec<String> = self.router.stream_subscribers(KERNEL_TELEMETRY_TARGET);
                 if !subs.is_empty() {
                     static COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -148,8 +146,6 @@ impl KernelHandlers {
                 );
             }
             _ => {
-                self.router.push_ui_inbox(msg.clone());
-
                 let severity = msg
                     .params
                     .get("severity")

@@ -166,8 +166,6 @@ fn hosted_kernel_serves_all_nine_facilities_and_rejects_domain_management() {
     assert_eq!(events["status"], "subscribed");
     assert_eq!(call(KERNEL_EVENTS_TARGET, MSG_UNSUBSCRIBE_DOMAIN_EVENTS, json!({}), done)["status"], "unsubscribed");
     assert!(call(KERNEL_OBSERVER_TARGET, MSG_QUERY_OBSERVER, json!({}), done)["events"].is_array());
-    assert_eq!(call("web_ui.metric_tick", "AliasMetric", json!({}), done)["telemetry_type"], "AliasMetric");
-    assert_eq!(call("web_ui.push_alert", "AliasNotice", json!({}), done)["notification_type"], "AliasNotice");
 
     for kind in [MSG_START_DOMAIN, MSG_STOP_DOMAIN, MSG_RESTART_DOMAIN, MSG_UPDATE_DOMAIN] {
         let denied = call(KERNEL_SUPERVISOR_TARGET, kind, json!({"domain":"kernel"}), ContractStatus::ExecutionFailed);
@@ -1984,24 +1982,11 @@ fn test_query_available_handlers_and_declared_contracts() {
     kernel.supervisor().stop_process_domain("inventory");
 }
 
-/// 16. Tests kernel native built-in message processors: `kernel.logger`, `kernel.telemetry`, `kernel.notify`,
-/// verifying that the fake `web_ui` domain is gone and external child domains can query logs over standard IPC.
+/// Tests logging, progress, telemetry, and notification processing over standard IPC.
 #[test]
 fn test_kernel_built_in_processors_logger_telemetry_notify() {
     let kernel = AtelierKernel::new_in_memory().unwrap();
     kernel.logger().set_console_enabled(false);
-
-    // Verify no fake `web_ui` domain is attached to the kernel
-    let domain_names: Vec<String> = kernel
-        .router()
-        .all_domains()
-        .into_iter()
-        .map(|(id, _, _)| id)
-        .collect();
-    assert!(
-        !domain_names.contains(&"web_ui".to_string()),
-        "Microkernel must not contain fake 'web_ui' domain in domain table"
-    );
 
     let client = kernel.attach_domain("worker_domain");
 
@@ -2130,15 +2115,6 @@ fn test_kernel_built_in_processors_logger_telemetry_notify() {
         "kernel.telemetry must emit full 4-stage lifecycle"
     );
 
-    // Verify recorded in ui_inbox
-    let inbox = kernel.router().ui_inbox();
-    assert!(
-        inbox
-            .iter()
-            .any(|m| m.target == KERNEL_TELEMETRY_TARGET && m.message_type == "StockTelemetry"),
-        "Telemetry frame must be preserved in ui_inbox"
-    );
-
     // 5. Test system notification ingestion via `kernel.notify`
     let notify_msg_ids = client.send(
         vec![KERNEL_NOTIFY_TARGET.to_string()],
@@ -2164,30 +2140,6 @@ fn test_kernel_built_in_processors_logger_telemetry_notify() {
         ],
         "kernel.notify must emit full 4-stage lifecycle"
     );
-    let inbox2 = kernel.router().ui_inbox();
-    assert!(
-        inbox2
-            .iter()
-            .any(|m| m.target == KERNEL_NOTIFY_TARGET && m.message_type == "PushAlert"),
-        "Notification frame must be preserved in ui_inbox"
-    );
-
-    // 6. Test backward compatibility aliases (`web_ui.push_alert` and `web_ui.metric_tick`)
-    let alias_ids = client.send(
-        vec![
-            "web_ui.push_alert".to_string(),
-            "web_ui.metric_tick".to_string(),
-        ],
-        "LegacyForward",
-        json!({}),
-        json!({ "legacy": true }),
-    );
-    let mut remaining: std::collections::HashSet<_> = alias_ids.into_iter().collect();
-    while !remaining.is_empty() {
-        let receipt = crate::receipt_fixture::terminal(&client, None);
-        assert_eq!(receipt.status, ContractStatus::Completed);
-        assert!(remaining.remove(&receipt.message_id));
-    }
 }
 
 /// 17. Tests kernel native event subscriptions (`kernel.logger`, `kernel.telemetry`, `kernel.notify`),

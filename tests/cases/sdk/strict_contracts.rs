@@ -792,14 +792,82 @@ fn caller_defined_types_use_the_published_input_and_result_contract() {
 }
 
 #[test]
+fn former_web_ui_addresses_use_registered_business_handlers() {
+    use atelier_kernel::{DeliveryPolicy, ReceiptTransition};
+
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let caller = kernel.attach_domain("caller");
+    let bare_address = call(&caller, "web_ui", "MetricTick", json!({}));
+    assert_eq!(bare_address.status, Status::TargetInvalid);
+    let worker = kernel.attach_domain("web_ui");
+    let routes = [("metric_tick", "MetricTick"), ("push_alert", "PushAlert")];
+    let handlers = routes.map(|(name, kind)| {
+        json!({
+            "name": name, "version": 1, "purpose": "Exercise ordinary business routing",
+            "messages": [{
+                "message_type": kind, "params_schema": {"const": {}},
+                "data_schema": {"const": {"input": 7}}, "result_schema": {"const": {"output": 8}},
+                "example": {"params": {}, "data": {"input": 7}, "result": {"output": 8}},
+            }],
+        })
+    });
+    let registration = worker.register_handlers(&handlers);
+    assert_eq!(
+        receipt(&worker, &registration, None).status,
+        Status::Completed
+    );
+
+    for (name, kind) in routes {
+        let target = format!("web_ui.{name}");
+        let invalid = call(&caller, &target, kind, json!({"input": 0}));
+        assert_eq!(invalid.status, Status::ContractInvalid);
+        assert_eq!(invalid.data.unwrap()["field"], "data");
+
+        let id = caller.send_one(vec![target.clone()], kind, json!({}), json!({"input": 7}));
+        let frame = worker.recv_frame_timeout(Duration::from_secs(5)).unwrap();
+        let KernelToDomainFrame::Deliver(delivered) = frame else {
+            panic!("expected delivery to {target}");
+        };
+        assert_eq!(delivered.message_id, id);
+        assert_eq!(delivered.target, target);
+        assert_eq!(delivered.message_type, kind);
+        assert_eq!(delivered.data, json!({"input": 7}));
+        assert_eq!(delivered.delivery, DeliveryPolicy::Durable);
+        assert!(matches!(
+            kernel
+                .ledger()
+                .advance_status("kernel", &id, &target, Status::Received, None),
+            ReceiptTransition::UnauthorizedTarget
+        ));
+
+        let result = json!({"output": 8});
+        worker.report_receipt(&id, &target, Status::Received, None);
+        worker.report_receipt(&id, &target, Status::Started, None);
+        worker.report_receipt(&id, &target, Status::Completed, Some(result.clone()));
+        for status in [
+            Status::Sent,
+            Status::Received,
+            Status::Started,
+            Status::Completed,
+        ] {
+            let arrived = receipt(&caller, &id, Some(status));
+            assert_eq!(arrived.target, target);
+            if status == Status::Completed {
+                assert_eq!(arrived.data, Some(result.clone()));
+            }
+        }
+    }
+}
+
+#[test]
 fn a_session_bound_to_an_application_route_keeps_its_actual_receipt_owner() {
     use atelier_kernel::core::protocol::{DomainToKernelFrame, OutboundMessage, SessionOperation};
     let kernel = AtelierKernel::new_in_memory().unwrap();
     let caller = kernel.attach_domain("session_caller");
-    let worker = kernel.attach_domain("web_ui");
-    let target = "web_ui.work";
+    let worker = kernel.attach_domain("session_worker");
+    let target = "session_worker.work";
     let registration = worker.register_handlers(&[json!({
-        "name":"work", "purpose":"Exercise session routing across a compatibility address", "version":1,
+        "name":"work", "purpose":"Exercise session receipt ownership", "version":1,
         "messages":[{"message_type":"Run", "interaction_mode":"session", "params_schema":true,
             "data_schema":true, "result_schema":true, "example":{"params":{},"data":{},"result":{}}}],
     })]);

@@ -14,7 +14,7 @@ pub(super) struct ResourceOrder {
 
 impl ResourceOrder {
     pub(super) fn for_message(caller_generation: u64, message: &KernelMessage) -> Option<Self> {
-        let target = match routed_target(&message.target, &message.message_type) {
+        let target = match message.target.as_str() {
             KERNEL_REGISTRY_TARGET => KERNEL_REGISTRY_TARGET,
             KERNEL_STORAGE_TARGET => KERNEL_STORAGE_TARGET,
             KERNEL_LOGGER_TARGET => KERNEL_LOGGER_TARGET,

@@ -75,7 +75,6 @@ my-product-variant/
 | `--check <path>` | 机器宪法静态检查（M1–M7）+ 账本行级完整性；退出码非 0 表示有违规 |
 | `--smoke-test` | 恢复实例已装配的域，等应用和处理器就绪后退出 |
 | `--smoke-probe <domain.handler> <message-type> <expected-log>` | 配合 `--smoke-test`，执行指定消息的契约示例，校验四阶段回执和该域在探针发出后写入 `hub_logs` 的指定日志，不接受无关启动日志 |
-| `--web-ui` / `--dashboard` | 已移除：内核不再内置网页观察台，传入这两个参数没有任何效果 |
 | `call <domain>.<handler> '<JSON>'` | 向正在运行的内核发起一次本机调用，输出终态回执。旧写法可省略 `call` |
 | `--envelope` | 单次 CLI 调用使用消息信封，显式填写 `message_type`、`params` 和 `data` |
 | `--cli` | 从选定实例恢复示例域，并接入终端交互式 REPL 前端 |

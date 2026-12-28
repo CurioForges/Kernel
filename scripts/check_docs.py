@@ -81,7 +81,7 @@ for module in ("lib.rs", "facilities.rs"):
     sdk_members |= set(re.findall(r"^\s*pub (?:async )?fn ([A-Za-z_]\w*)", rust, re.M))
 sdk_members |= {"mjs", "js", "py", "json", "rs"}
 
-kernel_targets = set(re.findall(r'"((?:kernel|web_ui)\.[a-z_.]+)"', SRC))
+kernel_targets = set(re.findall(r'"(kernel\.[a-z_.]+)"', SRC))
 env_names = set(re.findall(r'"(ATELIER_[A-Z0-9_]+)"', SRC))
 cli_flags = set(re.findall(r'"(--[a-z][a-z-]*)"', CLI_SRC))
 
@@ -97,7 +97,7 @@ MENTION = re.compile(r"\bdomain\.([A-Za-z_]\w*)")
 # ── 规则 3：kernel.<target> 必须是协议里定义的内置目标 ───────────────────────
 FILE_EXT = {"svg", "exe", "py", "js", "mjs", "json", "md", "db", "rs", "tgz", "whl",
             "toml", "lock", "pid", "html", "sh", "yml", "yaml"}
-KTARGET = re.compile(r"\b((?:kernel|web_ui)\.[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)*)\b")
+KTARGET = re.compile(r"\b(kernel\.[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)*)\b")
 
 # ── 规则 4 / 5 / 6 的正则 ────────────────────────────────────────────────────
 ENVREF = re.compile(r"\b(ATELIER_[A-Z0-9_]+)\b")
