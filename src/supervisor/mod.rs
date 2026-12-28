@@ -1526,10 +1526,17 @@ impl DomainSupervisor {
     pub(crate) fn recover_assembly(&self) -> Result<(), crate::StorageError> {
         let Some(assembly) = &self.inner.assembly else { return Ok(()) };
         let specs = assembly.load()?;
-        let domains: Vec<_> = specs.into_iter().map(|spec| {
+        let domains: Vec<_> = specs.into_iter().filter_map(|spec| {
+            if spec.domain_id == crate::core::protocol::KERNEL_DOMAIN_ID {
+                let diagnostics = ProcessDiagnostics::operation(self.router().logger(), "restore", Some(&spec.domain_id));
+                if let Err(error) = DomainSupervisorInner::validate_spec(&spec) {
+                    diagnostics.record_error("restore_failed", &error, true);
+                }
+                return None;
+            }
             let control = self.inner.ensure_control(&spec);
             control.state.lock().assembled = true;
-            (spec, control)
+            Some((spec, control))
         }).collect();
         for (spec, control) in domains {
             let id = spec.domain_id.clone();
@@ -1539,9 +1546,7 @@ impl DomainSupervisor {
                 .and_then(|()| self.spawn_locked(&control, spec, false, &diagnostics));
             if let Err(error) = result {
                 diagnostics.record_error("restore_failed", &error, true);
-                if id != crate::core::protocol::KERNEL_DOMAIN_ID {
-                    self.inner.router.record_spawn_failure(&id, "domain recovery failed");
-                }
+                self.inner.router.record_spawn_failure(&id, "domain recovery failed");
             }
         }
         Ok(())
@@ -2473,15 +2478,11 @@ mod process_reaping_tests {
             assert_eq!(kernel.ledger().retention_counts()["resident_records"], count);
             Ok(())
         }).unwrap();
-        kernel.router().finish_shutdown();
-        let completions: std::collections::HashSet<_> = caller.drain_frames().into_iter()
-            .map(|frame| match frame {
-                KernelToDomainFrame::Receipt(receipt) => {
-                    assert_eq!(receipt.status, ContractStatus::Completed);
-                    receipt.message_id
-                }
-                _ => panic!("expected lifecycle completion"),
-            }).collect();
+        let completions: std::collections::HashSet<_> = (0..count).map(|_| {
+            let receipt = crate::receipt_fixture::terminal(&caller, None);
+            assert_eq!(receipt.status, ContractStatus::Completed);
+            receipt.message_id
+        }).collect();
         assert_eq!(completions, ids);
         assert_eq!(kernel.ledger().retention_counts()["resident_records"], 0);
     }
@@ -2619,11 +2620,8 @@ time.sleep(30)
                 json!({}),
                 json!({}),
             );
-            let runtime_ok = observer.drain_frames().iter().any(|frame| {
-                matches!(frame,
-                KernelToDomainFrame::Receipt(receipt) if receipt.message_id == ids[0]
-                    && receipt.status == crate::core::protocol::ContractStatus::Completed)
-            });
+            let runtime_ok = crate::receipt_fixture::terminal(&observer, Some(&ids[0])).status
+                == crate::core::protocol::ContractStatus::Completed;
             let _ = answer_tx.send((pid, runtime_ok));
         });
         let answer = answer_rx.recv_timeout(Duration::from_secs(1));

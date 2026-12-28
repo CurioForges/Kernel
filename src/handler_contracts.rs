@@ -31,6 +31,7 @@ pub(crate) struct MessageContract {
     pub(crate) result: Validator,
     pub(crate) chunk: Option<Validator>,
     pub(crate) session: bool,
+    pub(crate) params_rejection_code: Option<String>,
 }
 
 pub(crate) fn error(
@@ -134,6 +135,14 @@ fn validator(
 }
 
 pub(crate) fn compile(domain: &str, handlers: &Value) -> Result<Handlers, Value> {
+    compile_definitions(domain, handlers, false)
+}
+
+pub(crate) fn compile_native(handlers: &Value) -> Result<Handlers, Value> {
+    compile_definitions(crate::core::protocol::KERNEL_DOMAIN_ID, handlers, true)
+}
+
+fn compile_definitions(domain: &str, handlers: &Value, native: bool) -> Result<Handlers, Value> {
     let batch_error = |code| error(code, domain, None, "handlers", "");
     let list = handlers
         .as_array()
@@ -228,6 +237,11 @@ pub(crate) fn compile(domain: &str, handlers: &Value) -> Result<Handlers, Value>
                 data: compile_field("data_schema")?,
                 result: compile_field("result_schema")?,
                 chunk,
+                params_rejection_code: if native {
+                    spec["params_schema"]["x-atelier-rejection-code"].as_str().map(str::to_owned)
+                } else {
+                    None
+                },
                 session: match spec.get("interaction_mode").map(Value::as_str) {
                     None | Some(Some("ordinary")) => false,
                     Some(Some("session")) => true,

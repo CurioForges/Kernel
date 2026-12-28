@@ -1873,7 +1873,12 @@ impl KernelRouter {
                 ("params", &contract.params, &msg.params), ("data", &contract.data, &msg.data),
             ] {
                 if let Err(e) = validator.validate(payload) {
-                    return Err(invalid("invalid_handler_input", field, &e.schema_path().to_string()));
+                    let code = if field == "params" {
+                        contract.params_rejection_code.as_deref().unwrap_or("invalid_handler_input")
+                    } else {
+                        "invalid_handler_input"
+                    };
+                    return Err(invalid(code, field, &e.schema_path().to_string()));
                 }
             }
             let mut context = None;
@@ -2816,9 +2821,11 @@ mod generation_acceptance_tests {
         let old = k.attach_domain("worker");
         let old_generation = old.instance_id();
         let router = k.router();
-        let (tx, _rx) = crate::services::outbox::channel(k.ledger().db_conn.as_ref().unwrap().clone());
+        let (tx, rx) = crate::services::outbox::channel(k.ledger().db_conn.as_ref().unwrap().clone());
         let candidate = router.attach_candidate_pipe("worker", tx);
-        register(router, candidate, "new");
+        let registration = register(router, candidate, "new");
+        let client = crate::DomainPipeClient::new("worker".into(), candidate, router.clone(), Mutex::new(rx));
+        crate::receipt_fixture::registered(&client, &registration[0]);
 
         let gate = router.domain_gate("worker");
         let blocked_frame = gate.lock();
@@ -2856,8 +2863,7 @@ mod generation_acceptance_tests {
     fn candidate_sequence_registration_and_receipts_are_isolated_from_old_generation() {
         let k = crate::AtelierKernel::new_in_memory().unwrap();
         let old = k.attach_domain("worker");
-        old.register_handlers(&[crate::handler_fixture::handler("old", &["Durable"])]);
-        old.drain_frames();
+        crate::receipt_fixture::registered(&old, &old.register_handlers(&[crate::handler_fixture::handler("old", &["Durable"])]));
         let sender = k.attach_domain("sender");
         let pending = sender.send_one(
             vec!["worker.old".into()],
@@ -2870,21 +2876,10 @@ mod generation_acceptance_tests {
         let (tx, rx) = crate::services::outbox::channel(k.ledger().db_conn.as_ref().unwrap().clone());
         let candidate = k.router().attach_candidate_pipe("worker", tx);
         let ids = register(k.router(), candidate, "new");
+        let client = crate::DomainPipeClient::new("worker".into(), candidate, k.router().clone(), Mutex::new(rx));
+        crate::receipt_fixture::registered(&client, &ids[0]);
         assert!(k.router().is_candidate_ready("worker", candidate));
         assert_eq!(k.router().active_routes(), vec!["worker.old"]);
-        let mut candidate_completed = false;
-        while let Ok(frame) = rx.try_recv() {
-            if let KernelToDomainFrame::Receipt(r) = frame {
-                if r.message_id == ids[0] && r.status == ContractStatus::Completed {
-                    candidate_completed = true;
-                }
-            }
-            rx.acknowledge().unwrap();
-        }
-        assert!(
-            candidate_completed,
-            "candidate registration collided with old seq=1"
-        );
         assert!(
             old.drain_frames().is_empty(),
             "candidate reply leaked to old pipe"
@@ -2947,11 +2942,12 @@ mod generation_acceptance_tests {
     fn candidate_eof_removes_candidate_readiness_without_revoking_active_routes() {
         let k = crate::AtelierKernel::new_in_memory().unwrap();
         let old = k.attach_domain("worker");
-        old.register_handlers(&[crate::handler_fixture::handler("old", &["Durable"])]);
-        old.drain_frames();
-        let (tx, _rx) = crate::services::outbox::channel(k.ledger().db_conn.as_ref().unwrap().clone());
+        crate::receipt_fixture::registered(&old, &old.register_handlers(&[crate::handler_fixture::handler("old", &["Durable"])]));
+        let (tx, rx) = crate::services::outbox::channel(k.ledger().db_conn.as_ref().unwrap().clone());
         let candidate = k.router().attach_candidate_pipe("worker", tx);
-        register(k.router(), candidate, "new");
+        let registration = register(k.router(), candidate, "new");
+        let client = crate::DomainPipeClient::new("worker".into(), candidate, k.router().clone(), Mutex::new(rx));
+        crate::receipt_fixture::registered(&client, &registration[0]);
         assert!(k.router().is_candidate_ready("worker", candidate));
         assert!(k.router().mark_domain_faulted_for_instance(
             "worker",
@@ -2975,8 +2971,7 @@ mod receipt_publication_failure_tests {
         let k = crate::AtelierKernel::new_in_memory().unwrap();
         let sender = k.attach_domain("sender");
         let worker = k.attach_domain("worker");
-        worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-        worker.drain_frames();
+        crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
         let id = sender.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));
         worker.drain_frames();
         sender.drain_frames();

@@ -134,7 +134,7 @@ asyncio.run(d.run_async())
     // Deliberately overrun ordinary observer buffers and keep the last state image.
     for i in 0..300 {
         let d = k.attach_domain(&format!("burst_{i}"));
-        d.register_handlers(&[crate::handler_fixture::handler("ping", &["Ping"])]);
+        crate::receipt_fixture::registered(&d, &d.register_handlers(&[crate::handler_fixture::handler("ping", &["Ping"])]));
     }
     let revision = k.observer().domain_state_snapshot().details.unwrap();
     let expected = revision["revision"].as_u64().unwrap();

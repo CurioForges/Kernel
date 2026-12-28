@@ -8,3 +8,6 @@ mod multi_process;
 mod file_object;
 #[path = "cases/c4/storage_file_object.rs"]
 mod storage_file_object;
+
+#[path = "cases/receipt_fixture.rs"]
+mod receipt_fixture;

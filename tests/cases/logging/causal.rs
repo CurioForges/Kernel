@@ -68,7 +68,7 @@ fn verified_log_sidecar_startup_io_failure_leaves_business_available() {
         json!({"record_id":"real_commit","category":"probe"}),
         json!({"value":18}),
     );
-    assert!(client.drain_frames().into_iter().any(|frame| matches!(frame,
+    assert!(crate::receipt_fixture::through_terminal(&client, Some(&id)).into_iter().any(|frame| matches!(frame,
         KernelToDomainFrame::Receipt(receipt) if receipt.message_id == id && receipt.status == ContractStatus::Completed
     )));
     spool.execute_batch("ROLLBACK;").unwrap();
@@ -101,8 +101,7 @@ fn verified_parent_edges_survive_parent_terminal_and_page_past_the_row_limit() {
     let kernel = AtelierKernel::new_in_memory().unwrap();
     let worker = kernel.attach_domain("parent_worker");
     let caller = kernel.attach_domain("parent_caller");
-    worker.register_handlers(&[fixture::handler("hold", &["Run"])]);
-    worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[fixture::handler("hold", &["Run"])]));
     let parent = caller.send_one(
         vec!["parent_worker.hold".into()],
         "Run",
@@ -207,8 +206,7 @@ fn verified_parent_edges_survive_parent_terminal_and_page_past_the_row_limit() {
     }
     let query = |params| {
         let id = caller.send_one(vec!["kernel.logger".into()], "QueryLogs", params, json!({}));
-        caller
-            .drain_frames()
+        crate::receipt_fixture::through_terminal(&caller, Some(&id))
             .into_iter()
             .find_map(|f| match f {
                 KernelToDomainFrame::Receipt(r)
@@ -303,8 +301,7 @@ fn relation_displays_a_recorded_ingress_rejection_as_a_known_node() {
             json!({"message_id":id,"relation":relation}),
             json!({}),
         );
-        client
-            .drain_frames()
+        crate::receipt_fixture::through_terminal(&client, Some(&query_id))
             .into_iter()
             .find_map(|frame| match frame {
                 KernelToDomainFrame::Receipt(receipt)

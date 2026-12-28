@@ -27,6 +27,9 @@ async function main(): Promise<void> {
     purpose: "创建订单", version: 1, messages: [{
       message_type: "CreateOrder", params_schema: { const: {} }, data_schema: { type: "object" },
       result_schema: { type: "object" }, example: { params: {}, data: {}, result: { ok: true, got: {} } },
+    }, {
+      message_type_mode: "caller_defined", params_schema: { const: {} }, data_schema: true,
+      result_schema: { type: "object" }, example: { params: {}, data: false, result: { ok: true, got: false } },
     }],
   });
 

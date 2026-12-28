@@ -534,6 +534,10 @@ fn definitions(version: u64) -> Value {
             "message_type": "Scalar", "params_schema": {"const": {}}, "data_schema": {"type": ["null", "boolean"]},
             "result_schema": {"type": ["null", "boolean"]},
             "example": {"params": {}, "data": false, "result": false},
+        }, {
+            "message_type_mode": "caller_defined", "params_schema": {"const": {}},
+            "data_schema": {"const": false}, "result_schema": {"const": false},
+            "example": {"params": {}, "data": false, "result": false},
         }]},
     ])
 }
@@ -1312,6 +1316,11 @@ fn conformance(sdk: Sdk) {
         atelier_kernel::handler_discovery::query_builtin_handlers(&json!({"target":"kernel.storage","message_type":"StorageQuery"})).unwrap());
     assert_eq!(discover(json!({"view":"wrong"})),json!({"status":"contract_invalid","error":"invalid_handler_view"}));
     assert_eq!(discover(json!({"target":"fixture.missing"}))["count"], 0);
+    let dynamic = discover(json!({"target":"fixture.scalar","view":"directory"}));
+    assert_eq!(dynamic["handlers"][0]["caller_defined_message_types"], true);
+    assert_eq!(call(&client, "fixture.scalar", "CallerSelected", json!(false)).data, Some(json!(false)));
+    assert_eq!(call(&client, "fixture.scalar", "CallerSelected", json!(true)).status, Status::ContractInvalid);
+    assert_eq!(call(&client, "fixture.scalar", "Scalar", json!(true)).data, Some(json!(true)));
     assert_eq!(
         call(&client, "fixture.read", "Read", json!({}))
             .data

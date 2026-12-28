@@ -136,11 +136,11 @@ impl KernelHandlers {
                 return (ContractStatus::Completed, Some(json!({"objects": objects})));
             }
             _ => {
-                match self
-                    .router
-                    .storage()
-                    .execute_message_for_generation(&self.router, msg, invocation.generation)
-                {
+                match self.router.storage().execute_message_for_generation(
+                    &self.router,
+                    msg,
+                    invocation.generation,
+                ) {
                     Ok(result_data) => {
                         return (ContractStatus::Completed, Some(result_data));
                     }

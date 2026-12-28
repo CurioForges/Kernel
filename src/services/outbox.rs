@@ -86,6 +86,7 @@ struct State {
     pending_receipts: usize,
     turn: usize,
     lease: Option<Lease>,
+    drain: bool,
     closed: bool,
     failure: Option<String>,
 }
@@ -143,6 +144,7 @@ fn make_channel(db: Arc<Mutex<Connection>>, uses_ipc: bool) -> (PipeSender, Pipe
             pending_receipts: 0,
             turn: 0,
             lease: None,
+            drain: false,
             closed: false,
             failure: None,
         }),
@@ -292,7 +294,7 @@ impl PipeSender {
         target_instance: u64,
     ) -> Result<(crate::services::ledger::DeliveryRecord, bool), QueueError> {
         let mut state = self.0.state.lock();
-        if state.closed {
+        if state.closed || state.drain {
             return Err(QueueError("domain output disconnected".into()));
         }
         let channel_seq = state.business_seq;
@@ -462,6 +464,17 @@ impl PipeSender {
     pub fn close(&self) {
         close(&self.0);
     }
+    /// Wake the receiver and end reception when the existing queue is empty.
+    pub(crate) fn finish_receiving(&self) {
+        let mut state = self.0.state.lock();
+        state.drain = true;
+        self.0.wake.notify_all();
+    }
+
+    pub(crate) fn finished_receiving(&self) -> bool {
+        let state = self.0.state.lock();
+        state.drain && !state.closed
+    }
     pub(crate) fn fail(&self, reason: &str) {
         let mut state = self.0.state.lock();
         if !state.closed {
@@ -555,7 +568,7 @@ impl PipeReceiver {
             if let Some(frame) = take_event(&mut s)? {
                 return Ok(frame);
             }
-            if self.0.senders.load(Ordering::Acquire) == 0 {
+            if s.drain || self.0.senders.load(Ordering::Acquire) == 0 {
                 return Err(RecvTimeoutError::Disconnected);
             }
             let now = Instant::now();
@@ -1108,8 +1121,7 @@ mod tests {
         let kernel = AtelierKernel::new_in_memory().unwrap();
         let sender = kernel.attach_domain("sender");
         let worker = kernel.attach_domain("worker");
-        worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-        worker.drain_frames();
+        crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
         let ids = sender.send(
             vec!["worker.run".into()],
             "Durable",
@@ -1117,7 +1129,7 @@ mod tests {
             json!({"secret":"original"}),
         );
         let replacement = kernel.attach_domain("worker");
-        replacement.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
+        crate::receipt_fixture::registered(&replacement, &replacement.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
         assert!(
             !replacement
                 .drain_frames()
@@ -1159,7 +1171,7 @@ mod tests {
                 .unwrap();
             let caller = kernel.attach_domain("caller");
             let target = kernel.attach_domain("worker");
-            target.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
+            crate::receipt_fixture::registered(&target, &target.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
             let id = caller.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));
             target.report_receipt(&id, "worker.run", ContractStatus::Completed, Some(json!(7)));
             caller

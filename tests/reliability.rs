@@ -14,3 +14,6 @@ mod storage_indexes;
 
 #[path = "cases/reliability/wal_checkpoint.rs"]
 mod wal_checkpoint;
+
+#[path = "cases/receipt_fixture.rs"]
+mod receipt_fixture;

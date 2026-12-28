@@ -1881,7 +1881,7 @@ mod tests {
             (old_logical, old_ids, true),
         );
 
-        let (tx, _rx) = crate::services::outbox::channel(ledger.db_conn.as_ref().unwrap().clone());
+        let (tx, rx) = crate::services::outbox::channel(ledger.db_conn.as_ref().unwrap().clone());
         let candidate = router.attach_candidate_pipe("sender", tx);
         let (new_logical, new_ids) = seed(candidate);
         let registration = crate::core::protocol::DomainToKernelFrame::Send(
@@ -1902,6 +1902,8 @@ mod tests {
                 .handle_frame_for_instance("sender", candidate, registration)
                 .is_some()
         );
+        let client = crate::DomainPipeClient::new("sender".into(), candidate, router.clone(), Mutex::new(rx));
+        assert_eq!(crate::receipt_fixture::terminal(&client, None).status, ContractStatus::Completed);
         assert!(router.commit_candidate("sender", candidate));
         router.cleanup_draining_instance("sender", active.instance_id());
         {
@@ -2033,11 +2035,11 @@ mod tests {
         let kernel = crate::AtelierKernel::new_in_memory().unwrap();
         let sender = kernel.attach_domain("sender");
         let worker = kernel.attach_domain("worker");
-        worker.register_handlers(&[crate::handler_fixture::handler(
+        let registration = worker.register_handlers(&[crate::handler_fixture::handler(
             "run",
             &["Run", "Ephemeral"],
         )]);
-        worker.drain_frames();
+        crate::receipt_fixture::registered(&worker, &registration);
         let source = format!("sender#{}", sender.instance_id());
         let ledger = kernel.ledger();
         let (logical, ids, _) = ledger.try_allocate_submission(&source, 3, 1, true).unwrap();
@@ -2098,8 +2100,7 @@ mod tests {
             let kernel = crate::AtelierKernel::new_in_memory().unwrap();
             let sender = kernel.attach_domain("sender");
             let worker = kernel.attach_domain("worker");
-            worker.register_handlers(&[crate::handler_fixture::handler("run", &["Run"])]);
-            worker.drain_frames();
+            crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Run"])]));
             let ledger = kernel.ledger();
             let source = format!("sender#{}", sender.instance_id());
             let table = if failure_point == "record" {

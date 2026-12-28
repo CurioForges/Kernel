@@ -1,4 +1,9 @@
 pub mod core;
+#[cfg(test)]
+extern crate self as atelier_kernel;
+#[cfg(test)]
+#[path = "../tests/cases/receipt_fixture.rs"]
+mod receipt_fixture;
 pub mod diag;
 pub mod edge;
 pub mod services;

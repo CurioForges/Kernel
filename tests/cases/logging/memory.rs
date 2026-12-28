@@ -27,7 +27,7 @@ fn logger_memory_pressure_and_journal_fault_leave_business_running() {
             json!({"record_id": record_id, "category": "probe"}),
             json!({"value": 18}),
         );
-        assert!(caller.drain_frames().into_iter().any(|frame| matches!(frame,
+        assert!(crate::receipt_fixture::through_terminal(&caller, Some(&id)).into_iter().any(|frame| matches!(frame,
             KernelToDomainFrame::Receipt(receipt) if receipt.message_id == id && receipt.status == ContractStatus::Completed
         )));
         id
