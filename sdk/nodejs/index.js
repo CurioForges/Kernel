@@ -946,6 +946,18 @@ class AtelierDomain {
       this._pending.get(deferred).frame = frame;
       frame = null;
     }
+    // Synchronous callers can mutate their values as soon as we return. Keep
+    // the encoded sections, not the caller's objects, while a prior write drains.
+    let snapshot;
+    if (!tracking) {
+      try {
+        snapshot = encodeFrame(frame);
+      } catch (error) {
+        if (!handlerResult) throw error;
+        snapshot = encodeFrame({ ...frame, status: "execution_failed", data: handlerException(error) });
+      }
+      frame = null;
+    }
     const write = () => {
       if (this._transportClosed) return false;
       if (deferred !== undefined) {
@@ -954,13 +966,7 @@ class AtelierDomain {
         frame = entry.frame;
         delete entry.frame;
       }
-      let parts;
-      try {
-        parts = encodeFrame(frame);
-      } catch (error) {
-        if (!handlerResult) throw error;
-        parts = encodeFrame({ ...frame, status: "execution_failed", data: handlerException(error) });
-      }
+      const parts = snapshot ?? encodeFrame(frame);
       if (tracking) tracking.seq = frame.seq;
       if (!parts[parts.length - 1].length) parts.pop();
       let i = 0;
@@ -983,7 +989,7 @@ class AtelierDomain {
       };
       return flush();
     };
-    // Share the active write, including its final drain, before encoding another frame.
+    // Serialize writes through the final drain. Tracked sends defer encoding until their turn.
     const result = this._writing ? this._writing.then(write) : write();
     if (result instanceof Promise) {
       const done = () => { if (this._writing === tail) this._writing = null; };

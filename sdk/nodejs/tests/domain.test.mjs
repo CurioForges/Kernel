@@ -401,16 +401,20 @@ function pausedDomain(highWaterMark = 4096) {
 }
 
 function readSends(bytes) {
-  const sends = [];
+  return readPackets(bytes).map(([frame, body]) => [frame.seq, body.data]);
+}
+
+function readPackets(bytes) {
+  const packets = [];
   while (bytes.length) {
     assert.equal(bytes.toString("ascii", 0, 4), "AK02");
     const start = 20 + Number(bytes.readBigUInt64BE(4));
     const end = start + Number(bytes.readBigUInt64BE(12));
     assert.ok(end <= bytes.length);
-    sends.push([JSON.parse(bytes.subarray(20, start)).seq, JSON.parse(bytes.subarray(start, end)).data]);
+    packets.push([JSON.parse(bytes.subarray(20, start)), JSON.parse(bytes.subarray(start, end))]);
     bytes = bytes.subarray(end);
   }
-  return sends;
+  return packets;
 }
 
 test("IPC waits for drain before encoding the next send and preserves sections", async () => {
@@ -486,4 +490,47 @@ test("blocked IPC closes on shutdown, stream close or write error without waitin
     assert.equal(domain.stats().local_backpressure, 1);
     output.destroy();
   }
+});
+
+test("paused IPC snapshots synchronous receipts, log fields and handler outcomes exactly once", async () => {
+  const { domain, output } = pausedDomain();
+  const first = domain._write({ frame_type: "send", seq: 1, targets: ["t.h"], message_type: "T", data: "x".repeat(65536) });
+  assert.ok(output.writableNeedDrain);
+  const held = output.writableLength;
+  const value = { progress: 0.25 };
+  let calls = 0;
+  const result = { toJSON() { calls++; return value; } };
+  domain.reportReceipt("test-message", "test.work", "received", value);
+  domain.logger.info("progress", { nested: value });
+  domain.handler("work", () => result);
+  await domain._dispatch({ message_id: "done", target: "test.work", data: {} });
+  const invalid = { bad: 1n };
+  domain.handler("bad", () => invalid);
+  await domain._dispatch({ message_id: "failed", target: "test.bad", data: {} });
+  value.progress = 0.75;
+  invalid.bad = 1;
+  assert.equal(output.writableLength, held);
+  const chunks = [];
+  output.on("data", part => chunks.push(part));
+  await Promise.all([first, domain._writing]);
+  const frames = readPackets(Buffer.concat(chunks));
+  assert.equal(frames[1][1].progress, 0.25);
+  assert.equal(frames[2][1].nested.progress, 0.25);
+  const terminal = frames.filter(([frame]) => ["completed", "execution_failed"].includes(frame.status));
+  assert.deepEqual(terminal.map(([f]) => [f.message_id, f.status]), [["done", "completed"], ["failed", "execution_failed"]]);
+  assert.equal(terminal[0][1].progress, 0.25);
+  assert.equal(terminal[1][1].error, "handler_exception");
+  assert.equal(calls, 1);
+  output.destroy();
+});
+
+test("paused IPC still reports synchronous receipt and log serialization failures to the caller", async () => {
+  const { domain, output } = pausedDomain();
+  const writing = domain._write({ frame_type: "receipt", data: "x".repeat(65536) });
+  assert.ok(output.writableNeedDrain);
+  assert.throws(() => domain.reportReceipt("m", "test.work", "received", { bad: 1n }), TypeError);
+  assert.throws(() => domain.logger.info("progress", { bad: 1n }), TypeError);
+  output.resume();
+  await writing;
+  output.destroy();
 });
