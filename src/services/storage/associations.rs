@@ -459,10 +459,10 @@ impl DomainStorageEngine {
         if !msg.data.as_object().is_some_and(|data| data.is_empty()) {
             return Err(invalid("data must be an empty object"));
         }
-        let conn = self.read_connection().lock();
-        let snapshot = self.page_reader.is_some().then(|| conn.unchecked_transaction()).transpose()?;
+        // Live grants are a TEMP table on the association owner's connection.
+        let conn = self.conn.lock();
         let GroupRef { group_id } = parse(&msg.params)?;
-        let group = authorized_group(snapshot.as_deref().unwrap_or(&conn), &group_id, &msg.source_domain)?;
+        let group = authorized_group(&conn, &group_id, &msg.source_domain)?;
         Ok(group.view(&group_id))
     }
 }
