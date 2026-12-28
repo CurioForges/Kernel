@@ -277,8 +277,10 @@ fn verify_scope_boundaries(host: &AtelierKernel, query: &impl Fn(Value) -> Value
     use std::collections::{HashMap, HashSet};
 
     let gate = host.attach_domain("causal_gate");
-    gate.register_handlers(&[fixture::handler("hold", &["Echo"])]);
-    gate.drain_frames();
+    let registration = gate.register_handlers(&[fixture::handler("hold", &["Echo"])]);
+    let registered = super::terminal(&gate);
+    assert_eq!(registered.message_id, registration);
+    assert_eq!(registered.status, ContractStatus::Completed);
     let left = host.attach_domain("causal_left");
     let right = host.attach_domain("causal_right");
     for (domain, echo) in [

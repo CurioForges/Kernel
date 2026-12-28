@@ -8,6 +8,9 @@ mod registry;
 mod runtime;
 mod signals;
 mod storage;
+#[cfg(test)]
+#[path = "../../tests/cases/logging/native_dispatch.rs"]
+mod tests;
 
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -168,11 +171,12 @@ fn receive(
     }));
     let generation = Some(client.instance_id());
     if !matches!(received, Ok(true)) {
-        handlers.router.mark_domain_faulted_for_instance(
-            KERNEL_DOMAIN_ID,
-            generation,
-            "kernel domain receiver failed",
-        );
+        let reason = output
+            .failure()
+            .unwrap_or_else(|| "kernel domain receiver failed".into());
+        handlers
+            .router
+            .mark_domain_faulted_for_instance(KERNEL_DOMAIN_ID, generation, &reason);
     }
     executions.wait();
     if matches!(received, Ok(true)) {
