@@ -1044,7 +1044,9 @@ impl KernelRouter {
                 if let Some(candidate) = entry.candidate.as_ref().filter(|c| c.instance_id == instance_id) {
                     (false, candidate.association_declaration.clone())
                 } else {
-                    (entry.instance_id == instance_id && entry.pipe_tx.is_some(), entry.association_declaration.clone())
+                    let can_write_values = (entry.instance_id == instance_id && entry.pipe_tx.is_some())
+                        || entry.draining.iter().any(|old| old.instance_id == instance_id);
+                    (can_write_values, entry.association_declaration.clone())
                 }
             }).unwrap_or_default()
     }

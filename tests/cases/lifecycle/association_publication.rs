@@ -200,9 +200,6 @@ fn lock_sequence(commit_first: bool) {
         assert!(cutover.join().unwrap());
         assert_eq!(writer.join().unwrap().status, ContractStatus::Completed);
     });
-    let retired = write(&worker, 99);
-    assert_eq!(retired.status, ContractStatus::ExecutionFailed);
-    assert_eq!(retired.data.unwrap()["error"], "association_not_authorized");
     let snapshot = next_event(|| from_candidate(&candidate_pipe));
     assert_eq!(snapshot["kind"], "snapshot_item");
     assert_eq!(snapshot["object"]["id"], "group");
@@ -226,6 +223,12 @@ fn lock_sequence(commit_first: bool) {
     assert_eq!(change["subscription_id"], marker["subscription_id"]);
     assert_eq!(change["recipient"]["instance_id"], generation);
     assert_ne!(snapshot["state"]["revision"], change["state"]["revision"]);
+
+    assert!(router.is_valid_instance_for_domain("worker", worker.instance_id()));
+    let drained_write = write(&worker, 99);
+    assert_eq!(drained_write.status, ContractStatus::Completed, "{drained_write:?}");
+    let replica = call(&peer, "kernel.storage", "StorageQuery", json!({"record_id":"row"}), json!({}));
+    assert_eq!(replica.data.unwrap()["items"][0]["data"]["value"], 99);
 }
 
 #[test]

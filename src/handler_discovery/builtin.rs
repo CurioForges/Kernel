@@ -373,11 +373,11 @@ fn storage() -> Vec<Value> {
     let mut messages = vec![
         message(
             MSG_STORAGE_INSERT,
-            "Insert in the calling domain's store. Blank record_id/category use the message ID/type. An existing record_id is an idempotent replay when its stored message_id matches the incoming message_id. A different message_id yields DuplicateRecord unless upsert=true. Active association changes are atomic.",
+            "Insert in the calling domain's store. Blank record_id/category use the message ID/type. A matching stored message_id is an idempotent replay. The boolean upsert defaults to true, so a different message_id replaces the record unless upsert=false, which yields DuplicateRecord. Active association changes are atomic.",
             object(
                 &[],
                 json!({"domain":string(),"target_domain":string(),"record_id":string(),"category":string(),
-                    "upsert":{"type":"boolean","default":false},"expected_revision":association_revisions()}),
+                    "upsert":{"type":"boolean","default":true},"expected_revision":association_revisions()}),
             ),
             json!(true),
             json!({"type":"object","required":["domain","record_id","inserted"],"properties":{
