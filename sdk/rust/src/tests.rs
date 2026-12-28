@@ -1,5 +1,5 @@
 use super::*;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
+use tokio::io::{AsyncWriteExt, BufReader, DuplexStream};
 
 fn connect_mock(d:&AtelierDomain)->(BufReader<tokio::io::ReadHalf<DuplexStream>>,tokio::io::WriteHalf<DuplexStream>){
     let (a,b)=tokio::io::duplex(65536);
@@ -156,8 +156,7 @@ async fn events_have_no_receipts(){
         push(&mut w, json!({"frame_type":"deliver", "target":"kernel.observer", "message_type":event, "data":{"revision":3}})).await;
         assert_eq!(tokio::time::timeout(Duration::from_secs(1),rx.recv()).await.unwrap().unwrap()["revision"],3);
     }
-    let mut s=String::new();
-    assert!(tokio::time::timeout(Duration::from_millis(30),r.read_line(&mut s)).await.is_err());
+    assert!(tokio::time::timeout(Duration::from_millis(30), wire::receive(&mut r)).await.is_err());
     d.shutdown();
 }
 
@@ -267,11 +266,28 @@ async fn many_concurrent_large_frames_keep_correlation(){
     d.shutdown();
 }
 #[tokio::test]
-async fn partial_line_at_eof_never_dispatches(){
+async fn partial_payload_at_eof_never_dispatches(){
     let d=AtelierDomain::new("a");let (r,mut w)=connect_mock(&d);
     let (tx,mut rx)=mpsc::unbounded_channel();d.on_observation(move|v|{let _=tx.send(v);});
-    w.write_all(br#"{"frame_type":"deliver","target":"kernel.observer","message_type":"ObservationEvent","data":{"revision":3}}"#).await.unwrap();
+    let mut frame = Vec::new();
+    wire::Parts::encode(json!({"frame_type":"deliver","target":"kernel.observer","message_type":"ObservationEvent","data":{"revision":3}}))
+        .unwrap().write(&mut frame).unwrap();
+    frame.pop();
+    w.write_all(&frame).await.unwrap();
     drop(w);drop(r);
     for _ in 0..100{if d.stats().transport_closed{break;}tokio::time::sleep(Duration::from_millis(5)).await;}
     assert!(d.stats().transport_closed);assert_eq!(d.stats().malformed_frames,1);assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn unexpected_version_closes_pending_transport() {
+    let d = AtelierDomain::new("a");
+    let (_reader, mut writer) = connect_mock(&d);
+    writer.write_all(b"AK01").await.unwrap();
+    for _ in 0..100 {
+        if d.stats().transport_closed { break; }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(d.stats().transport_closed);
+    assert_eq!(d.stats().malformed_frames, 1);
 }

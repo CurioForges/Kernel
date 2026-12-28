@@ -953,7 +953,11 @@ class AtelierDomain:
         if isinstance(value, dict):
             ref = value.get("__atelier_file__")
             if len(value) == 1 and isinstance(ref, dict):
-                meta = await self.get_object(ref["virtual_path"], ref.get("owner"))
+                try:
+                    meta = await self.get_object(ref["virtual_path"], ref.get("owner"))
+                except DomainRequestError as error:
+                    raise DomainExecutionFailed({"error": "handler_exception", "reason": error.status,
+                                                 "cause": error.data}) from error
                 handle = open(meta["physical_path"], "rb+")
                 return self._attach(handle, meta)
             return {key: await self._decode_files(item) for key, item in value.items()}

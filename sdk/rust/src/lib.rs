@@ -678,8 +678,12 @@ impl AtelierDomain {
             return;
         }
         if frame["frame_type"] == "receipt" {
-            match serde_json::from_value::<Receipt>(frame.clone()) {
-                Ok(r) => { self.receive_receipt(r); self.emit("receipt",frame); }
+            let event = self.0.callbacks.lock().unwrap().contains_key("receipt").then(|| frame.clone());
+            match serde_json::from_value::<Receipt>(frame) {
+                Ok(r) => {
+                    self.receive_receipt(r);
+                    if let Some(event) = event { self.emit("receipt",event); }
+                }
                 Err(_) => self.0.state.lock().unwrap().stats.malformed_frames += 1,
             }
             return;
@@ -733,19 +737,12 @@ impl AtelierDomain {
             return;
         }
         let streaming = frame["result_mode"] == "stream";
-        let identity = (frame["message_id"].as_str().map(str::to_owned), frame["target"].as_str().map(str::to_owned));
+        // params/data are already JSON values. Deserialization here only decodes
+        // the authoritative envelope. Typed business conversion belongs to the handler.
         let mut msg: Message = match serde_json::from_value(frame) {
             Ok(m) => m,
             Err(error) => {
-                if let (Some(id), Some(target)) = identity {
-                    let domain = self.clone();
-                    tokio::spawn(async move {
-                        let _ = domain.report_receipt(&id, &target, "execution_failed",
-                            json!({"error":"handler_exception", "reason":error.to_string()})).await;
-                    });
-                } else {
-                    self.close_transport(&error.to_string(), true);
-                }
+                self.close_transport(&error.to_string(), true);
                 return;
             }
         };
@@ -842,7 +839,9 @@ impl AtelierDomain {
                 match read.and_then(|parts| parts.decode()) {
                     Ok(frame) => d.handle_frame(frame),
                     Err(e) => {
-                        d.0.state.lock().unwrap().stats.malformed_frames += 1;
+                        if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) {
+                            d.0.state.lock().unwrap().stats.malformed_frames += 1;
+                        }
                         d.close_transport(&e.to_string(),true);
                         break;
                     }

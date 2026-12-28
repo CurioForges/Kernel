@@ -45,7 +45,7 @@ function encodeFrame(frame) {
 // Fill a section from incoming chunks. Concatenate once, only after it has arrived.
 async function* readFrames(input) {
   const utf8 = new TextDecoder("utf-8", { fatal: true });
-  let parts = [], remaining = 20, bodySize, frame;
+  let parts = [], remaining = 4, versionRead = false, bodySize, frame;
   for await (const chunk of input) {
     let offset = 0;
     while (offset < chunk.length) {
@@ -56,10 +56,15 @@ async function* readFrames(input) {
       if (remaining) continue;
       const bytes = parts.length === 1 ? parts[0] : Buffer.concat(parts);
       parts = [];
+      if (!versionRead) {
+        if (bytes.toString("latin1") !== "AK02") throw Error("IPC version mismatch");
+        versionRead = true;
+        remaining = 16;
+        continue;
+      }
       if (bodySize === undefined) {
-        if (bytes.toString("latin1", 0, 4) !== "AK02") throw Error("IPC version mismatch");
-        remaining = Number(bytes.readBigUInt64BE(4));
-        bodySize = Number(bytes.readBigUInt64BE(12));
+        remaining = Number(bytes.readBigUInt64BE(0));
+        bodySize = Number(bytes.readBigUInt64BE(8));
         if (!remaining || !Number.isSafeInteger(remaining) || !Number.isSafeInteger(bodySize))
           throw Error("invalid IPC section length");
         continue;
@@ -78,11 +83,12 @@ async function* readFrames(input) {
         } else throw Error("unexpected IPC payload");
       }
       yield frame;
-      remaining = 20;
+      remaining = 4;
+      versionRead = false;
       bodySize = frame = undefined;
     }
   }
-  if (parts.length || bodySize !== undefined) throw Error("truncated IPC frame");
+  if (parts.length || versionRead) throw Error("truncated IPC frame");
 }
 
 class DomainRequestError extends Error {
@@ -758,7 +764,13 @@ class AtelierDomain {
       const keys = Object.keys(value);
       const ref = value.__atelier_file__;
       if (keys.length === 1 && ref && typeof ref === "object") {
-        const meta = await this.getObject(ref.virtual_path, ref.owner);
+        let meta;
+        try {
+          meta = await this.getObject(ref.virtual_path, ref.owner);
+        } catch (error) {
+          if (!(error instanceof DomainRequestError)) throw error;
+          throw new DomainExecutionFailed({ error: "handler_exception", reason: error.status, cause: error.data });
+        }
         const handle = await fs.promises.open(meta.physical_path, "r+");
         handle.virtual_path = ref.virtual_path;
         handle.owner = ref.owner || meta.owner;
@@ -823,12 +835,7 @@ class AtelierDomain {
       await this.request("kernel.registry", "RegisterHandlers", { handlers: this._contracts });
     } catch (error) {
       const details = error instanceof DomainRequestError ? JSON.stringify(error.data) : String(error);
-      // Flush the negative startup report before closing the transport.
-      if (!this._transportClosed && !this._output.destroyed) {
-        const [header, metadata] = encodeFrame({ frame_type: "ready", error: 'handler registration: ' + details });
-        this._output.write(header);
-        await new Promise((resolve) => this._output.write(metadata, resolve));
-      }
+      await this._reportStartupError('handler registration: ' + details);
       this.shutdown();
       throw error;
     }
@@ -836,7 +843,7 @@ class AtelierDomain {
       try {
         await onStart();
       } catch (error) {
-        this._write({ frame_type: "ready", error: String(error && error.message || error) });
+        await this._reportStartupError(String(error && error.message || error));
         throw error;
       }
     }
@@ -846,6 +853,13 @@ class AtelierDomain {
     this._done = new Promise((resolve) => { this._finish = resolve; });
     await this._done;
     if (onClose) await onClose();
+  }
+  async _reportStartupError(error) {
+    // The caller can exit immediately after a failed start. Flush both sections.
+    if (this._transportClosed || this._output.destroyed) return;
+    const [header, metadata] = encodeFrame({ frame_type: "ready", error });
+    this._output.write(header);
+    await new Promise(resolve => this._output.write(metadata, resolve));
   }
   run(options) {
     return this.runAsync(options);

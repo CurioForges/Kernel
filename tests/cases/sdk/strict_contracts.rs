@@ -644,9 +644,14 @@ fn relay_wire_fixture() -> bool {
 
     let to_domain = dir.join("wire-delivery.ipc");
     let to_kernel = dir.join("wire-submission.ipc");
-    thread::spawn(move || relay(kernel_input, domain_input, to_domain));
-    thread::spawn(move || relay(domain_output, kernel_output, to_kernel));
-    assert!(domain.wait().unwrap().success());
+    // Own the SDK write endpoint for the lifetime of the managed relay. A worker
+    // finishing on kernel EOF must not independently disconnect the Rust SDK.
+    let mut domain_input = domain_input;
+    thread::scope(|scope| {
+        scope.spawn(|| relay(kernel_input, &mut domain_input, to_domain));
+        scope.spawn(|| relay(domain_output, kernel_output, to_kernel));
+        assert!(domain.wait().unwrap().success());
+    });
     true
 }
 
@@ -2499,5 +2504,81 @@ fn system_event_names_also_work_as_business_messages_in_all_sdks() {
         drop(client);
         drop(k);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+
+#[test]
+#[ignore = "requires built Rust SDK example and Python/Node runtimes"]
+fn sdk_payload_matrix() {
+    let full = std::env::var_os("ATELIER_LARGE_MATRIX").is_some();
+    let mib = 1024 * 1024;
+    for sdk in [Sdk::Python, Sdk::Node, Sdk::Rust] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("matrix.db");
+        let k = AtelierKernel::open_with_db_and_root(&db, dir.path().join("files")).unwrap();
+        k.logger().set_console_enabled(false);
+        let messages: Vec<_> = ["Durable", "Volatile", "Ephemeral"].into_iter().map(|kind| json!({
+            "message_type":kind, "params_schema": {"type":"object"},
+            "data_schema": {"type":"object"}, "result_schema": {"type":"object"},
+            "example":{"params":{}, "data":{}, "result":{}}
+        })).collect();
+        let handlers: Vec<_> = ["scalar","collision","convert"].into_iter().map(|name|
+            json!({"name":name, "version":1, "purpose":"Echo payload", "messages":messages})
+        ).collect();
+        let target = k.spawn_process_domain(spec(sdk, dir.path(), "matrix", json!(handlers), false)).unwrap();
+        let mut driver = DomainProcessSpec::new("source", if cfg!(windows) {"python"} else {"python3"},
+            vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases/sdk/fixtures/payload_probe.py").to_string_lossy().into_owned()]);
+        driver.env.insert("PYTHONPATH".into(), Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python").to_string_lossy().into_owned());
+        driver.auto_restart = false;
+        let source = k.spawn_process_domain(driver).unwrap();
+        wait(|| ["source.probe","fixture.scalar","fixture.collision"].iter()
+            .all(|route| k.router().active_routes().iter().any(|active| active == route)));
+        let client = k.attach_domain("client");
+        let sql = rusqlite::Connection::open(&db).unwrap();
+        if matches!(sdk, Sdk::Python | Sdk::Node) {
+            let failed = call(&client, "fixture.scalar", "Durable",
+                json!({"__atelier_file__":{"virtual_path":"vfs://missing-file.bin"}}));
+            assert_eq!(failed.status, Status::ExecutionFailed);
+            let details = failed.data.unwrap();
+            assert_eq!(details["cause"]["error"], "object_not_found", "{sdk:?} {details}");
+        } else {
+            let failed = call(&client, "fixture.convert", "Durable", json!({}));
+            assert_eq!(failed.status, Status::ExecutionFailed);
+            let details = failed.data.unwrap();
+            assert_eq!(details["error"], "conversion_failed");
+            assert!(details["reason"].as_str().unwrap().contains("u64"));
+        }
+        let mut cases = vec![(65536, "Volatile", 2, 1), (17*mib, "Durable", 1, 1)];
+        if full {
+            cases.extend([(32*mib, "Volatile", 1, 1), (64*mib, "Ephemeral", 1, 1),
+                (96*mib, "Durable", 1, 1), (17*mib, "Durable", 2, 1)]);
+            cases.extend([(17*mib, "Durable", 1, 2); 3]);
+        }
+        for (bytes, kind, fanout, concurrent) in cases {
+            let label = format!("{sdk:?} {bytes} {kind} {fanout} {concurrent}");
+            eprintln!("BEGIN88 {label} {} {source} {target}", std::process::id());
+            let now = Instant::now();
+            let id = client.send_one(vec!["source.probe".into()], "Probe", json!({}), json!([bytes,kind,fanout,concurrent]));
+            let result = receipt_with_timeout(&client, &id, None, Duration::from_secs(180));
+            let elapsed = now.elapsed();
+            assert_eq!(result.status, Status::Completed, "{label} {:?}", result.data);
+            let result = result.data.unwrap();
+            assert_eq!(result.as_array().unwrap().len(), concurrent);
+            for group in result.as_array().unwrap() {
+                for id in group["ids"].as_array().unwrap() {
+                    let rows: i64 = sql.query_row("SELECT count(*) FROM audit WHERE message_id=? AND status='completed'",
+                        [id.as_str().unwrap()], |r| r.get(0)).unwrap();
+                    assert_eq!(rows, i64::from(kind == "Durable"));
+                }
+            }
+            let pending: i64 = sql.query_row("SELECT (SELECT count(*) FROM messages)+(SELECT count(*) FROM kernel_outbox)", [], |r|r.get(0)).unwrap();
+            assert_eq!(pending, 0);
+            assert_eq!(k.supervisor().get_pid("fixture"), Some(target));
+            assert_eq!(k.supervisor().get_pid("source"), Some(source));
+            eprintln!("END88 {label} {:.3} {result}", elapsed.as_secs_f64()*1000.);
+            if full { thread::sleep(Duration::from_millis(650)); }
+        }
+        assert_eq!(sql.query_row("PRAGMA integrity_check", [], |r|r.get::<_,String>(0)).unwrap(), "ok");
     }
 }

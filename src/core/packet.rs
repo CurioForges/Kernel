@@ -16,26 +16,35 @@ pub(crate) struct Request<P = Value> {
 
 pub(crate) fn inbound(parts: wire::Parts) -> io::Result<(DomainToKernelFrame, Option<Payload>)> {
     let mut meta: Value = serde_json::from_slice(&parts.envelope).map_err(wire::invalid)?;
-    let fields = meta.as_object_mut().ok_or_else(|| wire::invalid("invalid IPC envelope"))?;
+    let fields = meta
+        .as_object_mut()
+        .ok_or_else(|| wire::invalid("invalid IPC envelope"))?;
     if fields.contains_key("params") || fields.contains_key("data") {
         return Err(wire::invalid("payload field in IPC envelope"));
     }
     let body = String::from_utf8(parts.payload).map_err(wire::invalid)?;
-    if fields["frame_type"] == "stream_chunk" {
+    if fields.get("frame_type").and_then(Value::as_str) == Some("stream_chunk") {
         fields.insert("data".into(), Value::Null);
     }
-    if fields["frame_type"] == "log" && !body.is_empty() {
-        fields.insert("record".into(), serde_json::from_str(&body).map_err(wire::invalid)?);
+    if fields.get("frame_type").and_then(Value::as_str) == Some("log") && !body.is_empty() {
+        fields.insert(
+            "record".into(),
+            serde_json::from_str(&body).map_err(wire::invalid)?,
+        );
         return Ok((serde_json::from_value(meta).map_err(wire::invalid)?, None));
     }
     let mut frame = serde_json::from_value(meta).map_err(wire::invalid)?;
+    #[cfg(test)]
+    let _parse = (!body.is_empty()).then(|| crate::payload_tests::sample("parse"));
     match &mut frame {
         DomainToKernelFrame::Send(m) => {
             let request: Request = serde_json::from_str(&body).map_err(wire::invalid)?;
             m.params = request.params;
             m.data = request.data;
         }
-        DomainToKernelFrame::StreamChunk(c) => c.data = serde_json::from_str(&body).map_err(wire::invalid)?,
+        DomainToKernelFrame::StreamChunk(c) => {
+            c.data = serde_json::from_str(&body).map_err(wire::invalid)?
+        }
         DomainToKernelFrame::Receipt(r) if !body.is_empty() => {
             r.data = serde_json::from_str(&body).map_err(wire::invalid)?;
         }
@@ -54,11 +63,22 @@ pub(crate) struct Packet {
 
 impl Packet {
     pub fn new(mut frame: Frame, raw: Option<Payload>) -> serde_json::Result<Self> {
+        #[cfg(test)]
+        let _encode = (raw.is_none()
+            && match &frame {
+                Frame::Deliver(_) | Frame::StreamChunk(_) => true,
+                Frame::Receipt(m) => m.data.is_some(),
+                _ => false,
+            })
+        .then(|| crate::payload_tests::sample("encode"));
         let mut payload = raw;
         match &mut frame {
             Frame::Deliver(m) => {
                 if payload.is_none() {
-                    payload = Some(Arc::new(serde_json::to_string(&Request { params: &m.params, data: &m.data })?));
+                    payload = Some(Arc::new(serde_json::to_string(&Request {
+                        params: &m.params,
+                        data: &m.data,
+                    })?));
                 }
                 m.params = Value::Null;
                 m.data = Value::Null;
@@ -80,7 +100,11 @@ impl Packet {
         let fields = meta.as_object_mut().unwrap();
         fields.remove("params");
         fields.remove("data");
-        Ok(Self { envelope: serde_json::to_string(&meta)?, frame, payload })
+        Ok(Self {
+            envelope: serde_json::to_string(&meta)?,
+            frame,
+            payload,
+        })
     }
 
     pub fn body(&self) -> &str {
@@ -111,11 +135,18 @@ impl Packet {
         row
     }
 
-    pub fn restore(row: &str) -> io::Result<Self> {
-        let inner = row.strip_prefix('[').and_then(|v| v.strip_suffix(']'))
+    fn split(row: &str) -> io::Result<(Frame, &str, Option<&str>)> {
+        let inner = row
+            .strip_prefix('[')
+            .and_then(|v| v.strip_suffix(']'))
             .ok_or_else(|| wire::invalid("invalid outbox row"))?;
-        let (envelope, body) = inner.split_once(",\n").map_or((inner, None), |(e,p)| (e,Some(p)));
+        let (envelope, body) = inner
+            .split_once(",\n")
+            .map_or((inner, None), |(e, p)| (e, Some(p)));
         let mut meta: Value = serde_json::from_str(envelope).map_err(wire::invalid)?;
+        if meta.get("params").is_some() || meta.get("data").is_some() {
+            return Err(wire::invalid("payload field in stored envelope"));
+        }
         match meta["frame_type"].as_str() {
             Some("deliver") => {
                 meta["params"] = Value::Null;
@@ -125,7 +156,18 @@ impl Packet {
             _ => {}
         }
         let frame = serde_json::from_value(meta).map_err(wire::invalid)?;
-        Ok(Self { frame, envelope: envelope.to_owned(), payload: body.map(|s| Arc::new(s.to_owned())) })
+        Ok((frame, envelope, body))
+    }
+
+    pub fn restore(row: &str) -> io::Result<Self> {
+        #[cfg(test)]
+        let _restore = crate::payload_tests::sample("restore");
+        let (frame, envelope, body) = Self::split(row)?;
+        Ok(Self {
+            frame,
+            envelope: envelope.to_owned(),
+            payload: body.map(|s| Arc::new(s.to_owned())),
+        })
     }
 
     pub fn recovery_frame(row: &str) -> io::Result<Frame> {
@@ -133,21 +175,25 @@ impl Packet {
         if !row.starts_with('[') {
             return serde_json::from_str(row).map_err(wire::invalid);
         }
-        let packet = Self::restore(row)?;
-        match packet.frame {
+        let (frame, _, body) = Self::split(row)?;
+        match frame {
             Frame::Deliver(_) => {
-                serde_json::from_str::<Request<serde::de::IgnoredAny>>(packet.body()).map_err(wire::invalid)?;
+                serde_json::from_str::<Request<serde::de::IgnoredAny>>(body.unwrap_or_default())
+                    .map_err(wire::invalid)?;
             }
-            Frame::Receipt(_) if packet.payload.is_some() => {
-                serde_json::from_str::<serde::de::IgnoredAny>(packet.body()).map_err(wire::invalid)?;
+            Frame::Receipt(_) if body.is_some() => {
+                serde_json::from_str::<serde::de::IgnoredAny>(body.unwrap_or_default())
+                    .map_err(wire::invalid)?;
             }
             _ => {}
         }
-        Ok(packet.frame)
+        Ok(frame)
     }
 
     pub fn materialize(mut self) -> serde_json::Result<Frame> {
         if let Some(body) = self.payload {
+            #[cfg(test)]
+            let _decode = crate::payload_tests::sample("materialize");
             match &mut self.frame {
                 Frame::Deliver(m) => {
                     let request: Request = serde_json::from_str(&body)?;

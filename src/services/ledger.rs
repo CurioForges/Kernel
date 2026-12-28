@@ -191,7 +191,7 @@ struct Binding {
 
 #[derive(Default)]
 struct LedgerState {
-    nucleus: Nucleus,
+    nucleus: Nucleus<Payload>,
     // Each connection owns the history of exactly one source generation.
     submission_history: HashMap<String, Connection>,
     #[cfg(test)]
@@ -222,7 +222,17 @@ impl Default for KernelLedger {
     }
 }
 
-fn record_from_message(m: &Message) -> DeliveryRecord {
+fn live_data(value: &Value) -> Payload {
+    Arc::new(serde_json::to_string(value).expect("JSON value"))
+}
+
+fn record_from_message(m: &Message<Payload>) -> DeliveryRecord {
+    let mut record = message_metadata(m);
+    record.data = m.data.as_ref().map(|raw| serde_json::from_str(raw).expect("live JSON"));
+    record
+}
+
+fn message_metadata(m: &Message<Payload>) -> DeliveryRecord {
     DeliveryRecord {
         logical_id: m.logical_id.clone(),
         message_id: m.message_id.clone(),
@@ -232,7 +242,7 @@ fn record_from_message(m: &Message) -> DeliveryRecord {
         message_type: m.message_type.clone(),
         policy: m.policy,
         status: m.status,
-        data: m.data.clone(),
+        data: None,
         created_at: m.created_at,
         updated_at: m.updated_at,
     }
@@ -583,6 +593,8 @@ impl KernelLedger {
         if !has_credit {
             return Some(invalid("invalid_stream_position", ""));
         }
+        #[cfg(test)]
+        let _check = crate::payload_tests::sample("schema");
         if let Err(error) = contract.chunk.as_ref()?.validate(&chunk.data) {
             return Some(invalid("invalid_stream_chunk", &error.schema_path().to_string()));
         }
@@ -660,8 +672,8 @@ impl KernelLedger {
             }
             (binding.target_instance, binding.channel_seq, binding.stream.is_some(), binding.session.is_some())
         };
-        let record = record_from_message(self.state.lock().nucleus.get(id)?);
-        let terminal = self.commit_advance(id, &record, ContractStatus::ExecutionFailed, Some(data), "kernel", None);
+        let record = message_metadata(self.state.lock().nucleus.get(id)?);
+        let terminal = self.commit_advance(id, &record, ContractStatus::ExecutionFailed, Some(data), "kernel", &mut None);
         Some(CancelledDelivery {
             source: terminal.source_domain.clone(),
             receipt: terminal.to_receipt(),
@@ -847,7 +859,7 @@ impl KernelLedger {
             kind.to_string(),
             policy,
             status,
-            data,
+            data.as_ref().map(live_data),
         );
         if r.policy == DeliveryPolicy::Durable {
             if let Err(e) = self.persist_live(&r) {
@@ -917,6 +929,8 @@ impl KernelLedger {
             None,
         );
         if msg.delivery == DeliveryPolicy::Durable {
+            #[cfg(test)]
+            let _persist = crate::payload_tests::sample("admit");
             // 持久化成功先于投递（C3）：账本行与完整信封同一事务落盘。
             let result = (|| -> Result<(), StorageError> {
                 let mut db = self.db_conn.as_ref().unwrap().lock();
@@ -949,7 +963,12 @@ impl KernelLedger {
     ) -> ReceiptTransition {
         let gate = self.message_gate(id);
         let _mutation = gate.lock();
-        self.advance_status_locked(domain, id, target, status, data, domain, &mut None)
+        let mut inherited = None;
+        let mut transition = self.advance_status_locked(domain, id, target, status, data, domain, &mut inherited);
+        if let (ReceiptTransition::Advanced { receipt, .. }, Some(body)) = (&mut transition, inherited) {
+            receipt.data = serde_json::from_str(&body).expect("live JSON");
+        }
+        transition
     }
 
     pub(crate) fn advance_status_locked(
@@ -962,7 +981,8 @@ impl KernelLedger {
         producer: &str,
         raw: &mut Option<Payload>,
     ) -> ReceiptTransition {
-        let Some(old) = self.record_for_message(id) else {
+        let live = self.state.lock().nucleus.get(id).cloned();
+        let Some(old) = live.as_ref().map(message_metadata).or_else(|| self.read_audit(id)) else {
             return ReceiptTransition::UnknownDelivery;
         };
         if old.target != target || !self.delivery_owned_by(&old, domain) {
@@ -985,6 +1005,8 @@ impl KernelLedger {
                 (ContractStatus::ExecutionFailed, Some(json!({"error": "stream_completed_before_consumption"})))
             } else if let Some(contract) = contract {
                 let value = data.unwrap_or(Value::Null);
+                #[cfg(test)]
+                let _check = crate::payload_tests::sample("schema");
                 match contract.result.validate(&value) {
                     Ok(()) => {
                         let result = match session.filter(|session| session.opening) {
@@ -1015,13 +1037,13 @@ impl KernelLedger {
             (status, data)
         };
         let producer = if reported_status == status { producer } else { "kernel" };
-        if reported_status != status {
+        if data.is_none() {
+            // Absent data (including JSON null on intermediate receipts) retains the live value.
+            *raw = live.and_then(|message| message.data);
+        } else if reported_status != status {
             *raw = None;
         }
-        let r = self.commit_advance(id, &old, status, data, producer, raw.as_ref());
-        if self.has_unpersisted_failure(id) {
-            *raw = None;
-        }
+        let r = self.commit_advance(id, &old, status, data, producer, raw);
         ReceiptTransition::Advanced {
             source_domain: r.source_domain.clone(),
             receipt: r.to_receipt(),
@@ -1036,24 +1058,28 @@ impl KernelLedger {
         status: ContractStatus,
         data: Option<Value>,
         producer: &str,
-        raw: Option<&Payload>,
+        raw: &mut Option<Payload>,
     ) -> DeliveryRecord {
         let mut r = old.clone();
         r.status = status;
         r.updated_at = now_millis();
-        if raw.is_some() && status.is_terminal() {
-            // The ledger writes the original JSON; terminal Nucleus advancement
-            // retires the live identity and retains no historical object tree.
+        if raw.is_some() {
             r.data = None;
         } else if data.is_some() {
             r.data = data;
         }
         if old.policy == DeliveryPolicy::Durable {
-            if let Err(e) = self.persist_advance(&r, raw) {
+            #[cfg(test)]
+            let _persist = crate::payload_tests::sample("advance");
+            if let Err(e) = self.persist_advance(&r, raw.as_ref()) {
+                *raw = None;
                 return self.mark_unpersisted_failure(&r, e);
             }
         }
-        self.state.lock().nucleus.advance_message(id, r.status, r.data.clone());
+        let live = if status.is_terminal() { None } else {
+            raw.clone().or_else(|| r.data.as_ref().map(live_data))
+        };
+        self.state.lock().nucleus.advance_message(id, r.status, live);
         self.capture_transition(&r, producer);
         if r.status.is_terminal() {
             self.finish_submission_child(&r);
@@ -1217,7 +1243,7 @@ impl KernelLedger {
                 }
                 continue;
             }
-            let Some(old) = self.record_for_message(&id) else {
+            let Some(old) = self.state.lock().nucleus.get(&id).map(message_metadata) else {
                 continue;
             };
             if old.status.is_terminal() {
@@ -1232,7 +1258,7 @@ impl KernelLedger {
                 "reason": reason,
                 "execution_outcome": "unknown"
             }));
-            let r = self.commit_advance(&id, &old, ContractStatus::ExecutionFailed, data, "kernel", None);
+            let r = self.commit_advance(&id, &old, ContractStatus::ExecutionFailed, data, "kernel", &mut None);
             notifications.push((r.source_domain.clone(), r.to_receipt()));
         }
         notifications
@@ -1351,7 +1377,7 @@ impl KernelLedger {
         self.set_persistence_failed(&r.message_id);
         // 就地标记为失败但保留活行：结果没有落盘，所以它不是历史（不进 audit），
         // 但仍须可读，否则来源域连这次失败都无法重放。
-        self.state.lock().nucleus.mark_live_failure(&r.message_id, failed.data.clone());
+        self.state.lock().nucleus.mark_live_failure(&r.message_id, failed.data.as_ref().map(live_data));
         self.finish_submission_child(&failed);
         self.capture_transition(&failed, "kernel");
         failed

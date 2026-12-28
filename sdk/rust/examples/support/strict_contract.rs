@@ -255,6 +255,10 @@ pub async fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                         })
                     }
                     "read" => Ok(json!({"calls": count.load(Ordering::Relaxed)})),
+                    "convert" => {
+                        serde_json::from_value::<u64>(msg.data).map(Value::from).map_err(|error|
+                            DomainExecutionFailed(json!({"error":"conversion_failed","reason":error.to_string()})))
+                    }
                     "scalar" | "collision" => Ok(msg.data),
                     "events" => Ok(json!(*events.lock().unwrap())),
                     "discover" => Ok(match domain.query_handlers(msg.data).await {

@@ -263,6 +263,13 @@ fn peek_temp_seq(s: &State, lane: usize) -> Result<Option<u64>, QueueError> {
     }
 }
 
+// Copy the payload directly from SQLite's borrowed TEXT into its shared allocation.
+fn read_packet(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<std::io::Result<Packet>> {
+    let text = row.get_ref(index)?.as_str().map_err(|e|
+        rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, Box::new(e)))?;
+    Ok(Packet::restore(text))
+}
+
 fn take_temporary(
     inner: &Inner,
     s: &mut State,
@@ -272,17 +279,17 @@ fn take_temporary(
         return Ok(None);
     }
     let result: Result<Packet, String> = (|| {
-        let (id, seq, text): (i64, i64, String) = s
+        let (id, seq, packet): (i64, i64, _) = s
             .temporary
             .as_ref()
             .unwrap()
             .query_row(
                 "SELECT id,seq,frame FROM frames WHERE lane=?1 ORDER BY seq,id LIMIT 1",
                 [lane as i64],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, read_packet(r, 2)?)),
             )
             .map_err(|e| e.to_string())?;
-        let frame = Packet::restore(&text).map_err(|e| e.to_string())?;
+        let frame = packet.map_err(|e| e.to_string())?;
         s.lease = Some(Lease::Temporary(id, lane, seq as u64));
         Ok(frame)
     })();
@@ -534,13 +541,13 @@ impl PipeReceiver {
             }
             // Durable receipts spilled to SQLite (priority 0). Business is fully handled above.
             if s.pending_receipts > 0 {
-                let row: rusqlite::Result<Option<(i64, String)>> = self.0.db.lock().query_row(
+                let row: rusqlite::Result<Option<(i64, _)>> = self.0.db.lock().query_row(
                     "SELECT id,frame FROM kernel_outbox WHERE channel=?1 AND priority=0 AND id>?2 ORDER BY id LIMIT 1",
                     params![self.0.channel, s.sent[0]],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, read_packet(r, 1)?)),
                 ).optional();
                 match row {
-                    Ok(Some((id, text))) => match Packet::restore(&text) {
+                    Ok(Some((id, packet))) => match packet {
                         Ok(frame) => {
                             s.lease = Some(Lease::Disk(id, true, 0));
                             return Ok(frame);
@@ -593,7 +600,7 @@ impl PipeReceiver {
             db.query_row(
                 "SELECT seq,id,frame FROM kernel_outbox WHERE channel=?1 AND priority=1 AND seq>?2 ORDER BY seq,id LIMIT 1",
                 params![self.0.channel, s.sent_business_seq as i64],
-                |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)),
+                |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)?, read_packet(r, 2)?)),
             )
             .optional()
         } else {
@@ -635,8 +642,8 @@ impl PipeReceiver {
             }
             1 => take_temporary(&self.0, s, 1),
             _ => {
-                let (seq, id, text) = disk.unwrap();
-                match Packet::restore(&text) {
+                let (seq, id, packet) = disk.unwrap();
+                match packet {
                     Ok(frame) => {
                         s.lease = Some(Lease::Disk(id, false, seq));
                         Ok(Some(frame))

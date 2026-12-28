@@ -364,3 +364,27 @@ test("a receipt with no submission is counted as unmatched", () => {
   domain._receiveResult({ frame_type: "receipt", message_id: "m-x", target: "t.h", status: "completed", seq: 999 });
   assert.equal(domain.stats().unmatched_receipts, 1);
 });
+
+test("IPC reads short sections, consecutive frames and rejects truncated or incompatible input", async () => {
+  const parts = [];
+  const out = new AtelierDomain("test");
+  out._output = { write: b => parts.push(b) };
+  const receipt = { frame_type: "receipt", data: "雪🌍" };
+  out._write(receipt);
+  out._write({ frame_type: "ready" });
+  const bytes = Buffer.concat(parts);
+  assert.equal(bytes.readBigUInt64BE(12), BigInt(Buffer.byteLength(JSON.stringify(receipt.data))));
+  async function run(input) {
+    const peer = new AtelierDomain("test");
+    const frames = [];
+    peer._handle = f => frames.push(f);
+    peer._input = Array.from(input, b => Buffer.from([b]));
+    await peer._readLoop();
+    return [frames, peer._stats.malformed_frames];
+  }
+  assert.deepEqual(await run(bytes), [[receipt, { frame_type: "ready" }], 0]);
+  for (const broken of [Buffer.from("AK01"), bytes.subarray(0, 21),
+      Buffer.concat([Buffer.from("AK02"), Buffer.alloc(16, 255)])]) {
+    assert.deepEqual(await run(broken), [[], 1]);
+  }
+});

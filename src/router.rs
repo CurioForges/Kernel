@@ -1877,6 +1877,8 @@ impl KernelRouter {
             for (field, validator, payload) in [
                 ("params", &contract.params, &request.params), ("data", &contract.data, &request.data),
             ] {
+                #[cfg(test)]
+                let _check = crate::payload_tests::sample("schema");
                 if let Err(e) = validator.validate(payload) {
                     let code = if field == "params" {
                         contract.params_rejection_code.as_deref().unwrap_or("invalid_handler_input")
