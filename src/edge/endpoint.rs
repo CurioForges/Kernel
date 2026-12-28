@@ -630,7 +630,7 @@ mod imp {
 
     fn write_handle(handle: *mut c_void, buf: &[u8]) -> io::Result<usize> {
         let mut written = 0u32;
-        let ok = unsafe { WriteFile(handle, buf.as_ptr(), buf.len() as u32, &mut written, std::ptr::null_mut()) };
+        let ok = unsafe { WriteFile(handle, buf.as_ptr(), buf.len().min(u32::MAX as usize) as u32, &mut written, std::ptr::null_mut()) };
         if ok == 0 {
             Err(io::Error::last_os_error())
         } else {

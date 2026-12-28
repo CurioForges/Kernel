@@ -17,6 +17,7 @@ import io
 import json
 import os
 import socket
+from ._ipc import _encode_frame, _read_frame
 import sys
 import threading
 import time
@@ -1084,18 +1085,20 @@ class AtelierDomain:
         if frame["frame_type"] == "send":
             frame = {**frame, "context": self._causal_context()}
         try:
-            encoded = json.dumps(
-                frame, ensure_ascii=False,
-                allow_nan=not (handler_result or frame["frame_type"] == "stream_chunk"),
-            )
-            line = (encoded + "\n").encode("utf-8")
+            parts = _encode_frame(frame, handler_result=handler_result)
         except (TypeError, ValueError, RecursionError) as error:
             if not handler_result:
                 raise
             failure = {**frame, "status": "execution_failed", "data": _handler_exception(error)}
-            line = (json.dumps(failure, ensure_ascii=False) + "\n").encode("utf-8")
+            parts = _encode_frame(failure)
         with self._lock:
-            self._write_pipe.write(line)
+            for part in parts:
+                view = memoryview(part)
+                while view:
+                    written = self._write_pipe.write(view)
+                    if not written:
+                        raise BrokenPipeError("IPC write failed")
+                    view = view[written:]
         return True
 
     def _deliver_sync_receipt(self, frame):
@@ -1124,33 +1127,19 @@ class AtelierDomain:
         return False
 
     def _read_loop(self):
-        buffer = b""
         reason = "read loop ended"
         while not self._closed:
             try:
-                chunk = os.read(self._read_pipe.fileno(), 8192)
+                frame = _read_frame(self._read_pipe)
             except Exception as error:  # noqa: BLE001
+                if not isinstance(error, (EOFError, OSError)):
+                    self._stats["malformed_frames"] += 1
                 reason = f"read failed: {error}"
                 break
-            if not chunk:
-                reason = "read stream closed"
-                break
-            buffer += chunk
-            while b"\n" in buffer:
-                raw, buffer = buffer.split(b"\n", 1)
-                raw = raw.strip()
-                if not raw:
-                    continue
-                try:
-                    frame = json.loads(raw.decode("utf-8"))
-                except Exception:  # noqa: BLE001
-                    self._stats["malformed_frames"] += 1
-                    continue
-                if frame.get("frame_type") == "receipt" and self._deliver_sync_receipt(frame):
-                    continue
-                if self._loop is not None:
-                    # 不阻塞读线程：处理器里可能再发 request，需要读线程继续处理回执。
-                    asyncio.run_coroutine_threadsafe(self._handle(frame), self._loop)
+            if frame.get("frame_type") == "receipt" and self._deliver_sync_receipt(frame):
+                continue
+            if self._loop is not None:
+                asyncio.run_coroutine_threadsafe(self._handle(frame), self._loop)
         self._on_transport_closed(reason)
 
     # transport_closed 结束本地等待，不证明内核已提交权威终态，也不证明远端没有副作用。

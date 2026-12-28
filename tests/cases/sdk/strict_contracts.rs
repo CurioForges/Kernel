@@ -602,7 +602,7 @@ fn traced_spec(mut spec: DomainProcessSpec, test: &str, dir: &Path) -> DomainPro
 
 fn relay_wire_fixture() -> bool {
     use atelier_kernel::edge::endpoint::{bind, endpoint_path};
-    use std::io::{BufRead, BufReader, Read, Write};
+    use std::io::{Read, Write};
 
     let Ok(config) = std::env::var(WIRE_FIXTURE) else { return false; };
     let config: Value = serde_json::from_str(&config).unwrap();
@@ -634,19 +634,16 @@ fn relay_wire_fixture() -> bool {
 
     fn relay(input: impl Read, mut output: impl Write, file: PathBuf) -> std::io::Result<()> {
         let mut trace = std::fs::File::create(file)?;
-        let mut reader = BufReader::new(input);
-        let mut line = Vec::new();
-        while reader.read_until(b'\n', &mut line)? != 0 {
-            // Record the exact bytes and forward them unchanged on the authenticated test connection.
-            trace.write_all(&line)?;
-            output.write_all(&line)?;
-            line.clear();
+        let mut reader = input;
+        while let Some(parts) = atelier_sdk::wire::read(&mut reader)? {
+            parts.write(&mut trace)?;
+            parts.write(&mut output)?;
         }
         Ok(())
     }
 
-    let to_domain = dir.join("wire-delivery.jsonl");
-    let to_kernel = dir.join("wire-submission.jsonl");
+    let to_domain = dir.join("wire-delivery.ipc");
+    let to_kernel = dir.join("wire-submission.ipc");
     thread::spawn(move || relay(kernel_input, domain_input, to_domain));
     thread::spawn(move || relay(domain_output, kernel_output, to_kernel));
     assert!(domain.wait().unwrap().success());
@@ -655,13 +652,15 @@ fn relay_wire_fixture() -> bool {
 
 fn assert_business_wire(dir: &Path, expected: &[(&str, Option<&str>, bool)]) {
     let read = |name| {
-        std::fs::read(dir.join(name)).unwrap().split_inclusive(|byte| *byte == b'\n')
-            .filter(|line| line.ends_with(b"\n"))
-            .map(|line| serde_json::from_slice::<Value>(line).unwrap())
-            .collect::<Vec<_>>()
+        let mut file = std::fs::File::open(dir.join(name)).unwrap();
+        let mut frames = Vec::new();
+        while let Some(parts) = atelier_sdk::wire::read(&mut file).unwrap() {
+            frames.push(parts.decode().unwrap());
+        }
+        frames
     };
-    let sends = read("wire-submission.jsonl");
-    let deliveries = read("wire-delivery.jsonl");
+    let sends = read("wire-submission.ipc");
+    let deliveries = read("wire-delivery.ipc");
     if expected.iter().all(|(_, operation, _)| operation.is_none()) {
         assert!(!sends.iter().any(|frame| frame["message_type"] == "SubscribeDomainEvents"));
         let abandoned = sends.iter().find(|frame| frame["message_type"] == "Values" && frame["data"] == "abort").unwrap();

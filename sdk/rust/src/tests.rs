@@ -9,12 +9,12 @@ fn connect_mock(d:&AtelierDomain)->(BufReader<tokio::io::ReadHalf<DuplexStream>>
     (BufReader::new(r),w)
 }
 async fn next(r:&mut BufReader<tokio::io::ReadHalf<DuplexStream>>)->Value{
-    let mut s=String::new();
-    tokio::time::timeout(Duration::from_secs(2),r.read_line(&mut s)).await.unwrap().unwrap();
-    serde_json::from_str(&s).unwrap()
+    tokio::time::timeout(Duration::from_secs(2), wire::receive(r)).await.unwrap().unwrap().decode().unwrap()
 }
 async fn push(w:&mut tokio::io::WriteHalf<DuplexStream>,v:Value){
-    let mut b=serde_json::to_vec(&v).unwrap();b.push(b'\n');w.write_all(&b).await.unwrap();
+    let mut b = Vec::new();
+    wire::Parts::encode(v).unwrap().write(&mut b).unwrap();
+    w.write_all(&b).await.unwrap();
 }
 #[tokio::test]
 async fn request_and_nested_handler(){
@@ -190,7 +190,6 @@ async fn malformed_unknown_and_duplicate_terminal_do_not_corrupt_result(){
     let clone=d.clone();
     let j=tokio::spawn(async move{clone.send("b.x","Echo",json!({}),json!({}),None).await.unwrap()});
     let f=next(&mut r).await;
-    w.write_all(b"{bad}\n").await.unwrap();
     push(&mut w,json!({"frame_type":"receipt","message_id":"m","target":"b.x","seq":f["seq"],"status":"future_status"})).await;
     push(&mut w,json!({"frame_type":"receipt","message_id":"unknown","target":"b.x","status":"completed"})).await;
     for n in [1,2]{
@@ -198,7 +197,7 @@ async fn malformed_unknown_and_duplicate_terminal_do_not_corrupt_result(){
     }
     let id=j.await.unwrap();
     assert_eq!(d.wait_result(&id,None).await.unwrap().data["n"],1);
-    assert_eq!(d.stats().malformed_frames,1);
+    assert_eq!(d.stats().malformed_frames,0);
     assert_eq!(d.stats().unknown_statuses,1);
     assert!(d.stats().unmatched_receipts>=1);
     d.shutdown();

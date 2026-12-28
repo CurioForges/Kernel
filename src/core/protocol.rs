@@ -404,7 +404,7 @@ impl ContractStatus {
     }
 }
 
-/// Top-level JSON-Lines frame sent from a Domain (`stdout`) to the Kernel.
+/// Logical frame sent from a Domain to the Kernel.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "frame_type", rename_all = "snake_case")]
 pub enum DomainToKernelFrame {
@@ -429,7 +429,7 @@ pub enum DomainToKernelFrame {
     Log(LogFramePayload),
 }
 
-/// Top-level JSON-Lines frame sent from the Kernel to a Domain (`stdin`).
+/// Logical frame sent from the Kernel to a Domain.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "frame_type", rename_all = "snake_case")]
 pub enum KernelToDomainFrame {

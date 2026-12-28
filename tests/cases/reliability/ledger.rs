@@ -309,7 +309,7 @@ fn corrupt_persisted_transport_is_rejected_before_startup_cleanup() {
 fn malformed_frame_terminates_only_its_owner() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let query = k.attach_domain("query");
-    let spec:DomainProcessSpec=serde_json::from_value(json!({"domain_id":"malformed","command":"python3","args":["-c","import os,socket,time; s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ['ATELIER_IPC_OUT']); s.sendall(bytes([255,10])); time.sleep(5)"],"auto_restart":false})).unwrap();
+    let spec:DomainProcessSpec=serde_json::from_value(json!({"domain_id":"malformed","command":"python3","args":["-c","import os,socket,time; s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ['ATELIER_IPC_OUT']); s.sendall(b'AK01'); time.sleep(5)"],"auto_restart":false})).unwrap();
     let pid = k.spawn_process_domain(spec).unwrap();
     let deadline = Instant::now() + Duration::from_secs(4);
     while k.supervisor().get_pid("malformed").is_some() && Instant::now() < deadline {
@@ -329,7 +329,7 @@ fn malformed_frame_terminates_only_its_owner() {
 #[test]
 fn concurrent_stop_and_failed_update_reclaim_both_children_without_global_query_lock() {
     let k = Arc::new(AtelierKernel::new_in_memory().unwrap());
-    let old_spec:DomainProcessSpec=serde_json::from_value(json!({"domain_id":"managed","command":"python3","args":["-c","import os,json,time,socket; s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ['ATELIER_IPC_OUT']); s.sendall((json.dumps({'frame_type':'send','seq':1,'targets':['kernel.registry'],'message_type':'RegisterHandlers','params':{'handlers':[dict(name='run',purpose='Test process transport',version=1,messages=[dict(message_type='Durable',params_schema=dict(type='object'),data_schema=True,result_schema=True,example=dict(params=dict(),data=dict(),result=dict()))])]},'data':{}})+'\\n').encode()); time.sleep(30)"],"auto_restart":false})).unwrap();
+    let old_spec:DomainProcessSpec=serde_json::from_value(json!({"domain_id":"managed","command":"python3","args":["-c",concat!(include_str!("../../../sdk/python/atelier_sdk/_ipc.py"), "import os,json,time,socket; s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ['ATELIER_IPC_OUT']); s.sendall(b''.join(_encode_frame({'frame_type':'send','seq':1,'targets':['kernel.registry'],'message_type':'RegisterHandlers','params':{'handlers':[dict(name='run',purpose='Test process transport',version=1,messages=[dict(message_type='Durable',params_schema=dict(type='object'),data_schema=True,result_schema=True,example=dict(params=dict(),data=dict(),result=dict()))])]},'data':{}}))); time.sleep(30)")],"auto_restart":false})).unwrap();
     let old_pid = k.spawn_process_domain(old_spec).unwrap();
     let deadline = Instant::now() + Duration::from_secs(2);
     while k.router().domain_status("managed") != Some(DomainStatus::Active)

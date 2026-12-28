@@ -19,6 +19,72 @@ const SYSTEM_EVENTS = new Map([
   ["TelemetryEvent", { target: "kernel.telemetry", kind: "telemetry" }],
 ]);
 
+function encodeFrame(frame) {
+  const envelope = { ...frame };
+  let payload = Buffer.alloc(0);
+  if (frame.frame_type === "send") {
+    const { params = {}, data = {} } = frame;
+    payload = Buffer.from(JSON.stringify({ params, data }));
+    delete envelope.params;
+    delete envelope.data;
+  } else if (frame.frame_type === "receipt" || frame.frame_type === "stream_chunk") {
+    payload = Buffer.from(JSON.stringify(frame.data === undefined ? null : frame.data));
+    delete envelope.data;
+  } else if (frame.frame_type === "log") {
+    payload = Buffer.from(JSON.stringify(frame.record));
+    delete envelope.record;
+  }
+  const metadata = Buffer.from(JSON.stringify(envelope));
+  const header = Buffer.alloc(20);
+  header.write("AK02");
+  header.writeBigUInt64BE(BigInt(metadata.length), 4);
+  header.writeBigUInt64BE(BigInt(payload.length), 12);
+  return [header, metadata, payload];
+}
+
+// Fill a section from incoming chunks. Concatenate once, only after it has arrived.
+async function* readFrames(input) {
+  const utf8 = new TextDecoder("utf-8", { fatal: true });
+  let parts = [], remaining = 20, bodySize, frame;
+  for await (const chunk of input) {
+    let offset = 0;
+    while (offset < chunk.length) {
+      const n = Math.min(remaining, chunk.length - offset);
+      parts.push(chunk.subarray(offset, offset + n));
+      remaining -= n;
+      offset += n;
+      if (remaining) continue;
+      const bytes = parts.length === 1 ? parts[0] : Buffer.concat(parts);
+      parts = [];
+      if (bodySize === undefined) {
+        if (bytes.toString("latin1", 0, 4) !== "AK02") throw Error("IPC version mismatch");
+        remaining = Number(bytes.readBigUInt64BE(4));
+        bodySize = Number(bytes.readBigUInt64BE(12));
+        if (!remaining || !Number.isSafeInteger(remaining) || !Number.isSafeInteger(bodySize))
+          throw Error("invalid IPC section length");
+        continue;
+      }
+      if (!frame) {
+        frame = JSON.parse(utf8.decode(bytes));
+        if (bodySize) { remaining = bodySize; continue; }
+        if (["deliver", "stream_chunk"].includes(frame.frame_type)) throw Error("missing IPC payload");
+      } else {
+        const body = JSON.parse(utf8.decode(bytes));
+        if (frame.frame_type === "deliver") {
+          frame.params = body.params;
+          frame.data = body.data;
+        } else if (["receipt", "stream_chunk"].includes(frame.frame_type)) {
+          frame.data = body;
+        } else throw Error("unexpected IPC payload");
+      }
+      yield frame;
+      remaining = 20;
+      bodySize = frame = undefined;
+    }
+  }
+  if (parts.length || bodySize !== undefined) throw Error("truncated IPC frame");
+}
+
 class DomainRequestError extends Error {
   constructor(status, data = null, messageId = null) {
     super(status);
@@ -759,9 +825,9 @@ class AtelierDomain {
       const details = error instanceof DomainRequestError ? JSON.stringify(error.data) : String(error);
       // Flush the negative startup report before closing the transport.
       if (!this._transportClosed && !this._output.destroyed) {
-        await new Promise((resolve) => this._output.write(
-          JSON.stringify({ frame_type: "ready", error: `handler registration: ${details}` }) + "\n", resolve,
-        ));
+        const [header, metadata] = encodeFrame({ frame_type: "ready", error: 'handler registration: ' + details });
+        this._output.write(header);
+        await new Promise((resolve) => this._output.write(metadata, resolve));
       }
       this.shutdown();
       throw error;
@@ -849,35 +915,24 @@ class AtelierDomain {
       return false;
     }
     if (frame.frame_type === "send") frame = { ...frame, context: this._causalContext() };
-    let line;
+    let parts;
     try {
-      line = JSON.stringify(frame);
+      parts = encodeFrame(frame);
     } catch (error) {
       if (!handlerResult) throw error;
-      line = JSON.stringify({ ...frame, status: "execution_failed", data: handlerException(error) });
+      parts = encodeFrame({ ...frame, status: "execution_failed", data: handlerException(error) });
     }
-    this._output.write(line + "\n");
+    for (const part of parts) if (part.length) this._output.write(part);
     return true;
   }
 
-  _readLoop() {
-    const readline = require("readline");
-    this._rl = readline.createInterface({ input: this._input, terminal: false });
-    this._rl.on("line", (line) => {
-      const trimmed = line.trim();
-      if (!trimmed) return;
-      let frame;
-      try {
-        frame = JSON.parse(trimmed);
-      } catch (_) {
-        this._stats.malformed_frames += 1;
-        return;
-      }
-      this._handle(frame);
-    });
-    this._rl.on("close", () => this._onTransportClosed("read stream closed"));
-    if (this._input?.on) {
-      this._input.on("error", (error) => this._onTransportClosed(String(error?.message || error)));
+  async _readLoop() {
+    try {
+      for await (const frame of readFrames(this._input)) this._handle(frame);
+      this._onTransportClosed("read stream closed");
+    } catch (error) {
+      this._stats.malformed_frames += 1;
+      this._onTransportClosed(String(error?.message || error));
     }
   }
 

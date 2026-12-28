@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -247,22 +247,12 @@ impl Drop for InvocationHost {
 }
 
 fn read_frame<T: serde::de::DeserializeOwned>(stream: &mut impl Read) -> io::Result<T> {
-    let mut line = Vec::new();
-    BufReader::new(stream)
-        .read_until(b'\n', &mut line)?;
-    if line.last() != Some(&b'\n') {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "incomplete invocation IPC frame",
-        ));
-    }
-    serde_json::from_slice(&line).map_err(io::Error::other)
+    let parts = atelier_sdk::wire::read(stream)?.ok_or(io::ErrorKind::UnexpectedEof)?;
+    Ok(serde_json::from_value(parts.decode()?)?)
 }
 
 fn write_frame<T: serde::Serialize>(stream: &mut impl Write, frame: &T) -> io::Result<()> {
-    let mut line = serde_json::to_vec(frame).map_err(io::Error::other)?;
-    line.push(b'\n');
-    stream.write_all(&line)
+    atelier_sdk::wire::Parts::encode(serde_json::to_value(frame)?)?.write(stream)
 }
 
 fn serve_ipc(invocation: &Invocation, mut stream: EndpointStream) -> io::Result<()> {
@@ -281,12 +271,13 @@ fn serve_ipc(invocation: &Invocation, mut stream: EndpointStream) -> io::Result<
     let stopped = AtomicBool::new(false);
     thread::scope(|scope| {
         scope.spawn(|| {
-            let _ = crate::supervisor::pump_lines(input, &stopped, None, |line| {
-                if let Ok(DomainToKernelFrame::StreamCredit(position)) = serde_json::from_str(line)
+            let _ = crate::supervisor::pump_frames(input, &stopped, None, |parts| {
+                if let Ok(DomainToKernelFrame::StreamCredit(position)) = serde_json::from_value(parts.decode()?)
                     && position.message_id == message_id
                 {
                     invocation.client.submit_frame(DomainToKernelFrame::StreamCredit(position));
                 }
+                Ok(())
             });
             if !stopped.load(Ordering::Acquire) {
                 invocation.client.submit_frame(DomainToKernelFrame::CancelInvocation { seq });
