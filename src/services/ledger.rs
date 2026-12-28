@@ -1036,15 +1036,13 @@ impl KernelLedger {
         producer: &str,
         response_uses_ipc: impl FnOnce(&str) -> bool,
     ) -> ReceiptTransition {
-        let kernel_alias =
-            domain == "kernel" && (target == "web_ui" || target.starts_with("web_ui."));
-        if !kernel_alias && parse_target_address(target).is_none_or(|(owner, _)| owner != domain) {
-            return ReceiptTransition::UnauthorizedTarget;
-        }
         let Some(old) = self.record_for_message(id) else {
             return ReceiptTransition::UnknownDelivery;
         };
-        if old.target != target {
+        if old.target != target
+            || parse_target_address(crate::core::protocol::routed_target(target, &old.message_type))
+                .is_none_or(|(owner, _)| owner != domain)
+        {
             return ReceiptTransition::UnauthorizedTarget;
         }
         if old.status.is_terminal() || status.stage_rank() <= old.status.stage_rank() {
@@ -1301,7 +1299,9 @@ impl KernelLedger {
             if old.status.is_terminal() {
                 continue;
             }
-            if parse_target_address(&old.target).is_none_or(|(owner, _)| owner != domain) {
+            if parse_target_address(crate::core::protocol::routed_target(&old.target, &old.message_type))
+                .is_none_or(|(owner, _)| owner != domain)
+            {
                 continue;
             }
             let data = Some(json!({

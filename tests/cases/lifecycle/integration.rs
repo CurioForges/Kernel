@@ -77,6 +77,58 @@ fn obsolete_log_structure_is_rejected_without_migration() {
     }
 }
 
+#[test]
+fn slow_native_handler_does_not_hold_the_callers_ingress_or_block_fanout() {
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let caller = kernel.attach_domain("caller");
+    let worker = kernel.attach_domain("worker");
+    let target = "kernel.storage";
+    let kind = "StorageObjectList";
+    let registration = worker.register_handlers(&[crate::handler_fixture::handler("work", &[kind])]);
+    let wait_receipt = |client: &atelier_kernel::DomainPipeClient, id: &str, status| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let frame = client.recv_frame_timeout(deadline.saturating_duration_since(std::time::Instant::now())).unwrap();
+            if matches!(frame, KernelToDomainFrame::Receipt(r) if r.message_id == id && r.status == status) {
+                break;
+            }
+        }
+    };
+    wait_receipt(&worker, &registration, ContractStatus::Completed);
+
+    std::thread::scope(|scope| {
+        let guard = kernel.object_hub().lock();
+        let (result, ids) = std::sync::mpsc::channel();
+        let source = &caller;
+        scope.spawn(move || {
+            result.send(source.send(vec![target.into(), "worker.work".into()], kind, json!({}), json!({}))).unwrap();
+        });
+        let ids = ids.recv_timeout(Duration::from_secs(5)).expect("fan-out waited for native business execution");
+        wait_receipt(&caller, &ids[0], ContractStatus::Started);
+        assert_eq!(kernel.ledger().get_record(&ids[0], target).unwrap().status, ContractStatus::Started);
+        let KernelToDomainFrame::Deliver(first) = worker.recv_frame_timeout(Duration::from_secs(5)).unwrap() else {
+            panic!("expected the ordinary fan-out delivery");
+        };
+        assert_eq!(first.message_id, ids[1]);
+
+        let (result, other) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            result.send(source.send_one(vec!["worker.work".into()], kind, json!({}), json!({}))).unwrap();
+        });
+        let other = other.recv_timeout(Duration::from_secs(5)).expect("the source's next message was blocked");
+        let KernelToDomainFrame::Deliver(delivered) = worker.recv_frame_timeout(Duration::from_secs(5)).unwrap() else {
+            panic!("expected the ordinary delivery");
+        };
+        assert_eq!(delivered.message_id, other);
+        worker.report_receipt(&other, "worker.work", ContractStatus::Received, None);
+        worker.report_receipt(&other, "worker.work", ContractStatus::Started, None);
+        worker.report_receipt(&other, "worker.work", ContractStatus::Completed, Some(json!({})));
+        wait_receipt(&caller, &other, ContractStatus::Completed);
+        drop(guard);
+        wait_receipt(&caller, &ids[0], ContractStatus::Completed);
+    });
+}
+
 /// 1. Tests domain handler registration, `<domain>.<handler>` routing, and `TargetInvalid` pre-send interception.
 #[test]
 fn test_registration_routing_and_target_invalid_interception() {

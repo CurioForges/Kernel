@@ -807,6 +807,7 @@ impl DomainSupervisorInner {
         let stderr = child.stderr.take();
         let (sender, inbox) =
             outbox::ipc_channel(self.router.ledger().db_conn.as_ref().unwrap().clone());
+        sender.set_process_diagnostics(diagnostics);
         let generation = if candidate {
             self.router.attach_candidate_pipe(id, sender.clone())
         } else {
@@ -901,31 +902,40 @@ impl DomainSupervisorInner {
             let domain = id.clone();
             let drain = process.drain.clone();
             let app_ready = process.app_ready.clone();
+            let schedule_assembly = Arc::new({
+                let weak = weak.clone();
+                let app_ready = app_ready.clone();
+                let drain = drain.clone();
+                let diagnostics = diagnostics.clone();
+                let domain = domain.clone();
+                let scheduled = AtomicBool::new(false);
+                move || {
+                    if !notify_assembly || !app_ready.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let Some(router) = weak.upgrade() else { return };
+                    if !router.is_candidate_ready(&domain, generation) || scheduled.swap(true, Ordering::AcqRel) {
+                        return;
+                    }
+                    let owner = weak.clone();
+                    let domain = domain.clone();
+                    if let Err(error) = router.spawn_lifecycle(move || {
+                        if let Some(supervisor) = owner.upgrade().and_then(|router| router.supervisor()) {
+                            supervisor.finish_pending_assembly(&domain, generation);
+                        }
+                    }) {
+                        diagnostics.record_error("assembly_worker", &error, true);
+                        drain.store(true, Ordering::Release);
+                    }
+                }
+            });
+            if notify_assembly {
+                self.router.on_candidate_registered(id, generation, schedule_assembly.clone());
+            }
             process.workers.push(
                 thread::Builder::new()
                     .name(format!("kernel-rx-{id}-{generation}"))
                     .spawn(move || {
-                        let mut scheduled = false;
-                        let mut schedule_assembly = || {
-                            if !notify_assembly || scheduled || !app_ready.load(Ordering::Acquire) {
-                                return;
-                            }
-                            let Some(router) = weak.upgrade() else { return };
-                            if !router.is_candidate_ready(&domain, generation) {
-                                return;
-                            }
-                            let owner = Arc::downgrade(&router);
-                            let domain = domain.clone();
-                            scheduled = true;
-                            if let Err(error) = router.spawn_lifecycle(move || {
-                                if let Some(supervisor) = owner.upgrade().and_then(|router| router.supervisor()) {
-                                    supervisor.finish_pending_assembly(&domain, generation);
-                                }
-                            }) {
-                                diagnostics.record_error("assembly_worker", &error, true);
-                                drain.store(true, Ordering::Release);
-                            }
-                        };
                         let rx = match accept_reader(out_listener, &stop, notify_assembly.then_some(drain.as_ref())) {
                             Ok(Some(reader)) => reader,
                             Ok(None) => return,
@@ -992,9 +1002,8 @@ impl DomainSupervisorInner {
                                 }
                             }
                             if let Some(router) = weak.upgrade() {
-                                router.handle_managed_pipe_line(&domain, generation, line, &diagnostics);
+                                router.handle_raw_pipe_line_for_instance(&domain, generation, line);
                             }
-                            schedule_assembly();
                         });
                         if !stop.load(Ordering::Acquire) {
                             drain.store(true, Ordering::Release);
@@ -1530,7 +1539,9 @@ impl DomainSupervisor {
                 .and_then(|()| self.spawn_locked(&control, spec, false, &diagnostics));
             if let Err(error) = result {
                 diagnostics.record_error("restore_failed", &error, true);
-                self.inner.router.record_spawn_failure(&id, "domain recovery failed");
+                if id != crate::core::protocol::KERNEL_DOMAIN_ID {
+                    self.inner.router.record_spawn_failure(&id, "domain recovery failed");
+                }
             }
         }
         Ok(())
@@ -1734,6 +1745,9 @@ impl DomainSupervisor {
     }
 
     pub(crate) fn stop_operation(&self, id: &str, diagnostics: &Arc<ProcessDiagnostics>) -> bool {
+        if id == crate::core::protocol::KERNEL_DOMAIN_ID {
+            return false;
+        }
         let Some(control) = self.inner.control(id) else {
             return false;
         };
@@ -1788,6 +1802,9 @@ impl DomainSupervisor {
         id: &str,
         diagnostics: &Arc<ProcessDiagnostics>,
     ) -> DetachOutcome {
+        if id == crate::core::protocol::KERNEL_DOMAIN_ID {
+            return DetachOutcome::UnknownDomain;
+        }
         let Some(control) = self.inner.control(id) else {
             return DetachOutcome::UnknownDomain;
         };
@@ -2063,6 +2080,8 @@ impl DomainSupervisor {
             // durable decision. The runtime publication keeps the existing lock order.
             let gate = self.inner.router.domain_gate(id);
             let _frames = gate.lock();
+            let registration = self.inner.router.registration_publication_gate(id);
+            let _registration = registration.lock();
             let process = candidate.as_mut().unwrap();
             #[cfg(test)]
             if let Some(at_publish) = fixture.at_publish.take() {

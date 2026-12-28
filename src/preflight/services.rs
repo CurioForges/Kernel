@@ -74,18 +74,18 @@ pub(super) fn run(p: &Probes, db_dir: &Path, root: &Path) {
 }
 
 fn completed(client: &DomainPipeClient, id: &str) -> Result<Value, Outcome> {
-    client
-        .drain_frames()
-        .into_iter()
-        .find_map(|frame| match frame {
-            KernelToDomainFrame::Receipt(receipt)
-                if receipt.message_id == id && receipt.status == ContractStatus::Completed =>
-            {
-                Some(receipt.data.unwrap_or(Value::Null))
+    let deadline = std::time::Instant::now() + super::CHECK_LIMIT;
+    while let Ok(frame) = client.recv_frame_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+        if let KernelToDomainFrame::Receipt(receipt) = frame
+            && receipt.message_id == id && receipt.status.is_terminal()
+        {
+            if receipt.status == ContractStatus::Completed {
+                return Ok(receipt.data.unwrap_or(Value::Null));
             }
-            _ => None,
-        })
-        .ok_or(Outcome::warning("expected_completed_receipt_missing"))
+            break;
+        }
+    }
+    Err(Outcome::warning("expected_completed_receipt_missing"))
 }
 
 fn storage(client: &DomainPipeClient) -> Probe {

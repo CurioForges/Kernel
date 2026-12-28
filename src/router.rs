@@ -15,53 +15,34 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 
 use crate::services::ledger::{CancelledDelivery, KernelLedger, ReceiptTransition, StreamChunkTransition};
-use crate::services::logs::logging::{KernelLogHub, LogQuery};
+use crate::services::logs::logging::KernelLogHub;
 use crate::core::protocol::LogRecord;
-use crate::services::objects::{DeleteOutcome, FileObject, GetOutcome, ObjectHub};
+use crate::services::objects::ObjectHub;
 use crate::services::observer::KernelObserver;
 use crate::services::events::DomainEvents;
 use crate::core::protocol::{
     ContractStatus, DeliveryPolicy, DomainStatus, DomainToKernelFrame, HandlerDescriptor,
-    InboundReceipt, KERNEL_EVENTS_TARGET, KERNEL_LOGGER_TARGET, KERNEL_NOTIFY_TARGET, KERNEL_OBSERVER_TARGET,
-    KERNEL_REGISTRY_TARGET, KERNEL_RUNTIME_TARGET, KERNEL_STORAGE_TARGET, KERNEL_SUPERVISOR_TARGET,
-    KERNEL_TELEMETRY_TARGET, KernelMessage, KernelToDomainFrame, MSG_QUERY_DOMAIN_ASSEMBLY,
-    MSG_QUERY_HANDLERS, MSG_QUERY_LOGS, MSG_QUERY_OBSERVER, MSG_QUERY_PROGRESS, MSG_QUERY_RUNTIME,
-    MSG_REGISTER_HANDLERS, MSG_RESTART_DOMAIN, MSG_START_DOMAIN, MSG_STOP_DOMAIN,
-    MSG_STORAGE_OBJECT_DELETE, MSG_STORAGE_OBJECT_GET, MSG_STORAGE_OBJECT_LIST,
-    MSG_STORAGE_OBJECT_PUT,
-    MSG_SUBSCRIBE_DOMAIN_EVENTS, MSG_SUBSCRIBE_LOGS, MSG_SUBSCRIBE_NOTIFY, MSG_SUBSCRIBE_OBSERVER, MSG_SUBSCRIBE_TELEMETRY,
-    MSG_SYSTEM_LOG_EVENT, MSG_SYSTEM_NOTIFY_EVENT, MSG_SYSTEM_OBSERVER_EVENT,
-    MSG_SYSTEM_TELEMETRY_EVENT, MSG_UNREGISTER_HANDLERS, MSG_UNSUBSCRIBE_LOGS,
-    MSG_UNSUBSCRIBE_DOMAIN_EVENTS, MSG_UNSUBSCRIBE_NOTIFY, MSG_UNSUBSCRIBE_OBSERVER,
-    MSG_UNSUBSCRIBE_TELEMETRY, MSG_UPDATE_DOMAIN,
-    MAX_IPC_FRAME, MessageReceipt, ObservationEvent, OutboundMessage, SessionContext, SessionOperation,
+    InboundReceipt, KERNEL_LOGGER_TARGET, KERNEL_NOTIFY_TARGET, KERNEL_OBSERVER_TARGET,
+    KERNEL_TELEMETRY_TARGET, KernelMessage, KernelToDomainFrame, MSG_SYSTEM_LOG_EVENT,
+    MSG_SYSTEM_OBSERVER_EVENT, MAX_IPC_FRAME, MessageReceipt, OutboundMessage, SessionContext, SessionOperation,
     StreamChunk, StreamPosition,
-    StreamResult, now_millis, parse_target_address,
+    StreamResult, now_millis, parse_target_address, routed_target,
 };
+#[cfg(test)]
+use crate::core::protocol::{KERNEL_REGISTRY_TARGET, KERNEL_SUPERVISOR_TARGET, MSG_REGISTER_HANDLERS, MSG_RESTART_DOMAIN};
 use crate::services::storage::{DomainStorageEngine, StorageError};
-use crate::services::storage::associations::{AssociationWriteContext, PreparedAssociationDeclaration};
-
-/// Hard ceiling for one `QueryObserver` reply. The observer history itself approaches the
-/// 16 MiB IPC frame limit, so an unbounded `limit` turns a read into a transport failure.
-const OBSERVER_QUERY_LIMIT_MAX: u64 = 1_000;
+use crate::services::storage::associations::PreparedAssociationDeclaration;
 
 struct ControlPermit {
     count: Arc<AtomicUsize>,
 }
-/// C4 文件对象 → 线上 JSON（不含内核内部 object_id）。
-fn file_object_json(file: &FileObject) -> Value {
-    json!({
-        "owner": file.owner,
-        "virtual_path": file.virtual_path,
-        "physical_path": file.physical_path,
-        "size": file.size,
-        "file_type": file.file_type,
-        "created_at": file.created_at,
-        "updated_at": file.updated_at,
-    })
+
+#[derive(Default)]
+struct DomainGates {
+    ingress: Arc<Mutex<()>>,
+    association_generation: Arc<Mutex<()>>,
+    registration_publication: Arc<Mutex<()>>,
 }
-
-
 impl Drop for ControlPermit {
     fn drop(&mut self) {
         self.count.fetch_sub(1, Ordering::AcqRel);
@@ -136,6 +117,7 @@ pub struct CandidateEntry {
     pub(crate) handlers: Handlers,
     pub ready: bool,
     association_declaration: Option<Arc<PreparedAssociationDeclaration>>,
+    on_registered: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 #[derive(Clone)]
@@ -206,14 +188,13 @@ pub struct KernelRouter {
     next_instance_id: AtomicU64,
     /// Per-domain serialization gate that closes the TOCTOU window between checking `instance_id`
     /// and processing an inbound frame or replacing a domain generation via `attach_domain_pipe`.
-    domain_gates: RwLock<HashMap<String, Arc<Mutex<()>>>>,
+    domain_gates: RwLock<HashMap<String, Arc<DomainGates>>>,
     domains: Arc<RwLock<HashMap<String, DomainEntry>>>,
     /// `<domain>.<handler> -> domain` lookup table.
     routes: RwLock<HashMap<String, String>>,
     observer: Arc<KernelObserver>,
     storage: Arc<DomainStorageEngine>,
     logger: Arc<KernelLogHub>,
-    object_hub: Arc<Mutex<ObjectHub>>,
     /// In-memory ring buffer of recent notifications and telemetry frames for observation consoles.
     ui_inbox: RwLock<Vec<KernelMessage>>,
     /// Active domain subscriptions for kernel log events.
@@ -246,7 +227,7 @@ impl KernelRouter {
         observer: Arc<KernelObserver>,
         storage: Arc<DomainStorageEngine>,
         logger: Arc<KernelLogHub>,
-        object_hub: Arc<Mutex<ObjectHub>>,
+        _object_hub: Arc<Mutex<ObjectHub>>,
     ) -> Self {
         logger.start_causal_worker();
         logger.handoff(ledger.take_recovery_facts());
@@ -425,7 +406,6 @@ impl KernelRouter {
             observer,
             storage,
             logger,
-            object_hub,
             ui_inbox: RwLock::new(Vec::new()),
             log_subscribers,
             telemetry_subscribers,
@@ -446,7 +426,7 @@ impl KernelRouter {
     pub(crate) fn finish_shutdown(&self) {
         // The supervisor's closing flag rejects new input. Wait out frames that entered
         // before it was set, then their lifecycle workers. No lock is held while waiting.
-        let gates: Vec<_> = self.domain_gates.read().values().cloned().collect();
+        let gates: Vec<_> = self.domain_gates.read().values().map(|gates| gates.ingress.clone()).collect();
         for gate in gates {
             drop(gate.lock());
         }
@@ -541,6 +521,18 @@ impl KernelRouter {
 
     /// Returns the per-domain serialization mutex used to guarantee atomic generation isolation.
     pub(crate) fn domain_gate(&self, domain_id: &str) -> Arc<Mutex<()>> {
+        self.gates_for_domain(domain_id).ingress.clone()
+    }
+
+    pub(crate) fn association_generation_gate(&self, domain_id: &str) -> Arc<Mutex<()>> {
+        self.gates_for_domain(domain_id).association_generation.clone()
+    }
+
+    pub(crate) fn registration_publication_gate(&self, domain_id: &str) -> Arc<Mutex<()>> {
+        self.gates_for_domain(domain_id).registration_publication.clone()
+    }
+
+    fn gates_for_domain(&self, domain_id: &str) -> Arc<DomainGates> {
         if let Some(gate) = self.domain_gates.read().get(domain_id) {
             return Arc::clone(gate);
         }
@@ -548,7 +540,7 @@ impl KernelRouter {
         Arc::clone(
             gates
                 .entry(domain_id.to_string())
-                .or_insert_with(|| Arc::new(Mutex::new(()))),
+                .or_default(),
         )
     }
 
@@ -558,6 +550,18 @@ impl KernelRouter {
     /// Acquires the per-domain serialization gate so a domain replacement can NEVER interleave
     /// mid-execution of an old instance's `handle_raw_pipe_line_for_instance`.
     pub fn attach_domain_pipe(&self, domain_id: &str, pipe_tx: PipeSender) -> u64 {
+        if domain_id == crate::core::protocol::KERNEL_DOMAIN_ID {
+            pipe_tx.close();
+            return 0;
+        }
+        self.attach_domain_pipe_inner(domain_id, pipe_tx)
+    }
+
+    pub(crate) fn attach_builtin_pipe(&self, pipe: PipeSender) -> u64 {
+        self.attach_domain_pipe_inner(crate::core::protocol::KERNEL_DOMAIN_ID, pipe)
+    }
+
+    fn attach_domain_pipe_inner(&self, domain_id: &str, pipe_tx: PipeSender) -> u64 {
         let _capture = Capture::start(&self.logger);
         let gate = self.domain_gate(domain_id);
         let _domain_guard = gate.lock();
@@ -569,6 +573,9 @@ impl KernelRouter {
                 "domain process generation replaced",
             );
         }
+
+        let associations = self.association_generation_gate(domain_id);
+        let _association = associations.lock();
         let mut domains = self.domains.write();
         let mut routes = self.routes.write();
 
@@ -613,8 +620,14 @@ impl KernelRouter {
 
     /// Attaches a candidate pipe for a zero-downtime rolling update.
     pub fn attach_candidate_pipe(&self, domain_id: &str, pipe_tx: PipeSender) -> u64 {
+        if domain_id == crate::core::protocol::KERNEL_DOMAIN_ID {
+            pipe_tx.close();
+            return 0;
+        }
         let gate = self.domain_gate(domain_id);
         let _domain_guard = gate.lock();
+        let associations = self.association_generation_gate(domain_id);
+        let _association = associations.lock();
 
         let candidate_instance_id = self.next_instance_id.fetch_add(1, Ordering::Relaxed);
         let mut domains = self.domains.write();
@@ -637,6 +650,7 @@ impl KernelRouter {
             handlers: HashMap::new(),
             ready: false,
             association_declaration: None,
+            on_registered: None,
         }) {
             self.domain_events.unsubscribe(domain_id, candidate.instance_id);
         }
@@ -812,6 +826,8 @@ impl KernelRouter {
         &self, domain: &str, generation: u64,
         install: impl FnOnce(Result<Vec<crate::services::events::ObjectState>, StorageError>) -> T,
     ) -> T {
+        let generation_gate = self.association_generation_gate(domain);
+        let _association = generation_gate.lock();
         if self.domain_events.is_pending(domain, generation) {
             self.storage.with_association_snapshot(domain, install)
         } else {
@@ -848,6 +864,8 @@ impl KernelRouter {
         &self, domain: &str, generation: u64, value: Option<&Value>,
     ) -> Option<Arc<PreparedAssociationDeclaration>> {
         let declaration = Arc::new(PreparedAssociationDeclaration::new(domain, value));
+        let generation_gate = self.association_generation_gate(domain);
+        let _association = generation_gate.lock();
         // Lookup and staging share the registry lock with removal and handoff.
         // The frame execution gate can be held by the old generation in storage.
         let mut domains = self.domains.write();
@@ -915,6 +933,8 @@ impl KernelRouter {
         let _capture = Capture::start(&self.logger);
         let gate = self.domain_gate(domain);
         let _domain_guard = gate.lock();
+        let associations = self.association_generation_gate(domain);
+        let _association = associations.lock();
         let candidate = {
             let mut domains = self.domains.write();
             domains.get_mut(domain).and_then(|e| {
@@ -983,16 +1003,6 @@ impl KernelRouter {
 
     /// Validates whether an instance_id belongs to the active, candidate, or draining generation.
     pub fn is_valid_instance_for_domain(&self, domain_id: &str, instance_id: u64) -> bool {
-        // Share the supervisor's existing signal, never temporarily own the supervisor
-        // while holding an input gate (its last Arc could otherwise run Drop recursively).
-        if self
-            .supervisor
-            .read()
-            .as_ref()
-            .is_some_and(|(_, closing)| closing.load(Ordering::Acquire))
-        {
-            return false;
-        }
         let domains = self.domains.read();
         if let Some(entry) = domains.get(domain_id) {
             if entry.instance_id == instance_id {
@@ -1010,6 +1020,15 @@ impl KernelRouter {
         false
     }
 
+    fn admission_open(&self) -> bool {
+        // Share the supervisor's existing signal, never temporarily own the supervisor
+        // while holding an input gate (its last Arc could otherwise run Drop recursively).
+        self.supervisor
+            .read()
+            .as_ref()
+            .is_none_or(|(_, closing)| !closing.load(Ordering::Acquire))
+    }
+
     /// Returns the current active generation `instance_id` for `domain_id`, if attached.
     pub fn domain_instance_id(&self, domain_id: &str) -> Option<u64> {
         self.domains.read().get(domain_id).map(|d| d.instance_id)
@@ -1020,9 +1039,11 @@ impl KernelRouter {
         self.domains.read().get(domain_id).map(|d| d.status)
     }
 
-    /// Returns all currently active `"<domain>.<handler>"` routes.
+    /// Returns currently active application routes for startup and control clients.
     pub fn active_routes(&self) -> Vec<String> {
-        let mut list: Vec<String> = self.routes.read().keys().cloned().collect();
+        let mut list: Vec<String> = self.routes.read().iter()
+            .filter(|(_, domain)| domain.as_str() != crate::core::protocol::KERNEL_DOMAIN_ID)
+            .map(|(target, _)| target.clone()).collect();
         list.sort();
         list
     }
@@ -1031,6 +1052,208 @@ impl KernelRouter {
         let mut routes: Vec<_> = entry.handlers.keys().map(|h| format!("{domain}.{h}")).collect();
         routes.sort();
         routes
+    }
+
+    pub(crate) fn domain_ids(&self) -> Vec<String> {
+        self.domains.read().keys().cloned().collect()
+    }
+
+    pub(crate) fn domain_handler_details(&self, domain: &str) -> Option<(DomainStatus, u64, HashMap<String, String>)> {
+        let domains = self.domains.read();
+        let entry = domains.get(domain)?;
+        let handlers = entry.handlers.iter().map(|(name, contract)| {
+            (name.clone(), handler_discovery::purpose(&contract.definition).to_owned())
+        }).collect();
+        Some((entry.status, entry.instance_id, handlers))
+    }
+
+    pub(crate) fn association_write_context(&self, domain: &str, instance_id: u64) -> (bool, Option<Arc<PreparedAssociationDeclaration>>) {
+        self.domains.read().get(domain)
+            .map(|entry| {
+                if let Some(candidate) = entry.candidate.as_ref().filter(|c| c.instance_id == instance_id) {
+                    (false, candidate.association_declaration.clone())
+                } else {
+                    (entry.instance_id == instance_id && entry.pipe_tx.is_some(), entry.association_declaration.clone())
+                }
+            }).unwrap_or_default()
+    }
+
+    pub(crate) fn subscriber_pipe(&self, key: &str) -> Option<PipeSender> {
+        generation_pipe(&self.domains, key)
+    }
+
+    pub(crate) fn change_stream_subscription(
+        &self, domain: &str, generation: u64, target: &str, enabled: bool, filter: Option<LogSubscriptionFilter>,
+    ) -> bool {
+        let domains = self.domains.read();
+        if enabled && domains.get(domain).is_none_or(|entry| {
+            !(entry.instance_id == generation && entry.pipe_tx.is_some())
+                && !entry.candidate.as_ref().is_some_and(|candidate| candidate.instance_id == generation)
+                && !entry.draining.iter().any(|draining| draining.instance_id == generation)
+        }) {
+            return false;
+        }
+        let key = format!("{domain}#{generation}");
+        let subscribers = match target {
+            KERNEL_OBSERVER_TARGET => &self.observer_subscribers,
+            KERNEL_TELEMETRY_TARGET => &self.telemetry_subscribers,
+            KERNEL_NOTIFY_TARGET => &self.notify_subscribers,
+            KERNEL_LOGGER_TARGET => {
+                let mut logs = self.log_subscribers.write();
+                if let Some(filter) = filter {
+                    logs.insert(key, filter);
+                } else {
+                    logs.remove(&key);
+                }
+                return true;
+            }
+            _ => unreachable!("stream subscription target"),
+        };
+        if enabled {
+            subscribers.write().insert(key);
+        } else {
+            subscribers.write().remove(&key);
+        }
+        true
+    }
+
+    pub(crate) fn stream_subscribers(&self, target: &str) -> Vec<String> {
+        let subscribers = match target {
+            KERNEL_TELEMETRY_TARGET => &self.telemetry_subscribers,
+            KERNEL_NOTIFY_TARGET => &self.notify_subscribers,
+            _ => unreachable!("broadcast target"),
+        };
+        subscribers.read().iter().cloned().collect()
+    }
+
+    pub(crate) fn unsubscribe_domain_events_for_generation(&self, domain: &str, generation: u64) -> bool {
+        let gate = self.association_generation_gate(domain);
+        let _association = gate.lock();
+        let sessions = self.sessions.lock();
+        if sessions.values().any(|session| session.includes(generation)) {
+            return false;
+        }
+        self.domain_events.unsubscribe(domain, generation);
+        true
+    }
+
+    pub(crate) fn subscribe_domain_events_for_generation(&self, domain: &str, generation: u64) -> Result<uuid::Uuid, Value> {
+        let gate = self.association_generation_gate(domain);
+        let _association = gate.lock();
+        let install = |snapshot: Result<Vec<crate::services::events::ObjectState>, StorageError>| {
+            let associations = snapshot.map_err(|error| json!({
+                "error":"association_snapshot_failed", "reason":error.to_string(),
+            }))?;
+            let apply = |state: Option<&crate::supervisor::DomainState>| {
+                let sessions = self.sessions.lock();
+                let domains = self.domains.read();
+                let entry = domains.get(domain).ok_or_else(|| json!({"error":"domain_generation_retired"}))?;
+                let (pipe, active) = if entry.instance_id == generation {
+                    (entry.pipe_tx.clone(), true)
+                } else {
+                    (entry.candidate.as_ref().filter(|c| c.instance_id == generation)
+                        .map(|c| c.pipe_tx.clone()), false)
+                };
+                let pipe = pipe.ok_or_else(|| json!({"error":"domain_generation_retired"}))?;
+                let snapshot = active.then_some(|| {
+                    let mut result = state.map_or_else(Vec::new, |state| state.port_event_snapshot(domain, generation));
+                    result.extend(sessions::snapshot(&sessions, generation));
+                    result.extend(associations);
+                    result
+                });
+                Ok(self.domain_events.subscribe(domain, generation, pipe, snapshot))
+            };
+            match self.supervisor() {
+                Some(supervisor) => supervisor.inspect_domain(domain, apply),
+                None => apply(None),
+            }
+        };
+        if !self.domain_events.is_active(domain, generation) && self.domain_instance_id(domain) == Some(generation) {
+            self.storage.with_association_snapshot(domain, install)
+        } else {
+            install(Ok(Vec::new()))
+        }
+    }
+
+    pub(crate) fn send_system_event(&self, pipe: PipeSender, message: KernelMessage) {
+        let _ = self.system_events.send((pipe, KernelToDomainFrame::Deliver(message)));
+    }
+
+    pub(crate) fn reject_candidate_registration(&self, domain: &str, generation: u64) {
+        let gate = self.registration_publication_gate(domain);
+        let _publication = gate.lock();
+        if let Some(candidate) = self.domains.write().get_mut(domain)
+            .and_then(|entry| entry.candidate.as_mut())
+            .filter(|candidate| candidate.instance_id == generation)
+        {
+            candidate.ready = false;
+        }
+    }
+
+    pub(crate) fn process_diagnostics(&self, domain: &str, generation: u64) -> Option<Arc<ProcessDiagnostics>> {
+        self.pipe_for_instance(domain, generation)?.process_diagnostics()
+    }
+
+    pub(crate) fn on_candidate_registered(&self, domain: &str, generation: u64, callback: Arc<dyn Fn() + Send + Sync>) {
+        if let Some(candidate) = self.domains.write().get_mut(domain)
+            .and_then(|entry| entry.candidate.as_mut())
+            .filter(|candidate| candidate.instance_id == generation)
+        {
+            candidate.on_registered = Some(callback);
+        }
+    }
+
+    pub(crate) fn register_handlers_for_generation(
+        &self, domain: &str, generation: u64, handlers: Handlers,
+    ) -> Result<&'static str, &'static str> {
+        let gate = self.registration_publication_gate(domain);
+        let _publication = gate.lock();
+        let mut domains = self.domains.write();
+        let entry = domains.get_mut(domain).ok_or("stale_generation_registration")?;
+        if let Some(candidate) = entry.candidate.as_mut().filter(|candidate| candidate.instance_id == generation) {
+            candidate.handlers = handlers;
+            candidate.ready = true;
+            let callback = candidate.on_registered.clone();
+            drop(domains);
+            drop(_publication);
+            if let Some(callback) = callback {
+                callback();
+            }
+            return Ok("candidate_ready");
+        }
+        if entry.instance_id != generation || entry.pipe_tx.is_none() {
+            return Err("stale_generation_registration");
+        }
+        let retained = entry.handlers.iter().filter(|(name, _)| !handlers.contains_key(*name));
+        let count = retained.clone().count() + handlers.len();
+        let bytes = retained.map(|(_, value)| value.bytes)
+            .chain(handlers.values().map(|value| value.bytes)).sum::<usize>() + 1;
+        if count > handler_contracts::MAX_HANDLERS || bytes > handler_contracts::MAX_REGISTRATION_BYTES {
+            return Err("handler_contract_limit");
+        }
+        let mut routes = self.routes.write();
+        for name in handlers.keys() {
+            routes.insert(format!("{domain}.{name}"), domain.to_owned());
+        }
+        entry.handlers.extend(handlers);
+        entry.status = DomainStatus::Active;
+        if entry.rolling_observation.is_none() {
+            self.observer.record_domain_state(domain, generation, DomainStatus::Active, None);
+        }
+        Ok("active")
+    }
+
+    pub(crate) fn unregister_handlers_for_generation(&self, domain: &str, generation: u64) -> Vec<String> {
+        let mut domains = self.domains.write();
+        let Some(entry) = domains.get_mut(domain).filter(|entry| entry.instance_id == generation) else {
+            return Vec::new();
+        };
+        let mut routes = self.routes.write();
+        entry.handlers.drain().map(|(name, _)| {
+            let target = format!("{domain}.{name}");
+            routes.remove(&target);
+            target
+        }).collect()
     }
 
     pub(crate) fn domain_routes(&self, domain: &str) -> Option<(DomainStatus, Vec<String>)> {
@@ -1110,16 +1333,6 @@ impl KernelRouter {
             .map(|contract| handler_discovery::purpose(&contract.definition).to_owned())
     }
 
-    pub(crate) fn handle_managed_pipe_line(
-        &self,
-        domain: &str,
-        generation: u64,
-        line: &str,
-        diagnostics: &ProcessDiagnostics,
-    ) {
-        self.handle_pipe_line(domain, generation, line, Some(diagnostics));
-    }
-
     /// Processes a raw JSON line from a specific process generation `instance_id` of `authenticated_domain`.
     /// Holds the per-domain serialization gate across both the `instance_id` check and frame execution,
     /// completely eliminating any TOCTOU window against `attach_domain_pipe`.
@@ -1129,7 +1342,7 @@ impl KernelRouter {
         instance_id: u64,
         raw_line: &str,
     ) {
-        self.handle_pipe_line(authenticated_domain, instance_id, raw_line, None);
+        self.handle_pipe_line(authenticated_domain, instance_id, raw_line);
     }
 
     fn handle_pipe_line(
@@ -1137,13 +1350,12 @@ impl KernelRouter {
         domain: &str,
         generation: u64,
         line: &str,
-        diagnostics: Option<&ProcessDiagnostics>,
     ) {
         let _capture = Capture::start(&self.logger);
         let gate = self.domain_gate(domain);
         let _domain_guard = gate.lock();
         if self.is_valid_instance_for_domain(domain, generation) {
-            self.handle_raw_pipe_line_inner(domain, generation, line, diagnostics);
+            self.handle_raw_pipe_line_inner(domain, generation, line);
         }
     }
 
@@ -1154,7 +1366,7 @@ impl KernelRouter {
         let _domain_guard = gate.lock();
         let instance = self.domain_instance_id(authenticated_domain).unwrap_or(0);
         if self.is_valid_instance_for_domain(authenticated_domain, instance) {
-            self.handle_raw_pipe_line_inner(authenticated_domain, instance, raw_line, None);
+            self.handle_raw_pipe_line_inner(authenticated_domain, instance, raw_line);
         }
     }
 
@@ -1163,7 +1375,6 @@ impl KernelRouter {
         authenticated_domain: &str,
         instance_id: u64,
         raw_line: &str,
-        diagnostics: Option<&ProcessDiagnostics>,
     ) {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
@@ -1171,9 +1382,12 @@ impl KernelRouter {
         }
         match serde_json::from_str::<DomainToKernelFrame>(trimmed) {
             Ok(frame) => {
-                self.handle_frame_inner(authenticated_domain, instance_id, frame, diagnostics);
+                self.handle_frame_inner(authenticated_domain, instance_id, frame);
             }
             Err(err) => {
+                if !self.admission_open() {
+                    return;
+                }
                 let msg_id = self.ledger.generate_message_id();
                 let err_data = Some(json!({
                     "error": "invalid_json_frame",
@@ -1234,7 +1448,7 @@ impl KernelRouter {
         if !self.is_valid_instance_for_domain(authenticated_domain, instance_id) {
             return None;
         }
-        self.handle_frame_inner(authenticated_domain, instance_id, frame, None)
+        self.handle_frame_inner(authenticated_domain, instance_id, frame)
     }
 
     /// Processes a structured `DomainToKernelFrame` from `authenticated_domain`.
@@ -1251,7 +1465,7 @@ impl KernelRouter {
         if !self.is_valid_instance_for_domain(authenticated_domain, instance) {
             return None;
         }
-        self.handle_frame_inner(authenticated_domain, instance, frame, None)
+        self.handle_frame_inner(authenticated_domain, instance, frame)
     }
 
     fn handle_frame_inner(
@@ -1259,15 +1473,14 @@ impl KernelRouter {
         authenticated_domain: &str,
         instance_id: u64,
         frame: DomainToKernelFrame,
-        diagnostics: Option<&ProcessDiagnostics>,
     ) -> Option<Vec<String>> {
         match frame {
             DomainToKernelFrame::Ready { .. } => None,
+            DomainToKernelFrame::Send(_) if !self.admission_open() => None,
             DomainToKernelFrame::Send(outbound) => Some(self.handle_outbound_message_inner(
                 authenticated_domain,
                 instance_id,
                 outbound,
-                diagnostics,
             )),
             DomainToKernelFrame::StreamChunk(chunk) => {
                 self.handle_stream_chunk(authenticated_domain, instance_id, chunk);
@@ -1321,7 +1534,6 @@ impl KernelRouter {
         authenticated_domain: &str,
         instance_id: u64,
         outbound: OutboundMessage,
-        diagnostics: Option<&ProcessDiagnostics>,
     ) -> Vec<String> {
         let invalid_targets = outbound.targets.is_empty();
         let invalid_field = if invalid_targets || ((outbound.session.is_some() || outbound.accepts_stream) && outbound.targets.len() != 1) {
@@ -1488,7 +1700,6 @@ impl KernelRouter {
             let delivery = outbound.delivery.unwrap_or_else(|| {
                 crate::core::protocol::DeliveryPolicy::resolve(target, &outbound.message_type)
             });
-            let builtin = if outbound.session.is_none() { target.as_str() } else { "" };
             let kernel_msg = KernelMessage {
                 session: None,
                 result_mode: Default::default(),
@@ -1532,63 +1743,6 @@ impl KernelRouter {
                     authenticated_domain,
                     KernelToDomainFrame::Receipt(record.to_receipt()),
                 );
-            } else if builtin == KERNEL_REGISTRY_TARGET {
-                self.dispatch_kernel_registry(
-                    authenticated_domain,
-                    outbound.seq,
-                    &kernel_msg,
-                    diagnostics,
-                );
-            } else if builtin == KERNEL_STORAGE_TARGET {
-                self.dispatch_kernel_storage(authenticated_domain, instance_id, outbound.seq, &kernel_msg);
-            } else if builtin == KERNEL_LOGGER_TARGET {
-                self.dispatch_kernel_logger(authenticated_domain, outbound.seq, &kernel_msg);
-            } else if builtin == KERNEL_RUNTIME_TARGET {
-                self.dispatch_kernel_runtime(authenticated_domain, outbound.seq, &kernel_msg);
-            } else if builtin == KERNEL_OBSERVER_TARGET {
-                self.dispatch_kernel_observer(authenticated_domain, outbound.seq, &kernel_msg);
-            } else if builtin == KERNEL_EVENTS_TARGET {
-                self.dispatch_kernel_events(authenticated_domain, instance_id, outbound.seq, &kernel_msg);
-            } else if builtin == KERNEL_SUPERVISOR_TARGET {
-                // The request has been authenticated and its identities allocated under
-                // the source gate. Lifecycle work may replace that very source domain;
-                // execute it outside the gate, without weakening pipe identity checks.
-                if let Some(supervisor) = self.supervisor() {
-                    let router = Arc::clone(supervisor.router());
-                    let source = authenticated_domain.to_string();
-                    let seq = outbound.seq;
-                    let request = kernel_msg.clone();
-                    if let Err(error) = self.spawn_lifecycle(move || {
-                        router.dispatch_kernel_supervisor(&source, seq, &request);
-                    })
-                    {
-                        if self.emit_kernel_internal_stages(authenticated_domain, seq, &kernel_msg)
-                        {
-                            self.complete_kernel_internal_target(authenticated_domain, &kernel_msg, ContractStatus::ExecutionFailed,
-                                Some(json!({"error":"supervisor_worker_failed","reason":error.to_string()})));
-                        }
-                    }
-                } else {
-                    self.dispatch_kernel_supervisor(
-                        authenticated_domain,
-                        outbound.seq,
-                        &kernel_msg,
-                    );
-                }
-            } else if builtin == KERNEL_TELEMETRY_TARGET
-                || builtin == "web_ui.metric_tick"
-                || (builtin.starts_with("web_ui")
-                    && (kernel_msg.message_type == "MetricTick"
-                        || kernel_msg.message_type == "StockTelemetry"
-                        || kernel_msg.message_type == "SensorTelemetry"))
-            {
-                self.dispatch_kernel_telemetry(authenticated_domain, outbound.seq, &kernel_msg);
-            } else if builtin == KERNEL_NOTIFY_TARGET
-                || builtin == "web_ui.push_alert"
-                || builtin == "web_ui"
-                || builtin.starts_with("web_ui.")
-            {
-                self.dispatch_kernel_notify(authenticated_domain, outbound.seq, &kernel_msg);
             } else {
                 self.dispatch_domain_target(
                     authenticated_domain, outbound.seq, kernel_msg, outbound.accepts_stream, outbound.session.as_ref(),
@@ -1596,1298 +1750,6 @@ impl KernelRouter {
             }
         }
         ids
-    }
-
-    /// Dispatches a message targeting `kernel.registry` (`RegisterHandlers` / `UnregisterHandlers` / `QueryHandlers`).
-    fn dispatch_kernel_registry(
-        &self,
-        source_domain: &str,
-        seq: u64,
-        msg: &KernelMessage,
-        diagnostics: Option<&ProcessDiagnostics>,
-    ) {
-        // Emit Stage 1 (Sent), Stage 2 (Received), Stage 3 (Started)
-        if !self.emit_kernel_internal_stages(source_domain, seq, msg) {
-            return;
-        }
-
-        match msg.message_type.as_str() {
-            MSG_REGISTER_HANDLERS => {
-                let handlers = match handler_contracts::compile(source_domain, &msg.params["handlers"]) {
-                    Ok(handlers) => handlers,
-                    Err(error) => {
-                        let origin = self.ledger.source_instance(&msg.message_id);
-                        if let Some(candidate) = self.domains.write().get_mut(source_domain)
-                            .and_then(|entry| entry.candidate.as_mut())
-                            .filter(|candidate| Some(candidate.instance_id) == origin)
-                        {
-                            candidate.ready = false;
-                        }
-                        if let Some(diagnostics) = diagnostics {
-                            diagnostics.record("registration", json!({"code":error["error"]}), true);
-                        }
-                        self.complete_kernel_internal_target(
-                            source_domain, msg, ContractStatus::ContractInvalid, Some(error),
-                        );
-                        return;
-                    }
-                };
-                if let Err(error) = self.storage.ensure_domain_table(source_domain) {
-                    if let Some(diagnostics) = diagnostics {
-                        diagnostics.record_error("registration", &error, true);
-                    }
-                    self.complete_kernel_internal_target(source_domain,msg,ContractStatus::ExecutionFailed,Some(json!({"error":"domain_storage_unavailable","reason":error.to_string()})));
-                    return;
-                }
-                let origin = self.ledger.source_instance(&msg.message_id);
-                let mut registered_routes: Vec<_> = handlers.keys()
-                    .map(|name| format!("{source_domain}.{name}")).collect();
-                registered_routes.sort();
-                let registered_handlers: Vec<_> = registered_routes.iter().map(|target| {
-                    let (_, name) = parse_target_address(target).unwrap();
-                    json!({
-                        "target": target, "domain": source_domain, "handler": name,
-                        "description": handlers[name].definition["purpose"],
-                    })
-                }).collect();
-                let registration = {
-                    let mut domains = self.domains.write();
-                    let entry = domains.entry(source_domain.to_string()).or_insert_with(|| DomainEntry {
-                        instance_id: self.next_instance_id.fetch_add(1, Ordering::Relaxed),
-                        status: DomainStatus::Spawning,
-                        pipe_tx: None,
-                        handlers: HashMap::new(),
-                        candidate: None,
-                        draining: Vec::new(),
-                        association_declaration: None,
-                        association_predecessor_pending: false,
-                        rolling_observation: None,
-                    });
-                    if let Some(candidate) = entry.candidate.as_mut()
-                        .filter(|candidate| Some(candidate.instance_id) == origin)
-                    {
-                        candidate.handlers = handlers;
-                        candidate.ready = true;
-                        Ok("candidate_ready")
-                    } else if origin.is_some_and(|id| id != 0 && id != entry.instance_id) {
-                        Err("stale_generation_registration")
-                    } else {
-                        let retained = entry.handlers.iter()
-                            .filter(|(name, _)| !handlers.contains_key(*name));
-                        let count = retained.clone().count() + handlers.len();
-                        let bytes = retained.map(|(_, value)| value.bytes)
-                            .chain(handlers.values().map(|value| value.bytes))
-                            .sum::<usize>() + 1;
-                        if count > handler_contracts::MAX_HANDLERS || bytes > handler_contracts::MAX_REGISTRATION_BYTES {
-                            Err("handler_contract_limit")
-                        } else {
-                            let mut routes = self.routes.write();
-                            entry.handlers.extend(handlers);
-                            entry.status = DomainStatus::Active;
-                            for target in &registered_routes {
-                                routes.insert(target.clone(), source_domain.to_string());
-                            }
-                            if entry.rolling_observation.is_none() {
-                                self.observer.record_domain_state(source_domain, entry.instance_id, DomainStatus::Active, None);
-                            }
-                            Ok("active")
-                        }
-                    }
-                };
-                let (status, data) = match registration {
-                    Ok(status) => (
-                        ContractStatus::Completed,
-                        json!({
-                            "domain": source_domain, "status": status, "registered_routes": registered_routes,
-                            "handlers": registered_handlers,
-                        }),
-                    ),
-                    Err(code) => {
-                        if let Some(diagnostics) = diagnostics {
-                            diagnostics.record("registration", json!({"code":code}), true);
-                        }
-                        (
-                            ContractStatus::ContractInvalid,
-                            handler_contracts::error(code, source_domain, None, "handlers", ""),
-                        )
-                    }
-                };
-                self.complete_kernel_internal_target(source_domain, msg, status, Some(data));
-            }
-            MSG_UNREGISTER_HANDLERS => {
-                let mut removed_routes = Vec::new();
-                {
-                    let mut domains = self.domains.write();
-                    let mut routes = self.routes.write();
-                    if let Some(entry) = domains.get_mut(source_domain) {
-                        if self
-                            .ledger
-                            .source_instance(&msg.message_id)
-                            .is_none_or(|origin| origin == 0 || origin == entry.instance_id)
-                        {
-                            for (h, _) in entry.handlers.drain() {
-                                let full_route = format!("{source_domain}.{h}");
-                                routes.remove(&full_route);
-                                removed_routes.push(full_route);
-                            }
-                        }
-                    }
-                }
-                self.complete_kernel_internal_target(
-                    source_domain,
-                    msg,
-                    ContractStatus::Completed,
-                    Some(json!({
-                        "domain": source_domain,
-                        "unregistered_routes": removed_routes,
-                    })),
-                );
-            }
-            MSG_QUERY_HANDLERS => {
-                let (status, data) = match self.query_handlers(&msg.params) {
-                    Ok(data) => (ContractStatus::Completed, data),
-                    Err(code) => (ContractStatus::ContractInvalid,
-                        json!({"error": code, "reason": handler_discovery::error_message(code)})),
-                };
-                self.complete_kernel_internal_target(
-                    source_domain, msg, status, Some(data),
-                );
-            }
-            other => {
-                self.complete_kernel_internal_target(
-                    source_domain,
-                    msg,
-                    ContractStatus::ExecutionFailed,
-                    Some(json!({
-                        "error": "unsupported_registry_message_type",
-                        "message_type": other,
-                    })),
-                );
-            }
-        }
-    }
-
-    /// Dispatches a CRUD message targeting `kernel.storage` ("Storage as Messaging").
-    fn dispatch_kernel_storage(&self, source_domain: &str, instance_id: u64, seq: u64, msg: &KernelMessage) {
-        // Emit Stage 1 (Sent), Stage 2 (Received), Stage 3 (Started)
-        if !self.emit_kernel_internal_stages(source_domain, seq, msg) {
-            return;
-        }
-
-        // C4 对象接口：虚拟路径 → 唯一 id → 平铺物理文件（内核只索引，域拿 id 引用）。
-        match msg.message_type.as_str() {
-            MSG_STORAGE_OBJECT_PUT => {
-                // 创建/覆盖：先索引、后原子替换；object_id 完全由内核分配。
-                let Some(virtual_path) = msg.params.get("virtual_path").and_then(Value::as_str)
-                else {
-                    self.complete_kernel_internal_target(
-                        source_domain,
-                        msg,
-                        ContractStatus::ContractInvalid,
-                        Some(json!({"error": "missing_virtual_path"})),
-                    );
-                    return;
-                };
-                let Some(staging_path) = msg.params.get("staging_path").and_then(Value::as_str)
-                else {
-                    self.complete_kernel_internal_target(
-                        source_domain,
-                        msg,
-                        ContractStatus::ContractInvalid,
-                        Some(json!({"error": "missing_staging_path"})),
-                    );
-                    return;
-                };
-                let result = self
-                    .object_hub
-                    .lock()
-                    .put(source_domain, virtual_path, staging_path);
-                match result {
-                    Ok(file) => self.complete_kernel_internal_target(
-                        source_domain,
-                        msg,
-                        ContractStatus::Completed,
-                        Some(file_object_json(&file)),
-                    ),
-                    Err(error) => self.complete_kernel_internal_target(
-                        source_domain,
-                        msg,
-                        ContractStatus::ExecutionFailed,
-                        Some(json!({"error": "object_put_failed", "reason": error})),
-                    ),
-                }
-            }
-            MSG_STORAGE_OBJECT_GET => {
-                // 跨域读取：owner 缺省为调用域。
-                let Some(virtual_path) = msg.params.get("virtual_path").and_then(Value::as_str)
-                else {
-                    self.complete_kernel_internal_target(
-                        source_domain,
-                        msg,
-                        ContractStatus::ContractInvalid,
-                        Some(json!({"error": "missing_virtual_path"})),
-                    );
-                    return;
-                };
-                let owner = msg
-                    .params
-                    .get("owner")
-                    .and_then(Value::as_str)
-                    .unwrap_or(source_domain);
-                let outcome = self.object_hub.lock().get(owner, virtual_path);
-                match outcome {
-                    GetOutcome::Found(file) => self.complete_kernel_internal_target(
-                        source_domain,
-                        msg,
-                        ContractStatus::Completed,
-                        Some(file_object_json(&file)),
-                    ),
-                    GetOutcome::FileMissing => self.complete_kernel_internal_target(
-                        source_domain,
-                        msg,
-                        ContractStatus::ExecutionFailed,
-                        Some(json!({"error": "object_file_missing"})),
-                    ),
-                    GetOutcome::Unknown => self.complete_kernel_internal_target(
-                        source_domain,
-                        msg,
-                        ContractStatus::ExecutionFailed,
-                        Some(json!({"error": "object_not_found"})),
-                    ),
-                }
-            }
-            MSG_STORAGE_OBJECT_DELETE => {
-                // 跨域删除允许；删除对象 = 删物理文件 + 删索引行，幂等。
-                let Some(virtual_path) = msg.params.get("virtual_path").and_then(Value::as_str)
-                else {
-                    self.complete_kernel_internal_target(
-                        source_domain,
-                        msg,
-                        ContractStatus::ContractInvalid,
-                        Some(json!({"error": "missing_virtual_path"})),
-                    );
-                    return;
-                };
-                let owner = msg
-                    .params
-                    .get("owner")
-                    .and_then(Value::as_str)
-                    .unwrap_or(source_domain);
-                let outcome = self.object_hub.lock().delete(owner, virtual_path);
-                match outcome {
-                    DeleteOutcome::Deleted => self.complete_kernel_internal_target(
-                        source_domain,
-                        msg,
-                        ContractStatus::Completed,
-                        Some(json!({"deleted": true})),
-                    ),
-                    DeleteOutcome::Unknown => self.complete_kernel_internal_target(
-                        source_domain,
-                        msg,
-                        ContractStatus::Completed,
-                        Some(json!({"deleted": false, "reason": "object_not_found"})),
-                    ),
-                    DeleteOutcome::UnlinkFailed(reason) => self.complete_kernel_internal_target(
-                        source_domain,
-                        msg,
-                        ContractStatus::ExecutionFailed,
-                        Some(json!({"error": "object_unlink_failed", "reason": reason})),
-                    ),
-                }
-            }
-            MSG_STORAGE_OBJECT_LIST => {
-                let owner = msg
-                    .params
-                    .get("owner")
-                    .and_then(Value::as_str)
-                    .unwrap_or(source_domain);
-                let objects: Vec<_> = self
-                    .object_hub
-                    .lock()
-                    .list(owner)
-                    .into_iter()
-                    .map(|file| file_object_json(&file))
-                    .collect();
-                self.complete_kernel_internal_target(
-                    source_domain,
-                    msg,
-                    ContractStatus::Completed,
-                    Some(json!({"objects": objects})),
-                );
-            }
-            _ => {
-                let (current_generation, declaration) = self
-                    .domains
-                    .read()
-                    .get(source_domain)
-                    .map(|entry| {
-                        let current = entry.instance_id == instance_id;
-                        let declaration = match entry.candidate.as_ref().filter(|c| c.instance_id == instance_id) {
-                            Some(candidate) => candidate.association_declaration.clone(),
-                            None => entry.association_declaration.clone(),
-                        };
-                        (current, declaration)
-                    })
-                    .unwrap_or_default();
-                let binding_context = AssociationWriteContext {
-                    current_generation,
-                    declaration: declaration.as_deref(),
-                };
-                match self.storage.execute_message_for_generation(msg, binding_context) {
-                    Ok(result_data) => {
-                        self.complete_kernel_internal_target(
-                            source_domain,
-                            msg,
-                            ContractStatus::Completed,
-                            Some(result_data),
-                        );
-                    }
-                    Err(err) => {
-                        let (status, code) = match err {
-                            StorageError::InvalidStorageQuery(_) => (ContractStatus::ContractInvalid, "invalid_storage_query"),
-                            StorageError::InvalidAssociation(_) => (ContractStatus::ContractInvalid, "invalid_storage_association"),
-                            StorageError::AssociationRejected { code, .. } => (ContractStatus::ExecutionFailed, code),
-                            StorageError::ResourceExhausted(_) => (ContractStatus::ExecutionFailed, "resource_exhausted"),
-                            _ => (ContractStatus::ExecutionFailed, "storage_execution_failed"),
-                        };
-                        self.complete_kernel_internal_target(
-                            source_domain,
-                            msg,
-                            status,
-                            Some(json!({"error": code, "reason": err.to_string()})),
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    /// Dispatches a log or progress query message targeting `kernel.logger`.
-    fn dispatch_kernel_logger(&self, source_domain: &str, seq: u64, msg: &KernelMessage) {
-        if !self.emit_kernel_internal_stages(source_domain, seq, msg) {
-            return;
-        }
-
-        match msg.message_type.as_str() {
-            MSG_SUBSCRIBE_LOGS => {
-                let level = msg.params.get("level").and_then(Value::as_str);
-                let filter_domain = msg
-                    .params
-                    .get("source_domain")
-                    .or_else(|| msg.params.get("domain"))
-                    .and_then(Value::as_str);
-                let filter = LogSubscriptionFilter::new(level, filter_domain);
-                self.log_subscribers
-                    .write()
-                    .insert(self.subscription_key(source_domain, msg), filter);
-
-                self.complete_kernel_internal_target(
-                    source_domain,
-                    msg,
-                    ContractStatus::Completed,
-                    Some(json!({
-                        "status": "subscribed",
-                        "target": KERNEL_LOGGER_TARGET,
-                    })),
-                );
-            }
-            MSG_UNSUBSCRIBE_LOGS => {
-                self.log_subscribers
-                    .write()
-                    .remove(&self.subscription_key(source_domain, msg));
-                self.complete_kernel_internal_target(
-                    source_domain,
-                    msg,
-                    ContractStatus::Completed,
-                    Some(json!({
-                        "status": "unsubscribed",
-                        "target": KERNEL_LOGGER_TARGET,
-                    })),
-                );
-            }
-            MSG_QUERY_LOGS => {
-                if msg.params.get("relation").is_some() {
-                    let (status, result) = match self.logger.query_relations(&msg.params) {
-                        Ok(result) => (ContractStatus::Completed, result),
-                        Err(error @ StorageError::InvalidLogQuery(_)) => (
-                            ContractStatus::ContractInvalid, json!({"error":"invalid_log_query","reason":error.to_string()}),
-                        ),
-                        Err(error) => (
-                            ContractStatus::ExecutionFailed, json!({"error":"query_logs_failed","reason":error.to_string()}),
-                        ),
-                    };
-                    self.complete_kernel_internal_target(source_domain, msg, status, Some(result));
-                    return;
-                }
-                let query = match LogQuery::from_params(&msg.params) {
-                    Ok(query) => query,
-                    Err(error) => {
-                        self.complete_kernel_internal_target(
-                            source_domain,
-                            msg,
-                            ContractStatus::ContractInvalid,
-                            Some(json!({"error":"invalid_log_query","reason":error.to_string()})),
-                        );
-                        return;
-                    }
-                };
-                match self.logger.query_logs_page(&query) {
-                    Ok(page) => {
-                        let related = query.message_id.is_some() || query.logical_id.is_some()
-                            || query.period_instance.is_some() || query.source_route.is_some()
-                            || query.producer_route.is_some() || query.status.is_some()
-                            || query.source_generation.is_some() || query.producer_generation.is_some()
-                            || query.execution_generation.is_some();
-                        let mut meta = json!({});
-                        if related {
-                            match self.logger.unknown_period_ends(&page, self.ledger.instance_id()) {
-                                Ok(unknown) => meta = json!({
-                                    "coverage":"observed", "records_missed":self.logger.missed(),
-                                    "period_ends_unknown":unknown,
-                                }),
-                                Err(error) => {
-                                    self.complete_kernel_internal_target(source_domain, msg,
-                                        ContractStatus::ExecutionFailed, Some(json!({
-                                            "error":"query_logs_failed","reason":error.to_string(),
-                                        })));
-                                    return;
-                                }
-                            }
-                        }
-                        meta["logs"] = json!(page.logs);
-                        meta["total"] = json!(page.total);
-                        meta["has_more"] = json!(page.has_more);
-                        meta["next_before_id"] = json!(page.next_before_id);
-                        self.complete_kernel_internal_target(source_domain, msg, ContractStatus::Completed, Some(meta));
-                    }
-                    Err(err) => {
-                        self.complete_kernel_internal_target(
-                            source_domain,
-                            msg,
-                            ContractStatus::ExecutionFailed,
-                            Some(json!({
-                                "error": "query_logs_failed",
-                                "reason": err.to_string(),
-                            })),
-                        );
-                    }
-                }
-            }
-            MSG_QUERY_PROGRESS => {
-                let active = self.logger.active_progress();
-                let count = active.len();
-                self.complete_kernel_internal_target(
-                    source_domain,
-                    msg,
-                    ContractStatus::Completed,
-                    Some(json!({
-                        "progress": active,
-                        "count": count,
-                    })),
-                );
-            }
-            other => {
-                self.complete_kernel_internal_target(
-                    source_domain,
-                    msg,
-                    ContractStatus::ExecutionFailed,
-                    Some(json!({
-                        "error": "unsupported_logger_message_type",
-                        "message_type": other,
-                    })),
-                );
-            }
-        }
-    }
-
-    /// Dispatches a high-frequency metric/telemetry stream targeting `kernel.telemetry`.
-    fn dispatch_kernel_telemetry(&self, source_domain: &str, seq: u64, msg: &KernelMessage) {
-        if !self.emit_kernel_internal_stages(source_domain, seq, msg) {
-            return;
-        }
-
-        match msg.message_type.as_str() {
-            MSG_SUBSCRIBE_TELEMETRY => {
-                self.telemetry_subscribers
-                    .write()
-                    .insert(self.subscription_key(source_domain, msg));
-                self.complete_kernel_internal_target(
-                    source_domain,
-                    msg,
-                    ContractStatus::Completed,
-                    Some(json!({
-                        "status": "subscribed",
-                        "target": KERNEL_TELEMETRY_TARGET,
-                    })),
-                );
-            }
-            MSG_UNSUBSCRIBE_TELEMETRY => {
-                self.telemetry_subscribers
-                    .write()
-                    .remove(&self.subscription_key(source_domain, msg));
-                self.complete_kernel_internal_target(
-                    source_domain,
-                    msg,
-                    ContractStatus::Completed,
-                    Some(json!({
-                        "status": "unsubscribed",
-                        "target": KERNEL_TELEMETRY_TARGET,
-                    })),
-                );
-            }
-            _ => {
-                self.push_ui_inbox(msg.clone());
-
-                let subs: Vec<String> = self.telemetry_subscribers.read().iter().cloned().collect();
-                if !subs.is_empty() {
-                    static COUNTER: AtomicU64 = AtomicU64::new(1);
-                    let telem_data =
-                        if msg.data.is_object() && !msg.data.as_object().unwrap().is_empty() {
-                            let mut d = msg.data.clone();
-                            if let Some(obj) = d.as_object_mut() {
-                                obj.entry("metric_name".to_string())
-                                    .or_insert_with(|| json!(msg.message_type));
-                                obj.entry("source_domain".to_string())
-                                    .or_insert_with(|| json!(source_domain));
-                            }
-                            d
-                        } else {
-                            json!({
-                                "metric_name": msg.message_type,
-                                "source_domain": source_domain,
-                                "params": msg.params,
-                                "data": msg.data,
-                            })
-                        };
-                    for sub_domain in subs {
-                        let now = now_millis();
-                        let sub_id = COUNTER.fetch_add(1, Ordering::Relaxed);
-                        let event_msg = KernelMessage {
-                            session: None,
-                            result_mode: Default::default(),
-                            logical_id: format!("sys_telem_{}_{}", now, sub_id),
-                            message_id: format!("sys_telem_{}_{}", now, sub_id),
-                            source_domain: source_domain.to_string(),
-                            target: KERNEL_TELEMETRY_TARGET.to_string(),
-                            targets: vec![KERNEL_TELEMETRY_TARGET.to_string()],
-                            message_type: MSG_SYSTEM_TELEMETRY_EVENT.to_string(),
-                            delivery: DeliveryPolicy::Ephemeral,
-                            params: msg.params.clone(),
-                            timestamp: now,
-                            data: telem_data.clone(),
-                        };
-                        if let Some(tx) = generation_pipe(&self.domains, &sub_domain) {
-                            let _ = self.system_events.send((tx, KernelToDomainFrame::Deliver(event_msg)));
-                        }
-                    }
-                }
-
-                self.complete_kernel_internal_target(
-                    source_domain,
-                    msg,
-                    ContractStatus::Completed,
-                    Some(json!({
-                        "status": "recorded",
-                        "telemetry_type": msg.message_type,
-                        "source": source_domain,
-                    })),
-                );
-            }
-        }
-    }
-
-    /// Dispatches an asynchronous system notification or alert targeting `kernel.notify`.
-    fn dispatch_kernel_notify(&self, source_domain: &str, seq: u64, msg: &KernelMessage) {
-        if !self.emit_kernel_internal_stages(source_domain, seq, msg) {
-            return;
-        }
-
-        match msg.message_type.as_str() {
-            MSG_SUBSCRIBE_NOTIFY => {
-                self.notify_subscribers
-                    .write()
-                    .insert(self.subscription_key(source_domain, msg));
-                self.complete_kernel_internal_target(
-                    source_domain,
-                    msg,
-                    ContractStatus::Completed,
-                    Some(json!({
-                        "status": "subscribed",
-                        "target": KERNEL_NOTIFY_TARGET,
-                    })),
-                );
-            }
-            MSG_UNSUBSCRIBE_NOTIFY => {
-                self.notify_subscribers
-                    .write()
-                    .remove(&self.subscription_key(source_domain, msg));
-                self.complete_kernel_internal_target(
-                    source_domain,
-                    msg,
-                    ContractStatus::Completed,
-                    Some(json!({
-                        "status": "unsubscribed",
-                        "target": KERNEL_NOTIFY_TARGET,
-                    })),
-                );
-            }
-            _ => {
-                self.push_ui_inbox(msg.clone());
-
-                let severity = msg
-                    .params
-                    .get("severity")
-                    .or_else(|| msg.params.get("level"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("info");
-
-                let text = msg
-                    .data
-                    .get("text")
-                    .or_else(|| msg.data.get("greeting"))
-                    .or_else(|| msg.data.get("message"))
-                    .and_then(Value::as_str)
-                    .unwrap_or(&msg.message_type);
-
-                match severity.to_lowercase().as_str() {
-                    "warn" | "warning" => self.logger.warning("NOTIFY", source_domain, text),
-                    "error" | "critical" => self.logger.error("NOTIFY", source_domain, text),
-                    _ => self.logger.info("NOTIFY", source_domain, text),
-                }
-
-                let subs: Vec<String> = self.notify_subscribers.read().iter().cloned().collect();
-                if !subs.is_empty() {
-                    static COUNTER: AtomicU64 = AtomicU64::new(1);
-                    let alert_data = json!({
-                        "notification_type": msg.message_type,
-                        "source_domain": source_domain,
-                        "severity": severity,
-                        "message": text,
-                        "details": msg.data,
-                        "params": msg.params,
-                    });
-                    for sub_domain in subs {
-                        let now = now_millis();
-                        let sub_id = COUNTER.fetch_add(1, Ordering::Relaxed);
-                        let event_msg = KernelMessage {
-                            session: None,
-                            result_mode: Default::default(),
-                            logical_id: format!("sys_notify_{}_{}", now, sub_id),
-                            message_id: format!("sys_notify_{}_{}", now, sub_id),
-                            source_domain: source_domain.to_string(),
-                            target: KERNEL_NOTIFY_TARGET.to_string(),
-                            targets: vec![KERNEL_NOTIFY_TARGET.to_string()],
-                            message_type: MSG_SYSTEM_NOTIFY_EVENT.to_string(),
-                            delivery: DeliveryPolicy::Ephemeral,
-                            params: msg.params.clone(),
-                            timestamp: now,
-                            data: alert_data.clone(),
-                        };
-                        if let Some(tx) = generation_pipe(&self.domains, &sub_domain) {
-                            let _ = self.system_events.send((tx, KernelToDomainFrame::Deliver(event_msg)));
-                        }
-                    }
-                }
-
-                self.complete_kernel_internal_target(
-                    source_domain,
-                    msg,
-                    ContractStatus::Completed,
-                    Some(json!({
-                        "status": "delivered",
-                        "notification_type": msg.message_type,
-                        "source": source_domain,
-                    })),
-                );
-            }
-        }
-    }
-
-    /// Dispatches a domain assembly query message targeting `kernel.runtime`.
-    fn dispatch_kernel_runtime(&self, source_domain: &str, seq: u64, msg: &KernelMessage) {
-        if !self.emit_kernel_internal_stages(source_domain, seq, msg) {
-            return;
-        }
-
-        match msg.message_type.as_str() {
-            MSG_QUERY_RUNTIME | MSG_QUERY_DOMAIN_ASSEMBLY => {}
-            _ => {
-                self.complete_kernel_internal_target(
-                    source_domain,
-                    msg,
-                    ContractStatus::ContractInvalid,
-                    Some(json!({
-                        "error": "unknown_message_type",
-                        "reason": format!("kernel.runtime does not support {}", msg.message_type),
-                    })),
-                );
-                return;
-            }
-        }
-
-        let target_domain = msg
-            .params
-            .get("domain")
-            .or_else(|| msg.params.get("domain_id"))
-            .or_else(|| msg.data.get("domain"))
-            .or_else(|| msg.data.get("domain_id"))
-            .and_then(Value::as_str);
-
-        let ids: Vec<_> = match target_domain {
-            Some(id) => vec![id.to_owned()],
-            None => self.domains.read().keys().cloned().collect(),
-        };
-        let supervisor = self.supervisor();
-        let mut domain_list = Vec::new();
-        for id in ids {
-            let read = |state: Option<&crate::supervisor::DomainState>| {
-                let (status, instance_id, handlers) = {
-                    let domains = self.domains.read();
-                    let entry = domains.get(&id)?;
-                    let handlers: HashMap<_, _> = entry.handlers.iter().map(|(name, contract)| {
-                        (name.clone(), handler_discovery::purpose(&contract.definition).to_owned())
-                    }).collect();
-                    (entry.status, entry.instance_id, handlers)
-                };
-                let mut routes: Vec<_> = handlers.keys().map(|h| format!("{id}.{h}")).collect();
-                routes.sort();
-                let process = match state {
-                    Some(state) => {
-                        let spec = state.spec();
-                        json!({
-                            "pid": state.pid(),
-                            "command": spec.command,
-                            "args": spec.args,
-                            "working_dir": spec.working_dir,
-                            "ports": spec.ports,
-                            "active_managed_ports": if status == DomainStatus::Active {
-                                state.active_managed_ports(instance_id)
-                            } else {
-                                Vec::new()
-                            },
-                            "windows_job": spec.windows_job,
-                            "auto_restart": spec.auto_restart,
-                            "max_restarts": spec.max_restarts,
-                            "restart_delay_ms": spec.restart_delay_ms,
-                            "restart_count": state.restart_count(),
-                            "is_stopped": state.stopped(),
-                        })
-                    }
-                    None if supervisor.is_some() => json!({"pid": null, "in_process": true}),
-                    None => Value::Null,
-                };
-                Some(json!({
-                    "domain_id": id,
-                    "status": format!("{status:?}"),
-                    "instance_id": instance_id,
-                    "routes": routes,
-                    "handlers": handlers,
-                    "process": process,
-                }))
-            };
-            let snapshot = match &supervisor {
-                Some(supervisor) => supervisor.inspect_domain(&id, read),
-                None => read(None),
-            };
-            domain_list.extend(snapshot);
-        }
-        // Receipt publication reads domains again. A queued registration writer
-        // makes a recursive read block forever while this snapshot owns the lock.
-        domain_list.sort_by(|a, b| a["domain_id"].as_str().cmp(&b["domain_id"].as_str()));
-
-        let single_domain = if domain_list.len() == 1 && target_domain.is_some() {
-            Some(domain_list[0].clone())
-        } else {
-            None
-        };
-
-        let response_data = json!({
-            "count": domain_list.len(),
-            "domains": domain_list,
-            "domain": single_domain,
-            "ledger": self.ledger.retention_counts(),
-            "observations": {"dropped_total": self.observer.dropped_total()},
-            "logging": {"persistence_error":self.logger.persistence_error(), "records_missed":self.logger.missed()},
-        });
-
-        self.complete_kernel_internal_target(
-            source_domain,
-            msg,
-            ContractStatus::Completed,
-            Some(response_data),
-        );
-    }
-
-    fn dispatch_kernel_events(
-        &self,
-        domain: &str,
-        instance: u64,
-        seq: u64,
-        msg: &KernelMessage,
-    ) {
-        if !self.emit_kernel_internal_stages(domain, seq, msg) {
-            return;
-        }
-
-        let association_snapshot = |snapshot: Result<Vec<crate::services::events::ObjectState>, StorageError>| {
-            let associations = snapshot.map_err(|error| json!({
-                "error":"association_snapshot_failed", "reason":error.to_string()
-            }))?;
-            let apply = |state: Option<&crate::supervisor::DomainState>| {
-                let sessions = self.sessions.lock();
-                match msg.message_type.as_str() {
-                    MSG_SUBSCRIBE_DOMAIN_EVENTS => {
-                        // Frame authentication and this dispatch share the domain gate with cutover.
-                        let (pipe, pending) = {
-                            let domains = self.domains.read();
-                            let entry = &domains[domain];
-                            if entry.instance_id == instance {
-                                (entry.pipe_tx.clone(), false)
-                            } else {
-                                let candidate = entry.candidate.as_ref().filter(|c| c.instance_id == instance);
-                                (candidate.map(|c| c.pipe_tx.clone()), true)
-                            }
-                        };
-                        if let Some(pipe) = pipe {
-                            let snapshot = (!pending).then_some(|| {
-                                let mut result = state.map_or_else(Vec::new, |state| state.port_event_snapshot(domain, instance));
-                                result.extend(sessions::snapshot(&sessions, instance));
-                                result.extend(associations);
-                                result
-                            });
-                            let id = self.domain_events.subscribe(domain, instance, pipe, snapshot);
-                            Ok(json!({"target": KERNEL_EVENTS_TARGET, "status": "subscribed", "subscription_id": id}))
-                        } else {
-                            Err(json!({"error":"domain_generation_retired"}))
-                        }
-                    }
-                    MSG_UNSUBSCRIBE_DOMAIN_EVENTS => {
-                        if sessions.values().any(|session| session.includes(instance)) {
-                            Err(json!({"error":"domain_has_sessions"}))
-                        } else {
-                            self.domain_events.unsubscribe(domain, instance);
-                            Ok(json!({"target": KERNEL_EVENTS_TARGET, "status": "unsubscribed"}))
-                        }
-                    }
-                    _ => Err(json!({"error":"unknown_message_type"})),
-                }
-            };
-            // Read Storage before either of these existing runtime locks.
-            match self.supervisor() {
-                Some(supervisor) => supervisor.inspect_domain(domain, apply),
-                None => apply(None),
-            }
-        };
-        let first_live_subscription = msg.message_type == MSG_SUBSCRIBE_DOMAIN_EVENTS
-            && !self.domain_events.is_active(domain, instance)
-            && self.domains.read().get(domain).is_some_and(|entry| entry.instance_id == instance);
-        let result = if first_live_subscription {
-            self.storage.with_association_snapshot(domain, association_snapshot)
-        } else {
-            association_snapshot(Ok(Vec::new()))
-        };
-        let (status, data) = match result {
-            Ok(data) => (ContractStatus::Completed, data),
-            Err(error) => (ContractStatus::ExecutionFailed, error),
-        };
-        self.complete_kernel_internal_target(domain, msg, status, Some(data));
-    }
-
-    /// Dispatches a message lifecycle observation message targeting `kernel.observer`.
-    fn dispatch_kernel_observer(&self, source_domain: &str, seq: u64, msg: &KernelMessage) {
-        if !self.emit_kernel_internal_stages(source_domain, seq, msg) {
-            return;
-        }
-
-        match msg.message_type.as_str() {
-            MSG_SUBSCRIBE_OBSERVER => {
-                self.observer_subscribers
-                    .write()
-                    .insert(self.subscription_key(source_domain, msg));
-                let event = self.observer.domain_state_snapshot();
-                self.send_to_instance(
-                    source_domain,
-                    self.ledger.source_instance(&msg.message_id),
-                    KernelToDomainFrame::Deliver(KernelMessage {
-                        session: None,
-                        result_mode: Default::default(),
-                        logical_id: String::new(),
-                        message_id: format!(
-                            "state_{}",
-                            event.details.as_ref().unwrap()["revision"]
-                        ),
-                        source_domain: "kernel".into(),
-                        target: KERNEL_OBSERVER_TARGET.into(),
-                        targets: vec![KERNEL_OBSERVER_TARGET.into()],
-                        message_type: MSG_SYSTEM_OBSERVER_EVENT.into(),
-                        delivery: DeliveryPolicy::Ephemeral,
-                        params: json!({}),
-                        timestamp: event.timestamp,
-                        data: serde_json::to_value(event).unwrap(),
-                    }),
-                );
-                self.complete_kernel_internal_target(
-                    source_domain,
-                    msg,
-                    ContractStatus::Completed,
-                    Some(json!({
-                        "status": "subscribed",
-                        "target": KERNEL_OBSERVER_TARGET,
-                    })),
-                );
-            }
-            MSG_UNSUBSCRIBE_OBSERVER => {
-                self.observer_subscribers
-                    .write()
-                    .remove(&self.subscription_key(source_domain, msg));
-                self.complete_kernel_internal_target(
-                    source_domain,
-                    msg,
-                    ContractStatus::Completed,
-                    Some(json!({
-                        "status": "unsubscribed",
-                        "target": KERNEL_OBSERVER_TARGET,
-                    })),
-                );
-            }
-            MSG_QUERY_OBSERVER | _ => {
-                let msg_id_filter = msg.params.get("message_id").and_then(Value::as_str);
-                let target_filter = msg.params.get("target").and_then(Value::as_str);
-                let source_filter = msg.params.get("source_domain").and_then(Value::as_str);
-                // 上限必须收敛：观察历史本身接近 16MiB 帧上限，无界 limit 会把回复撑爆成传输失败。
-                let limit = msg
-                    .params
-                    .get("limit")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(100)
-                    .min(OBSERVER_QUERY_LIMIT_MAX) as usize;
-
-                let all_events = self.observer.snapshot();
-                let mut filtered: Vec<ObservationEvent> = all_events
-                    .into_iter()
-                    .filter(|e| {
-                        if let Some(mid) = msg_id_filter {
-                            if e.message_id != mid {
-                                return false;
-                            }
-                        }
-                        if let Some(tf) = target_filter {
-                            if e.target != tf {
-                                return false;
-                            }
-                        }
-                        if let Some(sf) = source_filter {
-                            if e.source_domain != sf {
-                                return false;
-                            }
-                        }
-                        true
-                    })
-                    .collect();
-
-                if filtered.len() > limit {
-                    filtered = filtered.split_off(filtered.len() - limit);
-                }
-
-                self.complete_kernel_internal_target(
-                    source_domain,
-                    msg,
-                    ContractStatus::Completed,
-                    Some(json!({
-                        "count": filtered.len(),
-                        "events": filtered,
-                    })),
-                );
-            }
-        }
-    }
-
-    /// Dispatches a process lifecycle management message targeting `kernel.supervisor`.
-    fn dispatch_kernel_supervisor(&self, source_domain: &str, seq: u64, msg: &KernelMessage) {
-        let _capture = Capture::start(&self.logger);
-        if !self.emit_kernel_internal_stages(source_domain, seq, msg) {
-            return;
-        }
-
-        let sup = match self.supervisor() {
-            Some(s) => s,
-            None => {
-                self.complete_kernel_internal_target(
-                    source_domain,
-                    msg,
-                    ContractStatus::ExecutionFailed,
-                    Some(json!({
-                        "error": "supervisor_unavailable",
-                        "reason": "Kernel supervisor component is not attached",
-                    })),
-                );
-                return;
-            }
-        };
-
-        let target_domain = msg
-            .params
-            .get("domain")
-            .or_else(|| msg.params.get("domain_id"))
-            .or_else(|| msg.data.get("domain"))
-            .or_else(|| msg.data.get("domain_id"))
-            .and_then(Value::as_str);
-
-        let operation = match msg.message_type.as_str() {
-            MSG_START_DOMAIN => "start",
-            MSG_STOP_DOMAIN => "stop",
-            MSG_RESTART_DOMAIN => "restart",
-            _ => "update",
-        };
-        let diagnostics = ProcessDiagnostics::operation(self.logger(), operation, target_domain);
-        let failure = |stage, error: &crate::supervisor::SupervisorError| {
-            if !diagnostics.has_fault() {
-                diagnostics.record_error(stage, error, true);
-            }
-            diagnostics.receipt(false)
-        };
-
-        match msg.message_type.as_str() {
-            MSG_START_DOMAIN => {
-                let domain_id = match target_domain {
-                    Some(d) => d,
-                    None => {
-                        self.complete_kernel_internal_target(
-                            source_domain,
-                            msg,
-                            ContractStatus::ExecutionFailed,
-                            Some({
-                                diagnostics.record("validation", json!({"message":"domain parameter required"}), true);
-                                json!({"error":"missing_domain","reason":"domain parameter required","diagnostics":diagnostics.receipt(false)})
-                            }),
-                        );
-                        return;
-                    }
-                };
-
-                let spec_val = msg.params.get("spec").or_else(|| msg.data.get("spec"));
-                let res = if let Some(sv) = spec_val {
-                    match serde_json::from_value::<crate::supervisor::DomainProcessSpec>(sv.clone())
-                    {
-                        Ok(mut spec) => {
-                            spec.domain_id = domain_id.to_string();
-                            sup.start_operation(spec, &diagnostics)
-                        }
-                        Err(_) => {
-                            self.complete_kernel_internal_target(
-                                source_domain,
-                                msg,
-                                ContractStatus::ExecutionFailed,
-                                Some({
-                                    diagnostics.record("validation", json!({"message":"invalid process specification"}), true);
-                                    json!({"error":"invalid_spec","reason":"invalid process specification","diagnostics":diagnostics.receipt(false)})
-                                }),
-                            );
-                            return;
-                        }
-                    }
-                } else {
-                    sup.respawn_operation(domain_id, &diagnostics)
-                };
-
-                match res {
-                    Ok(pid) => {
-                        let mut data = json!({ "domain_id": domain_id, "pid": pid, "status": "started", "operation_id":diagnostics.id });
-                        if spec_val.is_some() && sup.persists_assembly() {
-                            data["assembly_status"] = json!("pending");
-                        }
-                        self.complete_kernel_internal_target(
-                            source_domain,
-                            msg,
-                            ContractStatus::Completed,
-                            Some(data),
-                        );
-                    }
-                    Err(e) => {
-                        self.complete_kernel_internal_target(
-                            source_domain,
-                            msg,
-                            ContractStatus::ExecutionFailed,
-                            Some(json!({ "error": e.assembly_code().unwrap_or("spawn_failed"), "reason": e.to_string(), "diagnostics":failure("start", &e) })),
-                        );
-                    }
-                }
-            }
-            MSG_STOP_DOMAIN => {
-                let domain_id = match target_domain {
-                    Some(d) => d,
-                    None => {
-                        self.complete_kernel_internal_target(
-                            source_domain,
-                            msg,
-                            ContractStatus::ExecutionFailed,
-                            Some({
-                                diagnostics.record("validation", json!({"message":"domain parameter required"}), true);
-                                json!({"error":"missing_domain","reason":"domain parameter required","diagnostics":diagnostics.receipt(false)})
-                            }),
-                        );
-                        return;
-                    }
-                };
-                let stopped = sup.stop_operation(domain_id, &diagnostics);
-                let mut data =
-                    json!({"domain_id":domain_id,"status":"stopped","was_running":stopped,"operation_id":diagnostics.id});
-                if diagnostics.has_fault() {
-                    data["diagnostics"] = diagnostics.receipt(false);
-                }
-                self.complete_kernel_internal_target(
-                    source_domain,
-                    msg,
-                    ContractStatus::Completed,
-                    Some(data),
-                );
-            }
-            MSG_RESTART_DOMAIN => {
-                let domain_id = match target_domain {
-                    Some(d) => d,
-                    None => {
-                        self.complete_kernel_internal_target(
-                            source_domain,
-                            msg,
-                            ContractStatus::ExecutionFailed,
-                            Some({
-                                diagnostics.record("validation", json!({"message":"domain parameter required"}), true);
-                                json!({"error":"missing_domain","reason":"domain parameter required","diagnostics":diagnostics.receipt(false)})
-                            }),
-                        );
-                        return;
-                    }
-                };
-                match sup.respawn_operation(domain_id, &diagnostics) {
-                    Ok(pid) => {
-                        self.complete_kernel_internal_target(
-                            source_domain,
-                            msg,
-                            ContractStatus::Completed,
-                            Some(json!({ "domain_id": domain_id, "pid": pid, "status": "restarted", "operation_id":diagnostics.id })),
-                        );
-                    }
-                    Err(e) => {
-                        self.complete_kernel_internal_target(
-                            source_domain,
-                            msg,
-                            ContractStatus::ExecutionFailed,
-                            Some(json!({ "error": e.assembly_code().unwrap_or("restart_failed"), "reason": e.to_string(), "diagnostics":failure("restart", &e) })),
-                        );
-                    }
-                }
-            }
-            MSG_UPDATE_DOMAIN => {
-                let domain_id = match target_domain {
-                    Some(d) => d,
-                    None => {
-                        self.complete_kernel_internal_target(
-                            source_domain,
-                            msg,
-                            ContractStatus::ExecutionFailed,
-                            Some({
-                                diagnostics.record("validation", json!({"message":"domain parameter required"}), true);
-                                json!({"error":"missing_domain","reason":"domain parameter required","diagnostics":diagnostics.receipt(false)})
-                            }),
-                        );
-                        return;
-                    }
-                };
-
-                let spec_val = msg.params.get("spec").or_else(|| msg.data.get("spec"));
-                let new_spec = if let Some(sv) = spec_val {
-                    match serde_json::from_value::<crate::supervisor::DomainProcessSpec>(sv.clone())
-                    {
-                        Ok(mut spec) => {
-                            spec.domain_id = domain_id.to_string();
-                            Some(spec)
-                        }
-                        Err(_) => {
-                            self.complete_kernel_internal_target(
-                                source_domain,
-                                msg,
-                                ContractStatus::ExecutionFailed,
-                                Some({
-                                    diagnostics.record("validation", json!({"message":"invalid process specification"}), true);
-                                    json!({"error":"invalid_spec","reason":"invalid process specification","diagnostics":diagnostics.receipt(false)})
-                                }),
-                            );
-                            return;
-                        }
-                    }
-                } else {
-                    None
-                };
-
-                let timeout_ms = msg
-                    .params
-                    .get("timeout_ms")
-                    .or_else(|| msg.data.get("timeout_ms"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(5000);
-                match sup.update_operation(
-                    domain_id,
-                    new_spec,
-                    Duration::from_millis(timeout_ms),
-                    &diagnostics,
-                ) {
-                    Ok(update_res) => {
-                        let mut data = json!({
-                            "domain_id": update_res.domain_id,
-                            "new_pid": update_res.new_pid,
-                            "old_pid": update_res.old_pid,
-                            "instance_id": update_res.instance_id,
-                            "status": update_res.status,
-                            "operation_id": diagnostics.id,
-                        });
-                        if !update_res.association_warnings.is_empty() {
-                            data["association_warnings"] = json!(update_res.association_warnings);
-                        }
-                        self.complete_kernel_internal_target(
-                            source_domain,
-                            msg,
-                            ContractStatus::Completed,
-                            Some(data),
-                        );
-                    }
-                    Err(e) => {
-                        self.complete_kernel_internal_target(
-                            source_domain,
-                            msg,
-                            ContractStatus::ExecutionFailed,
-                            Some(json!({
-                                "domain_id": domain_id,
-                                "status": if e.requires_recovery() { "recovery_required" } else { "rolled_back" },
-                                "error": e.assembly_code().unwrap_or("update_failed"),
-                                "reason": e.to_string(),
-                                "diagnostics": failure("update_validation", &e),
-                            })),
-                        );
-                    }
-                }
-            }
-            _ => {
-                self.complete_kernel_internal_target(
-                    source_domain,
-                    msg,
-                    ContractStatus::ContractInvalid,
-                    Some(json!({
-                        "error": "unknown_message_type",
-                        "reason": format!("kernel.supervisor does not support {}", msg.message_type),
-                    })),
-                );
-            }
-        }
-    }
-
-    /// Emits `Sent -> Received -> Started` receipts for kernel built-in targets (`kernel.registry`, `kernel.storage`, `kernel.logger`, etc.).
-    fn emit_kernel_internal_stages(
-        &self,
-        source_domain: &str,
-        seq: u64,
-        msg: &KernelMessage,
-    ) -> bool {
-        self.emit_internal_stages(source_domain, seq, msg, "kernel")
     }
 
     fn emit_internal_stages(
@@ -2958,65 +1820,6 @@ impl KernelRouter {
         true
     }
 
-    fn complete_kernel_internal_target(
-        &self,
-        source_domain: &str,
-        msg: &KernelMessage,
-        final_status: ContractStatus,
-        data: Option<Value>,
-    ) {
-        let gate = self.ledger.message_gate(&msg.message_id);
-        let _publication = gate.lock();
-        if let ReceiptTransition::Advanced { receipt, .. } = self.ledger.advance_status_locked(
-            "kernel",
-            &msg.message_id,
-            &msg.target,
-            final_status,
-            data.clone(),
-            "kernel",
-            |_| false,
-        ) {
-            // Query payloads belong to the requester, not a second full result cache.
-            let observed_data = if crate::core::protocol::DeliveryPolicy::is_infrastructure_query(
-                &msg.target,
-                &msg.message_type,
-            ) && final_status == ContractStatus::Completed
-            {
-                data.as_ref().map(|value| {
-                    let count = value
-                        .get("count")
-                        .and_then(Value::as_u64)
-                        .unwrap_or_else(|| {
-                            ["items", "events", "domains", "handlers", "logs", "progress"]
-                                .iter()
-                                .find_map(|key| value.get(key).and_then(Value::as_array))
-                                .map_or(0, |items| items.len() as u64)
-                        });
-                    json!({ "count": count })
-                })
-            } else {
-                data
-            };
-            self.observer.emit(
-                source_domain,
-                &msg.target,
-                &msg.message_id,
-                &msg.logical_id,
-                receipt.seq,
-                &msg.message_type,
-                receipt.status,
-                if receipt.status == final_status
-                    && !self.ledger.has_unpersisted_failure(&receipt.message_id)
-                {
-                    observed_data
-                } else {
-                    receipt.data.clone()
-                },
-            );
-            self.send_to_domain_pipe(source_domain, KernelToDomainFrame::Receipt(receipt));
-        }
-    }
-
     /// Validates and routes a message targeting a business domain handler (`"<domain>.<handler>"`).
     /// If the target does not exist or is not Active, does NOT send the message and immediately returns `TargetInvalid`.
     fn dispatch_domain_target(
@@ -3040,9 +1843,10 @@ impl KernelRouter {
         let route = {
             let domains = self.domains.read();
             let routes = self.routes.read();
-            routes.get(&target).and_then(|domain| {
+            let address = if operation.is_none() { routed_target(&target, &msg.message_type) } else { &target };
+            routes.get(address).and_then(|domain| {
                 let entry = domains.get(domain)?;
-                let (_, handler) = parse_target_address(&target)?;
+                let (_, handler) = parse_target_address(address)?;
                 if entry.status != DomainStatus::Active {
                     return None;
                 }
@@ -3148,7 +1952,7 @@ impl KernelRouter {
                     Some(json!({"error":"target_output_unavailable","reason":error.0})),
                 );
                 if !failed.status.is_terminal() {
-                    if let Some((owner, _)) = parse_target_address(&target) {
+                    if let Some((owner, _)) = parse_target_address(routed_target(&target, &msg.message_type)) {
                         if let ReceiptTransition::Advanced { receipt, .. } =
                             self.ledger.advance_status_locked(
                                 owner,
@@ -3226,35 +2030,49 @@ impl KernelRouter {
     /// Processes an inbound receipt (`Received`, `Started`, `Completed`, `ExecutionFailed`) reported by `reporting_domain`.
     pub fn handle_inbound_receipt(&self, reporting_domain: &str, inbound: InboundReceipt) {
         let _capture = Capture::start(&self.logger);
-        self.handle_inbound_receipt_inner(reporting_domain, None, inbound)
+        self.handle_inbound_receipt_inner(reporting_domain, None, inbound);
+    }
+
+    pub(crate) fn handle_inbound_receipt_for_instance(
+        &self, domain: &str, generation: u64, inbound: InboundReceipt,
+    ) -> bool {
+        let _capture = Capture::start(&self.logger);
+        let gate = self.domain_gate(domain);
+        let _guard = gate.lock();
+        self.handle_inbound_receipt_inner(domain, Some(generation), inbound)
     }
     fn handle_inbound_receipt_inner(
         &self,
         reporting_domain: &str,
         instance: Option<u64>,
         inbound: InboundReceipt,
-    ) {
+    ) -> bool {
         if let Some(instance) = instance {
             let Some(pipe) = self.pipe_for_instance(reporting_domain, instance) else {
-                return;
+                return false;
             };
             if !self
                 .ledger
                 .accepts_channel(&inbound.message_id, pipe.channel_id())
             {
-                return;
+                return false;
             }
         }
-        if !inbound.status.is_valid_inbound_receipt() {
-            return;
+        // Native input processing has historically reported ContractInvalid
+        // for errors such as a rejected registration batch. The host endpoint
+        // preserves that status through this same channel-bound receipt path.
+        let native_rejection = reporting_domain == crate::core::protocol::KERNEL_DOMAIN_ID
+            && instance.is_some() && inbound.status == ContractStatus::ContractInvalid;
+        if !inbound.status.is_valid_inbound_receipt() && !native_rejection {
+            return false;
         }
 
         let Ok(mut session) = self.session_fence(&inbound.message_id) else {
-            return;
+            return false;
         };
         let gate = self.ledger.message_gate(&inbound.message_id);
         let _publication = gate.lock();
-        self.publish_inbound_receipt_locked(reporting_domain, inbound, session.as_mut(), reporting_domain);
+        self.publish_inbound_receipt_locked(reporting_domain, inbound, session.as_mut(), reporting_domain)
     }
 
     fn session_fence(&self, message_id: &str) -> Result<Option<LockedSession<'_>>, ()> {
@@ -3286,7 +2104,7 @@ impl KernelRouter {
 
     fn publish_inbound_receipt_locked(
         &self, reporting_domain: &str, inbound: InboundReceipt, mut session: Option<&mut LockedSession<'_>>, producer: &str,
-    ) {
+    ) -> bool {
         match self.ledger.advance_status_locked(
             reporting_domain,
             &inbound.message_id,
@@ -3316,20 +2134,36 @@ impl KernelRouter {
                     );
                 }
                 self.settle_opening(session, receipt.status);
+                let accepted = receipt.status == inbound.status;
                 self.publish_delivery_receipt(&source_domain, receipt);
+                accepted
             }
             ReceiptTransition::DuplicateOrStale
             | ReceiptTransition::UnknownDelivery
             | ReceiptTransition::UnauthorizedTarget => {
-                // Absorbed or rejected by kernel idempotency & physical identity guard.
+                false
             }
         }
     }
 
     fn publish_delivery_receipt(&self, source: &str, receipt: MessageReceipt) {
+        let details = if receipt.status == ContractStatus::Completed
+            && DeliveryPolicy::is_infrastructure_query(&receipt.target, &receipt.message_type)
+        {
+            receipt.data.as_ref().map(|value| {
+                let count = value.get("count").and_then(Value::as_u64).unwrap_or_else(|| {
+                    ["items", "events", "domains", "handlers", "logs", "progress"]
+                        .iter().find_map(|key| value.get(key).and_then(Value::as_array))
+                        .map_or(0, |items| items.len() as u64)
+                });
+                json!({"count":count})
+            })
+        } else {
+            receipt.data.clone()
+        };
         self.observer.emit(
             source, &receipt.target, &receipt.message_id, &receipt.logical_id,
-            receipt.seq, &receipt.message_type, receipt.status, receipt.data.clone(),
+            receipt.seq, &receipt.message_type, receipt.status, details,
         );
         self.send_to_domain_pipe(source, KernelToDomainFrame::Receipt(receipt));
     }
@@ -3629,6 +2463,8 @@ impl KernelRouter {
         let _capture = Capture::start(&self.logger);
         let gate = self.domain_gate(domain_id);
         let _guard = gate.lock();
+        let associations = self.association_generation_gate(domain_id);
+        let _association = associations.lock();
         let removed_entry = {
             let mut domains = self.domains.write();
             let mut routes = self.routes.write();
@@ -3687,6 +2523,8 @@ impl KernelRouter {
         reason: &str,
         final_status: DomainStatus,
     ) -> bool {
+        let associations = self.association_generation_gate(domain_id);
+        let _association = associations.lock();
         let mut sessions = self.sessions.lock();
         if let Some(expected) = expected_instance_id {
             let inactive = {
@@ -3824,12 +2662,6 @@ impl KernelRouter {
             .collect()
     }
 
-    fn subscription_key(&self, domain: &str, msg: &KernelMessage) -> String {
-        format!(
-            "{domain}#{}",
-            self.ledger.source_instance(&msg.message_id).unwrap_or(0)
-        )
-    }
     fn remove_subscriptions(&self, domain: &str, generation: u64) {
         self.domain_events.unsubscribe(domain, generation);
         let key = format!("{domain}#{generation}");
@@ -3857,7 +2689,7 @@ impl KernelRouter {
             }
         })
     }
-    fn send_to_instance(&self, domain: &str, instance: Option<u64>, frame: KernelToDomainFrame) {
+    pub(crate) fn send_to_instance(&self, domain: &str, instance: Option<u64>, frame: KernelToDomainFrame) {
         let failure = matches!(&frame, KernelToDomainFrame::Receipt(r) if self.ledger.has_unpersisted_failure(&r.message_id));
         self.send_to_instance_inner(domain, instance, frame, failure);
     }

@@ -4,6 +4,7 @@ pub mod edge;
 pub mod services;
 pub mod frontend;
 pub mod router;
+mod kernel_domain;
 mod handler_contracts;
 pub mod handler_discovery;
 #[cfg(test)]
@@ -61,6 +62,7 @@ pub use supervisor::config::{
 /// 5. Domain Storage Engine (Per-domain SQLite table creation & message-driven CRUD)
 /// 6. Kernel Logger & LogStore (Structured multi-state logging, ephemeral progress & SQLite hub_logs)
 pub struct AtelierKernel {
+    kernel_domain: kernel_domain::KernelDomain,
     observer: Arc<KernelObserver>,
     storage: Arc<DomainStorageEngine>,
     logger: Arc<KernelLogHub>,
@@ -80,7 +82,7 @@ impl AtelierKernel {
         let project_root = std::env::temp_dir()
             .join(format!("atelier-files-{}", uuid::Uuid::new_v4()));
         let object_hub = Arc::new(Mutex::new(ObjectHub::new(project_root.clone())));
-        Ok(Self::from_components(ledger, storage, logger, object_hub, project_root, None))
+        Self::from_components(ledger, storage, logger, object_hub, project_root, None)
     }
 
     /// Creates a new Atelier Kernel backed by a persistent SQLite database file.
@@ -175,7 +177,7 @@ impl AtelierKernel {
         let assembly = preflight::initialize(live, "assembly", &path, || {
             supervisor::assembly::AssemblyStore::open(&path)
         })?;
-        Ok(Self::from_components(ledger, storage, logger, object_hub, project_root, Some(assembly)))
+        Self::from_components(ledger, storage, logger, object_hub, project_root, Some(assembly))
     }
 
     fn from_components(
@@ -185,7 +187,7 @@ impl AtelierKernel {
         object_hub: Arc<Mutex<ObjectHub>>,
         project_root: std::path::PathBuf,
         assembly: Option<supervisor::assembly::AssemblyStore>,
-    ) -> Self {
+    ) -> Result<Self, StorageError> {
         let observer = Arc::new(KernelObserver::default());
         let router = Arc::new(KernelRouter::new(
             Arc::clone(&ledger),
@@ -195,10 +197,12 @@ impl AtelierKernel {
             Arc::clone(&object_hub),
         ));
         storage.attach_association_router(Arc::downgrade(&router));
+        let kernel_domain = kernel_domain::KernelDomain::assemble(router.clone(), object_hub.clone())?;
         let supervisor = Arc::new(DomainSupervisor::with_assembly(Arc::clone(&router), Some(project_root), assembly));
         router.set_supervisor(Arc::downgrade(&supervisor));
 
-        Self {
+        Ok(Self {
+            kernel_domain,
             observer,
             storage,
             logger,
@@ -206,7 +210,7 @@ impl AtelierKernel {
             supervisor,
             object_hub,
             ledger,
-        }
+        })
     }
 
     pub fn ledger(&self) -> &Arc<KernelLedger> {
@@ -253,6 +257,7 @@ impl Drop for AtelierKernel {
         // Signal while this host still owns its supervisor, independent of background Arcs.
         self.supervisor.shutdown();
         self.router.finish_shutdown();
+        self.kernel_domain.finish();
         self.logger.finish_acceptance();
     }
 }

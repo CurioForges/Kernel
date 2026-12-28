@@ -284,12 +284,28 @@ impl DomainStorageEngine {
     /// - `StorageInsert`, `StorageUpdate`, and `StorageDelete` strictly enforce write isolation
     ///   to `msg.source_domain`.
     pub fn execute_message(&self, msg: &KernelMessage) -> Result<Value, StorageError> {
-        self.execute_message_for_generation(msg, associations::AssociationWriteContext {
+        self.execute_message_with_context(msg, associations::AssociationWriteContext {
             current_generation: true, declaration: None,
         })
     }
 
     pub(crate) fn execute_message_for_generation(
+        &self, router: &crate::KernelRouter, msg: &KernelMessage, generation: u64,
+    ) -> Result<Value, StorageError> {
+        if !matches!(msg.message_type.as_str(), MSG_STORAGE_INSERT | MSG_STORAGE_UPDATE | MSG_STORAGE_DELETE) {
+            return self.execute_message(msg);
+        }
+        // Keep this domain's association authority stable through the SQL
+        // transaction, independently of frame ingress and the route directory.
+        let gate = router.association_generation_gate(&msg.source_domain);
+        let _generation = gate.lock();
+        let (current_generation, declaration) = router.association_write_context(&msg.source_domain, generation);
+        self.execute_message_with_context(msg, associations::AssociationWriteContext {
+            current_generation, declaration: declaration.as_deref(),
+        })
+    }
+
+    fn execute_message_with_context(
         &self, msg: &KernelMessage, context: associations::AssociationWriteContext<'_>,
     ) -> Result<Value, StorageError> {
         let source_domain = &msg.source_domain;

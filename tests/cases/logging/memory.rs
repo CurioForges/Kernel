@@ -18,7 +18,7 @@ fn logger_memory_pressure_and_journal_fault_leave_business_running() {
         Arc::new(Mutex::new(ObjectHub::new(root.path().join("objects")))),
         root.path().to_owned(),
         None,
-    );
+    ).unwrap();
     let caller = host.attach_domain("logger_memory_probe");
     let submit = |record_id: &str| {
         let id = caller.send_one(

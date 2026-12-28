@@ -96,6 +96,7 @@ struct Inner {
     state: Mutex<State>,
     wake: Condvar,
     senders: AtomicUsize,
+    diagnostics: std::sync::OnceLock<std::sync::Weak<crate::diag::process_diagnostics::ProcessDiagnostics>>,
 }
 pub struct PipeSender(Arc<Inner>);
 pub struct PipeReceiver(Arc<Inner>);
@@ -147,6 +148,7 @@ fn make_channel(db: Arc<Mutex<Connection>>, uses_ipc: bool) -> (PipeSender, Pipe
         }),
         wake: Condvar::new(),
         senders: AtomicUsize::new(1),
+        diagnostics: std::sync::OnceLock::new(),
     });
     (PipeSender(inner.clone()), PipeReceiver(inner))
 }
@@ -273,6 +275,14 @@ fn take_event(s: &mut State) -> Result<Option<KernelToDomainFrame>, RecvTimeoutE
 }
 
 impl PipeSender {
+    pub(crate) fn set_process_diagnostics(&self, diagnostics: &Arc<crate::diag::process_diagnostics::ProcessDiagnostics>) {
+        let _ = self.0.diagnostics.set(Arc::downgrade(diagnostics));
+    }
+
+    pub(crate) fn process_diagnostics(&self) -> Option<Arc<crate::diag::process_diagnostics::ProcessDiagnostics>> {
+        self.0.diagnostics.get()?.upgrade()
+    }
+
     pub(crate) fn accept(
         &self,
         ledger: &crate::services::ledger::KernelLedger,
@@ -570,7 +580,7 @@ impl PipeReceiver {
                 return Err(RecvTimeoutError::Disconnected);
             }
         };
-        let disk = {
+        let disk = if s.pending > s.pending_receipts {
             let db = self.0.db.lock();
             db.query_row(
                 "SELECT seq,id,frame FROM kernel_outbox WHERE channel=?1 AND priority=1 AND seq>?2 ORDER BY seq,id LIMIT 1",
@@ -578,8 +588,16 @@ impl PipeReceiver {
                 |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)),
             )
             .optional()
+        } else {
+            Ok(None)
         };
         let disk = match disk {
+            Ok(None) => {
+                // Terminal settlement can delete an envelope before the receiver leases it.
+                // This scan ran with the queue locked, so there is no uncounted admission.
+                s.pending = s.pending_receipts;
+                None
+            }
             Ok(row) => row,
             Err(e) => {
                 s.failure = Some(format!("outbox read failed: {e}"));

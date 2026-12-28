@@ -1,5 +1,6 @@
 //! Handler discovery projects registered contracts and the static kernel catalog.
 mod builtin;
+pub(crate) use builtin::handler_definitions as builtin_handler_definitions;
 
 use serde::Serialize;
 use serde_json::{Value, json};

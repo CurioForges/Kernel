@@ -1,5 +1,4 @@
-//! Descriptions of the native domain protocols. These schemas document the
-//! dispatcher behavior and are not part of business message admission.
+//! Native handler contracts and the adjacent frame and event protocols.
 use std::sync::LazyLock;
 
 use serde_json::{Value, json};
@@ -68,6 +67,24 @@ pub(super) fn catalog() -> &'static [(&'static str, Value, usize)] {
         .collect()
     });
     &CATALOG
+}
+
+pub(crate) fn handler_definitions() -> Value {
+    Value::Array(catalog().iter().map(|(_, description, _)| {
+        let mut definition = description.clone();
+        let messages = definition["messages"].as_array_mut().unwrap();
+        messages.retain(|message| message["protocol"] == "domain_message");
+        // QueryObserver has historically advertised its fixed name and the
+        // same schema for other caller-defined names in a single entry.
+        if let Some(shared) = messages.iter().find(|message| message["accepts_other_message_types"] == true) {
+            let mut fallback = shared.clone();
+            let fields = fallback.as_object_mut().unwrap();
+            fields.remove("message_type");
+            fields.insert("message_type_mode".into(), json!("caller_defined"));
+            messages.push(fallback);
+        }
+        definition
+    }).collect())
 }
 
 fn object(required: &[&str], properties: Value) -> Value {
@@ -244,25 +261,7 @@ fn registry() -> Vec<Value> {
         query(
             MSG_REGISTER_HANDLERS,
             "Compile a nonempty batch of strict business contracts and publish it atomically for the calling generation. Candidate routes stay private until cutover. Schemas use JSON Schema 2020-12 with bounded local references. Each example must validate.",
-            object(
-                &["handlers"],
-                json!({"handlers": {
-                    "type":"array","minItems":1,"maxItems":128,"items":object(
-                        &["name","purpose","version","messages"], json!({
-                        "name":{"type":"string","minLength":1,"pattern":"^[^.]+$"},
-                        "purpose":{"type":"string","pattern":"\\S"},
-                        "version":{"type":"integer","minimum":1},
-                        "messages":{"type":"array","minItems":1,"maxItems":32,"items":object(
-                            &["message_type","params_schema","data_schema","result_schema","example"], json!({
-                            "message_type":{"type":"string","minLength":1},
-                            "params_schema":{"type":["object","boolean"]},
-                            "data_schema":{"type":["object","boolean"]},
-                            "result_schema":{"type":["object","boolean"]},
-                            "example":object(&["params","data","result"],json!({})),
-                        }))},
-                    }))
-                }}),
-            ),
+            object(&[], json!({"handlers":{"description":"Batch of named handler contracts. The registration compiler checks the whole batch and returns detailed registration errors."}})),
             object(
                 &["domain", "status", "registered_routes", "handlers"],
                 json!({
@@ -293,10 +292,11 @@ fn registry() -> Vec<Value> {
             "Describe registered business and built-in handlers. Default full/business preserves the legacy response. Candidate generations are private. Empty string filters are unset; message_type selects targets declaring that literal type, preserving each matching contract in full.",
             object(
                 &[],
-                json!({"view":{"enum":["directory","full"],"default":"full"},
-                "scope":{"enum":["business","builtin","all"],"default":"business"},
-                "domain":string(),"target":string(),"handler":string(),"message_type":string(),
-                "include_inactive":{"type":"boolean","default":false}}),
+                json!({"view":{"examples":["directory","full"],"default":"full"},
+                "scope":{"examples":["business","builtin","all"],"default":"business"},
+                "domain":{"description":"Domain ID filter."},"target":{"description":"Full address filter."},
+                "handler":{"description":"Handler name filter."},"message_type":{"description":"Literal message type filter."},
+                "include_inactive":{"default":false}}),
             ),
             object(
                 &["count", "routes", "handlers", "description"],
@@ -887,6 +887,25 @@ fn supervisor() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_handler_contracts_compile_with_the_ordinary_compiler() {
+        let handlers = crate::handler_contracts::compile("kernel", &handler_definitions())
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(handlers.len(), catalog().len());
+        for (handler, fixed, event) in [
+            ("telemetry", MSG_SUBSCRIBE_TELEMETRY, MSG_SYSTEM_TELEMETRY_EVENT),
+            ("notify", MSG_SUBSCRIBE_NOTIFY, MSG_SYSTEM_NOTIFY_EVENT),
+            ("observer", MSG_QUERY_OBSERVER, MSG_SYSTEM_OBSERVER_EVENT),
+        ] {
+            let handler = &handlers[handler];
+            let fixed = handler.message(fixed).unwrap();
+            let dynamic = handler.message("ApplicationMessageType").unwrap();
+            assert!(!std::sync::Arc::ptr_eq(&fixed, &dynamic));
+            assert!(std::sync::Arc::ptr_eq(&dynamic, &handler.message(event).unwrap()));
+        }
+        assert!(handlers["logger"].message(MSG_SYSTEM_LOG_EVENT).is_none());
+    }
 
     #[test]
     fn catalog_examples_are_valid_descriptions_without_executing_messages() {

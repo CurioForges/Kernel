@@ -152,6 +152,22 @@ impl LogFramePayload {
 
 /// Built-in kernel target for domain handler registration.
 pub const KERNEL_REGISTRY_TARGET: &str = "kernel.registry";
+pub(crate) const KERNEL_DOMAIN_ID: &str = "kernel";
+
+// Keep the original address on the envelope and receipts. Only route selection
+// uses the canonical address for the historical web_ui endpoints.
+pub(crate) fn routed_target<'a>(target: &'a str, message_type: &str) -> &'a str {
+    if target == "web_ui.metric_tick"
+        || (target.starts_with("web_ui")
+            && matches!(message_type, "MetricTick" | "StockTelemetry" | "SensorTelemetry"))
+    {
+        KERNEL_TELEMETRY_TARGET
+    } else if target == "web_ui" || target.starts_with("web_ui.") {
+        KERNEL_NOTIFY_TARGET
+    } else {
+        target
+    }
+}
 /// Built-in kernel target for message-driven domain storage CRUD.
 pub const KERNEL_STORAGE_TARGET: &str = "kernel.storage";
 /// Built-in kernel target for querying logs and active task progress.

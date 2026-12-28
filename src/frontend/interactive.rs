@@ -30,8 +30,15 @@ impl<'a> InteractiveFrontendDomain<'a> {
                 "example": {"params": {}, "data": {"text": "preview"}, "result": {"displayed_on_frontend": true}},
             }],
         }));
-        client.register_handlers(&handlers);
-        let _ = client.drain_frames();
+        let id = client.register_handlers(&handlers);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while let Ok(frame) = client.recv_frame_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+            if let KernelToDomainFrame::Receipt(receipt) = frame
+                && receipt.message_id == id && receipt.status.is_terminal()
+            {
+                break;
+            }
+        }
 
         Self { kernel, client }
     }
