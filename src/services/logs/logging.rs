@@ -592,7 +592,7 @@ impl Drop for LogStore {
 ///
 /// Coordinates:
 /// - **Console**: Compact single-line colored output.
-/// - **Fanout Stream**: Real-time pub-sub to Web UI SSE & Observability clients.
+/// - **Fanout Stream**: Real-time log delivery to subscribers.
 /// - **Ephemeral Telemetry**: In-memory active progress map for live progress bars.
 /// - **Persistence**: `hub_logs` batch store.
 pub struct KernelLogHub {

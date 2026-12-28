@@ -27,7 +27,7 @@ use crate::core::protocol::{
     KERNEL_TELEMETRY_TARGET, KernelMessage, KernelToDomainFrame, MSG_SYSTEM_LOG_EVENT,
     MSG_SYSTEM_OBSERVER_EVENT, MessageReceipt, OutboundMessage, SessionContext, SessionOperation,
     StreamChunk, StreamPosition,
-    StreamResult, now_millis, parse_target_address, routed_target,
+    StreamResult, now_millis, parse_target_address,
 };
 #[cfg(test)]
 use crate::core::protocol::{KERNEL_REGISTRY_TARGET, KERNEL_SUPERVISOR_TARGET, MSG_REGISTER_HANDLERS, MSG_RESTART_DOMAIN};
@@ -196,8 +196,6 @@ pub struct KernelRouter {
     observer: Arc<KernelObserver>,
     storage: Arc<DomainStorageEngine>,
     logger: Arc<KernelLogHub>,
-    /// In-memory ring buffer of recent notifications and telemetry frames for observation consoles.
-    ui_inbox: RwLock<Vec<KernelMessage>>,
     /// Active domain subscriptions for kernel log events.
     log_subscribers: Arc<RwLock<HashMap<String, LogSubscriptionFilter>>>,
     /// Active domain subscriptions for kernel telemetry events.
@@ -397,7 +395,6 @@ impl KernelRouter {
             observer,
             storage,
             logger,
-            ui_inbox: RwLock::new(Vec::new()),
             log_subscribers,
             telemetry_subscribers,
             notify_subscribers,
@@ -491,23 +488,6 @@ impl KernelRouter {
 
     pub(crate) fn domain_events(&self) -> &DomainEvents {
         &self.domain_events
-    }
-
-    /// Returns a snapshot of recently ingested system notifications and telemetry messages.
-    pub fn ui_inbox(&self) -> Vec<KernelMessage> {
-        self.ui_inbox.read().clone()
-    }
-
-    /// Ingests a message into the UI inbox ring buffer (bounded at 500 entries).
-    pub fn push_ui_inbox(&self, msg: KernelMessage) {
-        if serde_json::to_vec(&msg).map_or(true, |bytes| bytes.len() > 256 * 1024) {
-            return;
-        }
-        let mut inbox = self.ui_inbox.write();
-        inbox.insert(0, msg);
-        if inbox.len() > 500 {
-            inbox.truncate(500);
-        }
     }
 
     /// Returns the per-domain serialization mutex used to guarantee atomic generation isolation.
@@ -1836,15 +1816,14 @@ impl KernelRouter {
         let gate = self.ledger.message_gate(&msg.message_id);
         let _publication = gate.lock();
         let target = msg.target.clone();
-        let address = if operation.is_none() { routed_target(&target, &msg.message_type) } else { &target };
 
         // Snapshot the pipe and contract under the same locks as registration and cutover.
         let route = {
             let domains = self.domains.read();
             let routes = self.routes.read();
-            routes.get(address).and_then(|domain| {
+            routes.get(&target).and_then(|domain| {
                 let entry = domains.get(domain)?;
-                let (_, handler) = parse_target_address(address)?;
+                let (_, handler) = parse_target_address(&target)?;
                 if entry.status != DomainStatus::Active {
                     return None;
                 }
@@ -1941,7 +1920,7 @@ impl KernelRouter {
 
         // Reliable admission commits the record and complete envelope in the same transaction.
         let (sent_rec, created) = match target_pipe.accept(
-            &self.ledger, &msg, seq, contract, instance, address != target, payload.clone(),
+            &self.ledger, &msg, seq, contract, instance, payload.clone(),
             (native && msg.targets.len() == 1).then_some(request),
         ) {
             Ok(result) => result,
@@ -1958,7 +1937,7 @@ impl KernelRouter {
                     Some(json!({"error":"target_output_unavailable","reason":error.0})),
                 );
                 if !failed.status.is_terminal() {
-                    if let Some((owner, _)) = parse_target_address(address) {
+                    if let Some((owner, _)) = parse_target_address(&target) {
                         if let ReceiptTransition::Advanced { receipt, .. } =
                             self.ledger.advance_status_locked(
                                 owner,

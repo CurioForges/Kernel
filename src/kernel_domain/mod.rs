@@ -41,7 +41,7 @@ struct KernelHandlers {
 impl KernelHandlers {
     fn execute(&self, invocation: &Invocation<'_>) -> Outcome {
         let msg = invocation.message;
-        match routed_target(&msg.target, &msg.message_type) {
+        match msg.target.as_str() {
             KERNEL_REGISTRY_TARGET => self.registry(invocation),
             KERNEL_STORAGE_TARGET => self.storage(invocation),
             KERNEL_LOGGER_TARGET => self.logger(invocation),

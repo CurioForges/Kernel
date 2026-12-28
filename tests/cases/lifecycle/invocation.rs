@@ -414,7 +414,7 @@ fn builtin_handler_catalog_is_available_offline() {
 }
 
 #[test]
-fn local_call_routes_builtins_and_legacy_targets() {
+fn local_call_routes_builtins_and_rejects_unregistered_targets() {
     let host = Host::start(false);
     let query = r#"{"message_type":"QueryHandlers","params":{"target":"probe.echo"}}"#;
     let (ok, discovery) = cli(&host.dir, &["call", "kernel.registry", query, "--envelope"]);
@@ -435,11 +435,31 @@ fn local_call_routes_builtins_and_legacy_targets() {
     let metric = r#"{"message_type":"MetricTick","data":{"value":7}}"#;
     let (ok, telemetry) = cli(
         &host.dir,
-        &["call", "web_ui.metric_tick", metric, "--envelope"],
+        &["call", "kernel.telemetry", metric, "--envelope"],
     );
     assert!(ok);
     assert_eq!(telemetry["status"], "completed");
-    assert_eq!(telemetry["target"], "web_ui.metric_tick");
+    assert_eq!(telemetry["target"], "kernel.telemetry");
     assert_eq!(telemetry["data"]["status"], "recorded");
     assert_eq!(telemetry["data"]["telemetry_type"], "MetricTick");
+
+    let bare_address = cli_output(&host.dir, &["call", "web_ui", metric, "--envelope"]);
+    assert!(!bare_address.status.success());
+    assert!(
+        String::from_utf8_lossy(&bare_address.stderr)
+            .contains("expected a <domain>.<handler> address")
+    );
+
+    for target in [
+        "web_ui.metric_tick",
+        "web_ui.push_alert",
+        "web_ui.unregistered",
+        "web_ui_extra.unregistered",
+    ] {
+        let (ok, reply) = cli(&host.dir, &["call", target, metric, "--envelope"]);
+        assert!(!ok, "{target}: {reply}");
+        assert_eq!(reply["status"], "target_invalid", "{target}: {reply}");
+        assert_eq!(reply["target"], target);
+        assert_eq!(reply["data"]["error"], "target_not_found_or_inactive");
+    }
 }
