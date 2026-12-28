@@ -1324,7 +1324,7 @@ impl KernelRouter {
             .map(|contract| handler_discovery::purpose(&contract.definition).to_owned())
     }
 
-    /// Processes a raw JSON line from a specific process generation `instance_id` of `authenticated_domain`.
+    /// Processes a local JSON adapter input from a specific process generation `instance_id` of `authenticated_domain`.
     /// Holds the per-domain serialization gate across both the `instance_id` check and frame execution,
     /// completely eliminating any TOCTOU window against `attach_domain_pipe`.
     pub fn handle_raw_pipe_line_for_instance(
@@ -1350,7 +1350,7 @@ impl KernelRouter {
         }
     }
 
-    /// Processes a raw JSON line coming from the physical stdout pipe of `authenticated_domain`.
+    /// Processes a local JSON adapter input for `authenticated_domain`.
     pub fn handle_raw_pipe_line(&self, authenticated_domain: &str, raw_line: &str) {
         let _capture = Capture::start(&self.logger);
         let gate = self.domain_gate(authenticated_domain);
@@ -1634,7 +1634,7 @@ impl KernelRouter {
             for (target, id) in targets.iter().zip(&ids) {
                 let gate = self.ledger.message_gate(id);
                 let _guard = gate.lock();
-                let Some(receipts) = self.ledger.receipts_for_replay(&logical_id, id) else {
+                let Some(mut receipts) = self.ledger.receipts_for_replay(&logical_id, id) else {
                     continue;
                 };
                 if receipts.is_empty() {
@@ -1642,13 +1642,8 @@ impl KernelRouter {
                     let delivery = outbound.delivery.unwrap_or_else(|| {
                         crate::core::protocol::DeliveryPolicy::resolve(target, &outbound.message_type)
                     });
-                    let observed = self
-                        .observer
-                        .events_for_message(id)
-                        .into_iter()
-                        .find(|e| e.status.is_terminal());
-                    let (status, data) = match observed {
-                        Some(e) => (e.status, e.details),
+                    let (status, data, raw) = match self.observer.terminal_for_replay(id) {
+                        Some(o) => (o.event.status, o.event.details, o.raw),
                         None => (
                             ContractStatus::ExecutionFailed,
                             Some(json!({
@@ -1656,30 +1651,28 @@ impl KernelRouter {
                                 "reason": "replayed submission already completed; its result was reclaimed",
                                 "persisted": false
                             })),
+                            None,
                         ),
                     };
-                    self.send_to_instance(
-                        authenticated_domain,
-                        Some(instance_id),
-                        KernelToDomainFrame::Receipt(MessageReceipt {
-                            logical_id: logical_id.clone(),
-                            message_id: id.clone(),
-                            seq: outbound.seq,
-                            target: target.clone(),
-                            message_type: outbound.message_type.clone(),
-                            policy: delivery,
-                            status,
-                            data,
-                            timestamp: now_millis(),
-                        }),
-                    );
-                    continue;
+                    receipts.push((MessageReceipt {
+                        logical_id: logical_id.clone(),
+                        message_id: id.clone(),
+                        seq: outbound.seq,
+                        target: target.clone(),
+                        message_type: outbound.message_type.clone(),
+                        policy: delivery,
+                        status,
+                        data,
+                        timestamp: now_millis(),
+                    }, raw));
                 }
-                for receipt in receipts {
-                    self.send_to_instance(
+                for (receipt, raw) in receipts {
+                    self.send_to_instance_inner(
                         authenticated_domain,
                         Some(instance_id),
                         KernelToDomainFrame::Receipt(receipt),
+                        self.ledger.has_unpersisted_failure(id),
+                        raw,
                     );
                 }
             }
@@ -1691,7 +1684,7 @@ impl KernelRouter {
             }));
         self.ledger.bind_origin(&ids, instance_id);
         let ingress_ts = now_millis();
-        let request = Request { params: outbound.params, data: outbound.data };
+        let mut request = Request { params: outbound.params, data: outbound.data };
         let payload = raw.unwrap_or_else(|| Arc::new(serde_json::to_string(&request).expect("JSON request")));
         for (target, message_id) in targets.iter().zip(&ids) {
             self.ledger.bind_causal_node(Node {
@@ -1748,7 +1741,7 @@ impl KernelRouter {
                 );
             } else {
                 self.dispatch_domain_target(
-                    authenticated_domain, outbound.seq, kernel_msg, outbound.accepts_stream, outbound.session.as_ref(), &request, &payload,
+                    authenticated_domain, outbound.seq, kernel_msg, outbound.accepts_stream, outbound.session.as_ref(), &mut request, &payload,
                 );
             }
         }
@@ -1832,7 +1825,7 @@ impl KernelRouter {
         mut msg: KernelMessage,
         accepts_stream: bool,
         operation: Option<&SessionOperation>,
-        request: &Request,
+        request: &mut Request,
         payload: &Payload,
     ) {
         let mut sessions = operation.map(|_| self.sessions.lock());
@@ -1856,11 +1849,11 @@ impl KernelRouter {
                     return None;
                 }
                 let contract = entry.handlers.get(handler)?.message(&msg.message_type);
-                Some((entry.pipe_tx.clone()?, contract, entry.instance_id))
+                Some((entry.pipe_tx.clone()?, contract, entry.instance_id, domain == crate::core::protocol::KERNEL_DOMAIN_ID))
             })
         };
         let validate = || {
-            let Some((pipe, contract, instance)) = route else {
+            let Some((pipe, contract, instance, native)) = route else {
                 return Err((ContractStatus::TargetInvalid, json!({
                     "error": "target_not_found_or_inactive", "target": target,
                 })));
@@ -1923,9 +1916,9 @@ impl KernelRouter {
                     SessionOperation::Close { .. } => unreachable!(),
                 }
             }
-            Ok((pipe, contract, instance, context, opening))
+            Ok((pipe, contract, instance, context, opening, native))
         };
-        let (target_pipe, contract, instance, context, opening) = match validate() {
+        let (target_pipe, contract, instance, context, opening, native) = match validate() {
             Ok(route) => route,
             Err((status, error)) => {
                 let (rec, created) = self.ledger.record_initial_target_state_locked(
@@ -1949,6 +1942,7 @@ impl KernelRouter {
         // Reliable admission commits the record and complete envelope in the same transaction.
         let (sent_rec, created) = match target_pipe.accept(
             &self.ledger, &msg, seq, contract, instance, address != target, payload.clone(),
+            (native && msg.targets.len() == 1).then_some(request),
         ) {
             Ok(result) => result,
             Err(error) => {

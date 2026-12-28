@@ -982,7 +982,7 @@ impl KernelLedger {
         raw: &mut Option<Payload>,
     ) -> ReceiptTransition {
         let live = self.state.lock().nucleus.get(id).cloned();
-        let Some(old) = live.as_ref().map(message_metadata).or_else(|| self.read_audit(id)) else {
+        let Some(old) = live.as_ref().map(message_metadata).or_else(|| self.read_audit_payload(id).map(|(meta, _)| meta)) else {
             return ReceiptTransition::UnknownDelivery;
         };
         if old.target != target || !self.delivery_owned_by(&old, domain) {
@@ -1138,12 +1138,17 @@ impl KernelLedger {
         &self,
         logical_id: &str,
         id: &str,
-    ) -> Option<Vec<MessageReceipt>> {
-        let receipts = self.receipts_for_message(id);
-        if receipts.is_empty() && self.state.lock().nucleus.pending_child(logical_id, id) {
+    ) -> Option<Vec<(MessageReceipt, Option<Payload>)>> {
+        let live = self.state.lock().nucleus.get(id).cloned();
+        if let Some((record, raw)) = live.map(|m| (message_metadata(&m), m.data))
+            .or_else(|| self.read_audit_payload(id))
+        {
+            return Some(vec![(record.to_receipt(), raw)]);
+        }
+        if self.state.lock().nucleus.pending_child(logical_id, id) {
             return None;
         }
-        Some(receipts)
+        Some(Vec::new())
     }
 
     pub fn receipts_for_logical(&self, logical: &str) -> Vec<MessageReceipt> {
@@ -1292,16 +1297,21 @@ impl KernelLedger {
     /// 按 message_id 对终态历史做索引点查（`idx_audit_message`）。
     /// 宪法 C3:54：历史结果只在盘上，按需取载荷，不建内存索引。
     fn read_audit(&self, id: &str) -> Option<DeliveryRecord> {
+        let (mut record, body) = self.read_audit_payload(id)?;
+        record.data = body.map(|raw| serde_json::from_str(&raw)).transpose().ok()?;
+        Some(record)
+    }
+
+    fn read_audit_payload(&self, id: &str) -> Option<(DeliveryRecord, Option<Payload>)> {
         let db = self.db_conn.as_ref()?.lock();
         db.query_row(
             "SELECT message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at FROM audit WHERE message_id=?1 LIMIT 1",
             [id],
-            audit_row_to_record,
+            |row| Ok((record_from_audit(&audit_metadata(row)?), row.get::<_, Option<String>>(8)?.map(Arc::new))),
         )
         .optional()
         .ok()
         .flatten()
-        .map(|a| record_from_audit(&a))
     }
 
     fn read_disk(&self, id: &str) -> Option<DeliveryRecord> {
@@ -1504,9 +1514,15 @@ fn messages_row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeliveryR
 }
 
 fn audit_row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditRecord> {
+    let mut record = audit_metadata(row)?;
+    let data: Option<String> = row.get(8)?;
+    record.data = data.map(|s| serde_json::from_str(&s)).transpose().map_err(to_sql_json_error)?;
+    Ok(record)
+}
+
+fn audit_metadata(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditRecord> {
     let status: String = row.get(7)?;
     let policy: String = row.get(6)?;
-    let data: Option<String> = row.get(8)?;
     Ok(AuditRecord {
         message_id: row.get(0)?,
         logical_id: row.get(1)?,
@@ -1516,10 +1532,7 @@ fn audit_row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditRecord>
         message_type: row.get(5)?,
         policy: parse_policy(&policy).map_err(to_sql_error)?,
         status: parse_status(&status).map_err(to_sql_error)?,
-        data: data
-            .map(|s| serde_json::from_str(&s))
-            .transpose()
-            .map_err(to_sql_json_error)?,
+        data: None,
         created_at: row.get(9)?,
     })
 }

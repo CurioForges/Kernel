@@ -62,6 +62,7 @@ fn crash_after_physical_write_fixture() {
         [&pending], |row| row.get(0),
     ).unwrap();
     assert!(length > 16 * 1024 * 1024);
+    eprintln!("RECOVERY88 committed pending bytes={length}");
     ids.push(pending);
     let retained: i64 = db
         .query_row(
@@ -113,6 +114,11 @@ fn process_recovery_closes_every_old_nonterminal_and_clears_old_terminal_rows() 
             .any(|f| matches!(f, Frame::Deliver(_)))
     );
     assert_eq!(k.ledger().retention_counts()["durable_records"], 0);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let rows: i64 = db.query_row("SELECT count(*) FROM kernel_outbox WHERE delivery_id=?",
+        [&ids[3]], |row| row.get(0)).unwrap();
+    assert_eq!(rows, 0);
+    eprintln!("RECOVERY88 execution_failed outcome=unknown remaining={rows} no_redelivery");
 }
 #[test]
 fn outbox_and_ledger_admission_are_one_transaction_and_failure_replay_does_not_execute() {

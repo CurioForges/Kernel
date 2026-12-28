@@ -650,7 +650,7 @@ fn test_os_process_stdio_supervision_and_observer() {
     let observer_rx = kernel.observer().subscribe();
     let caller = kernel.attach_domain("caller");
 
-    // Spawn a real external OS process that speaks the Atelier Kernel JSON-Lines protocol over dedicated pipes.
+    // Spawn a real external OS process that speaks the Atelier Kernel AK02 protocol over dedicated pipes.
     // It registers handler `echo`, reads one delivered message from stdin, emits Received -> Started -> Completed, and then exits.
     let script = format!(
         r#"

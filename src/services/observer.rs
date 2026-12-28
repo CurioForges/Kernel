@@ -286,6 +286,12 @@ impl KernelObserver {
             .map(|(event, _)| event.materialize())
             .collect()
     }
+    pub(crate) fn terminal_for_replay(&self, id: &str) -> Option<Observation> {
+        self.state.lock().events.iter().find(|(o, _)| {
+            o.event.message_id == id && o.event.status.is_terminal()
+        }).map(|(o, _)| o.clone())
+    }
+
     pub fn events_for_message(&self, id: &str) -> Vec<ObservationEvent> {
         self.state
             .lock()

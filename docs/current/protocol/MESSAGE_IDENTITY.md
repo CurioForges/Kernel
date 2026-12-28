@@ -11,9 +11,10 @@ within the source process session; generation remains internal to the kernel. Th
 allocates the complete split before dispatching the first child.
 
 The submission needs at least one target. Fan-out and active identities have no
-separate count admission limit. Each child still includes the complete
-deduplicated target list, parameters and data, so serialized cost grows with the
-number and size of child envelopes. IPC retains its single-frame size boundary.
+separate count admission limit. Each child has its own envelope with the complete
+deduplicated target list. All children reference one immutable encoded request
+payload in memory. Each delivery still transfers the payload bytes, and each
+durable delivery persists them with its own identity.
 
 For a positive `seq`, the ledger first looks up the active submission and its
 generation history. Active identity includes the entire ordered child list from

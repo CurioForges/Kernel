@@ -1,7 +1,7 @@
 //! 命名端点传输：Windows 命名管道 / Unix domain socket。
 //!
 //! 内核是服务端：创建端点 → spawn 域 → accept → 拆成读/写两半供两个线程使用。
-//! 协议（JSON-Lines）不变。
+//! 字节流的分帧由 wire 处理。
 
 use std::io;
 
@@ -62,6 +62,13 @@ mod imp {
     pub struct EndpointReader(UnixStream);
 
     pub struct EndpointWriter(UnixStream);
+
+    impl AsRawFd for EndpointReader {
+        fn as_raw_fd(&self) -> std::os::fd::RawFd { self.0.as_raw_fd() }
+    }
+    impl AsRawFd for EndpointWriter {
+        fn as_raw_fd(&self) -> std::os::fd::RawFd { self.0.as_raw_fd() }
+    }
 
     pub fn bind(path: &str) -> io::Result<EndpointListener> {
         let _ = std::fs::remove_file(path);

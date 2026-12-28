@@ -52,15 +52,33 @@ fn finish(label: &str, checks: usize, restores: usize) {
 fn submit(client: &DomainPipeClient, envelope: Value, body: &str) -> (Payload, Vec<String>) {
     let metadata = serde_json::to_vec(&envelope).unwrap();
     let header = wire::header(metadata.len(), body.len());
-    let mut input = header
+    let mut sections = header
         .as_slice()
         .chain(metadata.as_slice())
         .chain(body.as_bytes());
+    let mut reads = 0;
+    let mut copied = 0;
     let parts = {
+        struct Count<'a, R>(&'a mut R, &'a mut usize, &'a mut usize);
+        impl<R: Read> Read for Count<'_, R> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.0.read(buf)?;
+                *self.1 += 1;
+                *self.2 += n;
+                Ok(n)
+            }
+        }
+        let mut input = Count(&mut sections, &mut reads, &mut copied);
         let _read = sample("read");
         wire::read(&mut input).unwrap().unwrap()
     };
+    assert_eq!(copied, header.len() + metadata.len() + body.len());
     assert_eq!(parts.payload.len(), body.len());
+    eprintln!(
+        "READ88 {} {reads} {copied} {}",
+        envelope["frame_type"],
+        parts.payload.len()
+    );
     let ptr = parts.payload.as_ptr();
     let (frame, raw) = inbound(parts).unwrap();
     let bytes = raw.unwrap();
@@ -96,14 +114,14 @@ fn exercise(size: usize, kind: &str, n: usize, stream: bool) {
     let kernel = AtelierKernel::new_in_memory().unwrap();
     let worker = kernel.attach_domain("worker");
     let source = kernel.attach_domain("source");
-    let handlers:Vec<_>=["left","right"].into_iter().map(|name| {
-        let mut message=json!({"message_type":kind,"params_schema":{"type":"object"},
+    let handlers: Vec<_> = ["left", "right"].into_iter().map(|name| {
+        let mut message = json!({"message_type":kind,"params_schema":{"type":"object"},
             "data_schema":{"type":"string"},"result_schema":{"type":"string"},
             "example":{"params":{},"data":"ok","result":"ok"}});
         if stream {
-            message["result_mode"]=json!("stream");
-            message["chunk_schema"]=json!({"type":"string"});
-            message["example"]["chunk"]=json!("ok");
+            message["result_mode"] = json!("stream");
+            message["chunk_schema"] = json!({"type":"string"});
+            message["example"]["chunk"] = json!("ok");
         }
         json!({"name":name,"purpose":"Exercise actual delivery","version":1,"messages":[message]})
     }).collect();
@@ -192,6 +210,19 @@ fn exercise(size: usize, kind: &str, n: usize, stream: bool) {
             assert!(data == value);
         }
     }
+    if kind == "Durable" || (kind == "Volatile" && !spill) {
+        begin();
+        let (_, replayed) = submit(&source, request(1), &payload);
+        assert_eq!(ids, replayed);
+        for id in &ids {
+            let packet = recv(&source);
+            assert!(packet.body() == value);
+            assert!(
+                matches!(packet.frame,Frame::Receipt(r) if r.message_id==*id && r.status==Status::Completed)
+            );
+        }
+        finish(&format!("replay {label}"), 0, usize::from(spill) * n);
+    }
     // Same source/route, new data. Neither an earlier success nor another target approves it.
     begin();
     let (_, rejected) = submit(&source, request(2), r#"{"params":{},"data":false}"#);
@@ -221,4 +252,57 @@ fn shared_payload_measurements() {
         exercise(size << 20, "Durable", 1, true);
     }
     exercise(17 << 20, "Durable", 2, false);
+}
+
+#[test]
+fn recovery_rejects_mismatched_pending_rows_before_cleanup() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("kernel.db");
+    drop(crate::KernelLedger::open_with_db(Some(&path)).unwrap());
+    let packet = Packet::new(
+        serde_json::from_value(json!({
+            "frame_type":"deliver", "message_id":"child", "logical_id":"parent",
+            "source_domain":"source", "target":"worker.echo", "targets":["worker.echo"],
+            "delivery":"durable", "message_type":"Durable", "timestamp":1, "params":{}, "data":42
+        }))
+        .unwrap(),
+        None,
+    )
+    .unwrap();
+    assert!(matches!(
+        Packet::recovery_frame(&packet.stored()).unwrap(),
+        Frame::Deliver(_)
+    ));
+    let wrong_type = Packet::new(
+        Frame::CancelInvocation {
+            message_id: "child".into(),
+            cause: "cancelled".into(),
+        },
+        None,
+    )
+    .unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    for (priority, id, frame) in [
+        (0, "child", packet.stored()),
+        (1, "other", packet.stored()),
+        (1, "child", wrong_type.stored()),
+        (
+            1,
+            "child",
+            format!("[{},\n{{\"params\":{{}},\"data\":}}]", packet.envelope),
+        ),
+    ] {
+        db.execute("INSERT OR REPLACE INTO kernel_outbox(id,channel,delivery_id,priority,frame) VALUES(1,'old',?1,?2,?3)",
+            rusqlite::params![id, priority, frame]).unwrap();
+        assert!(matches!(
+            crate::KernelLedger::open_with_db(Some(&path)),
+            Err(crate::StorageError::CorruptLedgerRecord(_))
+        ));
+        let retained: String = db
+            .query_row("SELECT frame FROM kernel_outbox WHERE id=1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(retained, frame);
+    }
 }

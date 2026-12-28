@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{RecvError, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
-use crate::core::packet::{Packet, Payload};
+use crate::core::packet::{Packet, Payload, Request};
 
 pub const OUTBOX_COLUMNS: &[&str] = &["id", "channel", "delivery_id", "priority", "seq", "frame"];
 
@@ -208,9 +208,10 @@ fn classify(frame: &KernelToDomainFrame) -> (bool, usize) {
 // durable ledger nor a replay queue; SQLite deletes its temporary file on close.
 fn enqueue_transient(
     s: &mut State,
-    frame: Packet,
+    mut frame: Packet,
     lane: usize,
     seq: u64,
+    local: Option<&mut Request>,
 ) -> Result<(), QueueError> {
     let bytes = frame.len();
     let limit = if lane == 2 {
@@ -235,6 +236,13 @@ fn enqueue_transient(
         .map_err(|e| QueueError(format!("temporary transport write failed: {e}")))?;
         s.temporary_pending[lane] += 1;
         return Ok(());
+    }
+    // A single native consumer can take ownership after validation. On overflow
+    // only encoded bytes survive, just like any other disk delivery.
+    if let (Some(request), KernelToDomainFrame::Deliver(message)) = (local, &mut frame.frame) {
+        message.params = request.params.take();
+        message.data = request.data.take();
+        frame.payload = None;
     }
     s.bytes[lane] += bytes;
     s.counts[lane] += 1;
@@ -263,11 +271,15 @@ fn peek_temp_seq(s: &State, lane: usize) -> Result<Option<u64>, QueueError> {
     }
 }
 
-// Copy the payload directly from SQLite's borrowed TEXT into its shared allocation.
-fn read_packet(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<std::io::Result<Packet>> {
-    let text = row.get_ref(index)?.as_str().map_err(|e|
-        rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, Box::new(e)))?;
-    Ok(Packet::restore(text))
+// Let Row::get preserve SQLite column diagnostics. Decode from borrowed TEXT
+// so the body needs only one owned allocation. A malformed packet is still
+// reported separately from a database read failure.
+struct StoredPacket(std::io::Result<Packet>);
+
+impl rusqlite::types::FromSql for StoredPacket {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        Ok(Self(Packet::restore(value.as_str()?)))
+    }
 }
 
 fn take_temporary(
@@ -286,7 +298,7 @@ fn take_temporary(
             .query_row(
                 "SELECT id,seq,frame FROM frames WHERE lane=?1 ORDER BY seq,id LIMIT 1",
                 [lane as i64],
-                |r| Ok((r.get(0)?, r.get(1)?, read_packet(r, 2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, StoredPacket>(2)?.0)),
             )
             .map_err(|e| e.to_string())?;
         let frame = packet.map_err(|e| e.to_string())?;
@@ -328,6 +340,7 @@ impl PipeSender {
         target_instance: u64,
         routed_alias: bool,
         payload: Payload,
+        local: Option<&mut Request>,
     ) -> Result<(crate::services::ledger::DeliveryRecord, bool), QueueError> {
         let mut state = self.0.state.lock();
         if self.0.is_closed() || state.drain {
@@ -345,7 +358,7 @@ impl PipeSender {
                 state.pending += 1;
                 self.0.wake.notify_one();
             } else {
-                enqueue_transient(&mut state, frame, 1, channel_seq)?;
+                enqueue_transient(&mut state, frame, 1, channel_seq, local)?;
                 self.0.wake.notify_one();
             }
         }
@@ -441,7 +454,7 @@ impl PipeSender {
             }
         } else {
             let seq = if lane == 1 { s.business_seq } else { 0 };
-            if let Err(error) = enqueue_transient(&mut s, frame, lane, seq) {
+            if let Err(error) = enqueue_transient(&mut s, frame, lane, seq, None) {
                 if lane == 2 {
                     self.0.mark_closed(Some(error.0.clone()));
                     self.0.wake.notify_all();
@@ -544,7 +557,7 @@ impl PipeReceiver {
                 let row: rusqlite::Result<Option<(i64, _)>> = self.0.db.lock().query_row(
                     "SELECT id,frame FROM kernel_outbox WHERE channel=?1 AND priority=0 AND id>?2 ORDER BY id LIMIT 1",
                     params![self.0.channel, s.sent[0]],
-                    |r| Ok((r.get(0)?, read_packet(r, 1)?)),
+                    |r| Ok((r.get(0)?, r.get::<_, StoredPacket>(1)?.0)),
                 ).optional();
                 match row {
                     Ok(Some((id, packet))) => match packet {
@@ -600,7 +613,7 @@ impl PipeReceiver {
             db.query_row(
                 "SELECT seq,id,frame FROM kernel_outbox WHERE channel=?1 AND priority=1 AND seq>?2 ORDER BY seq,id LIMIT 1",
                 params![self.0.channel, s.sent_business_seq as i64],
-                |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)?, read_packet(r, 2)?)),
+                |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)?, r.get::<_, StoredPacket>(2)?.0)),
             )
             .optional()
         } else {

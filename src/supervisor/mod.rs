@@ -166,6 +166,22 @@ fn accept_reader(
 }
 
 use atelier_sdk::wire;
+#[cfg(unix)]
+use std::os::fd::AsRawFd as Pollable;
+#[cfg(windows)]
+use std::marker::Sized as Pollable;
+
+// Retain the stop-check interval, but resume as soon as the socket is ready.
+#[cfg(unix)]
+fn wait_ready(io: &impl Pollable, events: libc::c_short) -> std::io::Result<()> {
+    let mut pfd = libc::pollfd { fd: io.as_raw_fd(), events, revents: 0 };
+    // SAFETY: the borrowed descriptor stays open throughout this one-element poll.
+    if unsafe { libc::poll(&mut pfd, 1, 5) } < 0 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted { return Err(error); }
+    }
+    Ok(())
+}
 
 struct DomainReader<'a, R> {
     input: R,
@@ -174,7 +190,7 @@ struct DomainReader<'a, R> {
     drained: usize,
 }
 
-impl<R: std::io::Read> std::io::Read for DomainReader<'_, R> {
+impl<R: std::io::Read + Pollable> std::io::Read for DomainReader<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         while !self.stop.load(Ordering::Acquire) {
             let result = self.input.read(buf);
@@ -193,6 +209,9 @@ impl<R: std::io::Read> std::io::Read for DomainReader<'_, R> {
                     if draining {
                         return Err(std::io::Error::other("domain transport ended after draining buffered frames"));
                     }
+                    #[cfg(unix)]
+                    wait_ready(&self.input, libc::POLLIN)?;
+                    #[cfg(windows)]
                     thread::sleep(Duration::from_millis(5));
                 }
                 Err(e) => return Err(e),
@@ -203,7 +222,7 @@ impl<R: std::io::Read> std::io::Read for DomainReader<'_, R> {
 }
 
 pub(crate) fn pump_frames(
-    input: impl std::io::Read,
+    input: impl std::io::Read + Pollable,
     stop: &AtomicBool,
     drain: Option<&AtomicBool>,
     mut handle: impl FnMut(wire::Parts) -> std::io::Result<()>,
@@ -259,7 +278,7 @@ fn pump_lines_lossy(
     }
     Ok(())
 }
-fn write_frame<W: std::io::Write>(
+fn write_frame<W: std::io::Write + Pollable>(
     output: &mut W,
     frame: &crate::core::packet::Packet,
     stop: &AtomicBool,
@@ -271,7 +290,7 @@ fn write_frame<W: std::io::Write>(
     output.flush()
 }
 
-fn write_section(output: &mut impl std::io::Write, bytes: &[u8], stop: &AtomicBool) -> std::io::Result<()> {
+fn write_section(output: &mut (impl std::io::Write + Pollable), bytes: &[u8], stop: &AtomicBool) -> std::io::Result<()> {
     let mut offset = 0;
     while offset < bytes.len() {
         if stop.load(Ordering::Acquire) {
@@ -289,6 +308,9 @@ fn write_section(output: &mut impl std::io::Write, bytes: &[u8], stop: &AtomicBo
             }
             Ok(n) => offset += n,
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                #[cfg(unix)]
+                wait_ready(output, libc::POLLOUT)?;
+                #[cfg(windows)]
                 thread::sleep(Duration::from_millis(5))
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}

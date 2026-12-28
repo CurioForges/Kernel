@@ -1,5 +1,5 @@
-//! The typed frame here contains metadata only. Materialize business values only
-//! for a local consumer, never just to lease or transmit a queued packet.
+//! Encoded packets keep typed metadata separate from business values. A local
+//! consumer may take an already parsed request directly from the memory queue.
 use super::protocol::{DomainToKernelFrame, KernelToDomainFrame as Frame};
 use atelier_sdk::wire;
 use serde::{Deserialize, Serialize};
@@ -84,7 +84,9 @@ impl Packet {
                 m.data = Value::Null;
             }
             Frame::Receipt(m) => {
-                if let Some(value) = m.data.take() {
+                if let Some(value) = m.data.take()
+                    && payload.is_none()
+                {
                     payload = Some(Arc::new(serde_json::to_string(&value)?));
                 }
             }
