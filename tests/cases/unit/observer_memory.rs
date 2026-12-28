@@ -178,7 +178,17 @@ fn read_only_runtime_and_observer_queries_are_transient_without_changing_busines
             KernelToDomainFrame::Receipt(receipt) if receipt.message_id==ids[0] && receipt.status==ContractStatus::Completed)));
     }
     assert_eq!(kernel.ledger().persisted_count(), 0);
-    let counts = kernel.ledger().retention_counts();
+    // Receiving a terminal receipt does not synchronize with the publisher's
+    // subsequent finish_publication, which retires the child binding. Observe
+    // actual drain before asserting zero; do not detach or otherwise force cleanup.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let counts = loop {
+        let counts = kernel.ledger().retention_counts();
+        if counts["child_links"] == 0 || std::time::Instant::now() >= deadline {
+            break counts;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
     assert_eq!(counts["ephemeral_inflight"], 0);
     assert_eq!(counts["submissions"], 0);
     assert_eq!(counts["child_links"], 0);
