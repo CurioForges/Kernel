@@ -441,8 +441,9 @@ fn user_failure_shaped_payloads_do_not_control_terminal_retention() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let s = k.attach_domain("source");
     let w = k.attach_domain("worker");
-    crate::receipt_fixture::registered(&w, &w.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
+    // Registration publishes its receipt before retiring its routing identity.
     let baseline = k.ledger().retention_counts();
+    crate::receipt_fixture::registered(&w, &w.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
     for status in [S::Completed, S::ExecutionFailed] {
         for _ in 0..50 {
             let id = s.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));

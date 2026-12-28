@@ -1,4 +1,5 @@
 import test from "node:test";
+import { PassThrough } from "node:stream";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
@@ -8,7 +9,10 @@ const { AtelierDomain } = require("../index.js");
 function makeDomain() {
   const domain = new AtelierDomain("test");
   domain.frames = [];
-  domain._write = (frame) => domain.frames.push(frame);
+  domain._write = (frame, _, tracking) => {
+    if (tracking) tracking.seq = frame.seq;
+    return domain.frames.push(frame);
+  };
   return domain;
 }
 
@@ -386,5 +390,100 @@ test("IPC reads short sections, consecutive frames and rejects truncated or inco
   for (const broken of [Buffer.from("AK01"), bytes.subarray(0, 21),
       Buffer.concat([Buffer.from("AK02"), Buffer.alloc(16, 255)])]) {
     assert.deepEqual(await run(broken), [[], 1]);
+  }
+});
+
+function pausedDomain(highWaterMark = 4096) {
+  const domain = new AtelierDomain("test");
+  const output = new PassThrough({ highWaterMark });
+  domain._setOutput(output);
+  return { domain, output };
+}
+
+function readSends(bytes) {
+  const sends = [];
+  while (bytes.length) {
+    assert.equal(bytes.toString("ascii", 0, 4), "AK02");
+    const start = 20 + Number(bytes.readBigUInt64BE(4));
+    const end = start + Number(bytes.readBigUInt64BE(12));
+    assert.ok(end <= bytes.length);
+    sends.push([JSON.parse(bytes.subarray(20, start)).seq, JSON.parse(bytes.subarray(start, end)).data]);
+    bytes = bytes.subarray(end);
+  }
+  return sends;
+}
+
+test("IPC waits for drain before encoding the next send and preserves sections", async () => {
+  for (const limit of [4096, 8]) {
+    const { domain, output } = pausedDomain(limit);
+    const body = "a".repeat(65536);
+    const first = domain.send("t.h", "T", {}, body);
+    const held = output.writableLength;
+    assert.ok(output.writableNeedDrain);
+    let encoded = 0;
+    const invalid = assert.rejects(domain.send("t.h", "T", {}, { invalid: 1n }), TypeError);
+    const second = domain.send("t.h", "T", {}, { toJSON() { encoded++; return body + "雪"; } });
+    await tick();
+    assert.equal(encoded, 0);
+    assert.equal(output.writableLength, held);
+    assert.equal(output.listenerCount("drain"), 1);
+    assert.equal(domain.stats().local_backpressure, 0);
+    const parts = [];
+    output.on("data", part => parts.push(part));
+    await Promise.all([domain._writing, invalid]);
+    assert.equal(output.writableLength, 0);
+    assert.equal(output.listenerCount("drain"), 0);
+    assert.equal(encoded, 1);
+    assert.deepEqual(readSends(Buffer.concat(parts)), [[1, body], [3, body + "雪"]]);
+    receipt(domain, "m2", "t.h", "sent", null, 3);
+    receipt(domain, "m1", "t.h", "sent", null, 1);
+    assert.deepEqual(await Promise.all([first, second]), ["m1", "m2"]);
+    output.destroy();
+  }
+});
+
+test("IPC deadline and abandonment distinguish accepted bytes from waiting for drain", async () => {
+  const { domain, output } = pausedDomain(8);
+  const sent = domain.send("t.h", "T", {}, "first", { timeout: 0 });
+  const waiting = domain.send("t.h", "T", {}, "second", { timeout: 0 });
+  const controller = new AbortController();
+  const cancelled = domain.request("t.h", "T", {}, {}, { signal: controller.signal, onChunk() {} });
+  controller.abort();
+  await Promise.all([
+    assert.rejects(sent, { status: "timeout" }),
+    assert.rejects(waiting, { status: "timeout", data: { submitted: false } }),
+    assert.rejects(cancelled, { status: "invocation_abandoned", data: { submitted: false } }),
+  ]);
+  assert.equal(domain.stats().orphans, 1);
+  assert.equal(domain.stats().pending, 0);
+  const parts = [];
+  output.on("data", part => parts.push(part));
+  await domain._writing;
+  assert.deepEqual(readSends(Buffer.concat(parts)), [[1, "first"]]);
+  receipt(domain, "late", "t.h", "completed", null, 1);
+  assert.equal(domain.stats().orphans, 0);
+  assert.equal(domain.stats().unmatched_receipts, 0);
+  output.destroy();
+});
+
+test("blocked IPC closes on shutdown, stream close or write error without waiting for drain", async () => {
+  for (const cause of ["shutdown", "close", "error"]) {
+    const { domain, output } = pausedDomain();
+    const first = domain.send("t.h", "T", {}, "a".repeat(65536));
+    const second = domain.send("t.h", "T");
+    assert.ok(output.writableNeedDrain);
+    if (cause === "shutdown") domain.shutdown();
+    else output.destroy(cause === "error" ? new Error("output failed") : undefined);
+    const reason = { shutdown: "sdk closed", close: "write stream closed", error: "output failed" }[cause];
+    await Promise.all([
+      assert.rejects(first, { status: "transport_closed", data: { submitted: true, reason } }),
+      assert.rejects(second, { status: "local_backpressure", data: { submitted: false, reason } }),
+      domain._writing,
+    ]);
+    assert.equal(output.listenerCount("drain"), 0);
+    assert.equal(domain.stats().pending, 0);
+    assert.equal(domain.stats().orphans, 0);
+    assert.equal(domain.stats().local_backpressure, 1);
+    output.destroy();
   }
 });
