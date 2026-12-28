@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const IPC_OPEN: &str = r#"import os, socket, sys
+const IPC_OPEN: &str = concat!(include_str!("../../../sdk/python/atelier_sdk/_ipc.py"), r#"import os, socket, sys
 def _ipc(name, mode):
     path = os.environ[name]
     if sys.platform == "win32":
@@ -22,7 +22,7 @@ def _ipc(name, mode):
     return sock.makefile(mode, buffering=0)
 r = _ipc('ATELIER_IPC_IN', 'rb')
 w = _ipc('ATELIER_IPC_OUT', 'wb')
-"#;
+"#);
 
 fn spec(domain: &str, code: &str) -> Value {
     json!({
@@ -152,16 +152,13 @@ fn natural_child_signal_is_observed_before_cleanup() {
 
 #[cfg(unix)]
 #[test]
-fn oversized_rx_records_original_error_before_cleanup() {
+fn malformed_rx_records_original_error_before_cleanup() {
     let row = probe(
-        &format!("{IPC_OPEN}\nimport time\nw.write(b'x'*(16*1024*1024+1)); time.sleep(30)"),
+        &format!("{IPC_OPEN}\nimport time\nw.write(b'AK01'); time.sleep(30)"),
         &["rx_read"],
     );
     assert_eq!(message(&row)["kind"], "InvalidData");
-    assert_eq!(
-        message(&row)["message"],
-        "IPC/diagnostic frame exceeds limit"
-    );
+    assert!(message(&row)["message"].as_str().unwrap().contains("version mismatch"));
 }
 
 #[test]
@@ -171,9 +168,9 @@ import json
 contract = dict(name="ping",purpose="Exercise managed readiness",version=1,messages=[
     dict(message_type="ping",params_schema=True,data_schema=True,result_schema=True,
          example=dict(params={},data={},result={}))])
-w.write((json.dumps(dict(frame_type="send",seq=1,targets=["kernel.registry"],
-                          message_type="RegisterHandlers",params=dict(handlers=[contract]),data={}))+"\n").encode())
-w.write(b'{"frame_type":"ready"}\n')
+w.write(b"".join(_encode_frame(dict(frame_type="send",seq=1,targets=["kernel.registry"],
+                          message_type="RegisterHandlers",params=dict(handlers=[contract]),data={}))))
+w.write(b"".join(_encode_frame(dict(frame_type="ready"))))
 "#;
     let root = tempfile::tempdir().unwrap();
     let db = root.path().join("kernel.db");
@@ -289,7 +286,7 @@ except ModuleNotFoundError:
             r#"{IPC_OPEN}
 import json, time
 f={{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":"invalid"}},"data":{{}}}}
-w.write(json.dumps(f).encode() + b"\n")
+w.write(b"".join(_encode_frame(f)))
 time.sleep(.4)
 sys.exit(31)
 "#
@@ -306,7 +303,7 @@ sys.exit(31)
 
     let bad_ipc = attach(spec(
         "ipc_probe",
-        &format!("{IPC_OPEN}\nimport time\nw.write(b'\\xff\\n');time.sleep(60)"),
+        &format!("{IPC_OPEN}\nimport time\nw.write(b'AK01');time.sleep(60)"),
     ));
     assert_eq!(
         message(&operation_row(
@@ -325,7 +322,7 @@ sys.exit(31)
     let startup_error = format!("fixture startup error {}", "x".repeat(1700));
     let startup_frame = json!({"frame_type":"ready","error":startup_error}).to_string();
     let candidate_code = format!(
-        "{IPC_OPEN}\nimport time\nprint('candidate-only',file=sys.stderr)\nw.write({:?}.encode() + b'\\n');time.sleep(.3)",
+        "{IPC_OPEN}\nimport time\nprint('candidate-only',file=sys.stderr)\nw.write(b''.join(_encode_frame(json.loads({:?}))));time.sleep(.3)",
         startup_frame
     );
     let candidate = call(

@@ -73,7 +73,7 @@ impl KernelHandlers {
                 let msg_id_filter = msg.params.get("message_id").and_then(Value::as_str);
                 let target_filter = msg.params.get("target").and_then(Value::as_str);
                 let source_filter = msg.params.get("source_domain").and_then(Value::as_str);
-                // 上限必须收敛：观察历史本身接近 16MiB 帧上限，无界 limit 会把回复撑爆成传输失败。
+                // 观察查询沿用独立的分页窗口。
                 let limit = msg
                     .params
                     .get("limit")

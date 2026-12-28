@@ -1,8 +1,9 @@
 use crate::services::logs::causal::{self, Capture, Node, Parent};
 use crate::diag::process_diagnostics::ProcessDiagnostics;
+use crate::core::packet::{Payload, Request};
 mod sessions;
 use sessions::{Participant, Session, Sessions};
-use crate::services::outbox::{PipeSender, StreamQueueError};
+use crate::services::outbox::PipeSender;
 use crate::handler_contracts::{self, Handlers};
 use crate::handler_discovery;
 use std::collections::{HashMap, HashSet};
@@ -24,7 +25,7 @@ use crate::core::protocol::{
     ContractStatus, DeliveryPolicy, DomainStatus, DomainToKernelFrame, HandlerDescriptor,
     InboundReceipt, KERNEL_LOGGER_TARGET, KERNEL_NOTIFY_TARGET, KERNEL_OBSERVER_TARGET,
     KERNEL_TELEMETRY_TARGET, KernelMessage, KernelToDomainFrame, MSG_SYSTEM_LOG_EVENT,
-    MSG_SYSTEM_OBSERVER_EVENT, MAX_IPC_FRAME, MessageReceipt, OutboundMessage, SessionContext, SessionOperation,
+    MSG_SYSTEM_OBSERVER_EVENT, MessageReceipt, OutboundMessage, SessionContext, SessionOperation,
     StreamChunk, StreamPosition,
     StreamResult, now_millis, parse_target_address, routed_target,
 };
@@ -296,7 +297,7 @@ impl KernelRouter {
             .map_err(|error| logger.record_worker_failure(format!("log subscriber fanout: {error}")))
             .ok();
 
-        let obs_rx = observer.subscribe();
+        let obs_rx = observer.subscribe_encoded();
         let (system_events, system_rx) = std::sync::mpsc::channel::<(PipeSender, KernelToDomainFrame)>();
         let state_rx = observer.subscribe_domain_states();
         let state_observer = observer.clone();
@@ -346,25 +347,15 @@ impl KernelRouter {
                             if subs.is_empty() {
                                 continue;
                             }
-                            let mut data = match serde_json::to_value(&event) {
-                                Ok(v) => v,
-                                Err(_) => continue,
-                            };
-                            // 累计计数随事件携带：消费方用相邻事件的差值算真速率，
-                            // 即使部分事件被丢弃也能自我校正，不需要任何定时帧。
                             let (sent_total, terminal_total) = counters_worker.counters();
-                            if let Some(object) = data.as_object_mut() {
-                                object.insert(
-                                    "stats".into(),
-                                    json!({
-                                        "kernel_instance": counters_worker.instance_id(),
-                                        "sent_total": sent_total,
-                                        "terminal_total": terminal_total,
-                                        "emitted_total": state_observer.emitted_total(),
-                                        "dropped_total": state_observer.dropped_total(),
-                                    }),
-                                );
-                            }
+                            let raw = event.projection(json!({
+                                "kernel_instance": counters_worker.instance_id(),
+                                "sent_total": sent_total,
+                                "terminal_total": terminal_total,
+                                "emitted_total": state_observer.emitted_total(),
+                                "dropped_total": state_observer.dropped_total(),
+                            }));
+                            let event = event.event;
                             for domain_id in subs {
                                 if let Some(tx) = generation_pipe(&obs_domains_worker, &domain_id) {
                                     let msg = KernelMessage {
@@ -379,13 +370,13 @@ impl KernelRouter {
                                         delivery: DeliveryPolicy::Ephemeral,
                                         params: json!({}),
                                         timestamp: event.timestamp,
-                                        data: data.clone(),
+                                        data: Value::Null,
                                     };
                                     let frame = KernelToDomainFrame::Deliver(msg);
                                     // Enqueue failures close this generation's outbox and retain its failure reason.
                                     // The supervisor converges it outside publication/domain locks; do not fault
                                     // synchronously here (that would recursively publish under the same locks).
-                                    if tx.send(frame).is_err() {
+                                    if tx.send_payload(frame, false, Some(raw.clone())).is_err() {
                                         state_observer.record_dropped_delivery();
                                     }
                                 }
@@ -1333,7 +1324,7 @@ impl KernelRouter {
             .map(|contract| handler_discovery::purpose(&contract.definition).to_owned())
     }
 
-    /// Processes a raw JSON line from a specific process generation `instance_id` of `authenticated_domain`.
+    /// Processes a local JSON adapter input from a specific process generation `instance_id` of `authenticated_domain`.
     /// Holds the per-domain serialization gate across both the `instance_id` check and frame execution,
     /// completely eliminating any TOCTOU window against `attach_domain_pipe`.
     pub fn handle_raw_pipe_line_for_instance(
@@ -1359,7 +1350,7 @@ impl KernelRouter {
         }
     }
 
-    /// Processes a raw JSON line coming from the physical stdout pipe of `authenticated_domain`.
+    /// Processes a local JSON adapter input for `authenticated_domain`.
     pub fn handle_raw_pipe_line(&self, authenticated_domain: &str, raw_line: &str) {
         let _capture = Capture::start(&self.logger);
         let gate = self.domain_gate(authenticated_domain);
@@ -1382,7 +1373,7 @@ impl KernelRouter {
         }
         match serde_json::from_str::<DomainToKernelFrame>(trimmed) {
             Ok(frame) => {
-                self.handle_frame_inner(authenticated_domain, instance_id, frame);
+                self.handle_frame_inner(authenticated_domain, instance_id, frame, None);
             }
             Err(err) => {
                 if !self.admission_open() {
@@ -1442,13 +1433,19 @@ impl KernelRouter {
         instance_id: u64,
         frame: DomainToKernelFrame,
     ) -> Option<Vec<String>> {
+        self.handle_packet_for_instance(authenticated_domain, instance_id, frame, None)
+    }
+
+    pub(crate) fn handle_packet_for_instance(
+        &self, authenticated_domain: &str, instance_id: u64, frame: DomainToKernelFrame, raw: Option<Payload>,
+    ) -> Option<Vec<String>> {
         let _capture = Capture::start(&self.logger);
         let gate = self.domain_gate(authenticated_domain);
         let _domain_guard = gate.lock();
         if !self.is_valid_instance_for_domain(authenticated_domain, instance_id) {
             return None;
         }
-        self.handle_frame_inner(authenticated_domain, instance_id, frame)
+        self.handle_frame_inner(authenticated_domain, instance_id, frame, raw)
     }
 
     /// Processes a structured `DomainToKernelFrame` from `authenticated_domain`.
@@ -1465,7 +1462,7 @@ impl KernelRouter {
         if !self.is_valid_instance_for_domain(authenticated_domain, instance) {
             return None;
         }
-        self.handle_frame_inner(authenticated_domain, instance, frame)
+        self.handle_frame_inner(authenticated_domain, instance, frame, None)
     }
 
     fn handle_frame_inner(
@@ -1473,6 +1470,7 @@ impl KernelRouter {
         authenticated_domain: &str,
         instance_id: u64,
         frame: DomainToKernelFrame,
+        raw: Option<Payload>,
     ) -> Option<Vec<String>> {
         match frame {
             DomainToKernelFrame::Ready { .. } => None,
@@ -1481,9 +1479,10 @@ impl KernelRouter {
                 authenticated_domain,
                 instance_id,
                 outbound,
+                raw,
             )),
             DomainToKernelFrame::StreamChunk(chunk) => {
-                self.handle_stream_chunk(authenticated_domain, instance_id, chunk);
+                self.handle_stream_chunk(authenticated_domain, instance_id, chunk, raw);
                 None
             }
             DomainToKernelFrame::StreamCredit(position) => {
@@ -1495,7 +1494,7 @@ impl KernelRouter {
                 None
             }
             DomainToKernelFrame::Receipt(inbound) => {
-                self.handle_inbound_receipt_inner(authenticated_domain, Some(instance_id), inbound);
+                self.handle_inbound_receipt_inner(authenticated_domain, Some(instance_id), inbound, raw);
                 None
             }
             DomainToKernelFrame::Log(payload) => {
@@ -1534,6 +1533,7 @@ impl KernelRouter {
         authenticated_domain: &str,
         instance_id: u64,
         outbound: OutboundMessage,
+        raw: Option<Payload>,
     ) -> Vec<String> {
         let invalid_targets = outbound.targets.is_empty();
         let invalid_field = if invalid_targets || ((outbound.session.is_some() || outbound.accepts_stream) && outbound.targets.len() != 1) {
@@ -1622,6 +1622,7 @@ impl KernelRouter {
                             timestamp: now_millis(),
                         }),
                         true,
+                        None,
                     );
                 }
                 return ids;
@@ -1633,7 +1634,7 @@ impl KernelRouter {
             for (target, id) in targets.iter().zip(&ids) {
                 let gate = self.ledger.message_gate(id);
                 let _guard = gate.lock();
-                let Some(receipts) = self.ledger.receipts_for_replay(&logical_id, id) else {
+                let Some(mut receipts) = self.ledger.receipts_for_replay(&logical_id, id) else {
                     continue;
                 };
                 if receipts.is_empty() {
@@ -1641,13 +1642,8 @@ impl KernelRouter {
                     let delivery = outbound.delivery.unwrap_or_else(|| {
                         crate::core::protocol::DeliveryPolicy::resolve(target, &outbound.message_type)
                     });
-                    let observed = self
-                        .observer
-                        .events_for_message(id)
-                        .into_iter()
-                        .find(|e| e.status.is_terminal());
-                    let (status, data) = match observed {
-                        Some(e) => (e.status, e.details),
+                    let (status, data, raw) = match self.observer.terminal_for_replay(id) {
+                        Some(o) => (o.event.status, o.event.details, o.raw),
                         None => (
                             ContractStatus::ExecutionFailed,
                             Some(json!({
@@ -1655,30 +1651,28 @@ impl KernelRouter {
                                 "reason": "replayed submission already completed; its result was reclaimed",
                                 "persisted": false
                             })),
+                            None,
                         ),
                     };
-                    self.send_to_instance(
-                        authenticated_domain,
-                        Some(instance_id),
-                        KernelToDomainFrame::Receipt(MessageReceipt {
-                            logical_id: logical_id.clone(),
-                            message_id: id.clone(),
-                            seq: outbound.seq,
-                            target: target.clone(),
-                            message_type: outbound.message_type.clone(),
-                            policy: delivery,
-                            status,
-                            data,
-                            timestamp: now_millis(),
-                        }),
-                    );
-                    continue;
+                    receipts.push((MessageReceipt {
+                        logical_id: logical_id.clone(),
+                        message_id: id.clone(),
+                        seq: outbound.seq,
+                        target: target.clone(),
+                        message_type: outbound.message_type.clone(),
+                        policy: delivery,
+                        status,
+                        data,
+                        timestamp: now_millis(),
+                    }, raw));
                 }
-                for receipt in receipts {
-                    self.send_to_instance(
+                for (receipt, raw) in receipts {
+                    self.send_to_instance_inner(
                         authenticated_domain,
                         Some(instance_id),
                         KernelToDomainFrame::Receipt(receipt),
+                        self.ledger.has_unpersisted_failure(id),
+                        raw,
                     );
                 }
             }
@@ -1690,6 +1684,8 @@ impl KernelRouter {
             }));
         self.ledger.bind_origin(&ids, instance_id);
         let ingress_ts = now_millis();
+        let mut request = Request { params: outbound.params, data: outbound.data };
+        let payload = raw.unwrap_or_else(|| Arc::new(serde_json::to_string(&request).expect("JSON request")));
         for (target, message_id) in targets.iter().zip(&ids) {
             self.ledger.bind_causal_node(Node {
                 id: message_id.clone(), logical: logical_id.clone(),
@@ -1710,9 +1706,9 @@ impl KernelRouter {
                 targets: targets.clone(),
                 message_type: outbound.message_type.clone(),
                 delivery,
-                params: outbound.params.clone(),
+                params: Value::Null,
                 timestamp: ingress_ts,
-                data: outbound.data.clone(),
+                data: Value::Null,
             };
             if let Some(field) = invalid_field {
                 let data = Some(handler_contracts::error(
@@ -1745,7 +1741,7 @@ impl KernelRouter {
                 );
             } else {
                 self.dispatch_domain_target(
-                    authenticated_domain, outbound.seq, kernel_msg, outbound.accepts_stream, outbound.session.as_ref(),
+                    authenticated_domain, outbound.seq, kernel_msg, outbound.accepts_stream, outbound.session.as_ref(), &mut request, &payload,
                 );
             }
         }
@@ -1798,7 +1794,7 @@ impl KernelRouter {
                 stage,
                 None,
                 "kernel",
-                |_| false,
+                &mut None,
             ) {
                 self.observer.emit(
                     source_domain,
@@ -1829,6 +1825,8 @@ impl KernelRouter {
         mut msg: KernelMessage,
         accepts_stream: bool,
         operation: Option<&SessionOperation>,
+        request: &mut Request,
+        payload: &Payload,
     ) {
         let mut sessions = operation.map(|_| self.sessions.lock());
         if let Some(SessionOperation::Close { session_id }) = operation {
@@ -1851,11 +1849,11 @@ impl KernelRouter {
                     return None;
                 }
                 let contract = entry.handlers.get(handler)?.message(&msg.message_type);
-                Some((entry.pipe_tx.clone()?, contract, entry.instance_id))
+                Some((entry.pipe_tx.clone()?, contract, entry.instance_id, domain == crate::core::protocol::KERNEL_DOMAIN_ID))
             })
         };
         let validate = || {
-            let Some((pipe, contract, instance)) = route else {
+            let Some((pipe, contract, instance, native)) = route else {
                 return Err((ContractStatus::TargetInvalid, json!({
                     "error": "target_not_found_or_inactive", "target": target,
                 })));
@@ -1870,8 +1868,10 @@ impl KernelRouter {
                 return Err(invalid("handler_interaction_mode_mismatch", "interaction_mode", ""));
             }
             for (field, validator, payload) in [
-                ("params", &contract.params, &msg.params), ("data", &contract.data, &msg.data),
+                ("params", &contract.params, &request.params), ("data", &contract.data, &request.data),
             ] {
+                #[cfg(test)]
+                let _check = crate::payload_tests::sample("schema");
                 if let Err(e) = validator.validate(payload) {
                     let code = if field == "params" {
                         contract.params_rejection_code.as_deref().unwrap_or("invalid_handler_input")
@@ -1916,9 +1916,9 @@ impl KernelRouter {
                     SessionOperation::Close { .. } => unreachable!(),
                 }
             }
-            Ok((pipe, contract, instance, context, opening))
+            Ok((pipe, contract, instance, context, opening, native))
         };
-        let (target_pipe, contract, instance, context, opening) = match validate() {
+        let (target_pipe, contract, instance, context, opening, native) = match validate() {
             Ok(route) => route,
             Err((status, error)) => {
                 let (rec, created) = self.ledger.record_initial_target_state_locked(
@@ -1941,7 +1941,8 @@ impl KernelRouter {
 
         // Reliable admission commits the record and complete envelope in the same transaction.
         let (sent_rec, created) = match target_pipe.accept(
-            &self.ledger, &msg, seq, contract, instance, address != target,
+            &self.ledger, &msg, seq, contract, instance, address != target, payload.clone(),
+            (native && msg.targets.len() == 1).then_some(request),
         ) {
             Ok(result) => result,
             Err(error) => {
@@ -1966,7 +1967,7 @@ impl KernelRouter {
                                 ContractStatus::ExecutionFailed,
                                 Some(json!({"error":"target_output_unavailable","reason":error.0})),
                                 "kernel",
-                                |_| false,
+                                &mut None,
                             )
                         {
                             failed.status = receipt.status;
@@ -2035,7 +2036,7 @@ impl KernelRouter {
     /// Processes an inbound receipt (`Received`, `Started`, `Completed`, `ExecutionFailed`) reported by `reporting_domain`.
     pub fn handle_inbound_receipt(&self, reporting_domain: &str, inbound: InboundReceipt) {
         let _capture = Capture::start(&self.logger);
-        self.handle_inbound_receipt_inner(reporting_domain, None, inbound);
+        self.handle_inbound_receipt_inner(reporting_domain, None, inbound, None);
     }
 
     pub(crate) fn handle_inbound_receipt_for_instance(
@@ -2044,13 +2045,14 @@ impl KernelRouter {
         let _capture = Capture::start(&self.logger);
         let gate = self.domain_gate(domain);
         let _guard = gate.lock();
-        self.handle_inbound_receipt_inner(domain, Some(generation), inbound)
+        self.handle_inbound_receipt_inner(domain, Some(generation), inbound, None)
     }
     fn handle_inbound_receipt_inner(
         &self,
         reporting_domain: &str,
         instance: Option<u64>,
         inbound: InboundReceipt,
+        raw: Option<Payload>,
     ) -> bool {
         if let Some(instance) = instance {
             let Some(pipe) = self.pipe_for_instance(reporting_domain, instance) else {
@@ -2077,7 +2079,7 @@ impl KernelRouter {
         };
         let gate = self.ledger.message_gate(&inbound.message_id);
         let _publication = gate.lock();
-        self.publish_inbound_receipt_locked(reporting_domain, inbound, session.as_mut(), reporting_domain)
+        self.publish_inbound_receipt_locked(reporting_domain, inbound, session.as_mut(), reporting_domain, raw)
     }
 
     fn session_fence(&self, message_id: &str) -> Result<Option<LockedSession<'_>>, ()> {
@@ -2109,6 +2111,7 @@ impl KernelRouter {
 
     fn publish_inbound_receipt_locked(
         &self, reporting_domain: &str, inbound: InboundReceipt, mut session: Option<&mut LockedSession<'_>>, producer: &str,
+        mut raw: Option<Payload>,
     ) -> bool {
         match self.ledger.advance_status_locked(
             reporting_domain,
@@ -2117,12 +2120,7 @@ impl KernelRouter {
             inbound.status,
             inbound.data,
             producer,
-            |source| {
-                self.ledger
-                    .source_instance(&inbound.message_id)
-                    .and_then(|instance| self.pipe_for_instance(source, instance))
-                    .is_some_and(|pipe| pipe.uses_ipc())
-            },
+            &mut raw,
         ) {
             ReceiptTransition::Advanced {
                 source_domain,
@@ -2140,7 +2138,7 @@ impl KernelRouter {
                 }
                 self.settle_opening(session, receipt.status);
                 let accepted = receipt.status == inbound.status;
-                self.publish_delivery_receipt(&source_domain, receipt);
+                self.publish_receipt_payload(&source_domain, receipt, raw);
                 accepted
             }
             ReceiptTransition::DuplicateOrStale
@@ -2152,6 +2150,10 @@ impl KernelRouter {
     }
 
     fn publish_delivery_receipt(&self, source: &str, receipt: MessageReceipt) {
+        self.publish_receipt_payload(source, receipt, None);
+    }
+
+    fn publish_receipt_payload(&self, source: &str, receipt: MessageReceipt, raw: Option<Payload>) {
         let details = if receipt.status == ContractStatus::Completed
             && DeliveryPolicy::is_infrastructure_query(&receipt.target, &receipt.message_type)
         {
@@ -2166,11 +2168,11 @@ impl KernelRouter {
         } else {
             receipt.data.clone()
         };
-        self.observer.emit(
+        self.observer.emit_payload(
             source, &receipt.target, &receipt.message_id, &receipt.logical_id,
-            receipt.seq, &receipt.message_type, receipt.status, details,
+            receipt.seq, &receipt.message_type, receipt.status, details, raw.clone(),
         );
-        self.send_to_domain_pipe(source, KernelToDomainFrame::Receipt(receipt));
+        self.send_domain_payload(source, KernelToDomainFrame::Receipt(receipt), raw);
     }
 
     fn cancel_invocation(&self, domain: &str, instance: u64, seq: u64) {
@@ -2228,7 +2230,7 @@ impl KernelRouter {
             target: msg.target.clone(),
             status: ContractStatus::Completed,
             data: Some(json!({"closed": closed})),
-        }, None, "kernel");
+        }, None, "kernel", None);
     }
 
     fn reject_session_close(&self, source: &str, seq: u64, msg: &KernelMessage, reason: &str) {
@@ -2336,7 +2338,7 @@ impl KernelRouter {
             },
         });
     }
-    fn handle_stream_chunk(&self, domain: &str, generation: u64, chunk: StreamChunk) {
+    fn handle_stream_chunk(&self, domain: &str, generation: u64, chunk: StreamChunk, raw: Option<Payload>) {
         let Some(sender) = self.pipe_for_instance(domain, generation) else {
             return;
         };
@@ -2362,14 +2364,8 @@ impl KernelRouter {
         };
         let message_id = chunk.position.message_id.clone();
         let failure = if let Some(pipe) = self.pipe_for_instance(&source, source_instance) {
-            pipe.send_stream_result(StreamResult { chunk, seq }).err().map(|error| match error {
-                StreamQueueError::Oversized(bytes) => json!({
-                    "error": "response_too_large", "actual_bytes": bytes, "limit_bytes": MAX_IPC_FRAME
-                }),
-                StreamQueueError::Queue(error) => {
-                    json!({"error": "stream_output_unavailable", "reason": error.0})
-                }
-            })
+            pipe.send_payload(KernelToDomainFrame::StreamChunk(StreamResult { chunk, seq }), false, raw)
+                .err().map(|error| json!({"error": "stream_output_unavailable", "reason": error.0}))
         } else {
             Some(json!({"error": "stream_source_disconnected"}))
         };
@@ -2696,7 +2692,7 @@ impl KernelRouter {
     }
     pub(crate) fn send_to_instance(&self, domain: &str, instance: Option<u64>, frame: KernelToDomainFrame) {
         let failure = matches!(&frame, KernelToDomainFrame::Receipt(r) if self.ledger.has_unpersisted_failure(&r.message_id));
-        self.send_to_instance_inner(domain, instance, frame, failure);
+        self.send_to_instance_inner(domain, instance, frame, failure, None);
     }
     fn send_to_instance_inner(
         &self,
@@ -2704,6 +2700,7 @@ impl KernelRouter {
         instance: Option<u64>,
         frame: KernelToDomainFrame,
         unpersisted: bool,
+        raw: Option<Payload>,
     ) {
         let pipe = match instance {
             Some(id) if id > 0 => self.pipe_for_instance(domain, id),
@@ -2717,14 +2714,14 @@ impl KernelRouter {
             // Enqueue failures close this generation's outbox and retain its failure reason.
             // The supervisor converges it outside publication/domain locks; do not fault
             // synchronously here (that would recursively publish under the same locks).
-            let _ = if unpersisted {
-                tx.send_unpersisted_failure(frame)
-            } else {
-                tx.send(frame)
-            };
+            let _ = tx.send_payload(frame, unpersisted, raw);
         }
     }
     fn send_to_domain_pipe(&self, domain_id: &str, frame: KernelToDomainFrame) {
+        self.send_domain_payload(domain_id, frame, None);
+    }
+
+    fn send_domain_payload(&self, domain_id: &str, frame: KernelToDomainFrame, raw: Option<Payload>) {
         let origin = match &frame {
             KernelToDomainFrame::Receipt(r) => self.ledger.source_instance(&r.message_id),
             _ => None,
@@ -2733,7 +2730,8 @@ impl KernelRouter {
             KernelToDomainFrame::Receipt(r) if r.status.is_terminal() => Some(r.clone()),
             _ => None,
         };
-        self.send_to_instance(domain_id, origin, frame);
+        let failure = terminal.as_ref().is_some_and(|r| self.ledger.has_unpersisted_failure(&r.message_id));
+        self.send_to_instance_inner(domain_id, origin, frame, failure, raw);
         if let Some(receipt) = terminal {
             // Publication retires live routing identity, not the committed Durable result.
             // Failed persistence keeps its live failure identity while the source is alive.

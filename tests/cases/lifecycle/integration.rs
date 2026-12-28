@@ -12,7 +12,7 @@ fn python_cmd() -> &'static str {
     if cfg!(windows) { "python" } else { "python3" }
 }
 
-const PY_IPC_PREAMBLE: &str = r#"
+const PY_IPC_PREAMBLE: &str = concat!(include_str!("../../../sdk/python/atelier_sdk/_ipc.py"), r#"
 import json, os, socket, sys, time
 
 def fixture_handler(name, *types):
@@ -26,15 +26,15 @@ def fixture_handler(name, *types):
 def _ipc_endpoint(name, mode):
     path = os.environ[name]
     if sys.platform == "win32":
-        return open(path, mode, encoding="utf-8", newline="\n")
+        return open(path, mode + "b")
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.connect(path)
-    return sock.makefile(mode, encoding="utf-8", newline="\n")
+    return sock.makefile(mode + "b")
 
 
 ipc_in = _ipc_endpoint("ATELIER_IPC_IN", "r")
 ipc_out = _ipc_endpoint("ATELIER_IPC_OUT", "w")
-"#;
+"#);
 
 /// 跨平台连接两条端点后保持不关闭（Windows 文件 API / Unix domain socket connect）。
 const PY_IPC_HOLD: &str = r#"import os, socket, sys
@@ -650,21 +650,21 @@ fn test_os_process_stdio_supervision_and_observer() {
     let observer_rx = kernel.observer().subscribe();
     let caller = kernel.attach_domain("caller");
 
-    // Spawn a real external OS process that speaks the Atelier Kernel JSON-Lines protocol over dedicated pipes.
+    // Spawn a real external OS process that speaks the Atelier Kernel AK02 protocol over dedicated pipes.
     // It registers handler `echo`, reads one delivered message from stdin, emits Received -> Started -> Completed, and then exits.
     let script = format!(
         r#"
 {PY_IPC_PREAMBLE}
 print("normal stdout noise from child process")
-ipc_out.write(json.dumps({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":[fixture_handler("echo", "EchoTest")]}},"data":{{}}}}) + "\n")
+ipc_out.write(b"".join(_encode_frame({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":[fixture_handler("echo", "EchoTest")]}},"data":{{}}}})))
 ipc_out.flush()
-for line in ipc_in:
-    frame = json.loads(line)
+while True:
+    frame = _read_frame(ipc_in)
     if frame.get("frame_type") == "deliver":
         msg_id = frame["message_id"]
-        ipc_out.write(json.dumps({{"frame_type":"receipt","message_id":msg_id,"target":"ext_sh.echo","status":"received","data":None}}) + "\n")
-        ipc_out.write(json.dumps({{"frame_type":"receipt","message_id":msg_id,"target":"ext_sh.echo","status":"started","data":None}}) + "\n")
-        ipc_out.write(json.dumps({{"frame_type":"receipt","message_id":msg_id,"target":"ext_sh.echo","status":"completed","data":{{"echoed_by":"os_pipe_sh"}}}}) + "\n")
+        ipc_out.write(b"".join(_encode_frame({{"frame_type":"receipt","message_id":msg_id,"target":"ext_sh.echo","status":"received","data":None}})))
+        ipc_out.write(b"".join(_encode_frame({{"frame_type":"receipt","message_id":msg_id,"target":"ext_sh.echo","status":"started","data":None}})))
+        ipc_out.write(b"".join(_encode_frame({{"frame_type":"receipt","message_id":msg_id,"target":"ext_sh.echo","status":"completed","data":{{"echoed_by":"os_pipe_sh"}}}})))
         ipc_out.flush()
         break
 "#
@@ -1046,18 +1046,18 @@ fn test_domain_auto_restart_on_unexpected_exit() {
     let script = format!(
         r#"
 {PY_IPC_PREAMBLE}
-ipc_out.write(json.dumps({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":[fixture_handler("ping", "PingTest", "CrashTest", "PingTest2")]}},"data":{{}}}}) + "\n")
+ipc_out.write(b"".join(_encode_frame({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":[fixture_handler("ping", "PingTest", "CrashTest", "PingTest2")]}},"data":{{}}}})))
 ipc_out.flush()
-for line in ipc_in:
-    frame = json.loads(line)
+while True:
+    frame = _read_frame(ipc_in)
     if frame.get("frame_type") == "deliver":
         msg_id = frame["message_id"]
-        ipc_out.write(json.dumps({{"frame_type":"receipt","message_id":msg_id,"target":"resilient_sh.ping","status":"received","data":None}}) + "\n")
-        ipc_out.write(json.dumps({{"frame_type":"receipt","message_id":msg_id,"target":"resilient_sh.ping","status":"started","data":None}}) + "\n")
+        ipc_out.write(b"".join(_encode_frame({{"frame_type":"receipt","message_id":msg_id,"target":"resilient_sh.ping","status":"received","data":None}})))
+        ipc_out.write(b"".join(_encode_frame({{"frame_type":"receipt","message_id":msg_id,"target":"resilient_sh.ping","status":"started","data":None}})))
         if frame.get("data", {{}}).get("crash") == True:
             ipc_out.flush()
             sys.exit(99)
-        ipc_out.write(json.dumps({{"frame_type":"receipt","message_id":msg_id,"target":"resilient_sh.ping","status":"completed","data":{{"reply":"pong"}}}}) + "\n")
+        ipc_out.write(b"".join(_encode_frame({{"frame_type":"receipt","message_id":msg_id,"target":"resilient_sh.ping","status":"completed","data":{{"reply":"pong"}}}})))
         ipc_out.flush()
 "#
     );
@@ -1188,9 +1188,9 @@ fn test_explicit_stop_does_not_auto_restart() {
     let script = format!(
         r#"
 {PY_IPC_PREAMBLE}
-ipc_out.write(json.dumps({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":[fixture_handler("ping", "PingTest", "CrashTest", "PingTest2")]}},"data":{{}}}}) + "\n")
+ipc_out.write(b"".join(_encode_frame({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":[fixture_handler("ping", "PingTest", "CrashTest", "PingTest2")]}},"data":{{}}}})))
 ipc_out.flush()
-for _ in ipc_in:
+while _read_frame(ipc_in):
     pass
 "#
     );
@@ -2428,15 +2428,15 @@ fn test_kernel_runtime_observer_supervisor_smooth_update_and_rollback() {
     let script_v1 = format!(
         r#"
 {PY_IPC_PREAMBLE}
-ipc_out.write(json.dumps({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":[fixture_handler("compute", "ComputeTask")]}},"data":{{}}}}) + "\n")
+ipc_out.write(b"".join(_encode_frame({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":[fixture_handler("compute", "ComputeTask")]}},"data":{{}}}})))
 ipc_out.flush()
-for line in ipc_in:
-    frame = json.loads(line)
+while True:
+    frame = _read_frame(ipc_in)
     if frame.get("frame_type") == "deliver":
         msg_id = frame["message_id"]
-        ipc_out.write(json.dumps({{"frame_type":"receipt","message_id":msg_id,"target":"worker_roll.compute","status":"received","data":None}}) + "\n")
-        ipc_out.write(json.dumps({{"frame_type":"receipt","message_id":msg_id,"target":"worker_roll.compute","status":"started","data":None}}) + "\n")
-        ipc_out.write(json.dumps({{"frame_type":"receipt","message_id":msg_id,"target":"worker_roll.compute","status":"completed","data":{{"version":1}}}}) + "\n")
+        ipc_out.write(b"".join(_encode_frame({{"frame_type":"receipt","message_id":msg_id,"target":"worker_roll.compute","status":"received","data":None}})))
+        ipc_out.write(b"".join(_encode_frame({{"frame_type":"receipt","message_id":msg_id,"target":"worker_roll.compute","status":"started","data":None}})))
+        ipc_out.write(b"".join(_encode_frame({{"frame_type":"receipt","message_id":msg_id,"target":"worker_roll.compute","status":"completed","data":{{"version":1}}}})))
         ipc_out.flush()
 "#
     );
@@ -2600,16 +2600,16 @@ for line in ipc_in:
     let script_v2 = format!(
         r#"
 {PY_IPC_PREAMBLE}
-ipc_out.write(json.dumps({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":[fixture_handler("compute", "ComputeTask")]}},"data":{{}}}}) + "\n")
-ipc_out.write(json.dumps({{"frame_type":"ready"}}) + "\n")
+ipc_out.write(b"".join(_encode_frame({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":[fixture_handler("compute", "ComputeTask")]}},"data":{{}}}})))
+ipc_out.write(b"".join(_encode_frame({{"frame_type":"ready"}})))
 ipc_out.flush()
-for line in ipc_in:
-    frame = json.loads(line)
+while True:
+    frame = _read_frame(ipc_in)
     if frame.get("frame_type") == "deliver":
         msg_id = frame["message_id"]
-        ipc_out.write(json.dumps({{"frame_type":"receipt","message_id":msg_id,"target":"worker_roll.compute","status":"received","data":None}}) + "\n")
-        ipc_out.write(json.dumps({{"frame_type":"receipt","message_id":msg_id,"target":"worker_roll.compute","status":"started","data":None}}) + "\n")
-        ipc_out.write(json.dumps({{"frame_type":"receipt","message_id":msg_id,"target":"worker_roll.compute","status":"completed","data":{{"version":2}}}}) + "\n")
+        ipc_out.write(b"".join(_encode_frame({{"frame_type":"receipt","message_id":msg_id,"target":"worker_roll.compute","status":"received","data":None}})))
+        ipc_out.write(b"".join(_encode_frame({{"frame_type":"receipt","message_id":msg_id,"target":"worker_roll.compute","status":"started","data":None}})))
+        ipc_out.write(b"".join(_encode_frame({{"frame_type":"receipt","message_id":msg_id,"target":"worker_roll.compute","status":"completed","data":{{"version":2}}}})))
         ipc_out.flush()
 "#
     );

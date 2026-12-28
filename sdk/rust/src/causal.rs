@@ -158,7 +158,7 @@ impl AtelierDomain {
         fields["event"] = json!(event);
         fields["message_id"] = json!(message_id);
         Outbound {
-            frame: OutboundFrame::Json(json!({"frame_type":"log","record":{},"context":fields})),
+            frame: json!({"frame_type":"log","record":{},"context":fields}),
             written: None,
         }
     }

@@ -194,7 +194,7 @@ fn python_help_explains_storage_defaults_and_aggregate_shape() {
     let root = tempfile::tempdir().unwrap();
     let package = python_sdk_location(root.path());
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python/atelier_sdk");
-    for file in ["__init__.py", "_describe.py"] {
+    for file in ["__init__.py", "_describe.py", "_ipc.py"] {
         fs::copy(source.join(file), package.join(file)).unwrap();
     }
     let (status, body) = cli(
@@ -319,7 +319,7 @@ fn association_help_exposes_ready_results_and_the_unbounded_member_schema() {
     let python = tempfile::tempdir().unwrap();
     let package = python_sdk_location(python.path());
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python/atelier_sdk");
-    for file in ["__init__.py", "_describe.py"] {
+    for file in ["__init__.py", "_describe.py", "_ipc.py"] {
         fs::copy(source.join(file), package.join(file)).unwrap();
     }
     let (status, help) = cli(python.path(), &["python", "--help", "AtelierDomain.on_ready_result"]);

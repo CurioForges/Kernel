@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::core::protocol::{ContractStatus, DeliveryPolicy, now_millis};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Message {
+pub struct Message<T = serde_json::Value> {
     pub message_id: String,
     pub logical_id: String,
     pub source: String, // 纯域 id（不是去重键）
@@ -25,7 +25,7 @@ pub struct Message {
     pub message_type: String,
     pub policy: DeliveryPolicy,
     pub status: ContractStatus,
-    pub data: Option<serde_json::Value>,
+    pub data: Option<T>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -52,9 +52,9 @@ pub struct Submission {
     pub replayed: bool,
 }
 
-pub enum Advance {
+pub enum Advance<T = serde_json::Value> {
     /// 状态推进（含终态），返回回执来源域与回执数据。
-    Advanced { source: String, status: ContractStatus, data: Option<serde_json::Value>, target: String },
+    Advanced { source: String, status: ContractStatus, data: Option<T>, target: String },
     /// 回退、重复或已在终态，被幂等吸收。
     DuplicateOrStale,
     /// 未知 id。
@@ -249,22 +249,24 @@ impl SubmissionCache {
 }
 
 /// 权威活跃状态。SQLite 历史与持久化由 Ledger 负责。
-pub struct Nucleus {
-    active: BTreeMap<String, Message>,
+pub struct Nucleus<T = serde_json::Value> {
+    active: BTreeMap<String, Message<T>>,
     cache: SubmissionCache,
 }
 
-impl Default for Nucleus {
+impl<T> Default for Nucleus<T> {
     fn default() -> Self {
-        Self::new()
+        Nucleus { active: BTreeMap::new(), cache: SubmissionCache::new() }
     }
 }
 
 impl Nucleus {
     pub fn new() -> Self {
-        Nucleus { active: BTreeMap::new(), cache: SubmissionCache::new() }
+        Self::default()
     }
+}
 
+impl<T: Clone> Nucleus<T> {
     /// 消息级基础操作：收进一条消息的活跃行。
     /// 这是核的最小粒度——提交（多 target、去重、重放）在 `admit` 里组合它。
     /// 换骨时旧 API 的 `record_initial_target_state` 就映射到这里（解法 B）。
@@ -278,7 +280,7 @@ impl Nucleus {
         message_type: String,
         policy: DeliveryPolicy,
         status: ContractStatus,
-        data: Option<serde_json::Value>,
+        data: Option<T>,
     ) {
         let now = now_millis();
         self.active.insert(
@@ -375,7 +377,7 @@ impl Nucleus {
     /// 用于"持久化失败"：这条结果没有落盘，所以它不是历史（不能进 `audit`），
     /// 但它必须继续可读，否则来源域连失败都无法重放（宪法 C3:48：显式失败，不静默兜底）。
     /// 退役时由 `retire_source` 显式清除，避免驻留泄漏。
-    pub fn mark_live_failure(&mut self, message_id: &str, data: Option<serde_json::Value>) -> bool {
+    pub fn mark_live_failure(&mut self, message_id: &str, data: Option<T>) -> bool {
         let Some(current) = self.active.get_mut(message_id) else {
             return false;
         };
@@ -396,7 +398,7 @@ impl Nucleus {
             .map(|(logical_id, _)| logical_id.clone())
     }
 
-    pub fn active_snapshot(&self) -> Vec<Message> {
+    pub fn active_snapshot(&self) -> Vec<Message<T>> {
         self.active.values().cloned().collect()
     }
 
@@ -418,7 +420,7 @@ impl Nucleus {
         targets: &[String],
         message_type: &str,
         policy: DeliveryPolicy,
-        data: Option<serde_json::Value>,
+        data: Option<T>,
     ) -> Result<Submission, u64> {
         let dedup_required = policy != DeliveryPolicy::Ephemeral;
         let (logical_id, ids) =
@@ -450,8 +452,8 @@ impl Nucleus {
         &mut self,
         message_id: &str,
         status: ContractStatus,
-        data: Option<serde_json::Value>,
-    ) -> Advance {
+        data: Option<T>,
+    ) -> Advance<T> {
         let terminal = self
             .active
             .get(message_id)
@@ -468,8 +470,8 @@ impl Nucleus {
         &mut self,
         message_id: &str,
         status: ContractStatus,
-        data: Option<serde_json::Value>,
-    ) -> Advance {
+        data: Option<T>,
+    ) -> Advance<T> {
         let Some(current) = self.active.get(message_id).cloned() else {
             return Advance::Unknown;
         };
@@ -498,7 +500,7 @@ impl Nucleus {
     }
 
     /// 退役一个 source（去重键）：其活跃行批量收敛为终态。
-    pub fn retire_source(&mut self, dedup_key: &str) {
+    pub fn retire_source(&mut self, dedup_key: &str) where T: From<serde_json::Value> {
         let ids: Vec<String> = self
             .active
             .iter()
@@ -509,7 +511,7 @@ impl Nucleus {
             let _ = self.advance(
                 &id,
                 ContractStatus::ExecutionFailed,
-                Some(serde_json::json!({"error":"source_retired","execution_outcome":"unknown"})),
+                Some(serde_json::json!({"error":"source_retired","execution_outcome":"unknown"}).into()),
             );
             // 未落盘的失败行可能已经是终态、无法再被 advance 推进；退役时必须显式清掉。
             self.active.remove(&id);
@@ -518,7 +520,7 @@ impl Nucleus {
     }
 
     /// 读活跃行（历史结果不在这里，按需查 SQLite）。
-    pub fn get(&self, message_id: &str) -> Option<&Message> {
+    pub fn get(&self, message_id: &str) -> Option<&Message<T>> {
         self.active.get(message_id)
     }
 

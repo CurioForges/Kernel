@@ -16,7 +16,7 @@ fn python() -> String {
     std::env::var("PYTHON")
         .unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into())
 }
-const SCRIPT: &str = r#"import os,json,time,sys,socket
+const SCRIPT: &str = concat!(include_str!("../../../sdk/python/atelier_sdk/_ipc.py"), r#"import os,json,time,sys,socket
 from pathlib import Path
 
 
@@ -34,14 +34,14 @@ w=_ipc('ATELIER_IPC_OUT','wb')
 r=_ipc('ATELIER_IPC_IN','rb')
 value={'pid':os.getpid(),'custom':os.environ.get('ENV_PROBE_VALUE'),'empty':os.environ.get('ENV_PROBE_EMPTY'),'path':os.environ.get('PATH'),'in_pipe':os.environ.get('ATELIER_IPC_IN'),'out_pipe':os.environ.get('ATELIER_IPC_OUT')}
 if os.environ.get('ENV_PROBE_REGISTER','yes')=='yes':
- w.write((json.dumps({'frame_type':'send','seq':1,'targets':['kernel.registry'],'message_type':'RegisterHandlers','params':{'handlers':[dict(name='ping',purpose='Test process transport',version=1,messages=[dict(message_type='Ping',params_schema=dict(type='object'),data_schema=True,result_schema=True,example=dict(params=dict(),data=dict(),result=dict()))])]},'data':{}})+'\n').encode())
+ w.write(b''.join(_encode_frame({'frame_type':'send','seq':1,'targets':['kernel.registry'],'message_type':'RegisterHandlers','params':{'handlers':[dict(name='ping',purpose='Test process transport',version=1,messages=[dict(message_type='Ping',params_schema=dict(type='object'),data_schema=True,result_schema=True,example=dict(params=dict(),data=dict(),result=dict()))])]},'data':{}})))
 tmp=root/(str(os.getpid())+'.tmp');tmp.write_text(json.dumps(value));tmp.replace(root/(str(os.getpid())+'.json'))
 if os.environ.get('ENV_PROBE_EXIT_ONCE')=='yes' and not (root/'exited-once').exists():
  (root/'exited-once').write_text('yes');sys.exit(7)
 if os.environ.get('ATELIER_MANAGED_READY')=='1':
- w.write(b'{"frame_type":"ready"}\n')
+ w.write(b"".join(_encode_frame(dict(frame_type="ready"))))
 while r.read(8192):pass
-"#;
+"#);
 fn spec(root: &Path) -> DomainProcessSpec {
     let mut s = DomainProcessSpec::new(
         "env_probe",

@@ -11,6 +11,7 @@ use crate::core::protocol::{
     KERNEL_STORAGE_TARGET, KernelToDomainFrame, LogFramePayload, MSG_REGISTER_HANDLERS, MSG_STORAGE_DELETE,
     MSG_STORAGE_INSERT, MSG_STORAGE_QUERY, MSG_STORAGE_UPDATE, OutboundMessage,
 };
+use crate::core::packet::{Packet, Payload};
 use crate::router::KernelRouter;
 use crate::services::outbox::PipeReceiver;
 
@@ -109,8 +110,11 @@ impl DomainPipeClient {
     }
 
     pub(crate) fn submit_frame(&self, frame: DomainToKernelFrame) -> Option<Vec<String>> {
-        self.router
-            .handle_frame_for_instance(&self.domain_id, self.instance_id, frame)
+        self.submit_packet(frame, None)
+    }
+
+    pub(crate) fn submit_packet(&self, frame: DomainToKernelFrame, payload: Option<Payload>) -> Option<Vec<String>> {
+        self.router.handle_packet_for_instance(&self.domain_id, self.instance_id, frame, payload)
     }
 
     /// Convenience for an explicitly single-target submission.
@@ -243,11 +247,15 @@ impl DomainPipeClient {
         &self,
         timeout: std::time::Duration,
     ) -> Result<KernelToDomainFrame, mpsc::RecvTimeoutError> {
+        self.recv_packet(timeout)?.materialize().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+    }
+
+    pub(crate) fn recv_packet(&self, timeout: std::time::Duration) -> Result<Packet, mpsc::RecvTimeoutError> {
         let inbox = self.inbox.lock();
         let deadline = std::time::Instant::now() + timeout;
         loop {
-            let frame = inbox.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))?;
-            let deliver = self.router.delivery_is_live(&frame);
+            let frame = inbox.recv_packet(deadline.saturating_duration_since(std::time::Instant::now()))?;
+            let deliver = self.router.delivery_is_live(&frame.frame);
             inbox.acknowledge().map_err(|_| mpsc::RecvTimeoutError::Disconnected)?;
             if deliver {
                 return Ok(frame);

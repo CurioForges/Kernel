@@ -161,8 +161,8 @@ impl<'a> InteractiveFrontendDomain<'a> {
         println!("============================================================================");
         println!("  Atelier Kernel V3.1 - 交互式测试前端域已就绪");
         println!("  - 当前前端域身份 (物理管道绑定): frontend");
-        println!("  - 已托管子进程域 1: order     (Python3, Stdio JSON-Lines Pipe)");
-        println!("  - 已托管子进程域 2: inventory (Node.js, Stdio JSON-Lines Pipe)");
+        println!("  - 已托管子进程域 1: order     (Python3, AK02 IPC)");
+        println!("  - 已托管子进程域 2: inventory (Node.js, AK02 IPC)");
         println!("============================================================================");
     }
 

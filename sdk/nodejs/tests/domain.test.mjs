@@ -1,4 +1,5 @@
 import test from "node:test";
+import { PassThrough } from "node:stream";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
@@ -8,7 +9,10 @@ const { AtelierDomain } = require("../index.js");
 function makeDomain() {
   const domain = new AtelierDomain("test");
   domain.frames = [];
-  domain._write = (frame) => domain.frames.push(frame);
+  domain._write = (frame, _, tracking) => {
+    if (tracking) tracking.seq = frame.seq;
+    return domain.frames.push(frame);
+  };
   return domain;
 }
 
@@ -363,4 +367,170 @@ test("a receipt with no submission is counted as unmatched", () => {
   const domain = makeDomain();
   domain._receiveResult({ frame_type: "receipt", message_id: "m-x", target: "t.h", status: "completed", seq: 999 });
   assert.equal(domain.stats().unmatched_receipts, 1);
+});
+
+test("IPC reads short sections, consecutive frames and rejects truncated or incompatible input", async () => {
+  const parts = [];
+  const out = new AtelierDomain("test");
+  out._output = { write: b => parts.push(b) };
+  const receipt = { frame_type: "receipt", data: "雪🌍" };
+  out._write(receipt);
+  out._write({ frame_type: "ready" });
+  const bytes = Buffer.concat(parts);
+  assert.equal(bytes.readBigUInt64BE(12), BigInt(Buffer.byteLength(JSON.stringify(receipt.data))));
+  async function run(input) {
+    const peer = new AtelierDomain("test");
+    const frames = [];
+    peer._handle = f => frames.push(f);
+    peer._input = Array.from(input, b => Buffer.from([b]));
+    await peer._readLoop();
+    return [frames, peer._stats.malformed_frames];
+  }
+  assert.deepEqual(await run(bytes), [[receipt, { frame_type: "ready" }], 0]);
+  for (const broken of [Buffer.from("AK01"), bytes.subarray(0, 21),
+      Buffer.concat([Buffer.from("AK02"), Buffer.alloc(16, 255)])]) {
+    assert.deepEqual(await run(broken), [[], 1]);
+  }
+});
+
+function pausedDomain(highWaterMark = 4096) {
+  const domain = new AtelierDomain("test");
+  const output = new PassThrough({ highWaterMark });
+  domain._setOutput(output);
+  return { domain, output };
+}
+
+function readSends(bytes) {
+  return readPackets(bytes).map(([frame, body]) => [frame.seq, body.data]);
+}
+
+function readPackets(bytes) {
+  const packets = [];
+  while (bytes.length) {
+    assert.equal(bytes.toString("ascii", 0, 4), "AK02");
+    const start = 20 + Number(bytes.readBigUInt64BE(4));
+    const end = start + Number(bytes.readBigUInt64BE(12));
+    assert.ok(end <= bytes.length);
+    packets.push([JSON.parse(bytes.subarray(20, start)), JSON.parse(bytes.subarray(start, end))]);
+    bytes = bytes.subarray(end);
+  }
+  return packets;
+}
+
+test("IPC waits for drain before encoding the next send and preserves sections", async () => {
+  for (const limit of [4096, 8]) {
+    const { domain, output } = pausedDomain(limit);
+    const body = "a".repeat(65536);
+    const first = domain.send("t.h", "T", {}, body);
+    const held = output.writableLength;
+    assert.ok(output.writableNeedDrain);
+    let encoded = 0;
+    const invalid = assert.rejects(domain.send("t.h", "T", {}, { invalid: 1n }), TypeError);
+    const second = domain.send("t.h", "T", {}, { toJSON() { encoded++; return body + "雪"; } });
+    await tick();
+    assert.equal(encoded, 0);
+    assert.equal(output.writableLength, held);
+    assert.equal(output.listenerCount("drain"), 1);
+    assert.equal(domain.stats().local_backpressure, 0);
+    const parts = [];
+    output.on("data", part => parts.push(part));
+    await Promise.all([domain._writing, invalid]);
+    assert.equal(output.writableLength, 0);
+    assert.equal(output.listenerCount("drain"), 0);
+    assert.equal(encoded, 1);
+    assert.deepEqual(readSends(Buffer.concat(parts)), [[1, body], [3, body + "雪"]]);
+    receipt(domain, "m2", "t.h", "sent", null, 3);
+    receipt(domain, "m1", "t.h", "sent", null, 1);
+    assert.deepEqual(await Promise.all([first, second]), ["m1", "m2"]);
+    output.destroy();
+  }
+});
+
+test("IPC deadline and abandonment distinguish accepted bytes from waiting for drain", async () => {
+  const { domain, output } = pausedDomain(8);
+  const sent = domain.send("t.h", "T", {}, "first", { timeout: 0 });
+  const waiting = domain.send("t.h", "T", {}, "second", { timeout: 0 });
+  const controller = new AbortController();
+  const cancelled = domain.request("t.h", "T", {}, {}, { signal: controller.signal, onChunk() {} });
+  controller.abort();
+  await Promise.all([
+    assert.rejects(sent, { status: "timeout" }),
+    assert.rejects(waiting, { status: "timeout", data: { submitted: false } }),
+    assert.rejects(cancelled, { status: "invocation_abandoned", data: { submitted: false } }),
+  ]);
+  assert.equal(domain.stats().orphans, 1);
+  assert.equal(domain.stats().pending, 0);
+  const parts = [];
+  output.on("data", part => parts.push(part));
+  await domain._writing;
+  assert.deepEqual(readSends(Buffer.concat(parts)), [[1, "first"]]);
+  receipt(domain, "late", "t.h", "completed", null, 1);
+  assert.equal(domain.stats().orphans, 0);
+  assert.equal(domain.stats().unmatched_receipts, 0);
+  output.destroy();
+});
+
+test("blocked IPC closes on shutdown, stream close or write error without waiting for drain", async () => {
+  for (const cause of ["shutdown", "close", "error"]) {
+    const { domain, output } = pausedDomain();
+    const first = domain.send("t.h", "T", {}, "a".repeat(65536));
+    const second = domain.send("t.h", "T");
+    assert.ok(output.writableNeedDrain);
+    if (cause === "shutdown") domain.shutdown();
+    else output.destroy(cause === "error" ? new Error("output failed") : undefined);
+    const reason = { shutdown: "sdk closed", close: "write stream closed", error: "output failed" }[cause];
+    await Promise.all([
+      assert.rejects(first, { status: "transport_closed", data: { submitted: true, reason } }),
+      assert.rejects(second, { status: "local_backpressure", data: { submitted: false, reason } }),
+      domain._writing,
+    ]);
+    assert.equal(output.listenerCount("drain"), 0);
+    assert.equal(domain.stats().pending, 0);
+    assert.equal(domain.stats().orphans, 0);
+    assert.equal(domain.stats().local_backpressure, 1);
+    output.destroy();
+  }
+});
+
+test("paused IPC snapshots synchronous receipts, log fields and handler outcomes exactly once", async () => {
+  const { domain, output } = pausedDomain();
+  const first = domain._write({ frame_type: "send", seq: 1, targets: ["t.h"], message_type: "T", data: "x".repeat(65536) });
+  assert.ok(output.writableNeedDrain);
+  const held = output.writableLength;
+  const value = { progress: 0.25 };
+  let calls = 0;
+  const result = { toJSON() { calls++; return value; } };
+  domain.reportReceipt("test-message", "test.work", "received", value);
+  domain.logger.info("progress", { nested: value });
+  domain.handler("work", () => result);
+  await domain._dispatch({ message_id: "done", target: "test.work", data: {} });
+  const invalid = { bad: 1n };
+  domain.handler("bad", () => invalid);
+  await domain._dispatch({ message_id: "failed", target: "test.bad", data: {} });
+  value.progress = 0.75;
+  invalid.bad = 1;
+  assert.equal(output.writableLength, held);
+  const chunks = [];
+  output.on("data", part => chunks.push(part));
+  await Promise.all([first, domain._writing]);
+  const frames = readPackets(Buffer.concat(chunks));
+  assert.equal(frames[1][1].progress, 0.25);
+  assert.equal(frames[2][1].nested.progress, 0.25);
+  const terminal = frames.filter(([frame]) => ["completed", "execution_failed"].includes(frame.status));
+  assert.deepEqual(terminal.map(([f]) => [f.message_id, f.status]), [["done", "completed"], ["failed", "execution_failed"]]);
+  assert.equal(terminal[0][1].progress, 0.25);
+  assert.equal(terminal[1][1].error, "handler_exception");
+  assert.equal(calls, 1);
+  output.destroy();
+});
+
+test("paused IPC still reports synchronous receipt and log serialization failures to the caller", async () => {
+  const { domain, output } = pausedDomain();
+  const writing = domain._write({ frame_type: "receipt", data: "x".repeat(65536) });
+  assert.ok(output.writableNeedDrain);
+  assert.throws(() => domain.reportReceipt("m", "test.work", "received", { bad: 1n }), TypeError);
+  assert.throws(() => domain.logger.info("progress", { bad: 1n }), TypeError);
+  output.resume();
+  await writing;
+  output.destroy();
 });

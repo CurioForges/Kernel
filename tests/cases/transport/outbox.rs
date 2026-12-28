@@ -47,23 +47,18 @@ fn business_read_fault_endpoint_fixture() {
         std::env::var("ATELIER_IPC_IN").unwrap(),
     )
     .unwrap();
-    writeln!(
-        output,
-        "{}",
-        json!({"frame_type":"send","seq":1,"targets":["kernel.registry"],
+    atelier_sdk::wire::Parts::encode(json!({"frame_type":"send","seq":1,"targets":["kernel.registry"],
             "message_type":"RegisterHandlers","params":{
                 "handlers":[crate::handler_fixture::handler("run", &["Durable", "Volatile"])]
             },"data":{}})
-    )
-    .unwrap();
-    writeln!(output, "{}", json!({"frame_type":"ready"})).unwrap();
+    ).unwrap().write(&mut output).unwrap();
+    atelier_sdk::wire::Parts::encode(json!({"frame_type":"ready"})).unwrap().write(&mut output).unwrap();
     output.flush().unwrap();
     std::thread::sleep(Duration::from_secs(60));
 }
 
 #[test]
 fn business_read_fault_ends_only_the_affected_real_transport() {
-    use std::io::{BufRead, BufReader};
 
     let root = tempfile::tempdir().unwrap();
     let db_path = root.path().join("kernel.db");
@@ -146,12 +141,13 @@ fn business_read_fault_ends_only_the_affected_real_transport() {
                 .message
                 .contains("outbox read failed: Invalid column type Blob")
     }));
-    for line in BufReader::new(input).lines() {
-        match line {
-            Ok(line) => assert!(!matches!(
-                serde_json::from_str::<Frame>(&line).unwrap(),
-                Frame::Deliver(_)
+    let mut input = input;
+    loop {
+        match atelier_sdk::wire::read(&mut input) {
+            Ok(Some(parts)) => assert!(!matches!(
+                serde_json::from_value::<Frame>(parts.decode().unwrap()).unwrap(), Frame::Deliver(_)
             )),
+            Ok(None) => break,
             Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => break,
             Err(error) => panic!("fixture receive failed: {error}"),
         }
@@ -174,19 +170,19 @@ fn slow_domain(k: &AtelierKernel, id: &str, message_type: &str, endpoint_file: O
         "message_type":"RegisterHandlers","params":{"handlers":[crate::handler_fixture::handler("run", &[message_type])]},"data":{}}),
     )
     .unwrap();
-    let script = r#"
+    let script = concat!(include_str!("../../../sdk/python/atelier_sdk/_ipc.py"), r#"
 import os,sys,socket,time
 from pathlib import Path
 s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ['ATELIER_IPC_OUT'])
-s.sendall((sys.argv[1]+'\n').encode())
-s.sendall(b'{"frame_type":"ready"}\n')
+s.sendall(b''.join(_encode_frame(json.loads(sys.argv[1]))))
+s.sendall(b''.join(_encode_frame(dict(frame_type='ready'))))
 if endpoint := os.environ.get("ATELIER_OUTBOX_RECEIVE_ENDPOINT"):
     path=Path(endpoint)
     temporary=path.with_suffix(".pending")
     temporary.write_text(os.environ["ATELIER_IPC_IN"])
     temporary.replace(path)
 time.sleep(60)
-"#;
+"#);
     let mut spec: DomainProcessSpec = serde_json::from_value(
         json!({"domain_id":id,"command":"python3","args":["-c",script,register],"auto_restart":false}),
     )
@@ -510,7 +506,7 @@ fn actual_host_restart_preserves_failure_record_without_replaying_old_generation
     let sender = k.attach_domain("sender");
     #[cfg(target_os = "linux")]
     {
-        use std::{io::{BufRead, BufReader}, os::unix::net::UnixStream};
+        use std::os::unix::net::UnixStream;
         let deadline = Instant::now() + Duration::from_secs(10);
         while k.router().domain_status("worker") != Some(DomainStatus::Active) || !endpoint.exists() {
             assert!(Instant::now() < deadline, "worker did not restore its route");
@@ -520,12 +516,13 @@ fn actual_host_restart_preserves_failure_record_without_replaying_old_generation
         let receive = UnixStream::connect(std::fs::read_to_string(endpoint).unwrap()).unwrap();
         receive.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let fresh = sender.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));
-        let first = BufReader::new(receive).lines().find_map(|line| {
-            match serde_json::from_str::<Frame>(&line.unwrap()).unwrap() {
-                Frame::Deliver(delivery) => Some(delivery.message_id),
-                _ => None,
+        let mut receive = receive;
+        let first = loop {
+            let parts = atelier_sdk::wire::read(&mut receive).unwrap().unwrap();
+            if let Frame::Deliver(delivery) = serde_json::from_value(parts.decode().unwrap()).unwrap() {
+                break delivery.message_id;
             }
-        }).expect("restored process did not receive the new message");
+        };
         assert_eq!(first, fresh);
     }
     #[cfg(not(target_os = "linux"))]

@@ -363,12 +363,12 @@ fn real_process_not_reading_observer_pipe_does_not_block_other_domains() {
     let frame = serde_json::to_string(&json!({"frame_type":"send","seq":1,
         "targets":["kernel.observer"],"message_type":"SubscribeObserver","params":{},"data":{}}))
     .unwrap();
-    let script = r#"
+    let script = concat!(include_str!("../../../sdk/python/atelier_sdk/_ipc.py"), r#"
 import os,sys,socket,time
 s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ['ATELIER_IPC_OUT'])
-s.sendall((sys.argv[1]+'\n').encode())
+s.sendall(b''.join(_encode_frame(json.loads(sys.argv[1]))))
 time.sleep(15)
-"#;
+"#);
     let spec: DomainProcessSpec = serde_json::from_value(json!({"domain_id":"slow_os",
         "command":"python3","args":["-c",script,frame],"auto_restart":false}))
     .unwrap();

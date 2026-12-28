@@ -266,3 +266,8 @@ impl Drop for AtelierKernel {
         self.logger.finish_acceptance();
     }
 }
+
+
+#[cfg(test)]
+#[path = "../tests/cases/transport/payload.rs"]
+mod payload_tests;

@@ -83,9 +83,7 @@ async def sized_response(msg):
         domain._write_pipe.close()
         await asyncio.sleep(60)
     failure = msg.data.get("failure", False)
-    frame = {"frame_type": "receipt", "message_id": msg.message_id, "target": msg.target,
-             "status": "execution_failed" if failure else "completed", "data": {"payload": ""}}
-    size = msg.data["wire_bytes"] - len(json.dumps(frame).encode("utf-8")) - 1
+    size = msg.data["wire_bytes"]
     payload = {"payload": "\u00e9" * (size // 2) + "x" * (size % 2)}
     if failure:
         raise DomainExecutionFailed(payload)
@@ -337,9 +335,7 @@ function terminalEncoding(msg) {
 }
 function sizedResponse(msg) {
     const { wire_bytes: wireBytes, failure } = msg.data;
-    const frame = { frame_type: "receipt", message_id: msg.message_id, target: msg.target,
-        status: failure ? "execution_failed" : "completed", data: { payload: "" } };
-    const size = wireBytes - Buffer.byteLength(JSON.stringify(frame), "utf8") - 1;
+    const size = wireBytes;
     const payload = { payload: "\u00e9".repeat(Math.floor(size / 2)) + "x".repeat(size % 2) };
     if (failure) throw new DomainExecutionFailed(payload);
     return payload;
@@ -606,7 +602,7 @@ fn traced_spec(mut spec: DomainProcessSpec, test: &str, dir: &Path) -> DomainPro
 
 fn relay_wire_fixture() -> bool {
     use atelier_kernel::edge::endpoint::{bind, endpoint_path};
-    use std::io::{BufRead, BufReader, Read, Write};
+    use std::io::{Read, Write};
 
     let Ok(config) = std::env::var(WIRE_FIXTURE) else { return false; };
     let config: Value = serde_json::from_str(&config).unwrap();
@@ -638,34 +634,38 @@ fn relay_wire_fixture() -> bool {
 
     fn relay(input: impl Read, mut output: impl Write, file: PathBuf) -> std::io::Result<()> {
         let mut trace = std::fs::File::create(file)?;
-        let mut reader = BufReader::new(input);
-        let mut line = Vec::new();
-        while reader.read_until(b'\n', &mut line)? != 0 {
-            // Record the exact bytes and forward them unchanged on the authenticated test connection.
-            trace.write_all(&line)?;
-            output.write_all(&line)?;
-            line.clear();
+        let mut reader = input;
+        while let Some(parts) = atelier_sdk::wire::read(&mut reader)? {
+            parts.write(&mut trace)?;
+            parts.write(&mut output)?;
         }
         Ok(())
     }
 
-    let to_domain = dir.join("wire-delivery.jsonl");
-    let to_kernel = dir.join("wire-submission.jsonl");
-    thread::spawn(move || relay(kernel_input, domain_input, to_domain));
-    thread::spawn(move || relay(domain_output, kernel_output, to_kernel));
-    assert!(domain.wait().unwrap().success());
+    let to_domain = dir.join("wire-delivery.ipc");
+    let to_kernel = dir.join("wire-submission.ipc");
+    // Own the SDK write endpoint for the lifetime of the managed relay. A worker
+    // finishing on kernel EOF must not independently disconnect the Rust SDK.
+    let mut domain_input = domain_input;
+    thread::scope(|scope| {
+        scope.spawn(|| relay(kernel_input, &mut domain_input, to_domain));
+        scope.spawn(|| relay(domain_output, kernel_output, to_kernel));
+        assert!(domain.wait().unwrap().success());
+    });
     true
 }
 
 fn assert_business_wire(dir: &Path, expected: &[(&str, Option<&str>, bool)]) {
     let read = |name| {
-        std::fs::read(dir.join(name)).unwrap().split_inclusive(|byte| *byte == b'\n')
-            .filter(|line| line.ends_with(b"\n"))
-            .map(|line| serde_json::from_slice::<Value>(line).unwrap())
-            .collect::<Vec<_>>()
+        let mut file = std::fs::File::open(dir.join(name)).unwrap();
+        let mut frames = Vec::new();
+        while let Some(parts) = atelier_sdk::wire::read(&mut file).unwrap() {
+            frames.push(parts.decode().unwrap());
+        }
+        frames
     };
-    let sends = read("wire-submission.jsonl");
-    let deliveries = read("wire-delivery.jsonl");
+    let sends = read("wire-submission.ipc");
+    let deliveries = read("wire-delivery.ipc");
     if expected.iter().all(|(_, operation, _)| operation.is_none()) {
         assert!(!sends.iter().any(|frame| frame["message_type"] == "SubscribeDomainEvents"));
         let abandoned = sends.iter().find(|frame| frame["message_type"] == "Values" && frame["data"] == "abort").unwrap();
@@ -1782,14 +1782,16 @@ fn sdk_stream_consumption_and_terminal_results() {
         }
         let abandoned = call(&client, target, "Consume", json!("abort"));
         assert_eq!(abandoned.data, Some(json!({"status": "abandoned"})), "{sdk:?}");
-        let oversized = call(&client, target, "Consume", json!("oversize"));
+        let large_id = client.send_one(vec![target.into()], "Consume", json!({}), json!("oversize"));
+        let oversized = receipt_with_timeout(&client, &large_id, None, Duration::from_secs(60));
         assert_eq!(oversized.status, Status::Completed, "{sdk:?} {oversized:?}");
         let outcome = oversized.data.unwrap();
-        assert_eq!(outcome["status"], "execution_failed", "{sdk:?}: {outcome}");
-        assert_eq!(outcome["values"], json!([]), "{sdk:?}: {outcome}");
-        assert_eq!(outcome["terminal"]["error"], "response_too_large", "{sdk:?}: {outcome}");
-        let bytes = outcome["terminal"]["actual_bytes"].as_u64().unwrap();
-        assert!(bytes > 16 * 1024 * 1024, "{sdk:?}: {outcome}");
+        assert_eq!(outcome["status"], "completed");
+        assert_eq!(outcome["terminal"], 2);
+        assert_eq!(outcome["values"][0][0].as_str().unwrap(), "x".repeat(16 * 1024 * 1024));
+        assert_eq!(outcome["values"][0][1], 0);
+        assert_eq!(outcome["values"][1], json!([7,1]));
+        assert_eq!(outcome["values"][2], json!([9,2]));
 
         let next = call(&client, target, "Consume", json!("pair"));
         assert_eq!(next.status, Status::Completed, "{sdk:?}: {next:?}");
@@ -2220,7 +2222,7 @@ fn sdk_handler_terminal_receipts() {
 
 #[test]
 #[ignore = "requires built Rust SDK example and Python/Node runtimes; invoked by Rust SDK CI"]
-fn sdk_ipc_response_limit_isolates_the_original_call() {
+fn sdk_ipc_large_responses_keep_original_status_and_content() {
     const LIMIT: usize = 16 * 1024 * 1024;
     let target = "fixture.sized_response";
     for sdk in [Sdk::Python, Sdk::Node, Sdk::Rust] {
@@ -2269,25 +2271,22 @@ fn sdk_ipc_response_limit_isolates_the_original_call() {
         );
         receipt(&client, &concurrent, Some(Status::Started));
         for (wire_bytes, failure) in [(LIMIT + 1, false), (LIMIT + 1024, true)] {
-            let rejected = call(
-                &client,
-                target,
-                "SizedResponse",
+            let id = client.send_one(
+                vec![target.into()], "SizedResponse", json!({}),
                 json!({"wire_bytes": wire_bytes, "failure": failure}),
             );
-            let expected = json!({
-                "error": "response_too_large", "actual_bytes": wire_bytes, "limit_bytes": LIMIT,
-            });
-            assert_eq!(rejected.status, Status::ExecutionFailed);
-            assert_eq!(rejected.target, target);
-            assert_eq!(rejected.data.as_ref(), Some(&expected));
+            let result = receipt_with_timeout(&client, &id, None, Duration::from_secs(45));
+            assert_eq!(result.status, if failure { Status::ExecutionFailed } else { Status::Completed });
+            assert_eq!(result.target, target);
+            let payload = result.data.as_ref().unwrap()["payload"].as_str().unwrap();
+            assert_eq!(payload, "é".repeat(wire_bytes / 2) + &"x".repeat(wire_bytes % 2));
             let stored = kernel
                 .ledger()
-                .get_persisted_record(&rejected.message_id)
+                .get_persisted_record(&result.message_id)
                 .unwrap();
             assert_eq!(
                 (stored.status, stored.data),
-                (rejected.status, rejected.data)
+                (result.status, result.data)
             );
             assert_eq!(
                 kernel
@@ -2295,10 +2294,10 @@ fn sdk_ipc_response_limit_isolates_the_original_call() {
                     .snapshot()
                     .iter()
                     .filter(|event| {
-                        event.message_id == rejected.message_id && event.status.is_terminal()
+                        event.message_id == result.message_id && event.status.is_terminal()
                     })
                     .count(),
-                1
+                0, "result exceeds the independent observer history window"
             );
         }
 
@@ -2306,23 +2305,13 @@ fn sdk_ipc_response_limit_isolates_the_original_call() {
             vec!["fixture.sized_bridge".into()],
             "SizedBridge",
             json!({}),
-            json!({"wire_bytes": LIMIT}),
+            json!({"wire_bytes": LIMIT + 1024 * 1024}),
         );
         let forwarded = receipt_with_timeout(&client, &forwarded_id, None, Duration::from_secs(45));
         assert_eq!(forwarded.status, Status::Completed);
         let forwarded = forwarded.data.unwrap();
-        assert_eq!(forwarded["status"], "execution_failed");
-        let error = &forwarded["data"];
-        assert_eq!(error["error"], "response_too_large");
-        assert_eq!(error["limit_bytes"], LIMIT);
-        let actual = error["actual_bytes"].as_u64().unwrap();
-        assert!(actual > LIMIT as u64, "{sdk:?}: {forwarded}");
-        let stored = kernel
-            .ledger()
-            .get_persisted_record(forwarded["message_id"].as_str().unwrap())
-            .unwrap();
-        assert_eq!(stored.status, Status::ExecutionFailed);
-        assert_eq!(stored.data.as_ref(), Some(error));
+        assert_eq!(forwarded["status"], "completed");
+        assert_eq!(forwarded["payload_bytes"], LIMIT + 1024 * 1024);
 
         std::fs::write(dir.path().join("size.reply"), "").unwrap();
         let unaffected = receipt(&client, &concurrent, None);
@@ -2337,12 +2326,7 @@ fn sdk_ipc_response_limit_isolates_the_original_call() {
             Some(generation)
         );
         assert_eq!(kernel.router().active_routes(), routes);
-        eprintln!(
-            "{sdk:?}: SDK rejected {} and {} bytes, kernel envelope rejected {actual} bytes, \
-             PID {pid} and generation {generation} kept their routes",
-            LIMIT + 1,
-            LIMIT + 1024
-        );
+        eprintln!("{sdk:?}: 17 MiB forwarded; PID {pid} generation {generation} unchanged");
     }
 }
 
@@ -2520,5 +2504,81 @@ fn system_event_names_also_work_as_business_messages_in_all_sdks() {
         drop(client);
         drop(k);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+
+#[test]
+#[ignore = "requires built Rust SDK example and Python/Node runtimes"]
+fn sdk_payload_matrix() {
+    let full = std::env::var_os("ATELIER_LARGE_MATRIX").is_some();
+    let mib = 1024 * 1024;
+    for sdk in [Sdk::Python, Sdk::Node, Sdk::Rust] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("matrix.db");
+        let k = AtelierKernel::open_with_db_and_root(&db, dir.path().join("files")).unwrap();
+        k.logger().set_console_enabled(false);
+        let messages: Vec<_> = ["Durable", "Volatile", "Ephemeral"].into_iter().map(|kind| json!({
+            "message_type":kind, "params_schema": {"type":"object"},
+            "data_schema": {"type":"object"}, "result_schema": {"type":"object"},
+            "example":{"params":{}, "data":{}, "result":{}}
+        })).collect();
+        let handlers: Vec<_> = ["scalar","collision","convert"].into_iter().map(|name|
+            json!({"name":name, "version":1, "purpose":"Echo payload", "messages":messages})
+        ).collect();
+        let target = k.spawn_process_domain(spec(sdk, dir.path(), "matrix", json!(handlers), false)).unwrap();
+        let mut driver = DomainProcessSpec::new("source", if cfg!(windows) {"python"} else {"python3"},
+            vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases/sdk/fixtures/payload_probe.py").to_string_lossy().into_owned()]);
+        driver.env.insert("PYTHONPATH".into(), Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python").to_string_lossy().into_owned());
+        driver.auto_restart = false;
+        let source = k.spawn_process_domain(driver).unwrap();
+        wait(|| ["source.probe","fixture.scalar","fixture.collision"].iter()
+            .all(|route| k.router().active_routes().iter().any(|active| active == route)));
+        let client = k.attach_domain("client");
+        let sql = rusqlite::Connection::open(&db).unwrap();
+        if matches!(sdk, Sdk::Python | Sdk::Node) {
+            let failed = call(&client, "fixture.scalar", "Durable",
+                json!({"__atelier_file__":{"virtual_path":"vfs://missing-file.bin"}}));
+            assert_eq!(failed.status, Status::ExecutionFailed);
+            let details = failed.data.unwrap();
+            assert_eq!(details["cause"]["error"], "object_not_found", "{sdk:?} {details}");
+        } else {
+            let failed = call(&client, "fixture.convert", "Durable", json!({}));
+            assert_eq!(failed.status, Status::ExecutionFailed);
+            let details = failed.data.unwrap();
+            assert_eq!(details["error"], "conversion_failed");
+            assert!(details["reason"].as_str().unwrap().contains("u64"));
+        }
+        let mut cases = vec![(65536, "Volatile", 2, 1), (17*mib, "Durable", 1, 1)];
+        if full {
+            cases.extend([(32*mib, "Volatile", 1, 1), (64*mib, "Ephemeral", 1, 1),
+                (96*mib, "Durable", 1, 1), (17*mib, "Durable", 2, 1)]);
+            cases.extend([(17*mib, "Durable", 1, 2); 3]);
+        }
+        for (bytes, kind, fanout, concurrent) in cases {
+            let label = format!("{sdk:?} {bytes} {kind} {fanout} {concurrent}");
+            eprintln!("BEGIN88 {label} {} {source} {target}", std::process::id());
+            let now = Instant::now();
+            let id = client.send_one(vec!["source.probe".into()], "Probe", json!({}), json!([bytes,kind,fanout,concurrent]));
+            let result = receipt_with_timeout(&client, &id, None, Duration::from_secs(180));
+            let elapsed = now.elapsed();
+            assert_eq!(result.status, Status::Completed, "{label} {:?}", result.data);
+            let result = result.data.unwrap();
+            assert_eq!(result.as_array().unwrap().len(), concurrent);
+            for group in result.as_array().unwrap() {
+                for id in group["ids"].as_array().unwrap() {
+                    let rows: i64 = sql.query_row("SELECT count(*) FROM audit WHERE message_id=? AND status='completed'",
+                        [id.as_str().unwrap()], |r| r.get(0)).unwrap();
+                    assert_eq!(rows, i64::from(kind == "Durable"));
+                }
+            }
+            let pending: i64 = sql.query_row("SELECT (SELECT count(*) FROM messages)+(SELECT count(*) FROM kernel_outbox)", [], |r|r.get(0)).unwrap();
+            assert_eq!(pending, 0);
+            assert_eq!(k.supervisor().get_pid("fixture"), Some(target));
+            assert_eq!(k.supervisor().get_pid("source"), Some(source));
+            eprintln!("END88 {label} {:.3} {result}", elapsed.as_secs_f64()*1000.);
+            if full { thread::sleep(Duration::from_millis(650)); }
+        }
+        assert_eq!(sql.query_row("PRAGMA integrity_check", [], |r|r.get::<_,String>(0)).unwrap(), "ok");
     }
 }

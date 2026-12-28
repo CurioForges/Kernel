@@ -540,7 +540,7 @@ impl LogStore {
         })?;
 
         let mut records = Vec::new();
-        // Includes array punctuation and page metadata; leaves ample space below IPC frame limits.
+        // Page accounting includes array punctuation and page metadata.
         let mut bytes = 256;
         let mut has_more = false;
         for row in rows {

@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 use parking_lot::{Mutex, MutexGuard, RwLock};
 use serde_json::{Value, json};
 
-use crate::core::protocol::{KernelToDomainFrame, LogRecord, MAX_IPC_FRAME};
+#[cfg(test)]
+use crate::core::protocol::KernelToDomainFrame;
+use crate::core::protocol::LogRecord;
 use crate::services::events::{Fact, ObjectState};
 use crate::router::KernelRouter;
 
@@ -163,67 +165,97 @@ fn accept_reader(
     Ok(Some(reader))
 }
 
-pub(crate) fn pump_lines<R: std::io::Read>(
-    input: R,
-    stop: &AtomicBool,
-    drain: Option<&AtomicBool>,
-    line: impl FnMut(&str),
-) -> std::io::Result<()> {
-    pump_lines_impl(input, stop, drain, false, line)
+use atelier_sdk::wire;
+#[cfg(unix)]
+use std::os::fd::AsRawFd as Pollable;
+#[cfg(windows)]
+use std::marker::Sized as Pollable;
+
+// Retain the stop-check interval, but resume as soon as the socket is ready.
+#[cfg(unix)]
+fn wait_ready(io: &impl Pollable, events: libc::c_short) -> std::io::Result<()> {
+    let mut pfd = libc::pollfd { fd: io.as_raw_fd(), events, revents: 0 };
+    // SAFETY: the borrowed descriptor stays open throughout this one-element poll.
+    if unsafe { libc::poll(&mut pfd, 1, 5) } < 0 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted { return Err(error); }
+    }
+    Ok(())
 }
 
-/// 日志管道专用：非法 UTF-8 不报错，用替换字符解码后照常上报。
-///
-/// 域进程的 stdout/stderr 是**日志**，不是协议。一行里混进一个 GBK 字节就整行丢弃，
-/// 会让"为什么失败"永远看不到——实测就吃过这个亏（异常行被吞，只剩 traceback 帧）。
-/// IPC 那条通道仍然严格（见 `pump_lines`），协议帧坏了必须立刻失败。
-fn pump_lines_lossy<R: std::io::Read>(
+struct DomainReader<'a, R> {
     input: R,
-    stop: &AtomicBool,
-    drain: Option<&AtomicBool>,
-    line: impl FnMut(&str),
-) -> std::io::Result<()> {
-    pump_lines_impl(input, stop, drain, true, line)
+    stop: &'a AtomicBool,
+    drain: Option<&'a AtomicBool>,
+    drained: usize,
 }
 
-fn pump_lines_impl<R: std::io::Read>(
-    mut input: R,
+impl<R: std::io::Read + Pollable> std::io::Read for DomainReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        while !self.stop.load(Ordering::Acquire) {
+            let result = self.input.read(buf);
+            let draining = self.drain.is_some_and(|flag| flag.load(Ordering::Acquire));
+            match result {
+                Ok(n) => {
+                    if draining {
+                        self.drained += n;
+                        if self.drained > FAILURE_DRAIN_BYTES {
+                            return Err(std::io::Error::other("IPC failure drain exceeds limit"));
+                        }
+                    }
+                    return Ok(n);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if draining {
+                        return Err(std::io::Error::other("domain transport ended after draining buffered frames"));
+                    }
+                    #[cfg(unix)]
+                    wait_ready(&self.input, libc::POLLIN)?;
+                    #[cfg(windows)]
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(0)
+    }
+}
+
+pub(crate) fn pump_frames(
+    input: impl std::io::Read + Pollable,
     stop: &AtomicBool,
     drain: Option<&AtomicBool>,
-    lossy: bool,
+    mut handle: impl FnMut(wire::Parts) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut reader = DomainReader { input, stop, drain, drained: 0 };
+    while let Some(parts) = wire::read(&mut reader)? {
+        handle(parts)?;
+    }
+    Ok(())
+}
+
+const MAX_DIAGNOSTIC_LINE: usize = 16 * 1024 * 1024;
+const FAILURE_DRAIN_BYTES: usize = 16 * 1024 * 1024;
+
+/// Only stdout/stderr use lossy, bounded line decoding.
+fn pump_lines_lossy(
+    mut input: impl std::io::Read,
+    stop: &AtomicBool,
     mut line: impl FnMut(&str),
 ) -> std::io::Result<()> {
     let mut bytes = Vec::new();
     let mut chunk = [0u8; 8192];
-    let mut drained = 0usize;
-    // 解析一行：严格模式下非法字节直接报错，日志模式下替换后继续。
-    let decode = |raw: &[u8]| -> std::io::Result<String> {
-        if lossy {
-            Ok(String::from_utf8_lossy(raw).into_owned())
-        } else {
-            std::str::from_utf8(raw)
-                .map(str::to_owned)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-        }
-    };
     while !stop.load(Ordering::Acquire) {
         match input.read(&mut chunk) {
             Ok(0) => {
                 if !bytes.is_empty() {
-                    let text = decode(&bytes)?;
-                    line(&text);
+                    line(&String::from_utf8_lossy(&bytes));
                 }
                 return Ok(());
             }
             Ok(n) => {
-                if drain.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-                    drained += n;
-                    if drained > MAX_IPC_FRAME {
-                        return Err(std::io::Error::other("IPC failure drain exceeds limit"));
-                    }
-                }
                 for part in chunk[..n].split_inclusive(|b| *b == b'\n') {
-                    if bytes.len() + part.len() > MAX_IPC_FRAME {
+                    if bytes.len() + part.len() > MAX_DIAGNOSTIC_LINE {
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::InvalidData,
                             "IPC/diagnostic frame exceeds limit",
@@ -231,18 +263,13 @@ fn pump_lines_impl<R: std::io::Read>(
                     }
                     bytes.extend_from_slice(part);
                     if bytes.last() == Some(&b'\n') {
-                        let text = decode(&bytes)?;
+                        let text = String::from_utf8_lossy(&bytes);
                         line(&text);
                         bytes.clear();
                     }
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                if drain.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-                    return Err(std::io::Error::other(
-                        "domain transport ended after draining buffered frames",
-                    ));
-                }
                 thread::sleep(Duration::from_millis(5))
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
@@ -251,23 +278,19 @@ fn pump_lines_impl<R: std::io::Read>(
     }
     Ok(())
 }
-fn write_frame<W: std::io::Write>(
+fn write_frame<W: std::io::Write + Pollable>(
     output: &mut W,
-    frame: &KernelToDomainFrame,
+    frame: &crate::core::packet::Packet,
     stop: &AtomicBool,
 ) -> std::io::Result<()> {
-    let mut bytes = serde_json::to_vec(frame).map_err(std::io::Error::other)?;
-    bytes.push(b'\n');
-    if bytes.len() > MAX_IPC_FRAME {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!(
-                "outbound frame exceeds IPC limit: {} bytes > {}",
-                bytes.len(),
-                MAX_IPC_FRAME
-            ),
-        ));
+    let prefix = wire::header(frame.envelope.len(), frame.body().len());
+    for bytes in [&prefix[..], frame.envelope.as_bytes(), frame.body().as_bytes()] {
+        write_section(output, bytes, stop)?;
     }
+    output.flush()
+}
+
+fn write_section(output: &mut (impl std::io::Write + Pollable), bytes: &[u8], stop: &AtomicBool) -> std::io::Result<()> {
     let mut offset = 0;
     while offset < bytes.len() {
         if stop.load(Ordering::Acquire) {
@@ -285,13 +308,16 @@ fn write_frame<W: std::io::Write>(
             }
             Ok(n) => offset += n,
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                #[cfg(unix)]
+                wait_ready(output, libc::POLLOUT)?;
+                #[cfg(windows)]
                 thread::sleep(Duration::from_millis(5))
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
         }
     }
-    output.flush()
+    Ok(())
 }
 /// One owner for Child and all its workers. Workers never hold this owner or Child.
 struct ManagedProcess {
@@ -843,7 +869,7 @@ impl DomainSupervisorInner {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let (sender, inbox) =
-            outbox::hosted_channel(self.router.ledger(), true);
+            outbox::hosted_channel(self.router.ledger());
         sender.set_process_diagnostics(diagnostics);
         let generation = if candidate {
             self.router.attach_candidate_pipe(id, sender.clone())
@@ -904,10 +930,10 @@ impl DomainSupervisorInner {
                         };
                         diagnostics.connected(true);
                         while !stop.load(Ordering::Acquire) {
-                            match inbox.recv_timeout(Duration::from_millis(50)) {
+                            match inbox.recv_packet(Duration::from_millis(50)) {
                                 Ok(frame) => {
                                     let send = delivery_router.upgrade()
-                                        .is_some_and(|router| router.delivery_is_live(&frame));
+                                        .is_some_and(|router| router.delivery_is_live(&frame.frame));
                                     if send && let Err(error) = write_frame(&mut tx, &frame, &stop) {
                                         if !stop.load(Ordering::Acquire) {
                                             diagnostics.record("tx_write", io_error(&error), true);
@@ -985,62 +1011,60 @@ impl DomainSupervisorInner {
                             }
                         };
                         diagnostics.connected(false);
-                        let result = pump_lines(rx, &stop, Some(&drain), |line| {
-                            if line.len() < 8192 || (!app_ready.load(Ordering::Acquire)
-                                && line.contains("\"storage_associations\"")) {
-                                if let Ok(value)=serde_json::from_str::<Value>(line) {
-                                    if value.get("frame_type").and_then(Value::as_str)==Some("ready")
-                                        && (line.len() < 8192 || (value.get("storage_associations").is_some()
-                                            && value.get("error").and_then(Value::as_str).is_none())) {
-                                        if let Some(error)=value.get("error").and_then(Value::as_str) {
-                                            diagnostics.record("application_startup",json!({"message":error}),true);
-                                            drain.store(true,Ordering::Release);
-                                        } else if !app_ready.load(Ordering::Acquire) {
-                                            let declaration = if line.len() <= 256 * 1024 {
-                                                value.get("storage_associations")
-                                            } else {
-                                                Some(&Value::Bool(false))
-                                            };
-                                            let has_declaration = declaration.is_some();
-                                            if !has_declaration {
-                                                app_ready.store(true, Ordering::Release);
-                                                // A managed handoff treats an empty candidate slot as omission.
-                                                if candidate && declaration.is_none() {
-                                                    schedule_assembly();
-                                                    return;
-                                                }
-                                            }
-                                            let Some(router) = weak.upgrade() else {
-                                                app_ready.store(true, Ordering::Release);
-                                                return;
-                                            };
-                                            let prepared = router.stage_association_declaration(&domain, generation, declaration);
-                                            if has_declaration {
-                                                app_ready.store(true, Ordering::Release);
-                                            }
-                                            if let Some(prepared) = prepared {
-                                                let weak = Arc::downgrade(&router);
-                                                let owner = domain.clone();
-                                                let attempt = prepared.clone();
-                                                if thread::Builder::new().name(format!("kernel-bindings-{domain}-{generation}"))
-                                                    .spawn(move || {
-                                                        if let Some(router) = weak.upgrade() {
-                                                            router.confirm_association_declaration(&owner, generation, &attempt);
-                                                        }
-                                                    }).is_err() {
-                                                    prepared.confirm();
-                                                    router.association_worker_failed(&domain, generation);
-                                                }
-                                            }
-                                            schedule_assembly();
-                                        }
-                                        return;
-                                    }
+                        let result = pump_frames(rx, &stop, Some(&drain), |parts| {
+                            let size = parts.envelope.len();
+                            let (frame, payload) = crate::core::packet::inbound(parts)?;
+                            if let crate::DomainToKernelFrame::Ready { ref error, ref storage_associations } = frame {
+                                if size >= 8192 && (storage_associations.as_ref().is_none()
+                                    || error.as_deref().is_some()) {
+                                    return Ok(());
                                 }
+                                if let Some(error)=error.as_deref() {
+                                    diagnostics.record("application_startup",json!({"message":error}),true);
+                                    drain.store(true,Ordering::Release);
+                                } else if !app_ready.load(Ordering::Acquire) {
+                                    let declaration = if size <= 256 * 1024 {
+                                        storage_associations.as_ref()
+                                    } else {
+                                        Some(&Value::Bool(false))
+                                    };
+                                    let has_declaration = declaration.is_some();
+                                    if !has_declaration {
+                                        app_ready.store(true, Ordering::Release);
+                                        // A managed handoff treats an empty candidate slot as omission.
+                                        if candidate && declaration.is_none() {
+                                            schedule_assembly();
+                                            return Ok(());
+                                        }
+                                    }
+                                    let Some(router) = weak.upgrade() else {
+                                        app_ready.store(true, Ordering::Release);
+                                        return Ok(());
+                                    };
+                                    let prepared = router.stage_association_declaration(&domain, generation, declaration);
+                                    if has_declaration {
+                                        app_ready.store(true, Ordering::Release);
+                                    }
+                                    if let Some(prepared) = prepared {
+                                        let weak = Arc::downgrade(&router);
+                                        let owner = domain.clone();
+                                        let attempt = prepared.clone();
+                                        if thread::Builder::new().name(format!("kernel-bindings-{domain}-{generation}"))
+                                            .spawn(move || {
+                                                if let Some(router) = weak.upgrade() {
+                                                    router.confirm_association_declaration(&owner, generation, &attempt);
+                                                }
+                                            }).is_err() {
+                                            prepared.confirm();
+                                            router.association_worker_failed(&domain, generation);
+                                        }
+                                    }
+                                    schedule_assembly();
+                                }
+                            } else if let Some(router) = weak.upgrade() {
+                                router.handle_packet_for_instance(&domain, generation, frame, payload);
                             }
-                            if let Some(router) = weak.upgrade() {
-                                router.handle_raw_pipe_line_for_instance(&domain, generation, line);
-                            }
+                            Ok(())
                         });
                         if !stop.load(Ordering::Acquire) {
                             drain.store(true, Ordering::Release);
@@ -1085,7 +1109,7 @@ impl DomainSupervisorInner {
                         thread::Builder::new()
                             .name(format!("kernel-{label}-{id}-{generation}"))
                             .spawn(move || {
-                                let result = pump_lines_lossy(input, &stop, None, |text| {
+                                let result = pump_lines_lossy(input, &stop, |text| {
                                     let text = text.trim_end();
 
                                     if let Some(router) = weak.upgrade() {
@@ -1898,7 +1922,7 @@ impl DomainSupervisor {
     }
     pub fn attach_in_process_domain(&self, id: &str) -> DomainPipeClient {
         let (tx, rx) =
-            outbox::hosted_channel(self.inner.router.ledger(), false);
+            outbox::hosted_channel(self.inner.router.ledger());
         let generation = self.inner.router.attach_domain_pipe(id, tx);
         DomainPipeClient::new(id.into(), generation, self.inner.router.clone(), Mutex::new(rx))
     }
@@ -2325,7 +2349,7 @@ mod exit_drain_regression {
     fn exited_child_must_not_cancel_its_buffered_receipts() {
         let k = crate::AtelierKernel::new_in_memory().unwrap();
         let mut child = Command::new(if cfg!(windows) { "python" } else { "python3" })
-            .args(["-c", "print('received\\nstarted\\ncompleted')"])
+            .args(["-c", "import struct,sys; [sys.stdout.buffer.write(struct.pack('>4sQQ',b'AK02',len(b),0)+b) for b in (b'received',b'started',b'completed')]"])
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
@@ -2337,8 +2361,9 @@ mod exit_drain_regression {
         let flag = stop.clone();
         let rx = thread::spawn(move || {
             paused.recv().unwrap();
-            pump_lines(input, &flag, None, |line| {
-                lines.send(line.trim().to_owned()).unwrap();
+            pump_frames(input, &flag, None, |parts| {
+                lines.send(String::from_utf8(parts.envelope).unwrap()).unwrap();
+                Ok(())
             })
             .unwrap();
         });
@@ -2393,15 +2418,16 @@ mod bounded_transport_drain_test {
         let (input, mut inherited_writer) = std::io::pipe().unwrap();
         #[cfg(unix)]
         nonblocking(&input).unwrap();
-        inherited_writer
-            .write_all(b"received\nstarted\ncompleted\n")
-            .unwrap();
+        for stage in ["received", "started", "completed"] {
+            inherited_writer.write_all(&wire::header(stage.len(), 0)).unwrap();
+            inherited_writer.write_all(stage.as_bytes()).unwrap();
+        }
         let mut lines = Vec::new();
-        let result = pump_lines(
+        let result = pump_frames(
             input,
             &AtomicBool::new(false),
             Some(&AtomicBool::new(true)),
-            |line| lines.push(line.trim().to_owned()),
+            |parts| { lines.push(String::from_utf8(parts.envelope).unwrap()); Ok(()) },
         );
         assert!(result.is_err());
         assert_eq!(lines, ["received", "started", "completed"]);
@@ -2418,14 +2444,14 @@ mod log_decode_tests {
 
     #[test]
     fn log_pump_keeps_its_existing_line_limit() {
-        let mut input = vec![b'x'; MAX_IPC_FRAME];
-        input[MAX_IPC_FRAME - 1] = b'\n';
-        input.extend(std::iter::repeat_n(b'x', MAX_IPC_FRAME + 1));
+        let mut input = vec![b'x'; MAX_DIAGNOSTIC_LINE];
+        input[MAX_DIAGNOSTIC_LINE - 1] = b'\n';
+        input.extend(std::iter::repeat_n(b'x', MAX_DIAGNOSTIC_LINE + 1));
         let mut lines = Vec::new();
-        let result = pump_lines_lossy(&input[..], &AtomicBool::new(false), None, |line| {
+        let result = pump_lines_lossy(&input[..], &AtomicBool::new(false), |line| {
             lines.push(line.len());
         });
-        assert_eq!(lines, [MAX_IPC_FRAME]);
+        assert_eq!(lines, [MAX_DIAGNOSTIC_LINE]);
         assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
     }
 
@@ -2438,7 +2464,7 @@ mod log_decode_tests {
         writer.write_all(b"before\n\xb4\xed\xce\xf3 boom\nafter\n").unwrap();
         drop(writer);
         let mut lines = Vec::new();
-        let result = pump_lines_lossy(input, &AtomicBool::new(false), None, |line| {
+        let result = pump_lines_lossy(input, &AtomicBool::new(false), |line| {
             lines.push(line.trim_end().to_owned())
         });
         assert!(result.is_ok(), "lossy log pump must not fail: {result:?}");
@@ -2449,9 +2475,10 @@ mod log_decode_tests {
 
         // 同样的字节走 IPC 通道必须报错：协议帧坏了不能静默
         let (input, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(&wire::header(5, 0)).unwrap();
         writer.write_all(b"\xb4\xed\xce\xf3\n").unwrap();
         drop(writer);
-        let strict = pump_lines(input, &AtomicBool::new(false), None, |_| {});
+        let strict = pump_frames(input, &AtomicBool::new(false), None, |parts| parts.decode().map(drop));
         assert!(strict.is_err(), "strict IPC pump must reject invalid utf-8");
     }
 }
@@ -2469,7 +2496,8 @@ mod diagnostic_pipe_tests {
             "status":"completed","timestamp":0,"data":null
         }))
         .unwrap();
-        let error = write_frame(&mut writer, &frame, &AtomicBool::new(false)).unwrap_err();
+        let packet = crate::core::packet::Packet::new(frame, None).unwrap();
+        let error = write_frame(&mut writer, &packet, &AtomicBool::new(false)).unwrap_err();
         #[cfg(unix)]
         assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
         let details = io_error(&error);

@@ -12,6 +12,26 @@ from unittest.mock import AsyncMock
 from atelier_sdk import AtelierDomain
 
 
+class WireTests(unittest.TestCase):
+    def test_partial_unicode_control_and_truncation(self):
+        from io import BytesIO
+        from atelier_sdk._ipc import _encode_frame, _read_frame
+
+        class Short(BytesIO):
+            def read(self, n):
+                return super().read(min(2, n))
+
+        receipt = {"frame_type": "receipt", "data": "雪🌍"}
+        control = {"frame_type": "ready"}
+        encoded = b"".join(_encode_frame(receipt))
+        pipe = Short(encoded + b"".join(_encode_frame(control)))
+        self.assertEqual(_read_frame(pipe), receipt)
+        self.assertEqual(_read_frame(pipe), control)
+        for broken in [b"AK01", encoded[:-1], b"AK02" + bytes([255]) * 16]:
+            with self.assertRaises((ValueError, EOFError)):
+                _read_frame(Short(broken))
+
+
 class FakeDomain(AtelierDomain):
     def __init__(self):
         super().__init__("test")

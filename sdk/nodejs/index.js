@@ -10,7 +10,6 @@ const os = require("os");
 const path = require("path");
 
 const TERMINAL = new Set(["completed", "execution_failed", "target_invalid", "contract_invalid", "response_contract_invalid"]);
-const MAX_IPC_FRAME = 16 * 1024 * 1024;
 // Submitted identities survive local waiting deadlines until receipts or connection close.
 const SYSTEM_EVENTS = new Map([
   ["LogEvent", { target: "kernel.logger", kind: "log" }],
@@ -19,6 +18,78 @@ const SYSTEM_EVENTS = new Map([
   ["DomainEvent", { target: "kernel.events", kind: "domain_event" }],
   ["TelemetryEvent", { target: "kernel.telemetry", kind: "telemetry" }],
 ]);
+
+function encodeFrame(frame) {
+  const envelope = { ...frame };
+  let payload = Buffer.alloc(0);
+  if (frame.frame_type === "send") {
+    const { params = {}, data = {} } = frame;
+    payload = Buffer.from(JSON.stringify({ params, data }));
+    delete envelope.params;
+    delete envelope.data;
+  } else if (frame.frame_type === "receipt" || frame.frame_type === "stream_chunk") {
+    payload = Buffer.from(JSON.stringify(frame.data === undefined ? null : frame.data));
+    delete envelope.data;
+  } else if (frame.frame_type === "log") {
+    payload = Buffer.from(JSON.stringify(frame.record));
+    delete envelope.record;
+  }
+  const metadata = Buffer.from(JSON.stringify(envelope));
+  const header = Buffer.alloc(20);
+  header.write("AK02");
+  header.writeBigUInt64BE(BigInt(metadata.length), 4);
+  header.writeBigUInt64BE(BigInt(payload.length), 12);
+  return [header, metadata, payload];
+}
+
+// Fill a section from incoming chunks. Concatenate once, only after it has arrived.
+async function* readFrames(input) {
+  const utf8 = new TextDecoder("utf-8", { fatal: true });
+  let parts = [], remaining = 4, versionRead = false, bodySize, frame;
+  for await (const chunk of input) {
+    let offset = 0;
+    while (offset < chunk.length) {
+      const n = Math.min(remaining, chunk.length - offset);
+      parts.push(chunk.subarray(offset, offset + n));
+      remaining -= n;
+      offset += n;
+      if (remaining) continue;
+      const bytes = parts.length === 1 ? parts[0] : Buffer.concat(parts);
+      parts = [];
+      if (!versionRead) {
+        if (bytes.toString("latin1") !== "AK02") throw Error("IPC version mismatch");
+        versionRead = true;
+        remaining = 16;
+        continue;
+      }
+      if (bodySize === undefined) {
+        remaining = Number(bytes.readBigUInt64BE(0));
+        bodySize = Number(bytes.readBigUInt64BE(8));
+        if (!remaining || !Number.isSafeInteger(remaining) || !Number.isSafeInteger(bodySize))
+          throw Error("invalid IPC section length");
+        continue;
+      }
+      if (!frame) {
+        frame = JSON.parse(utf8.decode(bytes));
+        if (bodySize) { remaining = bodySize; continue; }
+        if (["deliver", "stream_chunk"].includes(frame.frame_type)) throw Error("missing IPC payload");
+      } else {
+        const body = JSON.parse(utf8.decode(bytes));
+        if (frame.frame_type === "deliver") {
+          frame.params = body.params;
+          frame.data = body.data;
+        } else if (["receipt", "stream_chunk"].includes(frame.frame_type)) {
+          frame.data = body;
+        } else throw Error("unexpected IPC payload");
+      }
+      yield frame;
+      remaining = 4;
+      versionRead = false;
+      bodySize = frame = undefined;
+    }
+  }
+  if (parts.length || versionRead) throw Error("truncated IPC frame");
+}
 
 class DomainRequestError extends Error {
   constructor(status, data = null, messageId = null) {
@@ -119,6 +190,7 @@ class AtelierDomain {
     this._closed = false;
     this._input = null;
     this._output = null;
+    this._writing = null;
     this._paths = IPC_PATHS;
   }
 
@@ -134,7 +206,7 @@ class AtelierDomain {
     return this._submit(targets, messageType, params, data, options.timeout ?? null);
   }
 
-  async _submit(targets, messageType, params, data, timeout, consumer = null, session = null, tracking = null, abandoned = null) {
+  async _submit(targets, messageType, params, data, timeout, consumer = null, session = null, tracking = {}, abandoned = null) {
     if (this._closed || this._transportClosed) {
       // 端到端已关闭：这条消息不可能交给内核，必须显式拒绝而不是静默丢弃后等超时。
       this._stats.local_backpressure += 1;
@@ -151,7 +223,7 @@ class AtelierDomain {
     data = this._encodeFiles(data);
     const seq = this._seq++;
     const promise = new Promise((resolve, reject) => {
-      this._pending.set(seq, { targets: names, ids: new Map(), resolve, reject, seq });
+      this._pending.set(seq, { targets: names, ids: new Map(), resolve, reject, seq, tracking });
     });
     if (consumer) {
       consumer.seq = seq;
@@ -161,17 +233,19 @@ class AtelierDomain {
       const frame = { frame_type: "send", seq, targets: names, message_type: messageType, params, data };
       if (session) frame.session = session;
       if (consumer) frame.accepts_stream = true;
-      if (this._write(frame) === false) {
+      const writing = this._write(frame, false, tracking);
+      if (writing === false) {
         this._stats.local_backpressure += 1;
         throw new DomainRequestError("local_backpressure", { submitted: false, reason: "transport closed" }, null);
       }
-      if (tracking) tracking.seq = seq;
+      if (writing instanceof Promise) writing.catch(error => this._pending.get(seq)?.reject(error));
       const ids = await withTimeout(abandoned ? Promise.race([promise, abandoned]) : promise, timeout);
       return typeof targets === "string" ? ids[0] : ids;
     } catch (error) {
       const entry = this._pending.get(seq);
       if (entry && error instanceof DomainRequestError && ["timeout", "invocation_abandoned"].includes(error.status)) {
-        this._rememberOrphan(seq, entry);
+        if (tracking.seq !== undefined) this._rememberOrphan(seq, entry);
+        else error.data = { submitted: false };
       }
       throw error;
     } finally {
@@ -242,10 +316,11 @@ class AtelierDomain {
       }
       const acknowledged = new Promise((resolve, reject) => { producer.credit = { resolve, reject }; });
       try {
-        if (!this._write({ frame_type: "stream_chunk", message_id: messageId, index, data: this._encodeFiles(data) })) {
+        const writing = this._write({ frame_type: "stream_chunk", message_id: messageId, index, data: this._encodeFiles(data) });
+        if (!writing) {
           throw new DomainRequestError("transport_closed", { submitted: true }, messageId);
         }
-        await acknowledged;
+        await Promise.all([writing, acknowledged]);
         producer.index++;
       } finally {
         producer.credit = null;
@@ -693,7 +768,13 @@ class AtelierDomain {
       const keys = Object.keys(value);
       const ref = value.__atelier_file__;
       if (keys.length === 1 && ref && typeof ref === "object") {
-        const meta = await this.getObject(ref.virtual_path, ref.owner);
+        let meta;
+        try {
+          meta = await this.getObject(ref.virtual_path, ref.owner);
+        } catch (error) {
+          if (!(error instanceof DomainRequestError)) throw error;
+          throw new DomainExecutionFailed({ error: "handler_exception", reason: error.status, cause: error.data });
+        }
         const handle = await fs.promises.open(meta.physical_path, "r+");
         handle.virtual_path = ref.virtual_path;
         handle.owner = ref.owner || meta.owner;
@@ -752,18 +833,13 @@ class AtelierDomain {
     if (!this._paths) throw new Error("IPC endpoints are not configured (ATELIER_IPC_IN / ATELIER_IPC_OUT)");
     this._streams = openStreams(this._paths);
     this._input = this._streams.input;
-    this._output = this._streams.output;
+    this._setOutput(this._streams.output);
     this._readLoop();
     try {
       await this.request("kernel.registry", "RegisterHandlers", { handlers: this._contracts });
     } catch (error) {
       const details = error instanceof DomainRequestError ? JSON.stringify(error.data) : String(error);
-      // Flush the negative startup report before closing the transport.
-      if (!this._transportClosed && !this._output.destroyed) {
-        await new Promise((resolve) => this._output.write(
-          JSON.stringify({ frame_type: "ready", error: `handler registration: ${details}` }) + "\n", resolve,
-        ));
-      }
+      await this._reportStartupError('handler registration: ' + details);
       this.shutdown();
       throw error;
     }
@@ -771,7 +847,7 @@ class AtelierDomain {
       try {
         await onStart();
       } catch (error) {
-        this._write({ frame_type: "ready", error: String(error && error.message || error) });
+        await this._reportStartupError(String(error && error.message || error));
         throw error;
       }
     }
@@ -781,6 +857,14 @@ class AtelierDomain {
     this._done = new Promise((resolve) => { this._finish = resolve; });
     await this._done;
     if (onClose) await onClose();
+  }
+  async _reportStartupError(error) {
+    // The caller can exit immediately after a failed start. Flush both sections.
+    if (this._transportClosed || this._output.destroyed) return;
+    await new Promise(resolve => {
+      const writing = this._write({ frame_type: "ready", error }, false, null, resolve);
+      if (writing instanceof Promise) writing.then(ok => { if (!ok) resolve(); }, resolve);
+    });
   }
   run(options) {
     return this.runAsync(options);
@@ -844,59 +928,84 @@ class AtelierDomain {
     });
   }
 
-  _write(frame, handlerResult = false) {
-    if (this._closed || !this._output) {
+  _setOutput(output) {
+    this._output = output;
+    output.once("error", error => this._onTransportClosed(error.message));
+    output.once("close", () => this._onTransportClosed("write stream closed"));
+  }
+
+  _write(frame, handlerResult = false, tracking = null, flushed = undefined) {
+    if (this._closed || this._transportClosed || !this._output) {
       this._stats.dropped_frames += 1;
       return false;
     }
     if (frame.frame_type === "send") frame = { ...frame, context: this._causalContext() };
-    let line;
-    try {
-      line = JSON.stringify(frame);
-      if (frame.context && (frame.frame_type === "send" || frame.frame_type === "log")
-          && Buffer.byteLength(line, "utf8") + 1 > MAX_IPC_FRAME) {
-        const { context, ...original } = frame;
-        line = JSON.stringify(original);
-      }
-    } catch (error) {
-      if (!handlerResult) throw error;
-      line = JSON.stringify({ ...frame, status: "execution_failed", data: handlerException(error) });
+    // A timed-out send waiting its turn releases its body with the pending entry.
+    const deferred = tracking && this._writing ? frame.seq : undefined;
+    if (deferred !== undefined) {
+      this._pending.get(deferred).frame = frame;
+      frame = null;
     }
-    const terminal = frame.frame_type === "receipt" && (frame.status === "completed" || frame.status === "execution_failed");
-    if (terminal || frame.frame_type === "stream_chunk") {
-      const actualBytes = Buffer.byteLength(line, "utf8") + 1;
-      if (actualBytes > MAX_IPC_FRAME) {
-        const data = { error: "response_too_large", actual_bytes: actualBytes, limit_bytes: MAX_IPC_FRAME };
-        if (!terminal) throw new DomainExecutionFailed(data);
-        line = JSON.stringify({
-          ...frame,
-          status: "execution_failed",
-          data,
-        });
+    // Synchronous callers can mutate their values as soon as we return. Keep
+    // the encoded sections, not the caller's objects, while a prior write drains.
+    let snapshot;
+    if (!tracking) {
+      try {
+        snapshot = encodeFrame(frame);
+      } catch (error) {
+        if (!handlerResult) throw error;
+        snapshot = encodeFrame({ ...frame, status: "execution_failed", data: handlerException(error) });
       }
+      frame = null;
     }
-    this._output.write(line + "\n");
-    return true;
+    const write = () => {
+      if (this._transportClosed) return false;
+      if (deferred !== undefined) {
+        const entry = this._pending.get(deferred);
+        if (!entry) return false;
+        frame = entry.frame;
+        delete entry.frame;
+      }
+      const parts = snapshot ?? encodeFrame(frame);
+      if (tracking) tracking.seq = frame.seq;
+      if (!parts[parts.length - 1].length) parts.pop();
+      let i = 0;
+      const flush = () => {
+        if (this._transportClosed) return false;
+        while (i < parts.length) {
+          const part = parts[i++];
+          // false means accepted. Resume at the next section, never replay this one.
+          if (this._output.write(part, i === parts.length ? flushed : undefined) === false) {
+            return new Promise(resolve => {
+              this._resumeWrite = resolve;
+              this._output.once("drain", resolve);
+            }).then(() => {
+              this._resumeWrite = null;
+              return flush();
+            });
+          }
+        }
+        return true;
+      };
+      return flush();
+    };
+    // Serialize writes through the final drain. Tracked sends defer encoding until their turn.
+    const result = this._writing ? this._writing.then(write) : write();
+    if (result instanceof Promise) {
+      const done = () => { if (this._writing === tail) this._writing = null; };
+      const tail = result.then(done, done);
+      this._writing = tail;
+    }
+    return result;
   }
 
-  _readLoop() {
-    const readline = require("readline");
-    this._rl = readline.createInterface({ input: this._input, terminal: false });
-    this._rl.on("line", (line) => {
-      const trimmed = line.trim();
-      if (!trimmed) return;
-      let frame;
-      try {
-        frame = JSON.parse(trimmed);
-      } catch (_) {
-        this._stats.malformed_frames += 1;
-        return;
-      }
-      this._handle(frame);
-    });
-    this._rl.on("close", () => this._onTransportClosed("read stream closed"));
-    if (this._input?.on) {
-      this._input.on("error", (error) => this._onTransportClosed(String(error?.message || error)));
+  async _readLoop() {
+    try {
+      for await (const frame of readFrames(this._input)) this._handle(frame);
+      this._onTransportClosed("read stream closed");
+    } catch (error) {
+      this._stats.malformed_frames += 1;
+      this._onTransportClosed(String(error?.message || error));
     }
   }
 
@@ -906,7 +1015,17 @@ class AtelierDomain {
     if (this._transportClosed) return;
     this._transportClosed = true;
     const error = new DomainRequestError("transport_closed", { submitted: true, reason }, null);
-    for (const entry of this._pending.values()) entry.reject(error);
+    if (this._resumeWrite) {
+      this._output.off("drain", this._resumeWrite);
+      this._resumeWrite();
+    }
+    for (const entry of this._pending.values()) {
+      if (entry.tracking.seq !== undefined) entry.reject(error);
+      else {
+        this._stats.local_backpressure += 1;
+        entry.reject(new DomainRequestError("local_backpressure", { submitted: false, reason }));
+      }
+    }
     this._pending.clear();
     this._orphans.clear();
     for (const producer of this._streamProducers.values()) producer.credit?.reject(error);
@@ -963,7 +1082,7 @@ class AtelierDomain {
   async _consumeChunk(consumer, frame) {
     await consumer.onChunk(frame.data);
     if (this._streamConsumers.get(frame.seq) !== consumer) return;
-    if (!this._write({ frame_type: "stream_credit", message_id: frame.message_id, index: frame.index })) {
+    if (!await this._write({ frame_type: "stream_credit", message_id: frame.message_id, index: frame.index })) {
       throw new DomainRequestError("transport_closed", { submitted: true }, frame.message_id);
     }
   }
