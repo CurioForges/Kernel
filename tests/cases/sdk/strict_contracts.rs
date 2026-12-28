@@ -735,6 +735,59 @@ fn call(client: &DomainPipeClient, target: &str, kind: &str, data: Value) -> Mes
 }
 
 #[test]
+fn caller_defined_types_use_the_published_input_and_result_contract() {
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let worker = kernel.attach_domain("worker");
+    let caller = kernel.attach_domain("caller");
+    let registration = worker.register_handlers(&[json!({
+        "name": "work", "version": 1, "purpose": "Exercise fixed and caller-defined types",
+        "messages": [{
+            "message_type": "Fixed", "params_schema": {"const": {}},
+            "data_schema": {"const": 1}, "result_schema": {"const": 2},
+            "example": {"params": {}, "data": 1, "result": 2},
+        }, {
+            "message_type_mode": "caller_defined", "params_schema": {"const": {"label": "test"}},
+            "data_schema": {"const": "input"}, "result_schema": {"const": "output"},
+            "example": {"params": {"label": "test"}, "data": "input", "result": "output"},
+        }],
+    })]);
+    receipt(&worker, &registration, Some(Status::Completed));
+    let help = kernel.router().query_handlers(&json!({"target":"worker.work", "view":"directory"})).unwrap();
+    assert_eq!(help["handlers"][0]["message_types"], json!(["Fixed"]));
+    assert_eq!(help["handlers"][0]["caller_defined_message_types"], true);
+
+    let target = "worker.work";
+    let send = |kind, params, data| caller.send_one(vec![target.into()], kind, params, data);
+    for (kind, params, data, field) in [
+        ("Custom", json!({}), json!("input"), "params"),
+        ("Custom", json!({"label":"test"}), json!(1), "data"),
+        ("Fixed", json!({"label":"test"}), json!("input"), "params"),
+    ] {
+        let id = send(kind, params, data);
+        let failure = receipt(&caller, &id, Some(Status::ContractInvalid));
+        assert_eq!(failure.data.unwrap()["field"], field);
+    }
+    assert!(worker.drain_frames().is_empty());
+
+    for (kind, params, data, output, status) in [
+        ("Fixed", json!({}), json!(1), json!(2), Status::Completed),
+        ("Custom", json!({"label":"test"}), json!("input"), json!("output"), Status::Completed),
+        ("Custom", json!({"label":"test"}), json!("input"), json!(2), Status::ResponseContractInvalid),
+    ] {
+        let id = send(kind, params, data);
+        let KernelToDomainFrame::Deliver(delivered) = worker.recv_frame_timeout(Duration::from_secs(5)).unwrap() else {
+            panic!("expected an invocation");
+        };
+        assert_eq!(delivered.message_id, id);
+        assert_eq!(delivered.message_type, kind);
+        worker.report_receipt(&id, target, Status::Received, None);
+        worker.report_receipt(&id, target, Status::Started, None);
+        worker.report_receipt(&id, target, Status::Completed, Some(output));
+        receipt(&caller, &id, Some(status));
+    }
+}
+
+#[test]
 fn native_sessions_require_both_subscriptions_and_cancel_only_the_closed_session() {
     use atelier_kernel::core::protocol::{SessionOperation};
     use atelier_kernel::{DeliveryPolicy, DomainToKernelFrame, OutboundMessage};

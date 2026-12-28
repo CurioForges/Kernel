@@ -70,9 +70,13 @@ This is one entry of `params.handlers` for a handler with an empty `params` and 
 
 - Each batch contains 1–128 unique handler names, each without a dot, and at most 1 MiB of
   serialized declarations per generation. Each handler has a nonblank `purpose`, a positive
-  integer producer `version`, and 1–32 unique message types. Names and message types are at most
+  integer producer `version`, and 1–32 message definitions. Names and fixed message types are at most
   128 UTF-8 bytes, with no surrounding whitespace or control characters.
-- Each message type has three JSON Schema 2020-12 schemas and one example with all three fields.
+- Declare fixed types with unique `message_type` values. A handler may also declare one
+  `message_type_mode: "caller_defined"` definition without `message_type`. The kernel uses the
+  fixed definition when it matches and the caller-defined contract for any remaining type. The
+  delivered message retains the caller's original `message_type`.
+- Each definition has three JSON Schema 2020-12 schemas and one example with all three fields.
   Objects are required for envelope `params`; `data` and successful results can be any JSON value.
   The kernel fixes the dialect to 2020-12; omit `$schema` or use the canonical draft URI. The kernel
   supports document-local JSON Pointer references such as `#/$defs/value`. The schema profile

@@ -3046,7 +3046,7 @@ impl KernelRouter {
                 if entry.status != DomainStatus::Active {
                     return None;
                 }
-                let contract = entry.handlers.get(handler)?.messages.get(&msg.message_type).cloned();
+                let contract = entry.handlers.get(handler)?.message(&msg.message_type);
                 Some((entry.pipe_tx.clone()?, contract, entry.instance_id))
             })
         };

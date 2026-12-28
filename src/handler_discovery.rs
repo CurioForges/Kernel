@@ -156,11 +156,11 @@ impl<'a> DirectoryMessages<'a> {
             if !builtin && message["interaction_mode"] == "session" {
                 summary.session_message_types.extend(message["message_type"].as_str());
             }
+            if message["message_type_mode"] == "caller_defined" {
+                summary.caller_defined_message_types = Some(true);
+            }
             if builtin {
                 summary.frame_types.extend(message["frame_type"].as_str());
-                if message["message_type_mode"] == "caller_defined" {
-                    summary.caller_defined_message_types = Some(true);
-                }
                 if message["accepts_other_message_types"] == true {
                     summary.accepts_other_message_types = Some(true);
                 }

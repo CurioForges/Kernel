@@ -15,7 +15,14 @@ pub(crate) type Handlers = HashMap<String, Arc<HandlerContract>>;
 pub(crate) struct HandlerContract {
     pub(crate) definition: Value,
     pub(crate) bytes: usize,
-    pub(crate) messages: HashMap<String, Arc<MessageContract>>,
+    messages: HashMap<String, Arc<MessageContract>>,
+    caller_defined: Option<Arc<MessageContract>>,
+}
+
+impl HandlerContract {
+    pub(crate) fn message(&self, message_type: &str) -> Option<Arc<MessageContract>> {
+        self.messages.get(message_type).or(self.caller_defined.as_ref()).cloned()
+    }
 }
 
 pub(crate) struct MessageContract {
@@ -105,10 +112,10 @@ fn bounded_schema(schema: &Value, root: &Value, depth: usize, budget: &mut usize
 fn validator(
     schema: &Value,
     target: &str,
-    message_type: &str,
+    message_type: Option<&str>,
     field: &str,
 ) -> Result<Validator, Value> {
-    let invalid = |code, path: &str| error(code, target, Some(message_type), field, path);
+    let invalid = |code, path: &str| error(code, target, message_type, field, path);
     if serde_json::to_vec(schema).unwrap().len() > MAX_SCHEMA_BYTES
         || !bounded_schema(schema, schema, 0, &mut 512)
     {
@@ -173,17 +180,21 @@ pub(crate) fn compile(domain: &str, handlers: &Value) -> Result<Handlers, Value>
             .filter(|specs| !specs.is_empty() && specs.len() <= MAX_MESSAGES)
             .ok_or_else(|| invalid("invalid_handler_messages", "messages"))?;
         let mut messages = HashMap::with_capacity(specs.len());
+        let mut caller_defined = None;
         for spec in specs {
-            let message_type = spec["message_type"]
-                .as_str()
-                .filter(|s| valid_label(s))
-                .ok_or_else(|| invalid("invalid_handler_message_type", "message_type"))?;
-            if messages.contains_key(message_type) {
+            let message_type = match spec.get("message_type_mode").map(Value::as_str) {
+                None => Some(spec["message_type"].as_str()
+                    .filter(|s| valid_label(s))
+                    .ok_or_else(|| invalid("invalid_handler_message_type", "message_type"))?),
+                Some(Some("caller_defined")) if spec.get("message_type").is_none() => None,
+                _ => return Err(invalid("invalid_handler_message_type", "message_type_mode")),
+            };
+            if message_type.map_or(caller_defined.is_some(), |kind| messages.contains_key(kind)) {
                 return Err(error(
                     "duplicate_handler_message_type",
                     &target,
-                    Some(message_type),
-                    "message_type",
+                    message_type,
+                    if message_type.is_some() { "message_type" } else { "message_type_mode" },
                     "",
                 ));
             }
@@ -192,7 +203,7 @@ pub(crate) fn compile(domain: &str, handlers: &Value) -> Result<Handlers, Value>
                     error(
                         "handler_contract_required",
                         &target,
-                        Some(message_type),
+                        message_type,
                         field,
                         "",
                     )
@@ -206,7 +217,7 @@ pub(crate) fn compile(domain: &str, handlers: &Value) -> Result<Handlers, Value>
                     return Err(error(
                         "invalid_handler_result_mode",
                         &target,
-                        Some(message_type),
+                        message_type,
                         "result_mode",
                         "",
                     ));
@@ -221,7 +232,7 @@ pub(crate) fn compile(domain: &str, handlers: &Value) -> Result<Handlers, Value>
                     None | Some(Some("ordinary")) => false,
                     Some(Some("session")) => true,
                     _ => return Err(error(
-                        "invalid_handler_interaction_mode", &target, Some(message_type),
+                        "invalid_handler_interaction_mode", &target, message_type,
                         "interaction_mode", "",
                     )),
                 },
@@ -243,7 +254,7 @@ pub(crate) fn compile(domain: &str, handlers: &Value) -> Result<Handlers, Value>
                         error(
                             "invalid_handler_example",
                             &target,
-                            Some(message_type),
+                            message_type,
                             &path,
                             "",
                         )
@@ -252,13 +263,18 @@ pub(crate) fn compile(domain: &str, handlers: &Value) -> Result<Handlers, Value>
                     return Err(error(
                         "invalid_handler_example",
                         &target,
-                        Some(message_type),
+                        message_type,
                         &path,
                         &e.schema_path().to_string(),
                     ));
                 }
             }
-            messages.insert(message_type.into(), Arc::new(contract));
+            let contract = Arc::new(contract);
+            if let Some(kind) = message_type {
+                messages.insert(kind.into(), contract);
+            } else {
+                caller_defined = Some(contract);
+            }
         }
         compiled.insert(
             name.into(),
@@ -266,6 +282,7 @@ pub(crate) fn compile(domain: &str, handlers: &Value) -> Result<Handlers, Value>
                 bytes: serde_json::to_vec(definition).unwrap().len() + 1,
                 definition: definition.clone(),
                 messages,
+                caller_defined,
             }),
         );
     }

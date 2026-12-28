@@ -63,11 +63,14 @@ export interface BuiltinHandlerDetails extends HandlerAddress {
   };
 }
 
-export type HandlerDirectoryEntry = HandlerAddress & { version: number; message_types: string[] } & (
+export type HandlerDirectoryEntry = HandlerAddress & {
+  version: number;
+  message_types: string[];
+  caller_defined_message_types?: true;
+} & (
   {
     kind: "builtin";
     frame_types?: string[];
-    caller_defined_message_types?: true;
     accepts_other_message_types?: true;
   } | ({ kind: "business"; streaming_message_types?: string[]; session_message_types?: string[] } & BusinessHandlerGeneration)
 );
@@ -112,8 +115,10 @@ export type Handler = (msg: Message) => unknown | Promise<unknown>;
 export interface HandlerContract {
   purpose: string;
   version: number;
-  messages: ({
-    message_type: string;
+  messages: ((
+    | { message_type: string; message_type_mode?: never }
+    | { message_type?: never; message_type_mode: "caller_defined" }
+  ) & {
     params_schema: Json | boolean;
     data_schema: Json | boolean;
     result_schema: Json | boolean;
