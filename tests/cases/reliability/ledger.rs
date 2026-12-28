@@ -314,7 +314,7 @@ fn overlong_unterminated_ipc_frame_is_bounded_and_terminates_only_its_owner() {
         json!({}),
         json!({}),
     );
-    assert!(query.drain_frames().iter().any(|f|matches!(f,Frame::Receipt(r) if r.message_id==ids[0] && r.status==ContractStatus::Completed)));
+    assert_eq!(crate::receipt_fixture::terminal(&query, Some(&ids[0])).status, ContractStatus::Completed);
 }
 #[cfg(unix)]
 #[test]
@@ -362,7 +362,7 @@ fn concurrent_stop_and_failed_update_reclaim_both_children_without_global_query_
         json!({}),
     );
     assert!(at.elapsed() < Duration::from_millis(300));
-    assert!(client.drain_frames().iter().any(|f|matches!(f,Frame::Receipt(r) if r.message_id==ids[0] && r.status==ContractStatus::Completed)));
+    assert_eq!(crate::receipt_fixture::terminal(&client, Some(&ids[0])).status, ContractStatus::Completed);
     std::fs::write(marker.with_extension("release"), b"finish candidate").unwrap();
     assert!(update.join().unwrap().is_err());
     assert!(stop.join().unwrap());

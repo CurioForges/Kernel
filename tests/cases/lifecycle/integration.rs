@@ -1434,13 +1434,9 @@ fn test_concurrent_multidomain_stress() {
             let mut handled = 0usize;
             let deadline = std::time::Instant::now() + Duration::from_secs(15);
             while handled < expected_deliveries && std::time::Instant::now() < deadline {
-                let frames = client.drain_frames();
-                if frames.is_empty() {
-                    std::thread::yield_now();
-                    continue;
-                }
-                for frame in frames {
-                    if let KernelToDomainFrame::Deliver(msg) = frame {
+                if let Ok(KernelToDomainFrame::Deliver(msg)) = client.recv_frame_timeout(
+                    deadline.saturating_duration_since(std::time::Instant::now()),
+                ) {
                         client.report_receipt(
                             &msg.message_id,
                             &msg.target,
@@ -1459,8 +1455,7 @@ fn test_concurrent_multidomain_stress() {
                             ContractStatus::Completed,
                             Some(json!({"worker": w_name, "seq": handled})),
                         );
-                        handled += 1;
-                    }
+                    handled += 1;
                 }
             }
             if handled != expected_deliveries {
@@ -1549,6 +1544,7 @@ fn test_concurrent_multidomain_stress() {
 
             // Wait until all 4-stage `Completed` receipts arrive at this sender
             let mut completed_count = 0usize;
+            let mut failed = Vec::new();
             // Expect `msgs_per_sender` worker completions + `msgs_per_sender / 10` storage completions
             let expected_completed = msgs_per_sender + (msgs_per_sender / 10);
             let deadline = std::time::Instant::now() + Duration::from_secs(15);
@@ -1559,16 +1555,18 @@ fn test_concurrent_multidomain_stress() {
                     continue;
                 }
                 for frame in frames {
-                    if let KernelToDomainFrame::Receipt(r) = frame
-                        && r.status == ContractStatus::Completed
-                    {
-                        completed_count += 1;
+                    if let KernelToDomainFrame::Receipt(r) = frame {
+                        if r.status == ContractStatus::Completed {
+                            completed_count += 1;
+                        } else if r.status.is_terminal() {
+                            failed.push(r);
+                        }
                     }
                 }
             }
             assert_eq!(
                 completed_count, expected_completed,
-                "Sender {s_name} did not receive all Completed receipts"
+                "Sender {s_name} did not receive all Completed receipts: {failed:?}"
             );
 
             (durable_ids, volatile_ids, ephemeral_ids)

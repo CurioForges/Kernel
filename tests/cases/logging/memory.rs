@@ -44,7 +44,6 @@ fn logger_memory_pressure_and_journal_fault_leave_business_running() {
 
     let limited = submit("complete_under_simulated_pressure");
     assert!(logger.missed() > 0);
-    let simulated_misses = logger.missed();
     assert!(observations(&limited).is_empty());
 
     headroom.store(1024 * 1024, Ordering::Relaxed);
@@ -56,6 +55,8 @@ fn logger_memory_pressure_and_journal_fault_leave_business_running() {
         );
         thread::sleep(Duration::from_millis(10));
     }
+    logger.flush(Duration::from_secs(6)).unwrap();
+    let simulated_misses = logger.missed();
     let accepted = submit("complete_after_resource_recovery");
     logger.flush(Duration::from_secs(6)).unwrap();
     assert!(!observations(&accepted).is_empty());
