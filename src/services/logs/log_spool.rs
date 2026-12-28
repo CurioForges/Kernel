@@ -1,5 +1,6 @@
 //! Durable append buffer independent from the application's SQLite writer lock.
 use crate::{core::protocol::LogRecord, services::storage::StorageError};
+use crate::services::database::{DatabaseOwner, acquire_writer};
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
@@ -54,9 +55,14 @@ pub(crate) struct LogSpool {
     imported: AtomicU64,
     error: Mutex<Option<String>>,
     append_failure: Mutex<Option<String>>,
+    owner: Option<Arc<DatabaseOwner>>,
 }
 impl LogSpool {
-    pub fn open(path: Option<&Path>, target: &Connection) -> Result<Arc<Self>, StorageError> {
+    pub fn open(
+        path: Option<&Path>,
+        target: &Connection,
+        owner: Option<Arc<DatabaseOwner>>,
+    ) -> Result<Arc<Self>, StorageError> {
         let mut db = match path {
             Some(p) => Connection::open(spool_path(p))?,
             None => Connection::open_in_memory()?,
@@ -89,7 +95,10 @@ impl LogSpool {
             "INSERT OR IGNORE INTO log_spool_metadata(id,source_id) VALUES(1,?1)",
             [&source],
         )?;
-        target.execute_batch("CREATE TABLE IF NOT EXISTS kernel_log_import(source_id TEXT PRIMARY KEY,last_seq INTEGER NOT NULL);")?;
+        {
+            let _writer = acquire_writer(owner.as_deref());
+            target.execute_batch("CREATE TABLE IF NOT EXISTS kernel_log_import(source_id TEXT PRIMARY KEY,last_seq INTEGER NOT NULL);")?;
+        }
         let imported: u64 = target
             .query_row(
                 "SELECT last_seq FROM kernel_log_import WHERE source_id=?1",
@@ -103,6 +112,7 @@ impl LogSpool {
                 Ok(r.get::<_, i64>(0)? as u64)
             })?;
         Ok(Arc::new(Self {
+            owner,
             db: Mutex::new(db),
             source,
             accepted: AtomicU64::new(accepted.max(imported)),
@@ -179,6 +189,7 @@ impl LogSpool {
             return Ok(false);
         }
         let last = batch.last().unwrap().0;
+        let writer = acquire_writer(self.owner.as_deref());
         let tx = target.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let cursor: u64 = tx
             .query_row(
@@ -209,6 +220,7 @@ impl LogSpool {
         let committed = last.max(cursor);
         tx.execute("INSERT INTO kernel_log_import(source_id,last_seq) VALUES(?1,?2) ON CONFLICT(source_id) DO UPDATE SET last_seq=excluded.last_seq",params![self.source,committed as i64])?;
         tx.commit()?;
+        drop(writer);
         // Publish actual hub_logs commit before cleanup. If cleanup fails, replay consults cursor.
         self.imported.store(committed, Ordering::Release);
         self.db
@@ -253,7 +265,7 @@ mod tests {
     #[test]
     fn failed_batch_rolls_back_and_keeps_all_records_for_retry() {
         let mut c = target();
-        let spool = LogSpool::open(None, &c).unwrap();
+        let spool = LogSpool::open(None, &c, None).unwrap();
         c.execute_batch("CREATE TRIGGER reject_record BEFORE INSERT ON hub_logs WHEN NEW.message='bad' BEGIN SELECT RAISE(FAIL,'injected insert failure'); END;").unwrap();
         for text in ["first", "bad", "last"] {
             spool.append(&record(text)).unwrap();
@@ -285,7 +297,7 @@ mod tests {
     #[test]
     fn committed_batch_replayed_after_cleanup_failure_is_not_duplicated() {
         let mut c = target();
-        let spool = LogSpool::open(None, &c).unwrap();
+        let spool = LogSpool::open(None, &c, None).unwrap();
         spool.append(&record("once")).unwrap();
         spool.db.lock().execute_batch("CREATE TRIGGER reject_cleanup BEFORE DELETE ON pending_logs BEGIN SELECT RAISE(FAIL,'injected cleanup failure'); END;").unwrap();
         assert!(spool.import_batch(&mut c).is_err());
@@ -309,7 +321,7 @@ mod tests {
     #[test]
     fn failed_append_is_explicit_and_never_acknowledged_as_accepted() {
         let c = target();
-        let spool = LogSpool::open(None, &c).unwrap();
+        let spool = LogSpool::open(None, &c, None).unwrap();
         spool.db.lock().execute_batch("CREATE TRIGGER reject_append BEFORE INSERT ON pending_logs BEGIN SELECT RAISE(FAIL,'injected disk write failure'); END;").unwrap();
         assert!(spool.append(&record("not accepted")).is_err());
         assert_eq!(spool.accepted.load(Ordering::Acquire), 0);

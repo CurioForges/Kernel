@@ -10,7 +10,7 @@ use parking_lot::Mutex;
 use rusqlite::Connection;
 use serde::Serialize;
 
-use crate::services::ledger::DatabaseOwner;
+use crate::services::database::{DatabaseOwner, acquire_database_owner, acquire_writer};
 use crate::services::storage::StorageError;
 use crate::core::protocol::{LogRecord, ProgressState, now_secs_f64};
 
@@ -176,25 +176,23 @@ pub struct LogStore {
     writer_handle: Option<thread::JoinHandle<()>>,
     query_conn: Mutex<Connection>,
     query_gate: Option<Arc<Mutex<()>>>,
-    _owner: Option<DatabaseOwner>,
+    _owner: Option<Arc<DatabaseOwner>>,
 }
 
 impl LogStore {
     /// Initializes `LogStore` backed by a file path or in-memory SQLite.
     pub fn new(db_path: Option<&Path>) -> Result<Self, StorageError> {
         if let Some(path) = db_path {
-            let (path, owner) = crate::services::ledger::acquire_database_owner(path)?;
+            let (path, owner) = acquire_database_owner(path)?;
             let db = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             crate::diag::discipline::check_existing_sqlite_structure(&db, |_, result| result)?;
             super::log_spool::check_existing_structure(&path)?;
-            let mut store = Self::open_checked(Some(&path))?;
-            store._owner = Some(owner);
-            return Ok(store);
+            return Self::open_checked(Some(&path), Some(Arc::new(owner)));
         }
-        Self::open_checked(None)
+        Self::open_checked(None, None)
     }
 
-    fn open_checked(db_path: Option<&Path>) -> Result<Self, StorageError> {
+    fn open_checked(db_path: Option<&Path>, owner: Option<Arc<DatabaseOwner>>) -> Result<Self, StorageError> {
         let (conn_writer, conn_reader) = match db_path {
             Some(path) => {
                 if let Some(parent) = path.parent() {
@@ -204,6 +202,7 @@ impl LogStore {
                 }
                 let w = Connection::open(path)?;
                 let r = Connection::open(path)?;
+                let _writer = acquire_writer(owner.as_deref());
                 w.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;")?;
                 r.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;")?;
                 (w, r)
@@ -235,14 +234,17 @@ impl LogStore {
             CREATE INDEX IF NOT EXISTS idx_{LOGS_TABLE}_level ON {LOGS_TABLE}(level);
             CREATE INDEX IF NOT EXISTS idx_{LOGS_TABLE}_layer ON {LOGS_TABLE}(layer);"
         );
-        conn_writer.execute_batch(&ddl)?;
-        conn_writer.execute_batch(
-            "CREATE INDEX IF NOT EXISTS idx_hub_logs_operation
-             ON hub_logs(json_extract(lifecycle,'$.operation_id')) WHERE lifecycle IS NOT NULL;",
-        )?;
-        super::causal::create_indexes(&conn_writer)?;
+        {
+            let _writer = acquire_writer(owner.as_deref());
+            conn_writer.execute_batch(&ddl)?;
+            conn_writer.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_hub_logs_operation
+                 ON hub_logs(json_extract(lifecycle,'$.operation_id')) WHERE lifecycle IS NOT NULL;",
+            )?;
+            super::causal::create_indexes(&conn_writer)?;
+        }
 
-        let spool = crate::services::logs::log_spool::LogSpool::open(db_path, &conn_writer)?;
+        let spool = super::log_spool::LogSpool::open(db_path, &conn_writer, owner.clone())?;
         let (tx, rx) = mpsc::sync_channel::<()>(1); // Wakeups only; never stores log payloads.
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
@@ -262,7 +264,7 @@ impl LogStore {
             writer_handle: Some(writer_handle),
             query_conn: Mutex::new(conn_reader),
             query_gate,
-            _owner: None,
+            _owner: owner,
         })
     }
 
@@ -633,7 +635,7 @@ impl KernelLogHub {
         owner: Option<Arc<DatabaseOwner>>,
     ) -> Result<Self, StorageError> {
         let initialization = if owner.is_some() {
-            LogStore::open_checked(db_path)
+            LogStore::open_checked(db_path, owner.clone())
         } else {
             LogStore::new(db_path)
         };
@@ -675,7 +677,7 @@ impl KernelLogHub {
         if let Some(store) = slot.as_ref() {
             return Ok(store.clone());
         }
-        let store = Arc::new(LogStore::open_checked(self.path.as_deref())?);
+        let store = Arc::new(LogStore::open_checked(self.path.as_deref(), self._owner.clone())?);
         *slot = Some(store.clone());
         if self.failure.lock().take().is_some() {
             eprintln!("kernel log persistence initialization recovered");

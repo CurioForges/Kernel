@@ -18,7 +18,7 @@ use crate::core::protocol::{
     MSG_STORAGE_UPDATE, now_millis,
 };
 use crate::router::KernelRouter;
-use crate::services::ledger::DatabaseOwner;
+use super::database::{DatabaseOwner, WritePermit, acquire_database_owner, acquire_writer};
 use crate::transactions::commit_after;
 
 mod indexes;
@@ -216,12 +216,14 @@ impl DomainStorageEngine {
         path: Option<&Path>,
         owner: Option<Arc<DatabaseOwner>>,
     ) -> Result<Self, StorageError> {
+        let writer = acquire_writer(owner.as_deref());
         conn.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
         )?;
         conn.execute_batch(indexes::SCHEMA)?;
         associations::initialize(&mut conn, owner.is_some())?;
         let cursor_signing_key = pagination::signing_key(&mut conn)?;
+        drop(writer);
         let page_reader = path
             .map(|path| {
                 let reader = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -248,7 +250,7 @@ impl DomainStorageEngine {
 
     /// Backfills field discovery and builds outstanding expression indexes during maintenance.
     pub fn rebuild_file_indexes(db_path: impl AsRef<Path>) -> Result<usize, StorageError> {
-        let (path, _owner) = super::ledger::acquire_database_owner(db_path.as_ref())?;
+        let (path, _owner) = acquire_database_owner(db_path.as_ref())?;
         let engine = Self::open_file(path)?;
         indexes::rebuild(&mut engine.conn.into_inner())
     }
@@ -256,6 +258,20 @@ impl DomainStorageEngine {
     /// Ensures the dedicated storage table `store_<domain>` exists for `domain` and verifies M7 schema integrity.
     pub fn ensure_domain_table(&self, domain: &str) -> Result<String, StorageError> {
         let table = Self::table_name(domain)?;
+        {
+            let reader = self.read_connection().lock();
+            let indexes_ready = reader.prepare_cached(
+                "SELECT count(*) = 2 FROM sqlite_schema WHERE type = 'index'
+                 AND name COLLATE NOCASE IN (?1, ?2)",
+            )?.query_row(
+                [format!("idx_{table}_category"), format!("idx_{table}_msg_id")],
+                |row| row.get::<_, bool>(0),
+            )?;
+            if indexes_ready && !associations::table_needs_protection(&reader, domain, &table)? {
+                verify_sqlite_table_columns(&reader, &table, DOMAIN_TABLE_COLUMNS)?;
+                return Ok(table);
+            }
+        }
         let ddl = format!(
             "CREATE TABLE IF NOT EXISTS {table} (
                 record_id    TEXT PRIMARY KEY,
@@ -271,10 +287,15 @@ impl DomainStorageEngine {
             CREATE INDEX IF NOT EXISTS idx_{table}_msg_id ON {table}(message_id);"
         );
         let conn = self.conn.lock();
+        let _writer = acquire_writer(self._owner.as_deref());
         conn.execute_batch(&ddl)?;
         verify_sqlite_table_columns(&conn, &table, DOMAIN_TABLE_COLUMNS)?;
         associations::protect_new_table(&conn, domain, &table)?;
         Ok(table)
+    }
+
+    fn read_connection(&self) -> &Mutex<Connection> {
+        self.page_reader.as_ref().unwrap_or(&self.conn)
     }
 
     /// Executes a CRUD message sent to `kernel.storage`.
@@ -378,6 +399,7 @@ impl DomainStorageEngine {
         let now = now_millis();
 
         let mut conn = self.conn.lock();
+        let (_publication, mut writer) = self.association_write();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         // Check existing record for idempotency on `message_id` or `record_id`.
@@ -454,7 +476,7 @@ impl DomainStorageEngine {
                 ],
             )?;
         }
-        self.commit_record_write(tx, table, &data, Some(&msg.params), facts, true)?;
+        self.commit_record_write(tx, &mut writer, table, &data, Some(&msg.params), facts, true)?;
         if upserted {
             return Ok(json!({
                 "domain": domain,
@@ -509,14 +531,11 @@ impl DomainStorageEngine {
                 bindings.push(SqlValue::Text(value.to_owned()));
             }
         }
-        let reader = if snapshot {
-            self.page_reader.as_ref().unwrap_or(&self.conn)
-        } else {
-            &self.conn
-        };
-        let conn = reader.lock();
+        let conn = self.read_connection().lock();
         // Index coverage and the candidate scan must see the same committed rows.
-        let tx = snapshot.then(|| conn.unchecked_transaction()).transpose()?;
+        let tx = (snapshot || self.page_reader.is_some())
+            .then(|| conn.unchecked_transaction())
+            .transpose()?;
         let db = tx.as_deref().unwrap_or(&conn);
         let mut sort_column = String::new();
         let mut source = table.to_owned();
@@ -671,7 +690,11 @@ impl DomainStorageEngine {
         drop(tx);
         drop(conn);
         if let Some((name, key)) = pending_order {
-            let registration = indexes::queue_order(&self.conn.lock(), table, &key);
+            let registration = {
+                let conn = self.conn.lock();
+                let _writer = acquire_writer(self._owner.as_deref());
+                indexes::queue_order(&conn, table, &key)
+            };
             if let Err(error) = registration
                 && self
                     .warned_missing_orders
@@ -682,8 +705,11 @@ impl DomainStorageEngine {
             }
         }
         if let Some((name, key)) = missing_order {
-            let registration =
-                key.map(|key| indexes::register_order(&self.conn.lock(), table, &key));
+            let registration = key.map(|key| {
+                let conn = self.conn.lock();
+                let _writer = acquire_writer(self._owner.as_deref());
+                indexes::register_order(&conn, table, &key)
+            });
             if self.warned_missing_orders.lock().insert(name.clone()) {
                 if let Some(Err(error)) = registration {
                     eprintln!("Could not register StorageQuery ordering index {name}: {error}");
@@ -742,6 +768,7 @@ impl DomainStorageEngine {
             .unwrap_or(true);
 
         let mut conn = self.conn.lock();
+        let (_publication, mut writer) = self.association_write();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let existing_data: Option<String> = tx
             .query_row(
@@ -782,7 +809,7 @@ impl DomainStorageEngine {
             ),
             params![msg.message_id, serde_json::to_string(&final_data)?, now, record_id],
         )?;
-        self.commit_record_write(tx, table, &final_data, None, facts, updated != 0)?;
+        self.commit_record_write(tx, &mut writer, table, &final_data, None, facts, updated != 0)?;
 
         Ok(json!({
             "record_id": record_id,
@@ -794,6 +821,7 @@ impl DomainStorageEngine {
     fn commit_record_write(
         &self,
         tx: Transaction<'_>,
+        writer: &mut Option<WritePermit<'_>>,
         table: &str,
         data: &Value,
         params: Option<&Value>,
@@ -805,7 +833,7 @@ impl DomainStorageEngine {
         commit_after(
             tx,
             if written { &steps } else { &[] },
-            |tx| self.commit_association_facts(tx, facts, None).map(|_| ()),
+            |tx| self.commit_association_facts(tx, writer, facts, None).map(|_| ()),
         )
     }
 
@@ -817,6 +845,7 @@ impl DomainStorageEngine {
         let category = msg.params.get("category").and_then(Value::as_str);
 
         let mut conn = self.conn.lock();
+        let _writer = acquire_writer(self._owner.as_deref());
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         associations::reject_delete(&tx, &msg.source_domain, table, record_id, category, declaration)?;
         let deleted = if let Some(rid) = record_id {

@@ -180,7 +180,7 @@ impl AtelierKernel {
             )
         })?));
         let assembly = preflight::initialize(live, "assembly", &path, || {
-            supervisor::assembly::AssemblyStore::open(&path)
+            supervisor::assembly::AssemblyStore::open(&path, ledger.database_owner())
         })?;
         Self::from_components(ledger, storage, logger, object_hub, project_root, Some(assembly))
     }

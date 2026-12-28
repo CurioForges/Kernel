@@ -18,7 +18,7 @@ use std::time::UNIX_EPOCH;
 use parking_lot::Mutex;
 use rusqlite::{Connection, params};
 
-use crate::services::ledger::DatabaseOwner;
+use super::database::{DatabaseOwner, acquire_writer};
 use crate::services::storage::StorageError;
 
 const OBJECTS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS objects(
@@ -178,6 +178,7 @@ impl ObjectHub {
         let staging_root = project_root.join(".staging");
         {
             let guard = db.lock();
+            let _writer = acquire_writer(owner.as_deref());
             guard.execute_batch(OBJECTS_SCHEMA)?;
             let mut columns: Vec<String> = Vec::new();
             {
@@ -273,7 +274,9 @@ impl ObjectHub {
 
     fn persist_put(&self, obj: &Object) -> Result<(), String> {
         if let Some(db) = &self.db {
-            db.lock()
+            let db = db.lock();
+            let _writer = acquire_writer(self._owner.as_deref());
+            db
                 .execute(
                     "INSERT INTO objects(object_id,owner,virtual_path,physical_path,size,file_type,file_mtime,ref_count,created_at,updated_at) \
                      VALUES(?1,?2,?3,?4,?5,?6,?7,0,?8,?9) \
@@ -297,7 +300,9 @@ impl ObjectHub {
 
     fn persist_meta(&self, object_id: &str, size: u64, file_mtime: u64, updated_at: u64) {
         if let Some(db) = &self.db {
-            let _ = db.lock().execute(
+            let db = db.lock();
+            let _writer = acquire_writer(self._owner.as_deref());
+            let _ = db.execute(
                 "UPDATE objects SET size=?1,file_mtime=?2,updated_at=?3 WHERE object_id=?4",
                 params![size as i64, file_mtime as i64, updated_at as i64, object_id],
             );
@@ -306,9 +311,9 @@ impl ObjectHub {
 
     fn delete_row(&self, object_id: &str) {
         if let Some(db) = &self.db {
-            let _ = db
-                .lock()
-                .execute("DELETE FROM objects WHERE object_id=?", [object_id]);
+            let db = db.lock();
+            let _writer = acquire_writer(self._owner.as_deref());
+            let _ = db.execute("DELETE FROM objects WHERE object_id=?", [object_id]);
         }
     }
 

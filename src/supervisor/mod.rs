@@ -5,7 +5,7 @@ use crate::diag::process_diagnostics::{ProcessDiagnostics, io_error};
 use job::DomainTree;
 use std::collections::HashMap;
 use std::net::{SocketAddr, TcpListener};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -316,20 +316,45 @@ struct ManagedProcess {
     bindings: Vec<(Arc<Forwarder>, SocketAddr)>,
     ingress_active: bool,
 }
+
+struct ExitObservation {
+    child: Option<std::io::Result<Option<ExitStatus>>>,
+    output_failure: Option<String>,
+    tx_finished: bool,
+    rx_finished: bool,
+}
+
+impl ExitObservation {
+    fn should_drain(&self) -> bool {
+        !matches!(self.child, Some(Ok(None))) || self.tx_finished || self.output_failure.is_some()
+    }
+}
+
 impl ManagedProcess {
     fn exited(&mut self) -> bool {
+        let exit = self.poll_exit();
+        self.apply_exit(exit)
+    }
+
+    fn poll_exit(&mut self) -> ExitObservation {
+        ExitObservation {
+            child: self.poll_child(),
+            output_failure: self.output.failure(),
+            tx_finished: self.workers.first().is_some_and(|w| w.is_finished()),
+            rx_finished: self.workers.get(1).is_some_and(|w| w.is_finished()),
+        }
+    }
+
+    fn apply_exit(&mut self, exit: ExitObservation) -> bool {
         // Process exit and writer failure are not proof that the receive pipe is empty.
         // Let its sole reader consume buffered frames before revoking this generation.
-        let exited = self.observe_exit();
-        let output_failure = self.output.failure();
-        if let Some(reason) = &output_failure {
+        let should_drain = exit.should_drain();
+        self.observe_child(exit.child);
+        if let Some(reason) = &exit.output_failure {
             self.diagnostics
                 .record_once("outbox", json!({"message":reason}), true);
         }
-        if self.workers.first().is_some_and(|w| w.is_finished())
-            || output_failure.is_some()
-            || exited
-        {
+        if should_drain {
             self.drain.store(true, Ordering::Release);
         }
         // The startup can fail before connecting its reader. No buffered
@@ -340,10 +365,22 @@ impl ManagedProcess {
         {
             cancel_worker(worker);
         }
-        self.workers.get(1).is_some_and(|w| w.is_finished())
+        exit.rx_finished || self.workers.get(1).is_some_and(|w| w.is_finished())
     }
 
     fn observe_exit(&mut self) -> bool {
+        let child = self.poll_child();
+        self.observe_child(child)
+    }
+
+    fn poll_child(&mut self) -> Option<std::io::Result<Option<ExitStatus>>> {
+        if let Some(status) = self.exit_status {
+            return Some(Ok(Some(status)));
+        }
+        self.child.as_mut().map(|child| child.try_wait())
+    }
+
+    fn observe_child(&mut self, child: Option<std::io::Result<Option<ExitStatus>>>) -> bool {
         if self.exit_status.is_some() {
             return true;
         }
@@ -351,7 +388,7 @@ impl ManagedProcess {
         if let Some(failure) = self.tree.guard_failure() {
             self.diagnostics.record("process_group_guard", failure, true);
         }
-        match self.child.as_mut().map(|c| c.try_wait()) {
+        match child {
             Some(Ok(Some(status))) => {
                 #[cfg(target_os = "linux")]
                 self.tree.release();
@@ -806,7 +843,7 @@ impl DomainSupervisorInner {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let (sender, inbox) =
-            outbox::ipc_channel(self.router.ledger().db_conn.as_ref().unwrap().clone());
+            outbox::hosted_channel(self.router.ledger(), true);
         sender.set_process_diagnostics(diagnostics);
         let generation = if candidate {
             self.router.attach_candidate_pipe(id, sender.clone())
@@ -1861,7 +1898,7 @@ impl DomainSupervisor {
     }
     pub fn attach_in_process_domain(&self, id: &str) -> DomainPipeClient {
         let (tx, rx) =
-            outbox::channel(self.inner.router.ledger().db_conn.as_ref().unwrap().clone());
+            outbox::hosted_channel(self.inner.router.ledger(), false);
         let generation = self.inner.router.attach_domain_pipe(id, tx);
         DomainPipeClient::new(id.into(), generation, self.inner.router.clone(), Mutex::new(rx))
     }
@@ -2092,13 +2129,21 @@ impl DomainSupervisor {
             if let Some(at_publish) = fixture.at_publish.take() {
                 at_publish(process);
             }
+            let mut exit_observation = None;
             let mut eligible = || {
                 #[cfg(test)]
                 if let Some(before_commit) = fixture.before_assembly_commit.take() {
                     before_commit(process);
                 }
-                if self.is_shutting_down()
-                    || process.exited()
+                if self.is_shutting_down() {
+                    return Err(failure("candidate lost readiness before commit".into()));
+                }
+                // Keep the liveness check inside the durable decision. Recording
+                // diagnostics can open a recovered log store and needs its own write.
+                let observed = process.poll_exit();
+                let disconnected = observed.rx_finished || observed.should_drain();
+                exit_observation = Some(observed);
+                if disconnected
                     || process.drain.load(Ordering::Acquire)
                     || !self.inner.router.is_candidate_ready(id, generation)
                 {
@@ -2106,11 +2151,15 @@ impl DomainSupervisor {
                 }
                 Ok(())
             };
-            if save_spec {
-                self.inner.assembly.as_ref().unwrap().change(id, Some(&spec), eligible)?;
+            let decision = if save_spec {
+                self.inner.assembly.as_ref().unwrap().change(id, Some(&spec), eligible)
             } else {
-                eligible()?;
+                eligible()
+            };
+            if let Some(observed) = exit_observation {
+                process.apply_exit(observed);
             }
+            decision?;
             #[cfg(test)]
             if let Some(after_decision) = fixture.after_durable_decision.take() {
                 after_decision(process);

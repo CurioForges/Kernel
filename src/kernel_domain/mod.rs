@@ -74,7 +74,7 @@ impl KernelDomain {
             std::io::Error::other(format!("invalid native handler contract: {error}"))
         })?;
         router.storage().ensure_domain_table(KERNEL_DOMAIN_ID)?;
-        let (tx, rx) = outbox::channel(router.ledger().db_conn.as_ref().unwrap().clone());
+        let (tx, rx) = outbox::hosted_channel(router.ledger(), false);
         let generation = router.attach_builtin_pipe(tx.clone());
         router
             .register_handlers_for_generation(KERNEL_DOMAIN_ID, generation, contracts)

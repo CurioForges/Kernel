@@ -247,6 +247,54 @@ fn registry_mutations_preserve_caller_order_while_runtime_queries_continue() {
     assert!(kernel.router().active_routes().is_empty());
 }
 
+#[test]
+fn blocked_storage_writer_leaves_existing_reads_and_same_source_routes_available() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("writers.db");
+    let kernel = AtelierKernel::open_with_db(&path).unwrap();
+    let caller = kernel.attach_domain("writer");
+    let reader = kernel.attach_domain("reader");
+    let worker = kernel.attach_domain("worker");
+    let registration = worker.register_handlers(&[crate::handler_fixture::handler(
+        "work",
+        &[MSG_DELIVERY_VOLATILE],
+    )]);
+    crate::receipt_fixture::registered(&worker, &registration);
+    let seed = caller.storage_insert(json!({"record_id":"seed"}), json!({"v":1}));
+    assert_eq!(crate::receipt_fixture::terminal(&caller, Some(&seed)).status, ContractStatus::Completed);
+
+    let external = rusqlite::Connection::open(&path).unwrap();
+    external.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let blocked = caller.storage_insert(json!({"record_id":"blocked"}), json!({"v":2}));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let frame = caller.recv_frame_timeout(deadline.saturating_duration_since(std::time::Instant::now())).unwrap();
+        if matches!(frame, KernelToDomainFrame::Receipt(r) if r.message_id == blocked && r.status == ContractStatus::Started) {
+            break;
+        }
+    }
+
+    let ordinary = caller.send_one(vec!["worker.work".into()], MSG_DELIVERY_VOLATILE, json!({}), json!({}));
+    let KernelToDomainFrame::Deliver(delivery) = worker.recv_frame_timeout(Duration::from_secs(5)).unwrap() else {
+        panic!("expected the same caller's ordinary message while its write was waiting");
+    };
+    assert_eq!(delivery.message_id, ordinary);
+    worker.report_receipt(&ordinary, "worker.work", ContractStatus::Received, None);
+    worker.report_receipt(&ordinary, "worker.work", ContractStatus::Started, None);
+    worker.report_receipt(&ordinary, "worker.work", ContractStatus::Completed, Some(json!({})));
+    let ordinary_frames = crate::receipt_fixture::through_terminal(&caller, Some(&ordinary));
+    assert!(ordinary_frames.iter().all(|frame| !matches!(frame, KernelToDomainFrame::Receipt(r)
+        if r.message_id == blocked && r.status.is_terminal())));
+    assert!(matches!(ordinary_frames.last(), Some(KernelToDomainFrame::Receipt(r)) if r.status == ContractStatus::Completed));
+
+    let query = reader.storage_query(json!({"target_domain":"writer"}));
+    let result = crate::receipt_fixture::terminal(&reader, Some(&query));
+    external.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(result.status, ContractStatus::Completed);
+    assert_eq!(result.data.unwrap()["count"], 1);
+    assert_eq!(crate::receipt_fixture::terminal(&caller, Some(&blocked)).status, ContractStatus::Completed);
+}
+
 /// 1. Tests domain handler registration, `<domain>.<handler>` routing, and `TargetInvalid` pre-send interception.
 #[test]
 fn test_registration_routing_and_target_invalid_interception() {

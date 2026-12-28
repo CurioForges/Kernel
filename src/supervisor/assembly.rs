@@ -1,9 +1,11 @@
 use std::path::Path;
+use std::sync::Arc;
 
 use parking_lot::Mutex;
 use rusqlite::{Connection, TransactionBehavior, params};
 
 use super::{DomainProcessSpec, SupervisorError};
+use crate::services::database::{DatabaseOwner, acquire_writer};
 use crate::services::storage::StorageError;
 
 pub(crate) const TABLE: &str = "kernel_domain_assembly";
@@ -11,14 +13,16 @@ pub(crate) const COLUMNS: &[&str] = &["domain_id", "spec_json"];
 
 pub(crate) struct AssemblyStore {
     db: Mutex<Connection>,
+    owner: Option<Arc<DatabaseOwner>>,
     #[cfg(test)]
     lose_commit_result: std::sync::atomic::AtomicBool,
 }
 
 impl AssemblyStore {
-    pub(crate) fn open(path: &Path) -> Result<Self, StorageError> {
+    pub(crate) fn open(path: &Path, owner: Option<Arc<DatabaseOwner>>) -> Result<Self, StorageError> {
         // The host owns the database, has checked its existing schema and enabled WAL.
         let db = Connection::open(path)?;
+        let writer = acquire_writer(owner.as_deref());
         db.execute_batch(
             "PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;
              CREATE TABLE IF NOT EXISTS kernel_domain_assembly (
@@ -26,8 +30,10 @@ impl AssemblyStore {
                  spec_json TEXT NOT NULL
              );",
         )?;
+        drop(writer);
         Ok(Self {
             db: Mutex::new(db),
+            owner,
             #[cfg(test)]
             lose_commit_result: std::sync::atomic::AtomicBool::new(false),
         })
@@ -60,6 +66,7 @@ impl AssemblyStore {
             SupervisorError::AssemblyPersistenceFailed { sqlite_code: None }
         })?;
         let mut db = self.db.lock();
+        let _writer = acquire_writer(self.owner.as_deref());
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| write_error(&error, false))?;
