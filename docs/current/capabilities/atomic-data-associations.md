@@ -37,15 +37,11 @@
 
 有关定向变更和首次快照，见[域事件](domain-events.md#storage-associations)。
 
-## SDK
+## 统一客户端
 
-| 操作 | Python | Node.js | Rust |
-| --- | --- | --- | --- |
-| 声明本域位置 | `run_async(storage_associations=...)` | `runAsync({ storageAssociations })` | `run_with_associations` 的 `StorageAssociationDeclaration` 列表 |
-| 原 Ready 结果 | `on_ready_result` | `onReadyResult` | `on_ready_result` |
-| 发现全部关联组 | `storage_association_query()` | `storageAssociationQuery()` | `storage_association_query(None)` |
-| 查询指定组 | `storage_association_query(group_id)` | `storageAssociationQuery(groupId)` | `storage_association_query(Some(group_id))` |
-| 条件写入 | `storage_insert/storage_update` 的 `expected_revision` | `storageInsert/storageUpdate` 的 options | `StorageAssociationWriteOptions` |
+通过 `atelier_on` 监听 `ready_result`，在 `atelier_run` 的选项 `storage_associations` 传入声明数组。
+通过 `atelier_storage` 调用 `StorageAssociationQuery`。省略输入可发现全部关联组，在 `params.group_id` 填入组名可查询指定组。
+条件写入使用 `StorageInsert` 或 `StorageUpdate` 的 `params.expected_revision`。
 
 ## 数据库维护
 

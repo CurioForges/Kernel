@@ -1,6 +1,9 @@
 name: Native client acceptance
 on:
   workflow_dispatch:
+  push:
+    branches: [feat/issue-96-unified-c-abi]
+    paths: ['client/**', 'tests/ffi/**', 'tests/cases/sdk/native.rs', '.github/workflows/native-client.yml']
 permissions:
   contents: read
 

@@ -47,7 +47,7 @@ consumption of successful results.
 
 ## Business handler contracts
 
-Supply each complete contract including `name` in `atelier_open.handlers`. The client sends the batch as
+Supply each complete contract including `name` to [`atelier_handler`](CLIENT_ABI.md#direct-callbacks) before `atelier_run`. A polling host can alternatively pass `atelier_open.handlers`. The client sends the batch as
 `params.handlers` on `kernel.registry` / `RegisterHandlers`. The SDK waits for the terminal
 registration receipt before running the application startup hook. A rejected batch fails startup.
 

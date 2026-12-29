@@ -80,6 +80,127 @@ fn native_clients() {
         k.spawn_process_domain(spec).unwrap();
         ready(route);
     }
+    let mut messages = vec![];
+    for (kind, interaction, result_mode) in [
+        ("Catalog", "ordinary", "single"),
+        ("Finish", "ordinary", "single"),
+        ("Plain", "ordinary", "single"),
+        ("Flow", "ordinary", "stream"),
+        ("Open", "session", "single"),
+        ("SessionFlow", "session", "stream"),
+    ] {
+        let mut message = json!({"message_type":kind,"interaction_mode":interaction,"result_mode":result_mode,
+            "params_schema":{"const":{}},"data_schema":{"const":{}},"result_schema":{"type":"object"},
+            "example":{"params":{},"data":{},"result":{}}});
+        if result_mode == "stream" {
+            message["chunk_schema"] = json!({"const":7});
+            message["example"]["chunk"] = json!(7);
+        }
+        messages.push(message);
+    }
+    let contract = json!({"name":"exercise","purpose":"Test callback dispatch","version":1,"messages":messages});
+    let check = json!({"name":"check","purpose":"Assert discovery and callbacks","version":1,"messages":[{
+        "message_type":"Check","params_schema":{"const":{}},"data_schema":{"type":"object"},
+        "result_schema":{"const":{"verified":true}},
+        "example":{"params":{},"data":{"target":"direct_python.exercise"},"result":{"verified":true}}
+    }]});
+    for lang in ["python", "node", "c", "go", "rust"] {
+        let name = format!("direct_{lang}");
+        let mut spec = match lang {
+            "python" | "node" => DomainProcessSpec::new(
+                &name,
+                if lang == "node" {
+                    "node"
+                } else if cfg!(windows) {
+                    "python"
+                } else {
+                    "python3"
+                },
+                vec![
+                    root.join(if lang == "node" {
+                        "tests/ffi/direct.js"
+                    } else {
+                        "tests/ffi/direct.py"
+                    })
+                    .display()
+                    .to_string(),
+                ],
+            ),
+            _ => DomainProcessSpec::new(
+                &name,
+                root.join("target/ffi")
+                    .join(format!("{name}{}", env::consts::EXE_SUFFIX))
+                    .display()
+                    .to_string(),
+                vec![],
+            ),
+        };
+        spec.auto_restart = false;
+        spec.env
+            .insert(loader.into(), path.to_string_lossy().into_owned());
+        spec.env.insert(
+            "ATELIER_CLIENT".into(),
+            lib.join(format!(
+                "{}atelier_client{}",
+                env::consts::DLL_PREFIX,
+                env::consts::DLL_SUFFIX
+            ))
+            .display()
+            .to_string(),
+        );
+        spec.env.insert(
+            "DIRECT_OPEN".into(),
+            json!({"abi":1,"domain":name}).to_string(),
+        );
+        spec.env
+            .insert("DIRECT_HANDLER".into(), contract.to_string());
+        spec.env.insert("DIRECT_CHECK".into(), check.to_string());
+        spec.env.insert(
+            "DIRECT_FINISHED".into(),
+            dir.path().join(lang).display().to_string(),
+        );
+        k.spawn_process_domain(spec).unwrap();
+        let route = format!("{name}.exercise");
+        ready(&route);
+        let id = caller.send_one(
+            vec!["direct_python.check".into()],
+            "Check",
+            json!({}),
+            json!({"target":route}),
+        );
+        loop {
+            if let KernelToDomainFrame::Receipt(r) =
+                caller.recv_frame_timeout(Duration::from_secs(25)).unwrap()
+            {
+                assert_eq!(r.message_id, id);
+                if r.status.is_terminal() {
+                    assert_eq!(r.status, ContractStatus::Completed, "{lang}: {r:?}");
+                    assert_eq!(r.data, Some(json!({"verified":true})));
+                    break;
+                }
+            }
+        }
+        eprintln!(
+            "DIRECT {lang}: nine methods, live catalog equality, event, four modes, nested causality passed"
+        );
+    }
+    // The shutdown request can lose its receipt when the endpoint closes.
+    // Observe the foreign process after run, its close hook and handle release.
+    let finisher = k.attach_domain("finisher");
+    for lang in ["node", "c", "go", "rust", "python"] {
+        finisher.send_one(
+            vec![format!("direct_{lang}.exercise")],
+            "Finish",
+            json!({}),
+            json!({}),
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !dir.path().join(lang).exists() {
+            assert!(Instant::now() < deadline, "{lang} did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        eprintln!("DIRECT {lang}: cooperative shutdown, close hook and release passed");
+    }
     let peer = DomainProcessSpec::new(
         "peer",
         if cfg!(windows) { "python" } else { "python3" },

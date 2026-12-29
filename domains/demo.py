@@ -1,5 +1,4 @@
-"""Local event loop for the example domains."""
-import asyncio
+"""ctypes declarations for the example domains."""
 import ctypes as c
 import json
 import os
@@ -12,10 +11,20 @@ library = os.environ.get("ATELIER_CLIENT") or str(Path(__file__).resolve().paren
 abi = c.CDLL(library)
 if abi.atelier_version() >> 16 != 1:
     raise RuntimeError("Expected Atelier ABI 1")
-for fn, args in [(abi.atelier_open, [c.c_char_p]), (abi.atelier_call, [c.c_uint64, c.c_char_p]),
-                 (abi.atelier_next, [c.c_uint64]), (abi.atelier_close, [c.c_uint64])]:
-    fn.argtypes, fn.restype = args, c.c_void_p
-abi.atelier_free.argtypes, abi.atelier_free.restype = [c.c_void_p], None
+U, S, P = c.c_uint64, c.c_char_p, c.c_void_p
+Callback = c.CFUNCTYPE(P, U, S)
+for symbol, args in {
+    "open":[S], "handler":[U,S,Callback], "run":[U,S,P,P], "close":[U],
+    "ok":[S], "fail":[S], "log":[U,S,S,S], "storage":[U,S,S],
+    "request":[U,S,S,S,P], "fanout":[U,S,S,S],
+}.items():
+    fn = getattr(abi, "atelier_" + symbol)
+    fn.argtypes, fn.restype = args, P
+abi.atelier_free.argtypes, abi.atelier_free.restype = [P], None
+
+
+def encode(value):
+    return json.dumps(value, allow_nan=False).encode()
 
 
 def take(p):
@@ -30,52 +39,14 @@ def take(p):
     return result["ok"]
 
 
-contracts, handlers = [], {}
-
-
-def handler(name, definition):
-    contracts.append(dict(definition, name=name))
-
-    def register(fn):
-        handlers[name] = fn
-        return fn
-    return register
-
-
-async def run(domain, worker=None):
-    config = dict(abi=1, domain=domain, handlers=contracts)
-    client = take(abi.atelier_open(json.dumps(config).encode()))
-
-    def call(op, **args):
-        return take(abi.atelier_call(client, json.dumps(dict(args, op=op)).encode()))
-
-    async def handle(event):
-        message = SimpleNamespace(**event["data"])
-        message.context = event["id"]
-        try:
-            value = handlers[message.target.split(".", 1)[1]](message, call)
-            if asyncio.iscoroutine(value):
-                value = await value
-            call("reply", id=event["id"], data=value)
-        except Exception as error:
-            call("reply", id=event["id"], failure={"error": str(error)})
-
-    task = None
-    try:
-        call("run", **{"async": True, "start": bool(worker)})
-        while True:
-            event = take(await asyncio.to_thread(abi.atelier_next, client))
-            if event["event"] == "result":
-                if "error" in event["data"]:
-                    raise RuntimeError(event["data"]["error"])
-                break
-            if event["event"] == "start":
-                task = asyncio.create_task(worker(call))
-                call("reply", id=event["id"])
-            else:
-                asyncio.create_task(handle(event))
-    finally:
-        if task:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        take(abi.atelier_close(client))
+def handler(client, name, definition):
+    def bind(fn):
+        @Callback
+        def callback(scope, data):
+            try:
+                return abi.atelier_ok(encode(fn(SimpleNamespace(**json.loads(data)), scope)))
+            except Exception as error:
+                return abi.atelier_fail(encode({"error": "handler_exception", "reason": str(error)}))
+        take(abi.atelier_handler(client, encode(dict(definition, name=name)), callback))
+        return callback  # The decorated module variable retains the ctypes pointer.
+    return bind

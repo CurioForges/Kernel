@@ -1,9 +1,10 @@
-import asyncio
-from demo import handler, run
+from demo import abi, handler, take, encode, Callback
+
+client = take(abi.atelier_open(encode(dict(abi=1, domain="order"))))
 
 
 
-@handler("create", {
+@handler(client, "create", {
     "purpose": "接收销售订单示例并确认受理",
     "version": 1,
     "messages": [{
@@ -17,12 +18,12 @@ from demo import handler, run
                     "result": {"ok": True}},
     }],
 })
-async def on_create(msg, call):
+def on_create(msg, scope):
     """创建销售订单并持久化到本域存储表 store_order"""
     return {"ok": True}
 
 
-@handler("echo", {
+@handler(client, "echo", {
     "purpose": "返回路由标识以验证连通性",
     "version": 1,
     "messages": [{
@@ -33,9 +34,12 @@ async def on_create(msg, call):
         "example": {"params": {}, "data": {}, "result": {"echo_from": "order.echo"}},
     } for message_type in ("echo", "MultiTargetInspect", "RiskHeartbeatPing")],
 })
-def on_echo(msg, call):
+def on_echo(msg, scope):
     """原样回显请求参数与载荷数据（连通性测试）"""
     return {"echo_from": "order.echo"}
 
 
-asyncio.run(run("order"))
+try:
+    take(abi.atelier_run(client, None, None, None))
+finally:
+    take(abi.atelier_close(client))

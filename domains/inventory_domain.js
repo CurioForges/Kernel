@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-const { handler, run } = require("./demo");
+const { open, handler, run, take, close, storage, fanout } = require("./demo");
+const client = take(open(JSON.stringify({abi:1, domain:"inventory"})));
 
 const empty = { const: {} };
 const stockChange = {
@@ -17,15 +18,19 @@ function stockContract(purpose, messages) {
     })),
   };
 }
-handler("deduct", async () => ({ ok: true }), stockContract("确认示例库存扣减请求", [
+handler(client, "deduct", () => ({ ok: true }), stockContract("确认示例库存扣减请求", [
   ["DeductStock", { type: "object" }, stockChange, { sku: "sample", qty: 1 }],
 ]));
-handler("restock", async () => ({ ok: true }), stockContract("确认示例补货请求", [
+handler(client, "restock", () => ({ ok: true }), stockContract("确认示例补货请求", [
   ["Restock", empty, stockChange, { sku: "sample", qty: 1 }],
 ]));
-handler("stock_info", async () => ({ ok: true }), stockContract("确认示例库存查询请求", [
+handler(client, "stock_info", () => ({ ok: true }), stockContract("确认示例库存查询请求", [
   ["CheckRecoveredStock", empty, empty, {}],
   ["MultiTargetInspect", { type: "object" }, { type: "object" }, { query: "status_check" }],
 ]));
 
-run("inventory");
+run.async(client, null, null, null, (error, result) => {
+  take(close(client));
+  if (error) throw error;
+  take(result);
+});

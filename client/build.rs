@@ -13,6 +13,7 @@ fn generate_header(out: &std::path::Path) {
     use syn::{FnArg, ReturnType};
     fn c_type(ty: &Type) -> &'static str {
         match ty.to_token_stream().to_string().as_str() {
+            "Foreign" | "Option < Foreign >" => "atelier_callback",
             "u32" => "uint32_t",
             "u64" => "uint64_t",
             "* const c_char" => "const char *",
@@ -21,14 +22,50 @@ fn generate_header(out: &std::path::Path) {
         }
     }
     println!("cargo:rerun-if-changed=src/abi.rs");
-    let source = fs::read_to_string("src/abi.rs").unwrap();
+    println!("cargo:rerun-if-changed=src/abi/direct.rs");
+    let source = fs::read_to_string("src/abi.rs").unwrap()
+        + &fs::read_to_string("src/abi/direct.rs").unwrap();
     let mut header = String::from(
-        "/* Generated from src/abi.rs. UTF-8 JSON inputs are borrowed for the call.\n\
-         * Copy each non-null output and release it exactly once with atelier_free. */\n\
+        "/* Generated from Rust C exports. UTF-8 inputs are borrowed for the call.\n\
+         * Release each output once with atelier_free or transfer it as a callback result. */\n\
          #ifndef ATELIER_CLIENT_H\n#define ATELIER_CLIENT_H\n#include <stdint.h>\n\
          #ifdef __cplusplus\nextern \"C\" {\n#endif\n",
     );
-    for item in syn::parse_file(&source).unwrap().items {
+    let items = syn::parse_file(&source).unwrap().items;
+    let callback = items
+        .iter()
+        .find_map(|item| {
+            let Item::Type(alias) = item else { return None };
+            if alias.ident != "Foreign" {
+                return None;
+            }
+            let Type::BareFn(f) = &*alias.ty else {
+                unreachable!()
+            };
+            Some(f)
+        })
+        .unwrap();
+    assert_eq!(
+        callback
+            .abi
+            .as_ref()
+            .unwrap()
+            .name
+            .as_ref()
+            .unwrap()
+            .value(),
+        "C"
+    );
+    let ReturnType::Type(_, ret) = &callback.output else {
+        unreachable!()
+    };
+    let args = callback
+        .inputs
+        .iter()
+        .map(|arg| c_type(&arg.ty))
+        .collect::<Vec<_>>();
+    header.push_str(&format!("/* Borrow scope and JSON until return. Return NULL or transfer one owned result. */\ntypedef {}(*atelier_callback)({});\n",c_type(ret),args.join(", ")));
+    for item in items {
         let Item::Fn(f) = item else { continue };
         if !f.attrs.iter().any(|a| a.path().is_ident("no_mangle")) {
             continue;

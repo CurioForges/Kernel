@@ -2,7 +2,7 @@
 
 `kernel.events` delivers authoritative runtime facts to the domain generations that participate in them. One explicit subscription covers all related objects. Register the callback before subscribing.
 
-Select `domain_event` in `events` when opening the client. Run the event pump and submit `subscribe_domain_events`. Read each event's `data`. Submit `unsubscribe_domain_events` to stop.
+Register `domain_event` with `atelier_on`, then call `atelier_events` with `SubscribeDomainEvents` during startup. The callback receives the event payload. Use `UnsubscribeDomainEvents` to stop.
 
 The subscription receipt returns `subscription_id`. The first `DomainEvent` frames contain zero or more `snapshot_item` entries followed by one `snapshot_complete` marker. Then `change` frames deliver subsequent commits. A successful repeat subscribe returns the same ID and continues the stream. A new subscription after unsubscribe gets a new ID and starts from current state. Already accepted frames can still arrive after the unsubscribe receipt and carry the original ID. The receipt acknowledges the subscription operation. Use the snapshot marker to identify its delivery boundary.
 

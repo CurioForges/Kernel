@@ -20,7 +20,7 @@ Omit `before_id` (or use null) for the newest page. It must otherwise be a posit
 
 ## 客户端
 
-向 `atelier_call` 提交 `{"op":"query_logs","params":{"limit":200}}`。读取 `ok` 中的页。若 `has_more` 为真，把该页的 `next_before_id` 作为下一次查询的 `params.before_id`。
+向 `atelier_logger` 传入 `QueryLogs` 和 `{"params":{"limit":200}}`。读取 `ok` 中的页。若 `has_more` 为真，把该页的 `next_before_id` 作为下一次查询的 `params.before_id`。
 
 **参数名必须用内核字段名（snake_case）**：`before_id`、`limit`、`since_ts`、`level`、`layer`、`component`、`phase`、`domain_id`、`operation_id`。SDK 把 params 原样转给内核，不做 camelCase 转换 —— 传 `beforeId` 会被内核当成未知字段**静默忽略**，返回的是最新一页而不是游标页。`query_observer` 的 `message_id` / `source_domain` 同理。
 

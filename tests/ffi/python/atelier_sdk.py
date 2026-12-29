@@ -16,12 +16,16 @@ sys.path.insert(0, str(runtime / "c4"))
 from files import Files, DomainExecutionFailed, DomainRequestError
 
 name = {"win32": "atelier_client.dll", "darwin": "libatelier_client.dylib"}.get(sys.platform, "libatelier_client.so")
-lib = c.CDLL(os.environ.get("ATELIER_CLIENT", str(root / "target/debug/deps" / name)))
-for fn, args in [(lib.atelier_open, [c.c_char_p]), (lib.atelier_call, [c.c_uint64, c.c_char_p]),
-                 (lib.atelier_next, [c.c_uint64]), (lib.atelier_close, [c.c_uint64])]:
-    fn.argtypes, fn.restype = args, c.c_void_p
-lib.atelier_free.argtypes, lib.atelier_free.restype = [c.c_void_p], None
-assert lib.atelier_version() >> 16 == 1
+program = os.environ.get("NATIVE_VECTOR")
+if program:
+    from native_vectors import NativeVectors
+else:
+    lib = c.CDLL(os.environ.get("ATELIER_CLIENT", str(root / "target/debug/deps" / name)))
+    for fn, args in [(lib.atelier_open, [c.c_char_p]), (lib.atelier_call, [c.c_uint64, c.c_char_p]),
+                     (lib.atelier_next, [c.c_uint64]), (lib.atelier_close, [c.c_uint64])]:
+        fn.argtypes, fn.restype = args, c.c_void_p
+    lib.atelier_free.argtypes, lib.atelier_free.restype = [c.c_void_p], None
+    assert lib.atelier_version() >> 16 == 1
 
 
 def unwrap(r):
@@ -79,7 +83,10 @@ class AtelierDomain(Files):
     def _call(self, op, **args):
         if self.scope.get() and op not in ("reply", "cancel"):
             args["context"] = self.scope.get()
-        return take(lib.atelier_call(self.handle, encode(dict(args, op=op))))
+        command = encode(dict(args, op=op))
+        if program:
+            return unwrap(self.native.call(command, op))
+        return take(lib.atelier_call(self.handle, command))
 
     async def submit(self, op, *, timeout=None, callback=None, **args):
         if timeout is not None:
@@ -129,15 +136,22 @@ class AtelierDomain(Files):
                 self._call("reply", id=key, failure=exception(e))
 
     async def run_async(self, *, on_start=None, on_close=None, storage_associations=None):
-        self.handle = take(lib.atelier_open(encode(dict(
+        config = encode(dict(
             abi=1, domain=self.domain, handlers=self.contracts,
-            events=["ready_result", "domain_event", "receipt", "observation", "telemetry", "log", "notify"]))))
+            events=["ready_result", "domain_event", "receipt", "observation", "telemetry", "log", "notify"]))
+        if program:
+            self.native = NativeVectors(program, config)
+        else:
+            self.handle = take(lib.atelier_open(config))
         self.hooks = dict(start=on_start, close=on_close)
         run = self._call("run", **{"async": True, "start": bool(on_start), "close": bool(on_close),
                                     "storage_associations": storage_associations})
         try:
             while True:
-                event = take(await asyncio.to_thread(lib.atelier_next, self.handle))
+                if program:
+                    event = unwrap(await asyncio.to_thread(self.native.next))
+                else:
+                    event = take(await asyncio.to_thread(lib.atelier_next, self.handle))
                 if event["event"] == "period":
                     self.jobs[event["operation"]][0].set_result(event["id"])
                 elif event["event"] == "result":
@@ -152,7 +166,10 @@ class AtelierDomain(Files):
                 else:
                     asyncio.create_task(self.dispatch(event))
         finally:
-            take(lib.atelier_close(self.handle))
+            if program:
+                self.native.close()
+            else:
+                take(lib.atelier_close(self.handle))
 
     def shutdown(self):
         self._call("shutdown")

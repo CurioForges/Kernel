@@ -2,7 +2,7 @@
 
 进度是**瞬态日志的一种形态**，不是独立 API：用 `logger` 的多状态字段表达。
 
-通过 `atelier_call` 发送 `log`。以下依次是进度更新、完成和失败示例，后两种终态按实际结果选其一。
+调用 `atelier_log(scope, level, message, fields)`，把进度字段放在 `fields`。下列对象展示同一日志的轮询接口输入。以下依次是进度更新、完成和失败示例，后两种终态按实际结果选其一。
 
 ```json
 {"op":"log","level":"info","message":"正在下载分片 1/2","fields":{"ephemeral":true,"key":"dl_42","frac":0.5}}

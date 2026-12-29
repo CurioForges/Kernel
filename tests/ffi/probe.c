@@ -48,8 +48,81 @@ static char *session(uint64_t client, char *command) {
     return atelier_call(client, cmd);
 }
 
-int main(void) {
+/* In vector mode only the test driver understands the JSON. One thread waits
+ * for events while the main thread can submit calls and reentrant replies. */
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
+
+static int output(char kind, char *value) {
+    if (!value) exit(12);
+    int ok = strncmp(value, "{\"ok\":", 6) == 0;
+    printf("%c%s\n", kind, value);
+    fflush(stdout);
+    atelier_free(value);
+    return ok;
+}
+
+#ifdef _WIN32
+static DWORD WINAPI events(void *arg) {
+#else
+static void *events(void *arg) {
+#endif
+    while (output('E', atelier_next(*(uint64_t *)arg))) {}
+    return 0;
+}
+
+static char *read_line(void) {
+    size_t used = 0, capacity = 65536;
+    char *s = malloc(capacity);
+    for (;;) {
+        if (!s) exit(13);
+        if (!fgets(s + used, 65536, stdin)) {
+            free(s);
+            return NULL;
+        }
+        used += strlen(s + used);
+        if (used && s[used - 1] == '\n') return s;
+        if (capacity - used < 65536) {
+            capacity *= 2;
+            s = realloc(s, capacity);
+        }
+    }
+}
+
+static int vectors(void) {
+    char *line = read_line();
+    output('R', atelier_open(line));
+    free(line);
+    if (!(line = read_line())) return 1;
+    uint64_t client = strtoull(line, NULL, 10);
+    free(line);
+#ifdef _WIN32
+    HANDLE reader = CreateThread(NULL, 0, events, &client, 0, NULL);
+    if (!reader) return 2;
+#else
+    pthread_t reader;
+    if (pthread_create(&reader, NULL, events, &client)) return 2;
+#endif
+    while ((line = read_line())) {
+        output('R', atelier_call(client, line));
+        free(line);
+    }
+    output('R', atelier_close(client));
+#ifdef _WIN32
+    WaitForSingleObject(reader, INFINITE);
+    CloseHandle(reader);
+#else
+    pthread_join(reader, NULL);
+#endif
+    return 0;
+}
+
+int main(int argc, char **argv) {
     if (atelier_version() >> 16 != 1) return 1;
+    if (argc == 2 && !strcmp(argv[1], "--vectors")) return vectors();
     uint64_t client = number(atelier_open(getenv("PROBE_OPEN")), "\"ok\":");
     number(atelier_call(client, "{\"op\":\"run\",\"async\":true}"), "\"ok\":");
     for (;;) {

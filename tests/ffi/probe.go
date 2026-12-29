@@ -4,8 +4,12 @@ package main
 // #include "atelier.h"
 import "C"
 import (
+	"bufio"
 	"encoding/json"
+	"fmt"
 	"os"
+	"strconv"
+	"strings"
 	"unsafe"
 )
 
@@ -23,9 +27,60 @@ func take(p *C.char) object {
 	return value
 }
 
+func output(kind string, p *C.char) bool {
+	if p == nil {
+		panic("native panic")
+	}
+	defer C.atelier_free(p)
+	raw := C.GoString(p)
+	fmt.Println(kind + raw)
+	return strings.HasPrefix(raw, "{\"ok\":")
+}
+
+func vectors() {
+	lines := bufio.NewReader(os.Stdin)
+	config, err := lines.ReadString('\n')
+	if err != nil {
+		panic(err)
+	}
+	p := C.CString(config)
+	output("R", C.atelier_open(p))
+	C.free(unsafe.Pointer(p))
+	line, err := lines.ReadString('\n')
+	if err != nil {
+		panic(err)
+	}
+	id, err := strconv.ParseUint(strings.TrimSpace(line), 10, 64)
+	if err != nil {
+		panic(err)
+	}
+	client := C.uint64_t(id)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for output("E", C.atelier_next(client)) {
+		}
+	}()
+	for {
+		line, err := lines.ReadString('\n')
+		if err != nil {
+			break
+		}
+		p := C.CString(line)
+		output("R", C.atelier_call(client, p))
+		C.free(unsafe.Pointer(p))
+	}
+	output("R", C.atelier_close(client))
+	<-done
+}
+
 func main() {
 	if C.atelier_version()>>16 != 1 {
 		panic("ABI mismatch")
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--vectors" {
+		vectors()
+		return
 	}
 	config := C.CString(os.Getenv("PROBE_OPEN"))
 	client := C.uint64_t(take(C.atelier_open(config))["ok"].(float64))

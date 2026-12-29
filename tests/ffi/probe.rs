@@ -25,9 +25,33 @@ fn number(s: &str, field: &str) -> u64 {
         .parse()
         .unwrap()
 }
+unsafe fn vectors() {
+    use std::io::{self, BufRead};
+    let mut lines = io::stdin().lock().lines().map(Result::unwrap);
+    let config = CString::new(lines.next().unwrap()).unwrap();
+    println!("R{}", take(atelier_open(config.as_ptr())));
+    let h: u64 = lines.next().unwrap().parse().unwrap();
+    let reader = std::thread::spawn(move || loop {
+        let event = take(atelier_next(h));
+        println!("E{event}");
+        if !event.starts_with("{\"ok\":") {
+            break;
+        }
+    });
+    for line in lines {
+        let command = CString::new(line).unwrap();
+        println!("R{}", take(atelier_call(h, command.as_ptr())));
+    }
+    println!("R{}", take(atelier_close(h)));
+    reader.join().unwrap();
+}
+
 fn main() {
     unsafe {
         assert_eq!(atelier_version() >> 16, 1);
+        if std::env::args().nth(1).as_deref() == Some("--vectors") {
+            return vectors();
+        }
         let config = CString::new(std::env::var("PROBE_OPEN").unwrap()).unwrap();
         let h = number(&take(atelier_open(config.as_ptr())), "\"ok\":");
         let call = |s: &str| take(atelier_call(h, CString::new(s).unwrap().as_ptr()));

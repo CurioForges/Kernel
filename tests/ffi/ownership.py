@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import ctypes as c
 import json
 import platform
+import re
 from pathlib import Path
 import sys
 import hashlib
@@ -25,7 +26,12 @@ def take(ptr):
 
 
 print(platform.platform(), platform.machine(), path.name, hashlib.sha256(path.read_bytes()).hexdigest())
-assert lib.atelier_version() >> 16 == 1
+assert lib.atelier_version() == 0x10001
+header = path.parent / "include/atelier.h"
+symbols = re.findall(r"(atelier_\w+)\(", header.read_text())
+for symbol in symbols:
+    getattr(lib, symbol)
+print(f"ABI 1.1: resolved {len(symbols)} declarations from the unpacked header")
 lib.atelier_free(None)
 for bad in [None, b'{', b'\xff', b'{"abi":2,"domain":"other"}']:
     assert take(lib.atelier_open(bad))["error"]["status"] == "invalid_request"

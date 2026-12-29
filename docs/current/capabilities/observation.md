@@ -6,7 +6,7 @@
 
 ## 共同前提：先登记回调，再订阅
 
-打开客户端时将需要接收的 `observation`、`log`、`telemetry` 或 `notify` 加入 `events`。启动事件循环，再订阅对应的内核设施。例如提交 `{"op":"subscribe_notify"}` 后，从 `atelier_next` 返回的 `notify` 事件读取 `data`。提交 `{"op":"unsubscribe_notify"}` 结束订阅。
+使用 `atelier_on` 注册 `observation`、`log`、`telemetry` 或 `notify` 对应的回调。启动钩子调用设施的订阅操作，例如 `atelier_notify(scope, "SubscribeNotify", NULL)`。回调接收事件数据，使用 `UnsubscribeNotify` 结束订阅。
 
 对 `kernel.observer` 尤其关键：内核一收到订阅就**立刻推一条 `DomainStateSnapshot`**，回调没就位就会丢掉这条初始镜像。详见 [域状态观察](domain-state-observation.md)。
 

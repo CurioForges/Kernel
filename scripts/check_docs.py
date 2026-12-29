@@ -69,6 +69,7 @@ CLI_SRC = "\n".join(
     for file in ("main.rs", "discovery_cli.rs")
 )
 ABI = read(os.path.join(ROOT, "client", "src", "abi.rs"))
+DIRECT = read(os.path.join(ROOT, "client", "src", "abi", "direct.rs"))
 HEADER = read(os.path.join(ROOT, "client", "include", "atelier.h"))
 ABI_GUIDE = read(os.path.join(CURRENT_DOCS, "protocol", "CLIENT_ABI.md"))
 sdk_members = set(re.findall(r'^\s+"([a-z_]+)" (?:=>|\|)', ABI, re.M))
@@ -156,13 +157,13 @@ for path in walk_md():
                 fail("env-var", where, name)
 
 # Check all exported entry points and commands against the public reference.
-exports = set(re.findall(r"fn (atelier_\w+)\(", ABI))
+exports = set(re.findall(r"fn (atelier_\w+)\(", ABI + DIRECT))
 declared = set(re.findall(r"(atelier_\w+)\(", HEADER))
 if not exports or exports != declared:
     fail("abi", "client/include/atelier.h", str(exports ^ declared))
 for name in sorted(exports | (sdk_members - {"mjs", "js", "py", "json", "rs", "handler"})):
     count("abi")
-    if "`" + name + "`" not in ABI_GUIDE:
+    if "`" + name + "`" not in ABI_GUIDE and "`" + name + "(" not in ABI_GUIDE:
         fail("abi", "protocol/CLIENT_ABI.md", name)
 
 # The archive builder is shared by local, GitHub and Gitea builds.

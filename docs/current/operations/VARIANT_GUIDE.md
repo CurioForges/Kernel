@@ -38,7 +38,7 @@ atelier-kernel-runtime-<os>-<arch>/
 my-product-variant/
 ├── sample_py.json            # 可传给 control attach 的单域规格
 └── domains/
-    ├── demo.py               # 示例事件循环
+    ├── demo.py               # 示例 ctypes 声明与 JSON 转换
     └── sample_domain.py      # 示例业务域脚本
 ```
 
@@ -46,7 +46,7 @@ my-product-variant/
 
 ### 第 2 步：接入客户端
 
-同目录动态库名为 `atelier_client.dll`、`libatelier_client.so` 或 `libatelier_client.dylib`。示例规格已指向生成它的内核旁的客户端。按 [C ABI](../protocol/CLIENT_ABI.md) 的 `handlers` 声明实现业务域。Python、Node、C、Go 与 Rust 都使用同一套函数。
+同目录动态库名为 `atelier_client.dll`、`libatelier_client.so` 或 `libatelier_client.dylib`。示例规格已指向生成它的内核旁的客户端。按 [C ABI](../protocol/CLIENT_ABI.md) 的 `atelier_handler` 注册契约和回调，再调用 `atelier_run`。Python、Node、C、Go 与 Rust 都使用同一套函数。
 
 ### 第 3 步：启动实例并装配域
 
@@ -162,7 +162,7 @@ Python/Node 的常用日志方法：`logger.debug` / `info` / `warn` / `error`�
 
 ### 3. 结构化日志
 
-通过 `atelier_call` 传入 `{"op":"log","level":"info","message":"处理中","fields":{"ephemeral":true,"key":"import","frac":0.5}}`。结束时在 `fields` 中设置 `done:true`，失败可写 `state:"failed"`。在处理器内附上回调的 `context`。
+处理器用当前回调的 `scope` 调用 `atelier_log(scope, "info", "处理中", fields)`。例如 `fields` 为 `{"ephemeral":true,"key":"import","frac":0.5}`。结束时在 `fields` 中设置 `done:true`，失败可写 `state:"failed"`。
 
 ## 六、如何触发自动化构建与发布
 

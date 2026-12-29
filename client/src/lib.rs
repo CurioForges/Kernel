@@ -68,10 +68,14 @@ pub struct Message {
 impl Message {
     /// Wait for the kernel to cancel this stream. None means the stream is unavailable.
     pub async fn wait_cancelled(&self) -> Option<Value> {
-        let mut cancellation = self.cancellation.clone()?;
-        let details = cancellation.wait_for(Option::is_some).await.ok()?;
-        details.clone()
+        stream_cancellation(self.cancellation.clone()).await
     }
+}
+
+async fn stream_cancellation(receiver: Option<watch::Receiver<Option<Value>>>) -> Option<Value> {
+    let mut cancellation = receiver?;
+    let details = cancellation.wait_for(Option::is_some).await.ok()?;
+    details.clone()
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -80,7 +84,7 @@ pub struct SessionContext {
     pub opening: bool,
 }
 
-type ChunkConsumer<'a> = Box<dyn FnMut(Value) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> + Send + 'a>;
+type ChunkConsumer<'a> = Box<dyn FnMut(Value) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> + Send + 'a>;
 
 #[derive(Default)]
 pub struct RequestOptions<'a> {
@@ -100,11 +104,19 @@ impl<'a> RequestOptions<'a> {
         self
     }
 
-    pub fn on_chunk<F, Fut>(mut self, mut consume: F) -> Self
+    pub fn on_chunk<F, Fut>(self, mut consume: F) -> Self
     where
         F: FnMut(Value) -> Fut + Send + 'a,
         Fut: Future<Output = ()> + Send + 'a,
     {
+        self.try_on_chunk(move |value| {
+            let consumed = consume(value);
+            async move { consumed.await; Ok(()) }
+        })
+    }
+
+    fn try_on_chunk<F, Fut>(mut self, mut consume: F) -> Self
+    where F: FnMut(Value) -> Fut + Send + 'a, Fut: Future<Output = Result<()>> + Send + 'a {
         self.on_chunk = Some(Box::new(move |value| Box::pin(consume(value))));
         self
     }
@@ -535,7 +547,7 @@ impl AtelierDomain {
                 tokio::select! {
                     biased;
                     result = &mut terminal => break result,
-                    () = consume(item.data) => {}
+                    consumed = consume(item.data) => consumed?,
                 }
                 self.write_frame(json!({
                     "frame_type": "stream_credit", "message_id": id, "index": item.index,

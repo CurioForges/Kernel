@@ -1,7 +1,8 @@
-from demo import handler, run
-import asyncio
+from demo import abi, handler, take, encode, Callback
 
-@handler("ping", {
+client = take(abi.atelier_open(encode(dict(abi=1, domain="sample_py"))))
+
+@handler(client, "ping", {
     "purpose": "Record a health probe and echo its payload",
     "version": 1,
     "messages": [{
@@ -14,11 +15,13 @@ import asyncio
         "example": {"params": {}, "data": {}, "result": {"pong": True, "from": "sample_py", "received": {}}},
     }],
 })
-async def on_ping(msg, call):
-    call("log", context=msg.context, level="info", message="Received ping", fields={"source":msg.source_domain})
-    await asyncio.to_thread(call, "storage_insert", context=msg.context, record_id="last_ping", category="health", data=msg.data)
+def on_ping(msg, scope):
+    take(abi.atelier_log(scope, b"info", b"Received ping", encode({"source":msg.source_domain})))
+    take(abi.atelier_storage(scope, b"StorageInsert", encode({"params":{"record_id":"last_ping", "category":"health"}, "data":msg.data})))
     return {"pong": True, "from": "sample_py", "received": msg.data}
 
 
-if __name__ == "__main__":
-    asyncio.run(run("sample_py"))
+try:
+    take(abi.atelier_run(client, None, None, None))
+finally:
+    take(abi.atelier_close(client))

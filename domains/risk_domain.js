@@ -2,7 +2,8 @@
 /**
  * Node.js Domain (`risk`) for Atelier Kernel.
  */
-const { handler, run } = require("./demo");
+const { open, handler, run, take, close, storage, fanout } = require("./demo");
+const client = take(open(JSON.stringify({abi:1, domain:"risk"})));
 let autoTrafficEnabled = true;
 let evaluatedCount = 0;
 
@@ -13,7 +14,7 @@ function contract(purpose, message_type, params_schema, data_schema, result_sche
 }
 
 // 评估订单或传感器遥测数据的安全风险等级与得分
-handler("evaluate", () => {
+handler(client, "evaluate", () => {
   const score = Math.floor(Math.random() * 35) + 65;
   return {
     ok: true,
@@ -35,7 +36,7 @@ handler("evaluate", () => {
 /**
  * 查询风控域累计审计次数与合规状态
  */
-handler("audit", () => ({
+handler(client, "audit", () => ({
   audited: true,
   total_evaluated: evaluatedCount,
 }), contract("查询风控域累计审计次数与合规状态", "audit", empty, empty,
@@ -43,7 +44,7 @@ handler("audit", () => ({
   { params: {}, data: {}, result: { audited: true, total_evaluated: 0 } },
 ));
 
-handler("set_auto_traffic", async (msg) => {
+handler(client, "set_auto_traffic", (msg) => {
   // 动态开启或关闭风控域自动心跳与审计任务
   if (typeof msg.data.enabled === "boolean") {
     autoTrafficEnabled = msg.data.enabled;
@@ -58,17 +59,21 @@ handler("set_auto_traffic", async (msg) => {
   { params: {}, data: { enabled: true }, result: { domain: "risk", auto_traffic_enabled: true } },
 ));
 
-async function tick(call) {
+const timer = setInterval(() => {
   if (!autoTrafficEnabled) return;
   evaluatedCount++;
   if (Math.random() < 0.6) {
-    const ids = call({op:"send", targets:["order.echo"], message_type:"RiskHeartbeatPing",
-      params:{audit_round:evaluatedCount}, data:{auditor:"risk (Node.js)",check:"ok"}});
-    call({op:"wait_results", message_ids:ids});
+    take(fanout(client, '["order.echo"]', "RiskHeartbeatPing", JSON.stringify({
+      params:{audit_round:evaluatedCount}, data:{auditor:"risk (Node.js)",check:"ok"}})));
   } else {
-    call({op:"storage_insert", record_id:"audit_"+(evaluatedCount % 8), category:"risk_audit",
-      data:{audit_round:evaluatedCount,status:"clean",ts:Date.now()}});
+    take(storage(client,"StorageInsert",JSON.stringify({
+      params:{record_id:"audit_"+(evaluatedCount % 8),category:"risk_audit"},
+      data:{audit_round:evaluatedCount,status:"clean",ts:Date.now()}})));
   }
-}
-
-run("risk",tick);
+}, 3400);
+run.async(client, null, null, null, (error, result) => {
+  clearInterval(timer);
+  take(close(client));
+  if (error) throw error;
+  take(result);
+});

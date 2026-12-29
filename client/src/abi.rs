@@ -1,5 +1,5 @@
-//! Process-local C boundary. Foreign code runs only on the caller's event loop.
-//! No raw Rust handle, future, file descriptor or callback crosses this boundary.
+//! Direct C callbacks and the low-level pull adapter share a single domain and transport.
+mod direct;
 use super::*;
 use std::{
     ffi::{c_char, CStr, CString},
@@ -86,7 +86,7 @@ fn field(v: &Value, key: &str) -> Value {
 
 #[no_mangle]
 pub extern "C" fn atelier_version() -> u32 {
-    0x0001_0000
+    0x0001_0001
 }
 
 #[no_mangle]
@@ -192,26 +192,16 @@ pub unsafe extern "C" fn atelier_call(handle: u64, input: *const c_char) -> *mut
                 let id = command["id"]
                     .as_u64()
                     .ok_or_else(|| invalid("operation id"))?;
-                Ok(json!(b
-                    .operations
-                    .lock()
-                    .unwrap()
-                    .remove(&id)
-                    .is_some_and(|s| s.send(()).is_ok())))
+                Ok(json!(b.cancel(id)))
             }
             _ if command["async"] == true => {
-                let id = ticket();
-                let (tx, rx) = oneshot::channel();
-                b.operations.lock().unwrap().insert(id, tx);
+                let (id, rx) = b.operation();
                 let bridge = b.clone();
                 c.runtime.spawn(async move {
-                    let answer = tokio::select! {
-                        biased;
-                        _ = rx => Err(DomainRequestError::local("invocation_abandoned",json!({"outcome":"unknown"}))),
-                        r = bridge.execute(command,id) => r,
-                    };
-                    bridge.operations.lock().unwrap().remove(&id);
-                    let _ = bridge.events.send(json!({"event":"result","id":id,"data":result(answer)}));
+                    let data = bridge.complete(id, rx, bridge.execute(command, id)).await;
+                    let _ = bridge
+                        .events
+                        .send(json!({"event":"result","id":id,"data":data}));
                 });
                 Ok(json!(id))
             }
@@ -245,6 +235,36 @@ pub extern "C" fn atelier_close(handle: u64) -> *mut c_char {
 }
 
 impl Bridge {
+    fn operation(&self) -> (u64, oneshot::Receiver<()>) {
+        let id = ticket();
+        let (tx, rx) = oneshot::channel();
+        self.operations.lock().unwrap().insert(id, tx);
+        (id, rx)
+    }
+
+    fn cancel(&self, id: u64) -> bool {
+        self.operations
+            .lock()
+            .unwrap()
+            .remove(&id)
+            .is_some_and(|s| s.send(()).is_ok())
+    }
+
+    async fn complete(
+        &self,
+        id: u64,
+        rx: oneshot::Receiver<()>,
+        action: impl Future<Output = Result<Value>>,
+    ) -> Value {
+        let answer = tokio::select! {
+            biased;
+            _ = rx => Err(DomainRequestError::local("invocation_abandoned",json!({"outcome":"unknown"}))),
+            value = action => value,
+        };
+        self.operations.lock().unwrap().remove(&id);
+        result(answer)
+    }
+
     async fn closing(&self) {
         let _ = self.closed.subscribe().wait_for(|done| *done).await;
     }
@@ -372,22 +392,24 @@ impl Bridge {
                     options =
                         options.in_session(session.as_str().ok_or_else(|| invalid("session_id"))?);
                 }
-                let (fail, mut failed_chunk) = mpsc::channel(1);
                 if v["stream"] == true {
-                    options = options.on_chunk(move |chunk| {
-                        let fail = fail.clone();
-                        async move {
-                            if let Err(e) = self.callback("chunk", chunk, id, None).await {
-                                let _ = fail.send(failed(e)).await;
-                                std::future::pending::<()>().await;
-                            }
-                        }
+                    options = options.try_on_chunk(|chunk| async move {
+                        self.callback("chunk", chunk, id, None)
+                            .await
+                            .map(|_| ())
+                            .map_err(failed)
                     });
                 }
-                tokio::select! {
-                    Some(error) = failed_chunk.recv() => Err(error),
-                    receipt = d.request(arg("target")?,arg("message_type")?,params(),data,options) => Ok(json!(receipt?)),
-                }
+                Ok(json!(
+                    d.request(
+                        arg("target")?,
+                        arg("message_type")?,
+                        params(),
+                        data,
+                        options
+                    )
+                    .await?
+                ))
             }
             "close_session" => Ok(json!(
                 d.close_session(arg("target")?, arg("session_id")?).await?
@@ -399,18 +421,10 @@ impl Bridge {
                 Ok(Value::Null)
             }
             "wait_cancelled" => {
-                let mut rx = v["id"]
+                let rx = v["id"]
                     .as_u64()
                     .and_then(|id| self.replies.lock().unwrap().get(&id)?.cancellation.clone());
-                Ok(match &mut rx {
-                    Some(rx) => rx
-                        .wait_for(Option::is_some)
-                        .await
-                        .ok()
-                        .and_then(|r| r.clone())
-                        .unwrap_or_default(),
-                    None => Value::Null,
-                })
+                Ok(stream_cancellation(rx).await.unwrap_or_default())
             }
             "wait_result" => Ok(json!(d.wait_result(arg("message_id")?, timeout).await?)),
             "wait_results" => {
