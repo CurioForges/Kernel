@@ -26,7 +26,7 @@ Open the target project in a fresh Codex session and select `$atelier-kernel`. F
 
 ## Prepare an isolated runtime
 
-The walkthrough uses a current development build with the matching Python SDK. Check `atelier-kernel --version` and `atelier-kernel sdk --help`. [Released runtimes](https://github.com/CurioForges/Kernel/releases) use their own versioned documentation. The public preview v0.0.9 predates the SDK project commands below. Verify release archives against their [published checksums](GITHUB_DISTRIBUTION.md). For an unreleased checkout, build with `cargo build --locked --release --bin atelier-kernel` and put its executable on PATH.
+The walkthrough uses a current development build with the matching Python SDK. Check `atelier-kernel --version` and `atelier-kernel sdk --help`. [Released runtimes](https://github.com/CurioForges/Kernel/releases) use their own versioned documentation. The [v0.0.10 public preview](https://github.com/CurioForges/Kernel/releases/tag/v0.0.10) comes from an earlier source revision than the checkout used to validate this guide. Verify release archives against their [published checksums](GITHUB_DISTRIBUTION.md) and check the binary's help before using the commands below. For an unreleased checkout, build with `cargo build --locked --release --bin atelier-kernel` and put its executable on PATH.
 
 Create a fresh Python environment with `python -m venv .venv` in the target project. For a matching local wheel and its checksum, put both in `SDK_DIR` and use the [SDK CLI](cli.md#sdk-project-commands). Replace `SDK_DIR` with an actual directory. Python installation through the CLI requires uv in offline mode.
 

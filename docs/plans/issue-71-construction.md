@@ -3,7 +3,7 @@
 权威任务定义：[Issue #71](https://github.com/CurioForges/Kernel/issues/71) 及其最新业主正式回复。
 
 ## 状态
-仅建立草稿施工入口，尚未实施、审查或验收；开工前同步最新 GitHub/Gitea 主干，独立阅读正式工单及实际源码。当前建档基线：7881632b59dd4df2de21d4d27f6a5c65a1842ac1。
+实现及候选验收已完成，后续由 Dot 独立核对。构建基线为 GitHub/Gitea 主干 `2d94c9007a58795d39d2c6f70621dcee15b08676`。安装入口见 [Agent Skill](../current/operations/agent-skill.md)，实测记录见 [#71 验收报告](../archive/issue-71-agent-skill-acceptance.md)。0.1.0 最终契约核对由 #75 承接。
 
 ## 边界
 按业主要求作为 0.1.0 发布前最后任务，待所有前置能力及稳定 CLI/SDK 契约确定后实施。仅一个 atelier-kernel Skill；真实 help 与自描述为权威，动态发现、调用、扩展与维护，不固化业务清单、不重复内核能力或新增协议。完整安装入口、示例，Windows/Linux 实际验收、兼容范围如实记录。具体布局在施工前依据实际规范决定。
