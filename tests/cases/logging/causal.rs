@@ -267,9 +267,10 @@ fn relation_displays_a_recorded_ingress_rejection_as_a_known_node() {
     let kernel = AtelierKernel::new_in_memory().unwrap();
     let client = kernel.attach_domain("rejection_test");
     let targets = vec!["unregistered.run".into()];
-    let accepted = client.send_one_with_seq(2, targets.clone(), "Durable", json!({}), json!({}));
+    let stale_seq = client.next_seq();
+    let accepted = client.send_one(targets.clone(), "Durable", json!({}), json!({}));
     crate::receipt_fixture::through_terminal(&client, Some(&accepted));
-    let stale = client.send_one_with_seq(1, targets, "Durable", json!({}), json!({}));
+    let stale = client.send_one_with_seq(stale_seq, targets, "Durable", json!({}), json!({}));
     let rejected = crate::receipt_fixture::through_terminal(&client, Some(&stale))
         .into_iter()
         .find_map(|frame| match frame {

@@ -281,8 +281,7 @@ impl KernelRouter {
     /// Attaches a physical pipe channel (`Kernel -> Domain`) for `domain_id` and returns
     /// the newly assigned process/pipe generation `instance_id`.
     ///
-    /// Acquires the per-domain serialization gate so a domain replacement can NEVER interleave
-    /// mid-execution of an old instance's `handle_raw_pipe_line_for_instance`.
+    /// The per-domain gate serializes attachment with ingress from the previous generation.
     pub fn attach_domain_pipe(&self, domain_id: &str, pipe_tx: PipeSender) -> u64 {
         if domain_id == crate::core::protocol::KERNEL_DOMAIN_ID {
             pipe_tx.close();
