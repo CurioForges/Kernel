@@ -15,7 +15,7 @@
 
 F05 只影响直接调用已删除入口的 Rust 内核库消费者。Python、Node.js、Rust 业务 SDK 的 API 和线上帧结构均沿用现行契约。F07 保留一次进程内交接，并将其工作从 Observer worker 调整至独立传输 worker。没有为交接增加队列、固定容量或补偿流程。
 
-## Windows 验收
+## Windows 首轮验收记录
 
 环境为 Windows x64，系统构建 26300，Rust 1.97.1 `x86_64-pc-windows-msvc`，Python 3.13.13，Node.js 24.13.0。验证使用本机隔离实例和临时 SQLite，无生产测试。
 
@@ -29,6 +29,34 @@ F05 只影响直接调用已删除入口的 Rust 内核库消费者。Python、N
 
 按各用例的最终可用结果计数，Windows 默认套件 313 通过、5 失败、23 默认忽略。另行执行并通过其中 2 个三语言集成用例，余 21 个未运行。整改项的定向回归均通过。
 
+## 原生复验基准
+
+复验源码为 PR #81 已推送的 `a9ffb31722688a1017dc9bd6c0e6f067939b8d47`，树为 `33e374fe497f2398adbec9c5cf70d87d31d3f9b4`。开跑前核对 GitHub `master` 和该 PR 的基准，均为 `391839d915eee36d089f6301d57e33d54f6b1d7d`。仅在隔离实例、临时数据库和测试子进程中验证。
+
+### Windows 首轮未通过用例
+
+解除执行环境限制后，在同一 Windows x64 主机、同一源码上，先串行重跑五项未通过用例。`cargo test --locked --offline --target-dir target/issue-75-verify --test lifecycle process_tree::stopping_a_domain_ -- --test-threads=1` 两项通过。同样方式按 `state_observation::` 筛选另两项，两项通过。`--test reliability hard_linked_database_is_rejected_before_recovery_even_without_live_owner` 一项通过。
+
+| 首轮未通过 | 已确认原因或证据边界 | 当前适用结果 |
+| --- | --- | --- |
+| 两项进程树测试 | 首轮与整改前基线都在停域前的孙进程存活断言失败。Windows 探测只返回布尔值，原日志无法区分句柄打开失败、等待异常和子进程已退出。该轮未到达停域及回收断言。 | 同一完整访问环境下，整改前基线和整改后均通过两项完整停域和回收断言。旧失败对执行环境敏感，现有日志不足以追认具体系统调用。 |
+| Python 与 Node 状态镜像 | 首轮 `taskkill` 返回 `The user name or password is incorrect`，夹具未完成对测试子进程的终止，未到达后续镜像恢复检查。 | 完整访问环境下 `taskkill` 成功，两项均通过真实状态变化、恢复与重新订阅检查。 |
+| 硬链接数据库 | 首轮创建测试用硬链接即收到 Windows `PermissionDenied`，尚未调用内核数据库打开和恢复。 | 完整访问环境下成功创建硬链接，内核按预期拒绝打开，测试通过。 |
+
+随后执行 `cargo test --locked --offline --target-dir target/issue-75-verify --no-fail-fast -- --test-threads=1`，未加跳过参数。Windows 默认套件 **318 通过、0 失败、23 默认忽略**。生命周期 74/74、可靠性 45/45（另有 7 项默认忽略），包括先前未通过的五项。
+
+重建 Rust SDK `domain` 示例后，定向域事件及大回执两个三语言用例均通过。`cargo build --locked --offline --release` 成功，生成的 CLI 返回 `atelier-kernel 0.0.10`。文档检查通过。
+
+### 原生 Debian x64
+
+环境为 Debian 12 x64，Linux `6.1.0-28-amd64`，`systemd-detect-virt` 返回 `none`。Rust/Cargo 1.97.1（`x86_64-unknown-linux-gnu`），Python 3.11.2，Node.js 22.22.1。通过 `git archive --format=tar.gz` 导出受测提交。Windows 导出文件与 Debian 解包前文件的 SHA-256 均为 `09023aaa860d0bf846fe00c7c595070d8506e8006350836ad417bebd3eb39aec`。在独立构建目录复用已缓存依赖，关闭增量及测试调试符号，测试框架串行运行。
+
+- `cargo +1.97.1 test --locked --offline --no-fail-fast -- --test-threads=1` 退出码 0，**335 通过、0 失败、23 默认忽略**。其中内核库 119、C4 9、生命周期 78、日志 12、可靠性 51、运行时帮助 3、Rust 静态纪律 5、Rust SDK 默认集成 9、Python/Node SDK 集成 11、传输 8、核心机制 30。子进程夹具的结果未重复计数。
+- `cargo +1.97.1 build --offline --manifest-path sdk/rust/Cargo.toml --example domain` 通过。以 `cargo +1.97.1 test --locked --offline --test rust_sdk_e2e` 分别筛选 `domain_events::domain_events_reach_the_owning_generation_in_all_sdks` 与 `strict_contracts::sdk_ipc_large_responses_keep_original_status_and_content`，加 `-- --ignored --exact --test-threads=1`，两项均通过。
+- `cargo +1.97.1 build --locked --offline --release` 退出码 0，用时 4 分 16 秒。生成的 CLI 返回 `atelier-kernel 0.0.10`，`python3 -X utf8 scripts/check_docs.py` 通过。
+
+复验未发现需要改变既定架构或业务契约的问题。本次交付只更新验收记录，受测实现仍为 `a9ffb31`。
+
 ## 未覆盖范围
 
-本机无法启动 WSL（`Wsl/E_ACCESSDENIED`），本阶段没有原生 Debian 或 macOS 验收。四项 Windows 生命周期用例的限制如上。未复跑 F01 的旧 SDK 快照复现，未运行手动性能探针或完整忽略用例矩阵。F07 验证了既有发布与传输语义，未测长期驻留或推导资源安全保证。#96、#97、#52、#98、#71 和最终发版前复审仍为独立工作。
+本次未运行 macOS、F01 的旧 SDK 快照复现、手动性能探针或其余默认忽略用例。F07 验证了既有发布与传输语义，未测长期驻留。#96、#97、#52、#98、#71 和最终发版前复审仍为独立工作。
