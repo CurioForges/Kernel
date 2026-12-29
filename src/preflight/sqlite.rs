@@ -42,16 +42,16 @@ pub(super) fn run(p: &Probes, dir: &Path, program: Option<&Path>) {
     });
     p.check("E04", &db, || {
         let path = dir.join("owner.db");
-        let (_, owner) = crate::services::ledger::acquire_database_owner(&path)?;
+        let (_, owner) = crate::services::database::acquire_database_owner(&path)?;
         expect(
             matches!(
-                crate::services::ledger::acquire_database_owner(&path),
+                crate::services::database::acquire_database_owner(&path),
                 Err(crate::StorageError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock
             ),
             "second_database_owner_admitted",
         )?;
         drop(owner);
-        let _ = crate::services::ledger::acquire_database_owner(&path)?;
+        let _ = crate::services::database::acquire_database_owner(&path)?;
         Ok(())
     });
     let mut initialized = None;

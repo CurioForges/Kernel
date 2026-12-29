@@ -9,16 +9,31 @@ __version__ = "0.0.10"
 from ._describe import describe
 
 import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
+import re
 import inspect
 import io
 import json
 import os
 import socket
+from ._ipc import _encode_frame, _read_frame
 import sys
 import threading
 import time
 import uuid
 from typing import Any, Dict, List, Literal, Optional, TypedDict, Union
+
+
+_HANDLER_SCOPE = ContextVar("atelier_handler_scope", default=None)
+
+
+class _HandlerScope:
+    def __init__(self, domain, message_id):
+        self.domain = domain
+        self.message_id = message_id
+        self.active = True
+        self.next_period = 0
 
 
 class _OptionalHandlerDirectoryFields(TypedDict, total=False):
@@ -61,7 +76,6 @@ def _open_endpoint(path, mode):
     return sock.makefile("wb" if "w" in mode else "rb", buffering=0)
 
 TERMINAL = {"completed", "execution_failed", "target_invalid", "contract_invalid", "response_contract_invalid"}
-_MAX_IPC_FRAME = 16 * 1024 * 1024
 # Submitted identities survive local waiting deadlines until receipts or connection close.
 _UNSET: Any = object()
 
@@ -392,13 +406,17 @@ class AtelierDomain:
             if (observed or (entry["orphan"] and entry["future"].done())) and not entry["waiters"]:
                 self._results.pop(message_id, None)
 
-    async def wait_results(self, message_ids, *, timeout=None):
-        """Wait concurrently and return completed receipts in input order.
+    async def wait_results(self, message_ids, *, timeout=None) -> List[Union[Dict[str, Any], BaseException]]:
+        """Wait concurrently and return each completed receipt or exception in input order.
 
         Each wait uses the same timeout in seconds, with None for no deadline.
-        An individual failure raises from the combined wait.
+        An individual failure or timeout is returned in its own slot. A timed-out
+        ID remains available for a later wait.
         """
-        return await asyncio.gather(*(self.wait_result(mid, timeout=timeout) for mid in message_ids))
+        return await asyncio.gather(
+            *(self.wait_result(mid, timeout=timeout) for mid in message_ids),
+            return_exceptions=True,
+        )
 
     def forget_result(self, message_id):
         """Release a tracked result. Raises DomainRequestError while it has waiters."""
@@ -446,7 +464,7 @@ class AtelierDomain:
 
     async def storage_insert(
         self, record_id, category, data, upsert=True,
-        *, expected_revision=_UNSET, initialize_associations=_UNSET,
+        *, expected_revision=_UNSET,
     ):
         """Insert a record in the calling domain's store.
 
@@ -454,16 +472,16 @@ class AtelierDomain:
         written by another message rejects the insert. Returns record_id and
         insertion, upsert or replay status. Association options are forwarded
         when supplied. expected_revision maps group IDs to known revision
-        strings, and initialize_associations=True allows filling missing fields.
+        strings.
         """
         return await self._storage_write(
             "StorageInsert", {"record_id": record_id, "category": category, "upsert": upsert},
-            data, expected_revision, initialize_associations,
+            data, expected_revision,
         )
 
     async def storage_update(
         self, record_id, data, patch=True,
-        *, expected_revision=_UNSET, initialize_associations=_UNSET,
+        *, expected_revision=_UNSET,
     ):
         """Recursively patch stored data by default. Pass patch=False to replace it.
 
@@ -473,19 +491,22 @@ class AtelierDomain:
         """
         return await self._storage_write(
             "StorageUpdate", {"record_id": record_id, "patch": patch},
-            data, expected_revision, initialize_associations,
+            data, expected_revision,
         )
 
-    async def _storage_write(self, kind, params, data, expected_revision, initialize_associations):
+    async def _storage_write(self, kind, params, data, expected_revision):
         if expected_revision is not _UNSET:
             params["expected_revision"] = expected_revision
-        if initialize_associations is not _UNSET:
-            params["initialize_associations"] = initialize_associations
         return await self._storage(kind, params, data)
 
-    async def storage_association_query(self, group_id):
-        """Read state, revision and visible members of a group. Unknown groups return association_not_found in the error data."""
-        return await self._storage("StorageAssociationQuery", {"group_id": group_id})
+    async def storage_association_query(self, group_id=None):
+        """Discover groups or read one group's state, revision and member bindings.
+
+        Omit group_id to return {"groups": [...]}. An unknown group returns
+        association_not_found in the error data.
+        """
+        params = {} if group_id is None else {"group_id": group_id}
+        return await self._storage("StorageAssociationQuery", params)
 
     async def storage_delete(self, record_id=None, category=None):
         """Delete matches from the calling domain and return deleted_count.
@@ -572,7 +593,9 @@ class AtelierDomain:
     async def supervisor_start(self, domain, spec=None):
         """Start with the supplied spec or use the saved spec when spec is None.
 
-        Returns the PID and started status. Invalid specs and spawn failures
+        Returns the PID and started status. A supplied spec in a persistent
+        instance returns assembly_status pending until readiness and commit.
+        Invalid specs and spawn failures
         raise DomainRequestError.
         """
         params = {"domain": domain}
@@ -592,12 +615,12 @@ class AtelierDomain:
         """Roll out a candidate under the requested domain identity.
 
         A supplied spec must include domain_id and command. The domain argument
-        supplies the effective identity. With spec=None, file-backed domains reread
-        the boot config and dynamic domains use their saved spec. The SDK forwards
+        supplies the effective identity. With spec=None, the kernel uses the saved
+        specification. The SDK forwards
         a supplied probe_handler for compatibility. The kernel ignores it and
         checks candidate readiness directly.
 
-        A running domain switches only after candidate readiness, with a kernel
+        Durable updates finish after candidate readiness and persistence, with a kernel
         deadline of 5000 ms. Changing an active public port binding rejects the
         update. Success returns status, new_pid, old_pid and instance_id, with
         association_warnings when present. A stopped domain can return started.
@@ -695,6 +718,11 @@ class AtelierDomain:
     def on_domain_event(self, fn):
         """Register the callback before subscribing. Async callbacks can overlap."""
         self._events["domain_event"].append(fn)
+        return fn
+
+    def on_ready_result(self, fn):
+        """Receive this generation's Ready association result without blocking startup."""
+        self._events.setdefault("ready_result", []).append(fn)
         return fn
 
     def on_telemetry(self, fn):
@@ -934,8 +962,20 @@ class AtelierDomain:
         if isinstance(value, dict):
             ref = value.get("__atelier_file__")
             if len(value) == 1 and isinstance(ref, dict):
-                meta = await self.get_object(ref["virtual_path"], ref.get("owner"))
-                handle = open(meta["physical_path"], "rb+")
+                try:
+                    meta = await self.get_object(ref["virtual_path"], ref.get("owner"))
+                except DomainRequestError as error:
+                    raise DomainExecutionFailed({"error": "handler_exception", "reason": error.status,
+                                                 "cause": error.data}) from error
+                try:
+                    handle = open(meta["physical_path"], "rb+")
+                except OSError as error:
+                    error.strerror = (
+                        f"open object owner={meta['owner']!r}, virtual_path={meta['virtual_path']!r}, "
+                        f"physical_path={meta['physical_path']!r} in mode 'rb+': "
+                        f"{type(error).__name__}: {error.strerror}"
+                    )
+                    raise
                 return self._attach(handle, meta)
             return {key: await self._decode_files(item) for key, item in value.items()}
         if isinstance(value, list):
@@ -996,40 +1036,90 @@ class AtelierDomain:
             self._seq += 1
         return seq
 
+    def _causal_context(self):
+        current = _HANDLER_SCOPE.get()
+        if current is None or current[0].domain is not self:
+            return {"root": True}
+        scope, period = current
+        context = {"message_id": scope.message_id}
+        if not scope.active:
+            context["expired"] = True
+        elif period is not None and period["active"]:
+            context["period_instance"] = period["id"]
+        return context
+
+    def _scope_event(self, event, scope, **fields):
+        try:
+            self._write({"frame_type": "log", "record": {}, "context": {
+                "event": event, "message_id": scope.message_id, **fields,
+            }})
+        except (OSError, ValueError):
+            self._stats["dropped_frames"] += 1
+
+    def capture_context(self):
+        """Capture the current handler scope for an explicitly scheduled task or thread."""
+        current = _HANDLER_SCOPE.get()
+        if current is None or current[0].domain is not self or not current[0].active:
+            raise RuntimeError("no active handler scope")
+
+        @contextmanager
+        def inherited():
+            token = _HANDLER_SCOPE.set(current)
+            try:
+                yield
+            finally:
+                _HANDLER_SCOPE.reset(token)
+
+        return inherited()
+
+    @contextmanager
+    def period(self, name):
+        """Observe one directly nested handler period."""
+        current = _HANDLER_SCOPE.get()
+        if current is None or current[0].domain is not self or not current[0].active or current[1] is not None:
+            raise RuntimeError("period requires an active handler and cannot be nested")
+        if not isinstance(name, str) or re.fullmatch(r"[A-Za-z0-9_-]+", name) is None:
+            raise ValueError("invalid period name")
+        scope = current[0]
+        scope.next_period += 1
+        instance = scope.next_period
+        period = {"id": instance, "active": True}
+        token = _HANDLER_SCOPE.set((scope, period))
+        self._scope_event("period_start", scope, period_instance=instance, name=name)
+        status = "failed"
+        try:
+            yield
+            status = "completed"
+        except asyncio.CancelledError:
+            status = "cancelled"
+            raise
+        finally:
+            period["active"] = False
+            _HANDLER_SCOPE.reset(token)
+            self._scope_event("period_finish", scope, period_instance=instance, status=status)
+
     # ── 传输 ──────────────────────────────────────────────────────────
     def _write(self, frame, *, handler_result=False):
         if self._closed or self._write_pipe is None:
             self._stats["dropped_frames"] += 1
             return False
+        if frame["frame_type"] == "send":
+            frame = {**frame, "context": self._causal_context()}
         try:
-            encoded = json.dumps(
-                frame, ensure_ascii=False,
-                allow_nan=not (handler_result or frame["frame_type"] == "stream_chunk"),
-            )
-            line = (encoded + "\n").encode("utf-8")
+            parts = _encode_frame(frame, handler_result=handler_result)
         except (TypeError, ValueError, RecursionError) as error:
             if not handler_result:
                 raise
             failure = {**frame, "status": "execution_failed", "data": _handler_exception(error)}
-            line = (json.dumps(failure, ensure_ascii=False) + "\n").encode("utf-8")
-        if (len(line) > _MAX_IPC_FRAME and frame["frame_type"] == "receipt"
-                and frame["status"] in ("completed", "execution_failed")):
-            failure = {
-                **frame,
-                "status": "execution_failed",
-                "data": {
-                    "error": "response_too_large",
-                    "actual_bytes": len(line),
-                    "limit_bytes": _MAX_IPC_FRAME,
-                },
-            }
-            line = (json.dumps(failure, ensure_ascii=False) + "\n").encode("utf-8")
-        if len(line) > _MAX_IPC_FRAME and frame["frame_type"] == "stream_chunk":
-            raise DomainExecutionFailed({
-                "error": "response_too_large", "actual_bytes": len(line), "limit_bytes": _MAX_IPC_FRAME,
-            })
+            parts = _encode_frame(failure)
         with self._lock:
-            self._write_pipe.write(line)
+            for part in parts:
+                view = memoryview(part)
+                while view:
+                    written = self._write_pipe.write(view)
+                    if not written:
+                        raise BrokenPipeError("IPC write failed")
+                    view = view[written:]
         return True
 
     def _deliver_sync_receipt(self, frame):
@@ -1058,33 +1148,19 @@ class AtelierDomain:
         return False
 
     def _read_loop(self):
-        buffer = b""
         reason = "read loop ended"
         while not self._closed:
             try:
-                chunk = os.read(self._read_pipe.fileno(), 8192)
+                frame = _read_frame(self._read_pipe)
             except Exception as error:  # noqa: BLE001
+                if not isinstance(error, (EOFError, OSError)):
+                    self._stats["malformed_frames"] += 1
                 reason = f"read failed: {error}"
                 break
-            if not chunk:
-                reason = "read stream closed"
-                break
-            buffer += chunk
-            while b"\n" in buffer:
-                raw, buffer = buffer.split(b"\n", 1)
-                raw = raw.strip()
-                if not raw:
-                    continue
-                try:
-                    frame = json.loads(raw.decode("utf-8"))
-                except Exception:  # noqa: BLE001
-                    self._stats["malformed_frames"] += 1
-                    continue
-                if frame.get("frame_type") == "receipt" and self._deliver_sync_receipt(frame):
-                    continue
-                if self._loop is not None:
-                    # 不阻塞读线程：处理器里可能再发 request，需要读线程继续处理回执。
-                    asyncio.run_coroutine_threadsafe(self._handle(frame), self._loop)
+            if frame.get("frame_type") == "receipt" and self._deliver_sync_receipt(frame):
+                continue
+            if self._loop is not None:
+                asyncio.run_coroutine_threadsafe(self._handle(frame), self._loop)
         self._on_transport_closed(reason)
 
     # transport_closed 结束本地等待，不证明内核已提交权威终态，也不证明远端没有副作用。
@@ -1117,6 +1193,12 @@ class AtelierDomain:
             self._results.pop(message_id, None)
 
     async def _handle(self, frame):
+        if frame.get("frame_type") == "ready_result":
+            if self._events.get("ready_result"):
+                self._emit("ready_result", frame)
+            elif frame.get("association_status") == "rejected":
+                print(f"Storage association declaration rejected: {frame.get('association_warnings')}", file=sys.stderr)
+            return
         if frame.get("frame_type") == "receipt":
             self._receive_result(frame)
             self._emit("receipt", frame)
@@ -1224,9 +1306,22 @@ class AtelierDomain:
         status = "completed"
         try:
             frame["data"] = await self._decode_files(frame.get("data"))
-            result = fn(_Message(frame, cancelled))
-            if asyncio.iscoroutine(result):
-                result = await result
+            scope = _HandlerScope(self, message_id)
+            token = _HANDLER_SCOPE.set((scope, None))
+            self._scope_event("handler_enter", scope)
+            outcome = "failed"
+            try:
+                result = fn(_Message(frame, cancelled))
+                if asyncio.iscoroutine(result):
+                    result = await result
+                outcome = "completed"
+            except asyncio.CancelledError:
+                outcome = "cancelled"
+                raise
+            finally:
+                scope.active = False
+                _HANDLER_SCOPE.reset(token)
+                self._scope_event("handler_exit", scope, status=outcome)
         except DomainExecutionFailed as error:
             status, result = "execution_failed", error.payload
         except Exception as error:  # noqa: BLE001
@@ -1320,7 +1415,9 @@ class _Logger:
             "message": message,
             **fields,
         }
-        self._domain._write({"frame_type": "log", "record": record})
+        self._domain._write({
+            "frame_type": "log", "record": record, "context": self._domain._causal_context(),
+        })
 
     def debug(self, message, **fields):
         """Write a DEBUG log frame with optional structured fields."""

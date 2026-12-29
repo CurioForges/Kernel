@@ -1,6 +1,6 @@
 # 内核托管的域端口绑定
 
-公开端口属于域与内核的绑定，不属于某个域进程代际。现有 kernel_boot.json 仍是唯一启动装配入口；未声明 ports 的域行为保持兼容。
+公开端口属于域与内核的绑定，不属于某个域进程代际。在域进程规格中声明端口。内核在应用就绪且装配提交后接通公开端口。
 
 ```json
 {"domain_id":"web","command":"node","args":["server.mjs"],"working_dir":"./domains/web",

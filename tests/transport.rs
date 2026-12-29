@@ -11,3 +11,6 @@ mod pipe_client;
 mod outbox;
 #[path = "cases/transport/large_response.rs"]
 mod large_response;
+
+#[path = "cases/receipt_fixture.rs"]
+mod receipt_fixture;

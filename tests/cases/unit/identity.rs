@@ -6,8 +6,7 @@ fn fanout_passes_the_old_target_bound_and_preserves_first_seen_order() {
     let kernel = AtelierKernel::new_in_memory().unwrap();
     let sender = kernel.attach_domain("sender");
     let worker = kernel.attach_domain("worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile"])]);
-    worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile"])]));
     let mut targets = vec!["worker.run".to_string()];
     targets.extend((0..1024).map(|i| format!("missing{i}.run")));
     let mut submitted = targets.clone();
@@ -38,8 +37,7 @@ fn fanout_has_distinct_ids_shared_logical_identity_and_ordered_replay() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let sender = k.attach_domain("sender");
     let worker = k.attach_domain("worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("a", &["Run"]), crate::handler_fixture::handler("b", &["Run"])]);
-    worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("a", &["Run"]), crate::handler_fixture::handler("b", &["Run"])]));
     let targets = vec![
         "worker.a".into(),
         "worker.b".into(),
@@ -133,8 +131,7 @@ fn child_receipts_cannot_cross_targets_or_overwrite_terminal_results() {
     let s = k.attach_domain("sender");
     let w = k.attach_domain("worker");
     let rogue = k.attach_domain("rogue");
-    w.register_handlers(&[crate::handler_fixture::handler("a", &["Run"]), crate::handler_fixture::handler("b", &["Run"])]);
-    w.drain_frames();
+    crate::receipt_fixture::registered(&w, &w.register_handlers(&[crate::handler_fixture::handler("a", &["Run"]), crate::handler_fixture::handler("b", &["Run"])]));
     let ids = s.send(
         vec!["worker.a".into(), "worker.b".into()],
         "Run",
@@ -240,8 +237,7 @@ fn issue69_active_and_completed_identities_outlive_the_old_boundary() {
         let k = AtelierKernel::new_in_memory().unwrap();
         let sender = k.attach_domain("sender");
         let worker = k.attach_domain("worker");
-        worker.register_handlers(&[crate::handler_fixture::handler("run", &[kind])]);
-        worker.drain_frames();
+        crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &[kind])]));
 
         let targets = vec!["missing.run".into(), "worker.run".into()];
         let send = |seq| sender.send_with_seq(seq, targets.clone(), kind, json!({}), json!({}));
@@ -318,8 +314,7 @@ fn issue69_mixed_submission_keeps_ids_in_either_target_order() {
         let k = AtelierKernel::new_in_memory().unwrap();
         let sender = k.attach_domain("sender");
         let worker = k.attach_domain("worker");
-        worker.register_handlers(&[crate::handler_fixture::handler("run", &["QueryRuntime"])]);
-        worker.drain_frames();
+        crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["QueryRuntime"])]));
         let send =
             || sender.send_with_seq(1, targets.clone(), "QueryRuntime", json!({}), json!({}));
         let ids = send();
@@ -327,6 +322,8 @@ fn issue69_mixed_submission_keeps_ids_in_either_target_order() {
         let [F::Deliver(original)] = deliveries.as_slice() else {
             panic!("expected one durable delivery");
         };
+        let native = ids.iter().find(|id| **id != original.message_id).unwrap();
+        assert_eq!(crate::receipt_fixture::terminal(&sender, Some(native)).status, S::Completed);
         assert_eq!(k.ledger().retention_counts()["submissions"], 1);
         sender.drain_frames();
         assert_eq!(send(), ids);
@@ -369,8 +366,7 @@ fn issue69_completed_ephemeral_resubmission_allocates_a_fresh_identity() {
 
     // 路径 B：正常投递后终态（由 Ledger 结算）
     let worker = k.attach_domain("eph_worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]);
-    worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]));
     let a = sender.send_with_seq(7, vec!["eph_worker.run".into()], "Ephemeral", json!({}), json!({}));
     let F::Deliver(m) = worker.recv_frame_timeout(std::time::Duration::from_secs(5)).unwrap() else {
         panic!("expected delivery")

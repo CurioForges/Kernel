@@ -14,7 +14,7 @@ on:
       - 'sdk/**'
       - 'tests/**'
       - 'domains/**'
-      - 'kernel_boot.json'
+      - 'scripts/smoke_runtime.py'
       - '!**/*.md'
 
 permissions:
@@ -30,16 +30,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
+          package-manager-cache: false
       - uses: Swatinem/rust-cache@v2
         with:
           cache-bin: 'false'

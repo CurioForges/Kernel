@@ -3,16 +3,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct StorageAssociationMember {
-    pub domain: String,
-    pub record_id: String,
-    pub path: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StorageAssociationDeclaration {
     pub group_id: String,
-    pub members: Vec<StorageAssociationMember>,
+    pub record_id: String,
+    pub path: String,
 }
 
 /// Optional conditions for a storage write involving declared associations.
@@ -20,8 +14,6 @@ pub struct StorageAssociationDeclaration {
 pub struct StorageAssociationWriteOptions {
     /// Require these group revisions to match the kernel's current revisions.
     pub expected_revision: Option<BTreeMap<String, String>>,
-    /// Explicitly allow filling the calling domain's missing declared fields.
-    pub initialize_associations: Option<bool>,
 }
 
 impl AtelierDomain {
@@ -39,8 +31,8 @@ impl AtelierDomain {
     pub async fn storage_update(&self,id:&str,data:Value,patch:bool)->Result<Value>{
         self.storage_update_with_associations(id, data, patch, Default::default()).await
     }
-    /// Insert or upsert with optional expected group revisions or permission to
-    /// initialize missing associated fields. A revision conflict rejects the entire write.
+    /// Insert or upsert with optional expected group revisions.
+    /// A revision conflict rejects the entire write.
     /// Returns the same response as storage_insert.
     pub async fn storage_insert_with_associations(
         &self, id: &str, category: &str, data: Value, upsert: bool,
@@ -67,16 +59,18 @@ impl AtelierDomain {
         if let Some(revision) = options.expected_revision {
             params["expected_revision"] = json!(revision);
         }
-        if let Some(initialize) = options.initialize_associations {
-            params["initialize_associations"] = json!(initialize);
-        }
         self.call("kernel.storage", kind, params, data).await
     }
-    /// Read group state, revision and visible members. An unknown group returns
-    /// association_not_found in the error data.
-    pub async fn storage_association_query(&self, group_id: &str) -> Result<Value> {
-        self.call("kernel.storage", "StorageAssociationQuery",
-            json!({"group_id": group_id}), json!({})).await
+    /// Discover all groups as `{"groups": [...]}` with None. Use Some(group_id)
+    /// for one group's state, revision and member bindings. An unknown group
+    /// returns association_not_found in the error data.
+    pub async fn storage_association_query(&self, group_id: Option<&str>) -> Result<Value> {
+        let params = match group_id {
+            Some(id) => json!({"group_id": id}),
+            None => json!({}),
+        };
+        self.call("kernel.storage", "StorageAssociationQuery", params, json!({}))
+            .await
     }
     /// Delete matches from the calling domain and return deleted_count. Supply
     /// record_id or category, with record_id taking precedence. A match protected
@@ -113,7 +107,7 @@ impl AtelierDomain {
     /// Read currently active progress records as progress and count.
     pub async fn query_progress(&self)->Result<Value>{self.call("kernel.logger","QueryProgress",json!({}),json!({})).await}
     /// Start the requested domain from params.spec or use the saved spec when omitted.
-    /// Returns the PID and started status. Invalid specs and spawn errors are returned as DomainRequestError.
+    /// Returns the PID and started status. Spec-bearing starts on persistent hosts report assembly_status pending.
     pub async fn supervisor_start(&self,params:Value)->Result<Value>{self.call("kernel.supervisor","StartDomain",params,json!({})).await}
     /// Stop the managed process and keep its spec. The result includes was_running.
     pub async fn supervisor_stop(&self,domain:&str)->Result<Value>{self.call("kernel.supervisor","StopDomain",json!({"domain":domain}),json!({})).await}
@@ -121,13 +115,12 @@ impl AtelierDomain {
     pub async fn supervisor_restart(&self,domain:&str)->Result<Value>{self.call("kernel.supervisor","RestartDomain",json!({"domain":domain}),json!({})).await}
     /// Update a domain using params.spec when supplied. The spec must include
     /// domain_id and command. params.domain or params.domain_id supplies the
-    /// effective identity. Without spec, file-backed domains reread the boot
-    /// config and dynamic domains use their saved spec.
+    /// effective identity. Without spec, the kernel uses the saved specification.
     /// Params are forwarded unchanged. The kernel ignores probe_handler and uses
     /// candidate readiness, with a default timeout_ms of 5000.
     /// Changing an active public port binding returns an error. Success includes
     /// status, new_pid, old_pid and instance_id, plus association_warnings when
-    /// present. A stopped domain can return started. A failed candidate returns
+    /// present. Persistent updates wait for commit. A stopped domain can return started. A failed candidate returns
     /// an error and leaves the active process in place.
     pub async fn supervisor_update(&self,params:Value)->Result<Value>{self.call("kernel.supervisor","UpdateDomain",params,json!({})).await}
     /// Deliver a notification and return the kernel's delivery result. Pass
@@ -168,7 +161,7 @@ impl AtelierDomain {
         record.entry("component").or_insert(json!(self.domain()));
         record.insert("level".into(),json!(level));
         record.insert("message".into(),json!(message));
-        self.write_frame(json!({"frame_type":"log","record":record})).await
+        self.write_frame(json!({"frame_type":"log","record":record,"context":self.causal_context()})).await
     }
     /// Resolve a logical path to object metadata. None uses the calling domain as owner.
     pub async fn get_object(&self,path:&str,owner:Option<&str>)->Result<Value>{

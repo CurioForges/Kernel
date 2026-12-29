@@ -53,8 +53,7 @@ fn exclusive_database_owner_releases_after_exit_and_clears_old_terminal_rows() {
     let k = AtelierKernel::open_with_db(&path).unwrap();
     let s = k.attach_domain("sender");
     let w = k.attach_domain("worker");
-    w.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-    w.drain_frames();
+    crate::receipt_fixture::registered(&w, &w.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
     let id = s.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));
     w.drain_frames();
     s.drain_frames();
@@ -244,14 +243,8 @@ fn database_owner_remains_exclusive_while_object_hub_is_retained() {
     );
 }
 
-fn terminal(frames: Vec<F>) -> atelier_kernel::MessageReceipt {
-    frames
-        .into_iter()
-        .find_map(|f| match f {
-            F::Receipt(r) if r.status.is_terminal() => Some(r),
-            _ => None,
-        })
-        .unwrap()
+fn terminal(client: &atelier_kernel::DomainPipeClient) -> atelier_kernel::MessageReceipt {
+    crate::receipt_fixture::terminal(client, None)
 }
 #[test]
 fn storage_outer_conditions_preserve_filter_order_limit_and_domain() {
@@ -270,7 +263,7 @@ fn storage_outer_conditions_preserve_filter_order_limit_and_domain() {
             json!({"record_id": id, "category": category}),
             json!({"status": status}),
         );
-        assert_eq!(terminal(owner.drain_frames()).status, S::Completed);
+        assert_eq!(terminal(&owner).status, S::Completed);
     }
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch(
@@ -281,7 +274,7 @@ fn storage_outer_conditions_preserve_filter_order_limit_and_domain() {
 
     let query = |params| {
         reader.storage_query(params);
-        let receipt = terminal(reader.drain_frames());
+        let receipt = terminal(&reader);
         assert_eq!(receipt.status, S::Completed);
         let result = receipt.data.unwrap();
         let ids = result["items"]
@@ -334,7 +327,7 @@ fn storage_outer_conditions_decode_only_candidates_after_reopen() {
                 json!({"record_id":id,"category":category}),
                 json!({"ok":true}),
             );
-            assert_eq!(terminal(owner.drain_frames()).status, S::Completed);
+            assert_eq!(terminal(&owner).status, S::Completed);
         }
     }
     let db = rusqlite::Connection::open(&path).unwrap();
@@ -349,14 +342,14 @@ fn storage_outer_conditions_decode_only_candidates_after_reopen() {
     let owner = kernel.attach_domain("storage_owner");
     for params in [json!({"record_id":"good"}), json!({"category":"live"})] {
         owner.storage_query(params);
-        let receipt = terminal(owner.drain_frames());
+        let receipt = terminal(&owner);
         assert_eq!(receipt.status, S::Completed);
         assert_eq!(receipt.data.unwrap()["items"][0]["record_id"], "good");
     }
     owner.storage_query(json!({"record_id":"bad"}));
-    assert_eq!(terminal(owner.drain_frames()).status, S::ExecutionFailed);
+    assert_eq!(terminal(&owner).status, S::ExecutionFailed);
     owner.storage_query(json!({}));
-    assert_eq!(terminal(owner.drain_frames()).status, S::ExecutionFailed);
+    assert_eq!(terminal(&owner).status, S::ExecutionFailed);
 }
 
 #[test]
@@ -364,8 +357,8 @@ fn corrupt_storage_fails_without_patch_overwrite_but_explicit_replace_remains_va
     let path = dir().join("kernel.db");
     let k = AtelierKernel::open_with_db(&path).unwrap();
     let s = k.attach_domain("source");
-    s.storage_insert(json!({"record_id":"r"}), json!({"kept":1}));
-    s.drain_frames();
+    let inserted = s.storage_insert(json!({"record_id":"r"}), json!({"kept":1}));
+    assert_eq!(crate::receipt_fixture::terminal(&s, Some(&inserted)).status, S::Completed);
     let db = rusqlite::Connection::open(&path).unwrap();
     for column in ["params", "data"] {
         db.execute(
@@ -374,10 +367,10 @@ fn corrupt_storage_fails_without_patch_overwrite_but_explicit_replace_remains_va
         )
         .unwrap();
         s.storage_query(json!({"record_id":"r"}));
-        assert_eq!(terminal(s.drain_frames()).status, S::ExecutionFailed);
+        assert_eq!(terminal(&s).status, S::ExecutionFailed);
         for mode in ["count", "exists"] {
             s.storage_query(json!({"aggregate":mode}));
-            let failed = terminal(s.drain_frames());
+            let failed = terminal(&s);
             assert_eq!(failed.status, S::ExecutionFailed);
             let error = failed.data.unwrap();
             assert_eq!(error["error"], "storage_execution_failed");
@@ -389,7 +382,7 @@ fn corrupt_storage_fails_without_patch_overwrite_but_explicit_replace_remains_va
         }
         if column == "data" {
             s.storage_update(json!({"record_id":"r","patch":true}), json!({"new":1}));
-            assert_eq!(terminal(s.drain_frames()).status, S::ExecutionFailed);
+            assert_eq!(terminal(&s).status, S::ExecutionFailed);
             let raw: String = db
                 .query_row(
                     "SELECT data FROM store_source WHERE record_id='r'",
@@ -406,7 +399,7 @@ fn corrupt_storage_fails_without_patch_overwrite_but_explicit_replace_remains_va
         .unwrap();
     }
     s.storage_query(json!({"record_id":"r"}));
-    let r = terminal(s.drain_frames());
+    let r = terminal(&s);
     assert_eq!(r.status, S::Completed);
     assert_eq!(r.data.unwrap()["items"][0]["data"], serde_json::Value::Null);
     db.execute(
@@ -418,15 +411,14 @@ fn corrupt_storage_fails_without_patch_overwrite_but_explicit_replace_remains_va
         json!({"record_id":"r","patch":false}),
         json!({"replacement":true}),
     );
-    assert_eq!(terminal(s.drain_frames()).status, S::Completed);
+    assert_eq!(terminal(&s).status, S::Completed);
 }
 #[test]
 fn revoked_source_cannot_submit_register_or_mutate_storage() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let old = k.attach_domain("source");
     let w = k.attach_domain("worker");
-    w.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-    w.drain_frames();
+    crate::receipt_fixture::registered(&w, &w.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
     k.router().mark_domain_faulted("source", "revoked");
     assert!(
         !k.router()
@@ -436,12 +428,12 @@ fn revoked_source_cannot_submit_register_or_mutate_storage() {
         old.send(vec!["worker.run".into()], "Durable", json!({}), json!({}))
             .is_empty()
     );
-    old.register_handlers(&[crate::handler_fixture::handler("ghost", &["Durable"])]);
+    assert!(old.register_handlers(&[crate::handler_fixture::handler("ghost", &["Durable"])]).is_empty());
     old.storage_insert(json!({"record_id":"bad"}), json!({}));
     assert!(w.drain_frames().is_empty());
     assert!(!k.router().active_routes().contains(&"source.ghost".into()));
     let replacement = k.attach_domain("source");
-    replacement.register_handlers(&[crate::handler_fixture::handler("valid", &["Durable"])]);
+    crate::receipt_fixture::registered(&replacement, &replacement.register_handlers(&[crate::handler_fixture::handler("valid", &["Durable"])]));
     assert!(k.router().active_routes().contains(&"source.valid".into()));
 }
 #[test]
@@ -449,9 +441,9 @@ fn user_failure_shaped_payloads_do_not_control_terminal_retention() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let s = k.attach_domain("source");
     let w = k.attach_domain("worker");
-    w.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-    w.drain_frames();
+    // Registration publishes its receipt before retiring its routing identity.
     let baseline = k.ledger().retention_counts();
+    crate::receipt_fixture::registered(&w, &w.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
     for status in [S::Completed, S::ExecutionFailed] {
         for _ in 0..50 {
             let id = s.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));
@@ -459,7 +451,7 @@ fn user_failure_shaped_payloads_do_not_control_terminal_retention() {
             s.drain_frames();
             let data = json!({"persisted":false,"error":"kernel_persistence_failed","business":"unchanged"});
             w.report_receipt(&id, "worker.run", status, Some(data.clone()));
-            assert_eq!(terminal(s.drain_frames()).data, Some(data.clone()));
+            assert_eq!(terminal(&s).data, Some(data.clone()));
             assert_eq!(
                 k.ledger().get_persisted_record(&id).unwrap().data,
                 Some(data)
@@ -472,7 +464,7 @@ fn user_failure_shaped_payloads_do_not_control_terminal_retention() {
     s.drain_frames();
     let data = json!({"persisted":false,"error":"kernel_persistence_failed","body":"x".repeat(2*1024*1024+1024)});
     w.report_receipt(&id, "worker.run", S::ExecutionFailed, Some(data.clone()));
-    assert_eq!(terminal(s.drain_frames()).data, Some(data));
+    assert_eq!(terminal(&s).data, Some(data));
     let after = k.ledger().retention_counts();
     assert_eq!(after["child_links"], baseline["child_links"]);
     // Durable/Volatile 已结束的提交身份转入代际临时历史。
@@ -556,8 +548,7 @@ fn revoke_serializes_with_existing_source_frame_without_resurrecting_binding() {
     let path = dir().join("kernel.db");
     let k = AtelierKernel::open_with_db(&path).unwrap();
     let source = Arc::new(k.attach_domain("source"));
-    source.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-    source.drain_frames();
+    crate::receipt_fixture::registered(&source, &source.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch("BEGIN IMMEDIATE;").unwrap();
     let writer = source.clone();
@@ -589,7 +580,7 @@ fn revoke_serializes_with_existing_source_frame_without_resurrecting_binding() {
         "binding was revoked while its admitted frame was still executing"
     );
     assert!(finished.recv().unwrap());
-    source.register_handlers(&[crate::handler_fixture::handler("ghost", &["Durable"])]);
+    assert!(source.register_handlers(&[crate::handler_fixture::handler("ghost", &["Durable"])]).is_empty());
     assert!(!k.router().active_routes().contains(&"source.ghost".into()));
 }
 

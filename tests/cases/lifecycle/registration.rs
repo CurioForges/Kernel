@@ -44,20 +44,24 @@ asyncio.run(domain.run_async(on_start=start))
 "#,
     )
     .unwrap();
-    let config = dir.join("kernel_boot.json");
-    std::fs::write(
-        &config,
-        json!({"domains": [{
-            "domain_id": "fixture", "command": if cfg!(windows) { "python" } else { "python3" },
-            "args": ["domain.py"], "auto_restart": false,
-        }]})
-        .to_string(),
-    )
-    .unwrap();
+    let db = dir.join("kernel.db");
+    let root = dir.join("files");
+    let fixture = AtelierKernel::open_with_db_and_root(&db, &root).unwrap();
+    let mut spec = atelier_kernel::DomainProcessSpec::new("fixture", "python3", vec!["domain.py".into()]);
+    spec.working_dir = Some(dir.to_string_lossy().into_owned());
+    spec.auto_restart = false;
+    spec.env.insert("PYTHONPATH".into(), format!("{}/sdk/python", env!("CARGO_MANIFEST_DIR")));
+    fixture.spawn_process_domain(spec).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !fixture.router().active_routes().iter().any(|route| route == "fixture.probe") {
+        assert!(std::time::Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(15));
+    }
+    drop(fixture);
     let smoke = |args: &[&str]| {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_atelier-kernel"))
-            .args(["--smoke-test", "--config"])
-            .arg(&config)
+            .args(["--smoke-test", "--db"]).arg(&db)
+            .arg("--root").arg(&root)
             .args(args)
             .env(
                 "PYTHONPATH",
@@ -135,34 +139,34 @@ fn legacy_process_receives_registration_error_and_cannot_publish_routes() {
     let dir = std::env::temp_dir().join(format!("legacy-registration-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let receipt_path = dir.join("receipt.json");
-    let script = r#"
+    let script = concat!(include_str!("../../../sdk/python/atelier_sdk/_ipc.py"), r#"
 import json, os, socket, sys
 from pathlib import Path
 
 def pipe(name, mode):
     path = os.environ[name]
     if sys.platform == "win32":
-        return open(path, mode)
+        return open(path, mode+"b")
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     client.connect(path)
-    return client.makefile(mode, encoding="utf-8")
+    return client.makefile(mode+"b")
 
 with pipe("ATELIER_IPC_IN", "r") as reader, pipe("ATELIER_IPC_OUT", "w") as writer:
-    writer.write(json.dumps({
+    writer.write(b"".join(_encode_frame({
         "frame_type":"send", "seq":1, "targets":["kernel.registry"], "message_type":"RegisterHandlers",
         "params":{"handlers":["ping"]}, "data":{},
-    }) + "\n")
-    writer.write(json.dumps({"frame_type": "ready"}) + "\n")
+    })))
+    writer.write(b"".join(_encode_frame({"frame_type": "ready"})))
     writer.flush()
-    for line in reader:
-        receipt = json.loads(line)
+    while True:
+        receipt = _read_frame(reader)
         if receipt["status"] not in {"sent", "received", "started"}:
             path = Path(sys.argv[1])
             stage = path.with_suffix(".tmp")
-            stage.write_text(line, encoding="utf-8")
+            stage.write_text(json.dumps(receipt), encoding="utf-8")
             stage.replace(path)
             break
-"#;
+"#);
     let mut spec = atelier_kernel::DomainProcessSpec::new(
         "legacy",
         if cfg!(windows) { "python" } else { "python3" },
@@ -224,7 +228,7 @@ fn runtime_queries_finish_while_handler_registration_writes_the_domain_table() {
                 } else {
                     client.register_handlers(&[crate::handler_fixture::handler("ping", &["Ping"])])
                 };
-                assert!(client.drain_frames().iter().any(|frame| matches!(frame,
+                assert!(crate::receipt_fixture::through_terminal(&client, Some(&id)).iter().any(|frame| matches!(frame,
                     KernelToDomainFrame::Receipt(r) if r.message_id == id && r.status == ContractStatus::Completed)));
             }
             done.send(()).unwrap();

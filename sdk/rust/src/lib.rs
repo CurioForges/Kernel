@@ -1,4 +1,6 @@
 //! Rust domain SDK. No dependency on kernel implementation internals.
+#[doc(hidden)]
+pub mod wire;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -10,50 +12,15 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     sync::{mpsc, oneshot, watch},
 };
 
-const MAX_IPC_FRAME: usize = 16 * 1024 * 1024;
 // One serialized transport buffer; no business admission quota or drop-on-full policy.
 const WRITE_BUFFER: usize = 1;
-enum OutboundFrame {
-    Json(Value),
-    Encoded(Vec<u8>),
-}
-
 struct Outbound {
-    frame: OutboundFrame,
+    frame: Value,
     written: Option<oneshot::Sender<()>>,
-}
-
-impl Outbound {
-    fn encode(&mut self) -> serde_json::Result<Vec<u8>> {
-        let frame = match &mut self.frame {
-            OutboundFrame::Json(frame) => frame,
-            OutboundFrame::Encoded(bytes) => return Ok(std::mem::take(bytes)),
-        };
-        let mut bytes = serde_json::to_vec(&*frame)?;
-        let actual_bytes = bytes.len() + 1;
-        if actual_bytes > MAX_IPC_FRAME
-            && frame["frame_type"] == "receipt"
-            && matches!(
-                frame["status"].as_str(),
-                Some("completed" | "execution_failed")
-            )
-        {
-            frame["status"] = json!("execution_failed");
-            frame["data"] = json!({
-                "error": "response_too_large",
-                "actual_bytes": actual_bytes,
-                "limit_bytes": MAX_IPC_FRAME,
-            });
-            bytes.clear();
-            serde_json::to_writer(&mut bytes, frame)?;
-        }
-        bytes.push(b'\n');
-        Ok(bytes)
-    }
 }
 type Result<T> = std::result::Result<T, DomainRequestError>;
 type FutureResult = Pin<Box<dyn Future<Output = HandlerResult> + Send>>;
@@ -375,6 +342,10 @@ impl AtelierDomain {
             tokio::spawn(f(event));
         });
     }
+    /// Listen for this generation's Ready association result without blocking startup.
+    pub fn on_ready_result(&self, f: impl Fn(Value) + Send + Sync + 'static) {
+        self.on("ready_result", f);
+    }
     /// Append a local telemetry callback. Use subscribe_telemetry to start delivery.
     pub fn on_telemetry(&self, f: impl Fn(Value)+Send+Sync+'static) { self.on("telemetry", f); }
     fn emit(&self, kind: &str, value: Value) {
@@ -415,10 +386,10 @@ impl AtelierDomain {
         permit.map_err(|_|Self::reject_write(&mut self.0.state.lock().unwrap()))
     }
     async fn write_frame(&self, frame: Value) -> Result<()> {
-        self.write_outbound(OutboundFrame::Json(frame)).await
+        self.write_outbound(frame).await
     }
 
-    async fn write_outbound(&self, frame: OutboundFrame) -> Result<()> {
+    async fn write_outbound(&self, frame: Value) -> Result<()> {
         let permit = self.write_permit(None).await?;
         let (tx,rx)=oneshot::channel();
         {
@@ -466,6 +437,7 @@ impl AtelierDomain {
             let mut frame = json!({
                 "frame_type": "send", "seq": seq, "targets": names,
                 "message_type": message_type, "params": params, "data": data,
+                "context": self.causal_context(),
             });
             if let Some(invocation) = invocation {
                 if let Some(tracking) = invocation.seq {
@@ -480,7 +452,7 @@ impl AtelierDomain {
                 }
             }
             s.pending.insert(seq, Submission { targets:names, ids:HashMap::new(), tx:Some(tx) });
-            permit.send(Outbound { frame: OutboundFrame::Json(frame), written: None });
+            permit.send(Outbound { frame, written: None });
             seq
         };
         let mut guard = SubmissionGuard { domain:self.clone(), seq, returned_ids:false };
@@ -605,13 +577,6 @@ impl AtelierDomain {
         let frame = json!({
             "frame_type": "stream_chunk", "message_id": message_id, "index": *index, "data": data,
         });
-        let mut bytes = serde_json::to_vec(&frame).expect("serialize JSON stream item");
-        bytes.push(b'\n');
-        if bytes.len() > MAX_IPC_FRAME {
-            return Err(DomainExecutionFailed(json!({
-                "error": "response_too_large", "actual_bytes": bytes.len(), "limit_bytes": MAX_IPC_FRAME,
-            })));
-        }
         let (tx, rx) = oneshot::channel();
         {
             let mut credit = producer.credit.lock().unwrap();
@@ -620,7 +585,7 @@ impl AtelierDomain {
             }
             *credit = Some((*index, tx));
         }
-        self.write_outbound(OutboundFrame::Encoded(bytes)).await?;
+        self.write_outbound(frame).await?;
         if rx.await.is_err() {
             let details = producer.cancellation.borrow().clone()
                 .unwrap_or_else(|| json!({"error": "stream_transport_closed"}));
@@ -704,9 +669,21 @@ impl AtelierDomain {
     /// Close local transport, wake the run wait and fail outstanding submission and result waits.
     pub fn shutdown(&self) { self.close_transport("sdk closed", false); }
     fn handle_frame(&self, frame: Value) {
+        if frame["frame_type"] == "ready_result" {
+            if self.0.callbacks.lock().unwrap().contains_key("ready_result") {
+                self.emit("ready_result", frame);
+            } else if frame["association_status"] == "rejected" {
+                eprintln!("Storage association declaration rejected: {}", frame["association_warnings"]);
+            }
+            return;
+        }
         if frame["frame_type"] == "receipt" {
-            match serde_json::from_value::<Receipt>(frame.clone()) {
-                Ok(r) => { self.receive_receipt(r); self.emit("receipt",frame); }
+            let event = self.0.callbacks.lock().unwrap().contains_key("receipt").then(|| frame.clone());
+            match serde_json::from_value::<Receipt>(frame) {
+                Ok(r) => {
+                    self.receive_receipt(r);
+                    if let Some(event) = event { self.emit("receipt",event); }
+                }
                 Err(_) => self.0.state.lock().unwrap().stats.malformed_frames += 1,
             }
             return;
@@ -760,9 +737,14 @@ impl AtelierDomain {
             return;
         }
         let streaming = frame["result_mode"] == "stream";
+        // params/data are already JSON values. Deserialization here only decodes
+        // the authoritative envelope. Typed business conversion belongs to the handler.
         let mut msg: Message = match serde_json::from_value(frame) {
             Ok(m) => m,
-            Err(_) => { self.0.state.lock().unwrap().stats.malformed_frames += 1; return; }
+            Err(error) => {
+                self.close_transport(&error.to_string(), true);
+                return;
+            }
         };
         let name = msg.target.split_once('.').map(|(_,n)|n).unwrap_or("");
         let h = self.0.handlers.lock().unwrap().callbacks.get(name).cloned();
@@ -787,7 +769,7 @@ impl AtelierDomain {
                 }
                 return;
             }
-            let (status,data) = match tokio::spawn(async move { h(msg).await }).await {
+            let (status,data) = match domain.run_handler(h, msg).await {
                 Ok(Ok(data)) => ("completed",data),
                 Ok(Err(DomainExecutionFailed(data))) => ("execution_failed",data),
                 Err(e) => ("execution_failed",json!({"error":"handler_exception","reason":e.to_string()})),
@@ -816,11 +798,16 @@ impl AtelierDomain {
                 tokio::select! {
                     _ = stop.changed() => break,
                     value = rx.recv() => {
-                        let Some(mut outbound) = value else { break; };
-                        let bytes = match outbound.encode() {
+                        let Some(outbound) = value else { break; };
+                        let parts = match wire::Parts::encode(outbound.frame) {
                             Ok(v) => v, Err(e) => { d.0.state.lock().unwrap().stats.dropped_frames+=1; d.close_transport(&e.to_string(),true); break; }
                         };
-                        let write = async { writer.write_all(&bytes).await?; writer.flush().await };
+                        let write = async {
+                            writer.write_all(&wire::header(parts.envelope.len(), parts.payload.len())).await?;
+                            writer.write_all(&parts.envelope).await?;
+                            writer.write_all(&parts.payload).await?;
+                            writer.flush().await
+                        };
                         let result=tokio::select! {
                             biased;
                             _ = stop.changed() => None,
@@ -847,25 +834,17 @@ impl AtelierDomain {
         let mut stop = self.0.done.subscribe();
         tokio::spawn(async move {
             let mut reader = BufReader::new(reader);
-            let mut bytes = Vec::new();
             while !*stop.borrow() {
-                bytes.clear();
-                let read = tokio::select! { _ = stop.changed() => break, r = reader.read_until(b'\n', &mut bytes) => r };
-                match read {
-                    Ok(0) => { d.close_transport("read stream closed",true); break; }
-                    Ok(_) => {
-                        if bytes.last()!=Some(&b'\n') {
+                let read = tokio::select! { _ = stop.changed() => break, r = wire::receive(&mut reader) => r };
+                match read.and_then(|parts| parts.decode()) {
+                    Ok(frame) => d.handle_frame(frame),
+                    Err(e) => {
+                        if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) {
                             d.0.state.lock().unwrap().stats.malformed_frames += 1;
-                            d.close_transport("truncated JSON line",true);
-                            break;
                         }
-                        if bytes.iter().all(|b| b.is_ascii_whitespace()) { continue; }
-                        match serde_json::from_slice::<Value>(&bytes) {
-                            Ok(v) if v.is_object() => d.handle_frame(v),
-                            _ => d.0.state.lock().unwrap().stats.malformed_frames += 1,
-                        }
+                        d.close_transport(&e.to_string(),true);
+                        break;
                     }
-                    Err(e) => { d.close_transport(&e.to_string(),true); break; }
                 }
             }
         });
@@ -943,8 +922,10 @@ async fn connect() -> io::Result<(impl AsyncRead+Unpin+Send+'static, impl AsyncW
     Ok((r,w))
 }
 
+mod causal;
+pub use causal::CausalContext;
 mod facilities;
 mod describe;
 pub use describe::{describe, source_matches, VERSION};
-pub use facilities::{StorageAssociationDeclaration, StorageAssociationMember, StorageAssociationWriteOptions};
+pub use facilities::{StorageAssociationDeclaration, StorageAssociationWriteOptions};
 #[cfg(test)] mod tests;

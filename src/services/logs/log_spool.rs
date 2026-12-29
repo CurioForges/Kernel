@@ -1,9 +1,10 @@
 //! Durable append buffer independent from the application's SQLite writer lock.
 use crate::{core::protocol::LogRecord, services::storage::StorageError};
+use crate::services::database::{DatabaseOwner, acquire_writer};
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -11,7 +12,42 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) const BATCH_BYTES: usize = 2 * 1024 * 1024;
+
 pub(crate) const CURSOR_COLUMNS: &[&str] = &["source_id", "last_seq"];
+fn spool_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".log-spool.sqlite");
+    PathBuf::from(name)
+}
+
+pub(crate) fn check_existing_structure(path: &Path) -> Result<(), StorageError> {
+    let path = spool_path(path);
+    if !path.try_exists()? {
+        return Ok(());
+    }
+    let inspect = || {
+        let db = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let tables: i64 = db.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name <> 'sqlite_sequence'",
+            [], |row| row.get(0),
+        )?;
+        if tables != 0 {
+            for (table, columns) in [
+                ("log_spool_metadata", &["id", "source_id"][..]),
+                ("pending_logs", &["seq", "record"][..]),
+            ] {
+                crate::services::storage::verify_sqlite_table_columns(&db, table, columns)?;
+            }
+        }
+        Ok(())
+    };
+    inspect().map_err(|error| match error {
+        drift @ StorageError::SchemaDrift { .. } => drift,
+        error => StorageError::LogPersistence(format!("log journal structure preflight {}: {error}", path.display())),
+    })
+}
+
 pub(crate) struct LogSpool {
     db: Mutex<Connection>,
     source: String,
@@ -19,26 +55,25 @@ pub(crate) struct LogSpool {
     imported: AtomicU64,
     error: Mutex<Option<String>>,
     append_failure: Mutex<Option<String>>,
+    owner: Option<Arc<DatabaseOwner>>,
 }
 impl LogSpool {
-    pub fn open(path: Option<&Path>, target: &Connection) -> Result<Arc<Self>, StorageError> {
-        let db = match path {
-            Some(p) => {
-                let mut name = p.as_os_str().to_os_string();
-                name.push(".log-spool.sqlite");
-                Connection::open(std::path::PathBuf::from(name))?
-            }
+    pub fn open(
+        path: Option<&Path>,
+        target: &Connection,
+        owner: Option<Arc<DatabaseOwner>>,
+    ) -> Result<Arc<Self>, StorageError> {
+        let mut db = match path {
+            Some(p) => Connection::open(spool_path(p))?,
             None => Connection::open_in_memory()?,
         };
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;
-            CREATE TABLE IF NOT EXISTS log_spool_metadata(id INTEGER PRIMARY KEY,source_id TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS pending_logs(seq INTEGER PRIMARY KEY AUTOINCREMENT,record TEXT NOT NULL);")?;
-        crate::services::storage::verify_sqlite_table_columns(
-            &db,
-            "log_spool_metadata",
-            &["id", "source_id"],
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;")?;
+        let schema = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        schema.execute_batch(
+            "CREATE TABLE IF NOT EXISTS log_spool_metadata(id INTEGER PRIMARY KEY,source_id TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS pending_logs(seq INTEGER PRIMARY KEY AUTOINCREMENT,record TEXT NOT NULL);",
         )?;
-        crate::services::storage::verify_sqlite_table_columns(&db, "pending_logs", &["seq", "record"])?;
+        schema.commit()?;
         let existing: Option<String> = db
             .query_row(
                 "SELECT source_id FROM log_spool_metadata WHERE id=1",
@@ -60,8 +95,10 @@ impl LogSpool {
             "INSERT OR IGNORE INTO log_spool_metadata(id,source_id) VALUES(1,?1)",
             [&source],
         )?;
-        target.execute_batch("CREATE TABLE IF NOT EXISTS kernel_log_import(source_id TEXT PRIMARY KEY,last_seq INTEGER NOT NULL);")?;
-        crate::services::storage::verify_sqlite_table_columns(target, "kernel_log_import", CURSOR_COLUMNS)?;
+        {
+            let _writer = acquire_writer(owner.as_deref());
+            target.execute_batch("CREATE TABLE IF NOT EXISTS kernel_log_import(source_id TEXT PRIMARY KEY,last_seq INTEGER NOT NULL);")?;
+        }
         let imported: u64 = target
             .query_row(
                 "SELECT last_seq FROM kernel_log_import WHERE source_id=?1",
@@ -75,6 +112,7 @@ impl LogSpool {
                 Ok(r.get::<_, i64>(0)? as u64)
             })?;
         Ok(Arc::new(Self {
+            owner,
             db: Mutex::new(db),
             source,
             accepted: AtomicU64::new(accepted.max(imported)),
@@ -91,6 +129,24 @@ impl LogSpool {
             .store(db.last_insert_rowid() as u64, Ordering::Release);
         Ok(())
     }
+    pub fn append_batch(&self, records: &[LogRecord]) -> Result<(), StorageError> {
+        if let [record] = records {
+            return self.append(record);
+        }
+        let mut db = self.db.lock();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        {
+            let mut append = tx.prepare_cached("INSERT INTO pending_logs(record) VALUES(?1)")?;
+            for record in records {
+                append.execute([serde_json::to_string(record)?])?;
+            }
+        }
+        let accepted = tx.last_insert_rowid() as u64;
+        tx.commit()?;
+        self.accepted.store(accepted, Ordering::Release);
+        Ok(())
+    }
+
     pub fn diagnostic(&self, error: impl ToString) {
         let text = error.to_string();
         let mut current = self.error.lock();
@@ -123,7 +179,7 @@ impl LogSpool {
                 let text: String = row.get(1)?;
                 bytes += text.len();
                 batch.push((seq, serde_json::from_str(&text)?));
-                if bytes >= 2 * 1024 * 1024 {
+                if bytes >= BATCH_BYTES {
                     break;
                 }
             }
@@ -133,6 +189,7 @@ impl LogSpool {
             return Ok(false);
         }
         let last = batch.last().unwrap().0;
+        let writer = acquire_writer(self.owner.as_deref());
         let tx = target.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let cursor: u64 = tx
             .query_row(
@@ -143,7 +200,7 @@ impl LogSpool {
             .optional()?
             .unwrap_or(0);
         {
-            let mut insert=tx.prepare_cached("INSERT INTO hub_logs(ts,level,layer,component,message,phase,source_domain,lifecycle) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)")?;
+            let mut insert=tx.prepare_cached("INSERT INTO hub_logs(ts,level,layer,component,message,phase,source_domain,lifecycle,causal) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)")?;
             for (seq, r) in &batch {
                 if *seq > cursor {
                     insert.execute(params![
@@ -154,7 +211,8 @@ impl LogSpool {
                         r.message,
                         r.phase,
                         r.source_domain,
-                        r.lifecycle.as_ref().map(serde_json::to_string).transpose()?
+                        r.lifecycle.as_ref().map(serde_json::to_string).transpose()?,
+                        r.causal.as_ref().map(serde_json::to_string).transpose()?
                     ])?;
                 }
             }
@@ -162,6 +220,7 @@ impl LogSpool {
         let committed = last.max(cursor);
         tx.execute("INSERT INTO kernel_log_import(source_id,last_seq) VALUES(?1,?2) ON CONFLICT(source_id) DO UPDATE SET last_seq=excluded.last_seq",params![self.source,committed as i64])?;
         tx.commit()?;
+        drop(writer);
         // Publish actual hub_logs commit before cleanup. If cleanup fails, replay consults cursor.
         self.imported.store(committed, Ordering::Release);
         self.db
@@ -194,7 +253,7 @@ mod tests {
     use super::*;
     fn target() -> Connection {
         let c = Connection::open_in_memory().unwrap();
-        c.execute_batch("CREATE TABLE hub_logs(ts REAL,level TEXT,layer TEXT,component TEXT,message TEXT,phase TEXT,source_domain TEXT,lifecycle TEXT);").unwrap();
+        c.execute_batch("CREATE TABLE hub_logs(ts REAL,level TEXT,layer TEXT,component TEXT,message TEXT,phase TEXT,source_domain TEXT,lifecycle TEXT,causal TEXT);").unwrap();
         c
     }
     fn record(text: &str) -> LogRecord {
@@ -206,7 +265,7 @@ mod tests {
     #[test]
     fn failed_batch_rolls_back_and_keeps_all_records_for_retry() {
         let mut c = target();
-        let spool = LogSpool::open(None, &c).unwrap();
+        let spool = LogSpool::open(None, &c, None).unwrap();
         c.execute_batch("CREATE TRIGGER reject_record BEFORE INSERT ON hub_logs WHEN NEW.message='bad' BEGIN SELECT RAISE(FAIL,'injected insert failure'); END;").unwrap();
         for text in ["first", "bad", "last"] {
             spool.append(&record(text)).unwrap();
@@ -238,7 +297,7 @@ mod tests {
     #[test]
     fn committed_batch_replayed_after_cleanup_failure_is_not_duplicated() {
         let mut c = target();
-        let spool = LogSpool::open(None, &c).unwrap();
+        let spool = LogSpool::open(None, &c, None).unwrap();
         spool.append(&record("once")).unwrap();
         spool.db.lock().execute_batch("CREATE TRIGGER reject_cleanup BEFORE DELETE ON pending_logs BEGIN SELECT RAISE(FAIL,'injected cleanup failure'); END;").unwrap();
         assert!(spool.import_batch(&mut c).is_err());
@@ -262,7 +321,7 @@ mod tests {
     #[test]
     fn failed_append_is_explicit_and_never_acknowledged_as_accepted() {
         let c = target();
-        let spool = LogSpool::open(None, &c).unwrap();
+        let spool = LogSpool::open(None, &c, None).unwrap();
         spool.db.lock().execute_batch("CREATE TRIGGER reject_append BEFORE INSERT ON pending_logs BEGIN SELECT RAISE(FAIL,'injected disk write failure'); END;").unwrap();
         assert!(spool.append(&record("not accepted")).is_err());
         assert_eq!(spool.accepted.load(Ordering::Acquire), 0);

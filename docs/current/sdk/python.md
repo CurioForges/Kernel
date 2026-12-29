@@ -25,7 +25,7 @@ result = await domain.storage_query(domain="verifier", category="page", filter={
 
 ## 原子数据关联
 
-有关启动声明、查询和条件写入参数，请见[原子数据关联](../capabilities/atomic-data-associations.md#sdk)。
+用 `run_async(storage_associations=...)` 传入本域位置，在 Ready 前注册 `on_ready_result` 获取关联结果。有关启动声明、查询和条件写入参数，请见[原子数据关联](../capabilities/atomic-data-associations.md#sdk)。
 
 ## 存储查询分页
 
@@ -86,6 +86,8 @@ asyncio.run(domain.run_async())
 | 14 | 日志 | `logger.debug/info/warn/error`；多状态用关键字参数：`phase=` / `ephemeral=` / `key=` / `frac=` / `waiting=` / `done=` / `state=` / `console_only=` |
 | 15 | 端口 | `bindings`（`ATELIER_PORT_BINDINGS` 的解析结果） |
 
+`wait_results` 并发等待已有消息 ID，按输入顺序返回完整成功回执或原等待异常。单项超时后可用同一 ID 再调 `wait_result`。`storage_insert` 省略 `upsert` 时允许不同消息覆盖同一记录，设为 `False` 时拒绝这种重复写入。
+
 ## 传输
 
 SDK 构造时连接内核为该代际准备的两条单向端点，域代码不需要关心传输细节：
@@ -129,3 +131,7 @@ directory = await domain.query_handlers(view="directory", scope="all")
 ```
 
 Pass `target` for an exact address and `view: "full"` for its complete contract. Filters use the kernel field names, including `message_type` and `include_inactive`. See [query parameters, response shapes and errors](../protocol/SDK_CONTRACT.md#handler-discovery). Built-in descriptions refer to native SDK/IPC facilities. Discovery never runs examples.
+
+## Handler periods
+
+`with domain.period("name"):` observes one directly nested period in an active handler. Names are nonempty ASCII letters, digits, hyphens or underscores. Sends and dedicated log frames use the current native task context. For independently scheduled work use `domain.capture_context()` to capture the active context explicitly. Capturing a context does not extend the handler lifetime. Once the handler has exited, ordinary communication continues and its expired context is not a verified parent. The message still has only one direct message parent, including when its submission originated inside a period. Use [QueryLogs](../capabilities/log-query-pagination.md#message-and-period-observations) for the recorded evidence.

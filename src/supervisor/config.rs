@@ -7,17 +7,7 @@ use crate::services::ports::PortBinding;
 
 #[derive(Debug, Error)]
 pub enum SupervisorError {
-    #[error("failed to read boot config '{path}': {source}")]
-    ConfigReadFailed {
-        path: String,
-        source: std::io::Error,
-    },
-    #[error("failed to parse boot config '{path}': {source}")]
-    ConfigParseFailed {
-        path: String,
-        source: serde_json::Error,
-    },
-    #[error("invalid boot config '{path}': {reason}")]
+    #[error("invalid process specification '{path}': {reason}")]
     ConfigValidationFailed { path: String, reason: String },
     #[error("failed to spawn process for domain '{domain}': {source}")]
     SpawnFailed {
@@ -30,143 +20,26 @@ pub enum SupervisorError {
     UnknownDomainSpec(String),
     #[error("domain update validation failed for '{domain}': {reason}")]
     UpdateValidationFailed { domain: String, reason: String },
+    #[error("domain assembly was not written (SQLite code: {sqlite_code:?})")]
+    AssemblyPersistenceFailed { sqlite_code: Option<i32> },
+    #[error("domain assembly outcome is unknown (SQLite code: {sqlite_code:?}); restart the kernel to restore from its database")]
+    AssemblyOutcomeUnknown { sqlite_code: Option<i32> },
+    #[error("domain assembly was committed but runtime publication failed; restart the kernel to restore from its database")]
+    AssemblyCommittedNotPublished,
 }
 
-/// External Kernel Boot Configuration (`kernel_boot.json`).
-/// Adding a new domain only requires adding an entry here and providing the executable/script,
-/// without modifying or recompiling Rust kernel source code.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct KernelBootConfig {
-    /// Host-only origin; never part of the boot JSON or domain API.
-    #[serde(skip)]
-    pub source_path: Option<std::path::PathBuf>,
-    #[serde(default = "default_db_path")]
-    pub db_path: String,
-    /// C4 项目根：所有域文件集中到 `<project_root>/<domain>/`；默认 `./data`。
-    #[serde(default = "default_project_root")]
-    pub project_root: String,
-    /// **已废弃、被忽略**：内核内置的网页观察台（HTTP 控制台）已移除，
-    /// 该字段只为兼容 `deny_unknown_fields` 下的既有配置而保留，不再参与任何监听或解析。
-    #[serde(default = "default_web_bind")]
-    pub web_ui_bind: String,
-    /// **已废弃、被忽略**：同上，仅用于让既有配置继续解析通过，值不再有任何效果。
-    #[serde(default)]
-    pub web_ui_enabled: bool,
-    #[serde(default)]
-    pub domains: Vec<DomainProcessSpec>,
-}
-
-fn default_db_path() -> String {
-    "./data/atelier_kernel.db".to_string()
-}
-
-fn default_project_root() -> String {
-    "./data".to_string()
-}
-
-/// 已废弃字段 `web_ui_bind` 的默认值；保留只为让缺省该字段的既有配置仍能反序列化。
-fn default_web_bind() -> String {
-    "127.0.0.1:8787".to_string()
-}
-
-impl KernelBootConfig {
-    /// 控制通道模式的内存配置：**零引导域**，只承载账本路径与 C4 根。
-    ///
-    /// 内核不再解析域清单，业务域由启动器在运行期逐条 `attach`。
-    /// `source_path` 保持 `None`：没有启动文件，无 spec 更新时直接落回内存规格。
-    ///
-    /// 注意：即使 `domains` 为空，也必须拿这份配置调 `boot_from_config`
-    /// —— 它是 `files_root` 的唯一写入点，而 `files_root` 决定 `ATELIER_FILES_ROOT`
-    /// 的注入（见 `supervisor/mod.rs` 的 `boot_from_config`）。
-    pub fn for_control_host(
-        db_path: impl Into<String>,
-        project_root: impl Into<String>,
-    ) -> Self {
-        Self {
-            source_path: None,
-            db_path: db_path.into(),
-            project_root: project_root.into(),
-            web_ui_bind: default_web_bind(),
-            web_ui_enabled: false,
-            domains: Vec::new(),
+impl SupervisorError {
+    pub(crate) fn assembly_code(&self) -> Option<&'static str> {
+        match self {
+            Self::AssemblyPersistenceFailed { .. } => Some("assembly_persistence_failed"),
+            Self::AssemblyOutcomeUnknown { .. } => Some("assembly_outcome_unknown"),
+            Self::AssemblyCommittedNotPublished => Some("assembly_committed_runtime_failed"),
+            _ => None,
         }
     }
 
-    /// Loads `KernelBootConfig` from a JSON file path, enforces M1/M6 explicit configuration rules,
-    /// and resolves relative `db_path` and `working_dir` entries relative to the configuration file's parent directory.
-    pub fn load_from_file(path: impl AsRef<std::path::Path>) -> Result<Self, SupervisorError> {
-        let path_ref = path.as_ref();
-        let path_str = path_ref.display().to_string();
-        let raw = std::fs::read_to_string(path_ref).map_err(|source| {
-            SupervisorError::ConfigReadFailed {
-                path: path_str.clone(),
-                source,
-            }
-        })?;
-        let mut cfg: Self =
-            serde_json::from_str(&raw).map_err(|source| SupervisorError::ConfigParseFailed {
-                path: path_str.clone(),
-                source,
-            })?;
-
-        cfg.source_path = Some(if path_ref.is_absolute() {
-            path_ref.to_path_buf()
-        } else {
-            std::env::current_dir()
-                .map_err(|source| SupervisorError::ConfigReadFailed {
-                    path: path_str.clone(),
-                    source,
-                })?
-                .join(path_ref)
-        });
-        if let Some(base_dir) = path_ref
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty() && *p != std::path::Path::new("."))
-        {
-            let db_p = std::path::Path::new(&cfg.db_path);
-            if db_p.is_relative() {
-                cfg.db_path = base_dir.join(db_p).to_string_lossy().to_string();
-            }
-            let root_p = std::path::Path::new(&cfg.project_root);
-            if root_p.is_relative() {
-                cfg.project_root = base_dir.join(root_p).to_string_lossy().to_string();
-            }
-            for spec in &mut cfg.domains {
-                match &spec.working_dir {
-                    None => {
-                        spec.working_dir = Some(base_dir.to_string_lossy().to_string());
-                    }
-                    Some(dir) if std::path::Path::new(dir).is_relative() => {
-                        spec.working_dir = Some(base_dir.join(dir).to_string_lossy().to_string());
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        cfg.validate(&path_str)?;
-        Ok(cfg)
-    }
-
-    /// Validates constitutional rules M1 (domain identifier format & uniqueness) and M6 (explicit config).
-    pub fn validate(&self, path_str: &str) -> Result<(), SupervisorError> {
-        let mut seen = HashSet::new();
-        for spec in &self.domains {
-            spec.validate()
-                .map_err(|reason| SupervisorError::ConfigValidationFailed {
-                    path: path_str.into(),
-                    reason,
-                })?;
-            let id = spec.domain_id.as_str();
-            if !seen.insert(id.to_string()) {
-                return Err(SupervisorError::ConfigValidationFailed {
-                    path: path_str.to_string(),
-                    reason: format!("[M1/M6] duplicate domain_id '{id}' in domains list"),
-                });
-            }
-        }
-        Ok(())
+    pub(crate) fn requires_recovery(&self) -> bool {
+        matches!(self, Self::AssemblyOutcomeUnknown { .. } | Self::AssemblyCommittedNotPublished)
     }
 }
 
@@ -187,7 +60,7 @@ pub fn default_restart_delay_ms() -> u64 {
 }
 
 /// Configuration for spawning a language-agnostic OS process Domain.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DomainProcessSpec {
     pub domain_id: String,
@@ -213,6 +86,12 @@ pub struct DomainProcessSpec {
     pub restart_delay_ms: u64,
 }
 
+impl std::fmt::Debug for DomainProcessSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DomainProcessSpec").field("domain_id", &self.domain_id).finish_non_exhaustive()
+    }
+}
+
 impl Default for DomainProcessSpec {
     fn default() -> Self {
         Self {
@@ -231,13 +110,15 @@ impl Default for DomainProcessSpec {
 }
 
 impl DomainProcessSpec {
+    pub(crate) fn valid_id(id: &str) -> bool {
+        !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    }
+
     pub(crate) fn validate(&self) -> Result<(), String> {
-        if self.domain_id.is_empty()
-            || !self
-                .domain_id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
-        {
+        if self.domain_id == crate::core::protocol::KERNEL_DOMAIN_ID {
+            return Err("the kernel domain is owned by the host".into());
+        }
+        if !Self::valid_id(&self.domain_id) {
             return Err(format!(
                 "[M1] invalid domain_id {:?}: expected non-empty ASCII alphanumeric or '_'",
                 self.domain_id

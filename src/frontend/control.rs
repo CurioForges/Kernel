@@ -459,21 +459,17 @@ fn attach(
     };
     let spec: DomainProcessSpec = match serde_json::from_value(raw.clone()) {
         Ok(spec) => spec,
-        Err(error) => {
+        Err(_) => {
             return (
                 error_response(
                     id,
                     "invalid_spec",
-                    format!("\"spec\" does not match DomainProcessSpec: {error}"),
+                    "\"spec\" does not match DomainProcessSpec",
                 ),
                 Next::Continue,
             )
         }
     };
-    if let Err(reason) = spec.validate() {
-        return (error_response(id, "invalid_spec", reason), Next::Continue);
-    }
-
     let domain = spec.domain_id.clone();
     match supervisor.attach_process_domain(spec, diagnostics) {
         Ok(None) => (
@@ -485,15 +481,15 @@ fn attach(
             Next::Continue,
         ),
         Ok(Some(pid)) => (
-            ok_response(id, json!({ "domain": domain, "pid": pid })),
+            ok_response(id, json!({ "domain": domain, "pid": pid, "assembly_status": "pending" })),
             Next::Continue,
         ),
         Err(error) => {
-            if !diagnostics.has_fault() {
+            if !diagnostics.has_fault() && spec_or_lifecycle_code(&error, "spawn_failed") != "invalid_spec" {
                 diagnostics.record_error("launch", &error, true);
             }
             (
-                error_response(id, "spawn_failed", error.to_string()),
+                error_response(id, spec_or_lifecycle_code(&error, "spawn_failed"), error.to_string()),
                 Next::Continue,
             )
         }
@@ -525,6 +521,14 @@ fn detach_response(id: Value, domain: &str, outcome: DetachOutcome) -> Value {
             id,
             "detach_failed",
             format!("domain {domain:?} is still registered because process cleanup is incomplete"),
+        ),
+        DetachOutcome::AssemblyPersistenceFailed => error_response(
+            id, "assembly_persistence_failed",
+            format!("domain {domain:?} is stopped and still registered; detach may be retried"),
+        ),
+        DetachOutcome::AssemblyOutcomeUnknown => error_response(
+            id, "assembly_outcome_unknown",
+            format!("durable assembly for domain {domain:?} is uncertain; restart the kernel"),
         ),
         DetachOutcome::Detached { was_running } => {
             ok_response(id, json!({ "domain": domain, "was_running": was_running }))
@@ -564,17 +568,14 @@ fn update(
                         Next::Continue,
                     );
                 }
-                if let Err(reason) = spec.validate() {
-                    return (error_response(id, "invalid_spec", reason), Next::Continue);
-                }
                 Some(spec)
             }
-            Err(error) => {
+            Err(_) => {
                 return (
                     error_response(
                         id,
                         "invalid_spec",
-                        format!("\"spec\" does not match DomainProcessSpec: {error}"),
+                    "\"spec\" does not match DomainProcessSpec",
                     ),
                     Next::Continue,
                 )
@@ -607,14 +608,22 @@ fn update(
             Next::Continue,
         ),
         Err(error) => {
-            if !diagnostics.has_fault() {
+            if !diagnostics.has_fault() && spec_or_lifecycle_code(&error, "update_failed") != "invalid_spec" {
                 diagnostics.record_error("update_validation", &error, true);
             }
             (
-                error_response(id, "update_failed", error.to_string()),
+                error_response(id, spec_or_lifecycle_code(&error, "update_failed"), error.to_string()),
                 Next::Continue,
             )
         }
+    }
+}
+
+fn spec_or_lifecycle_code(error: &SupervisorError, fallback: &'static str) -> &'static str {
+    if matches!(error, SupervisorError::ConfigValidationFailed { .. }) {
+        "invalid_spec"
+    } else {
+        error.assembly_code().unwrap_or(fallback)
     }
 }
 
