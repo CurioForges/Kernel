@@ -33,19 +33,20 @@ jobs:
       group: github-npm-${{ inputs.release_tag }}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: master
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '24.13.0'
           registry-url: 'https://npm.pkg.github.com'
           scope: '@curioforges'
+          package-manager-cache: false
       - name: Verify published Release and stage scoped SDK
         env:
           GH_TOKEN: ${{ github.token }}
