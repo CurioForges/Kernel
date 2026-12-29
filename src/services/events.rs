@@ -1,7 +1,6 @@
 //! Subscription and ordering for committed runtime facts. Producers own
 //! object state and hold its publication lock through the in-memory handoff.
 use std::collections::{HashMap, hash_map::Entry};
-use std::sync::mpsc::Sender;
 
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -11,7 +10,7 @@ use crate::core::protocol::{
     DeliveryPolicy, KERNEL_EVENTS_TARGET, KernelMessage, KernelToDomainFrame,
     MSG_SYSTEM_DOMAIN_EVENT, now_millis,
 };
-use crate::services::outbox::PipeSender;
+use crate::services::outbox::{PipeSender, SystemFrameSender};
 
 pub(crate) struct ObjectState {
     pub object_type: &'static str,
@@ -26,7 +25,7 @@ pub(crate) struct Fact {
 }
 
 pub(crate) struct DomainEvents {
-    outbound: Sender<(PipeSender, KernelToDomainFrame)>,
+    outbound: SystemFrameSender,
     subscribers: Mutex<HashMap<String, HashMap<u64, Subscription>>>,
 }
 
@@ -37,7 +36,7 @@ struct Subscription {
 }
 
 impl DomainEvents {
-    pub(crate) fn new(outbound: Sender<(PipeSender, KernelToDomainFrame)>) -> Self {
+    pub(crate) fn new(outbound: SystemFrameSender) -> Self {
         Self {
             outbound,
             subscribers: Mutex::new(HashMap::new()),

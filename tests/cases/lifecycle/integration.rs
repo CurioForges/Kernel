@@ -843,12 +843,13 @@ fn test_stale_instance_fault_does_not_revoke_new_domain_instance() {
         "New instance routes must remain intact"
     );
 
-    // Also verify stale raw pipe line and stale DomainPipeClient from Instance 1 are ignored
-    kernel.router().handle_raw_pipe_line_for_instance(
+    // A retired generation cannot withdraw the current generation's routes.
+    assert!(kernel.router().handle_frame_for_instance(
         "worker",
         inst_1,
-        r#"{"frame_type":"send","seq":99,"targets":["kernel.registry"],"message_type":"UnregisterHandlers","params":{},"data":{}}"#,
-    );
+        serde_json::from_value(json!({"frame_type":"send","seq":99,"targets":["kernel.registry"],
+            "message_type":"UnregisterHandlers","params":{},"data":{}})).unwrap(),
+    ).is_none());
     let stale_msg_id = worker_v1.register_handlers(&[crate::handler_fixture::handler("zombie_handler", &["Probe"])]);
     assert!(
         stale_msg_id.is_empty(),
@@ -958,10 +959,11 @@ fn test_unified_multi_state_logging_and_hub_logs_persistence() {
 
     // 4. Test ingestion of structured log frame from child domain pipe
     let domain_pipe = kernel.attach_domain("order");
-    kernel.router().handle_raw_pipe_line_for_instance(
+    kernel.router().handle_frame_for_instance(
         "order",
         domain_pipe.instance_id(),
-        r#"{"frame_type":"log","record":{"source_domain":"spoofed","level":"INFO","layer":"DOMAIN","component":"order","message":"Order #1001 processed","phase":"finish"}}"#,
+        serde_json::from_value(json!({"frame_type":"log","record":{"source_domain":"spoofed","level":"INFO",
+            "layer":"DOMAIN","component":"order","message":"Order #1001 processed","phase":"finish"}})).unwrap(),
     );
 
     // Drain real-time subscriber messages

@@ -116,10 +116,10 @@ fn verified_parent_edges_survive_parent_terminal_and_page_past_the_row_limit() {
         let mut context = fields;
         context["event"] = json!(event);
         context["message_id"] = json!(parent);
-        kernel.router().handle_raw_pipe_line_for_instance(
+        kernel.router().handle_frame_for_instance(
             worker.domain_id(),
             worker.instance_id(),
-            &json!({"frame_type":"log","record":{},"context":context}).to_string(),
+            serde_json::from_value(json!({"frame_type":"log","record":{},"context":context})).unwrap(),
         );
     };
     control("handler_enter", json!({}));
@@ -266,13 +266,11 @@ fn relation_displays_a_recorded_ingress_rejection_as_a_known_node() {
 
     let kernel = AtelierKernel::new_in_memory().unwrap();
     let client = kernel.attach_domain("rejection_test");
-    kernel.router().handle_raw_pipe_line_for_instance(
-        client.domain_id(),
-        client.instance_id(),
-        "{",
-    );
-    let rejected = client
-        .drain_frames()
+    let targets = vec!["unregistered.run".into()];
+    let accepted = client.send_one_with_seq(2, targets.clone(), "Durable", json!({}), json!({}));
+    crate::receipt_fixture::through_terminal(&client, Some(&accepted));
+    let stale = client.send_one_with_seq(1, targets, "Durable", json!({}), json!({}));
+    let rejected = crate::receipt_fixture::through_terminal(&client, Some(&stale))
         .into_iter()
         .find_map(|frame| match frame {
             KernelToDomainFrame::Receipt(receipt) => Some(receipt),
@@ -321,7 +319,7 @@ fn relation_displays_a_recorded_ingress_rejection_as_a_known_node() {
     assert_eq!(node["message_id"], rejected.message_id);
     assert_eq!(node["event"], "submission_rejected");
     assert_eq!(node["status"], "contract_invalid");
-    assert_eq!(node["cause"], "invalid_json_frame");
+    assert_eq!(node["cause"], "stale_submission");
     assert!(node["source_message_id"].is_null() && node["lifecycle"].is_null());
 
     for relation in ["parent", "ancestors", "children"] {

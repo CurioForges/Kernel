@@ -132,7 +132,6 @@ struct DomainReader<'a, R> {
     input: R,
     stop: &'a AtomicBool,
     drain: Option<&'a AtomicBool>,
-    drained: usize,
 }
 
 impl<R: std::io::Read + Pollable> std::io::Read for DomainReader<'_, R> {
@@ -141,15 +140,7 @@ impl<R: std::io::Read + Pollable> std::io::Read for DomainReader<'_, R> {
             let result = self.input.read(buf);
             let draining = self.drain.is_some_and(|flag| flag.load(Ordering::Acquire));
             match result {
-                Ok(n) => {
-                    if draining {
-                        self.drained += n;
-                        if self.drained > FAILURE_DRAIN_BYTES {
-                            return Err(std::io::Error::other("IPC failure drain exceeds limit"));
-                        }
-                    }
-                    return Ok(n);
-                }
+                Ok(n) => return Ok(n),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     if draining {
                         return Err(std::io::Error::other(
@@ -178,7 +169,6 @@ pub(crate) fn pump_frames(
         input,
         stop,
         drain,
-        drained: 0,
     };
     while let Some(parts) = wire::read(&mut reader)? {
         handle(parts)?;
@@ -187,7 +177,6 @@ pub(crate) fn pump_frames(
 }
 
 pub(super) const MAX_DIAGNOSTIC_LINE: usize = 16 * 1024 * 1024;
-const FAILURE_DRAIN_BYTES: usize = 16 * 1024 * 1024;
 
 /// Only stdout/stderr use lossy, bounded line decoding.
 pub(super) fn pump_lines_lossy(

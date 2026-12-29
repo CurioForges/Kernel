@@ -400,14 +400,14 @@ sys.exit(31)
 
     let operator = host.attach_domain("diagnostic_operator");
     let imported = "ordinary domain output with a caller-supplied operation field";
-    host.router().handle_raw_pipe_line(
-        "diagnostic_operator",
-        &json!({
+    host.router().handle_frame_for_instance(
+        operator.domain_id(),
+        operator.instance_id(),
+        serde_json::from_value(json!({
             "frame_type":"log",
             "record":{"message":imported,"lifecycle":{"operation_id":dep_id,"operation":"attach",
                 "pid":null,"generation":null,"stage":"stderr"}}
-        })
-        .to_string(),
+        })).unwrap(),
     );
     let imported_rows = wait_logs(
         &host,
