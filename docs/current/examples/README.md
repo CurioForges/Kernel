@@ -1,5 +1,7 @@
 # Examples
 
+For agent-driven discovery, a local call and a domain added through the Python SDK, see the [Agent Skill walkthrough](../operations/agent-skill.md).
+
 ## Run a two-domain application
 
 Use the current development runtime and matching Python SDK. From one working directory, create the two scripts and process specifications below. Keep the SDK's virtual environment first on PATH.

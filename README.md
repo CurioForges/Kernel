@@ -6,7 +6,7 @@
 
 <p align="center">A single-host Rust microkernel for applications made of independent business processes.</p>
 
-[简体中文](README.zh-CN.md) · [Quickstart](docs/current/operations/QUICKSTART.md) · [Documentation](docs/INDEX.md) · [Releases](https://github.com/CurioForges/Kernel/releases)
+[简体中文](README.zh-CN.md) · [Quickstart](docs/current/operations/QUICKSTART.md) · [Agent Skill](docs/current/operations/agent-skill.md) · [Documentation](docs/INDEX.md) · [Releases](https://github.com/CurioForges/Kernel/releases)
 
 ## Why Atelier Kernel?
 
