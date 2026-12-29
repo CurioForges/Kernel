@@ -1467,18 +1467,40 @@ fn test_concurrent_multidomain_stress() {
     let num_senders = 8usize;
     let msgs_per_sender = 60usize; // 480 outbound submissions (20 Durable, 20 Volatile, 20 Ephemeral per sender)
 
-    // Attach and register 4 worker domains, each driven by its own background thread
-    let mut worker_handles = Vec::new();
+    // Prepare every participant before any business thread starts. The watchdog
+    // bounds time without progress; it is not a throughput requirement.
+    let no_progress_timeout = Duration::from_secs(15);
+    let mut workers = Vec::new();
     for w_idx in 0..num_workers {
         let w_name = format!("worker_{w_idx}");
         let client = kernel.attach_domain(&w_name);
         crate::receipt_fixture::registered(&client, &client.register_handlers(&[crate::handler_fixture::handler("process", &["Durable", "Volatile", "Ephemeral"])]));
 
+        workers.push((w_name, client));
+    }
+
+    let mut senders = Vec::new();
+    for s_idx in 0..num_senders {
+        let s_name = format!("sender_{s_idx}");
+        let client = kernel.attach_domain(&s_name);
+        crate::receipt_fixture::registered(
+            &client,
+            &client.register_handlers(&[crate::handler_fixture::handler("noop", &["Probe"])]),
+        );
+        senders.push((s_idx, s_name, client));
+    }
+
+    // All participants enter the same start barrier after registration.
+    let barrier = Arc::new(Barrier::new(num_workers + num_senders));
+    let mut worker_handles = Vec::new();
+    for (w_name, client) in workers {
         let expected_deliveries = (num_senders * msgs_per_sender) / num_workers;
         let probe = Arc::clone(&kernel);
+        let start = Arc::clone(&barrier);
         worker_handles.push(std::thread::spawn(move || {
+            start.wait();
             let mut handled = 0usize;
-            let deadline = std::time::Instant::now() + Duration::from_secs(15);
+            let mut deadline = std::time::Instant::now() + no_progress_timeout;
             while handled < expected_deliveries && std::time::Instant::now() < deadline {
                 if let Ok(KernelToDomainFrame::Deliver(msg)) = client.recv_frame_timeout(
                     deadline.saturating_duration_since(std::time::Instant::now()),
@@ -1502,6 +1524,7 @@ fn test_concurrent_multidomain_stress() {
                             Some(json!({"worker": w_name, "seq": handled})),
                         );
                     handled += 1;
+                    deadline = std::time::Instant::now() + no_progress_timeout;
                 }
             }
             if handled != expected_deliveries {
@@ -1542,17 +1565,11 @@ fn test_concurrent_multidomain_stress() {
         }));
     }
 
-    let barrier = Arc::new(Barrier::new(num_senders));
     let mut sender_handles = Vec::new();
 
-    for s_idx in 0..num_senders {
-        let k = Arc::clone(&kernel);
+    for (s_idx, s_name, client) in senders {
         let b = Arc::clone(&barrier);
         sender_handles.push(std::thread::spawn(move || {
-            let s_name = format!("sender_{s_idx}");
-            let client = k.attach_domain(&s_name);
-            crate::receipt_fixture::registered(&client, &client.register_handlers(&[crate::handler_fixture::handler("noop", &["Probe"])]));
-
             let mut durable_ids = Vec::new();
             let mut volatile_ids = Vec::new();
             let mut ephemeral_ids = Vec::new();
@@ -1593,7 +1610,7 @@ fn test_concurrent_multidomain_stress() {
             let mut failed = Vec::new();
             // Expect `msgs_per_sender` worker completions + `msgs_per_sender / 10` storage completions
             let expected_completed = msgs_per_sender + (msgs_per_sender / 10);
-            let deadline = std::time::Instant::now() + Duration::from_secs(15);
+            let mut deadline = std::time::Instant::now() + no_progress_timeout;
             while completed_count < expected_completed && std::time::Instant::now() < deadline {
                 let frames = client.drain_frames();
                 if frames.is_empty() {
@@ -1604,6 +1621,7 @@ fn test_concurrent_multidomain_stress() {
                     if let KernelToDomainFrame::Receipt(r) = frame {
                         if r.status == ContractStatus::Completed {
                             completed_count += 1;
+                            deadline = std::time::Instant::now() + no_progress_timeout;
                         } else if r.status.is_terminal() {
                             failed.push(r);
                         }

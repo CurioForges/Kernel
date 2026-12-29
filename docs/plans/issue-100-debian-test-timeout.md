@@ -25,4 +25,14 @@
 - **未证明**：#99 首轮异常的具体根因；如存在生产消息延迟，责任仍须按实际链路证据判定。此记录不能作为并发稳定承诺。
 - **优先建议**：若后续明确授权完善测试，先保证测试的准备阶段与实际业务测量边界一致，并分别记录准备、业务、排空耗时；不删除并发覆盖、不放宽正确性断言、不改生产内核，也不凭此简单加大固定时限。
 
-本轮仅使用既有测试结果、公开源代码与此前公开验证报告，未再次运行测试、未访问被拒绝的资源或恢复受限会话。未执行根因复现实验；不伪造数据、不宣称该次超时已精确定位。\n
+本轮仅使用既有测试结果、公开源代码与此前公开验证报告，未再次运行测试、未访问被拒绝的资源或恢复受限会话。未执行根因复现实验；不伪造数据、不宣称该次超时已精确定位。\n\n## Test-only rewrite and validation (2026-12-29 15:17 Beijing)
+
+Owner authorized independent rewrite after PR99 merge; the branch incorporates latest GitHub/Gitea master `2f730c605ae08fd427941491efa20e0bbc7b9dbe` without rewriting prior audit history.
+
+- In `tests/cases/lifecycle/integration.rs`, register every worker and sender before the business threads start, then release workers and senders from one shared barrier. Preparation is no longer included in their receive interval.
+- The unchanged 15-second value is now an inactivity watchdog, refreshed on real delivery or completion progress; it is no longer a fixed total message-processing throughput threshold. The expected message counts still bound progress, and a stall still fails with the prior diagnostics.
+- Retain all four workers, eight senders, 480 business submissions, the three delivery policies, interleaved storage writes, expected completion/delivery counts, durable persistence/terminal assertions, and volatile/ephemeral eviction assertions. Participant setup is deliberately separate from concurrent business handling; this does not claim concurrent registration coverage.
+- No production source, SDK, public contract, expected results, test count or normal CI configuration changed. No prior failed result is reclassified and no new root-cause claim is made.
+
+Actual local validation: Windows x64, Rust/Cargo 1.97.1, `cargo check --offline --locked --test lifecycle` succeeded (48.62s); `git diff --check` passed. This verifies compilation, not runtime correctness. No product workload, fault injection, stress run, or restricted operation was executed during the rewrite. The rewritten runtime test has not been run. Keep this PR Draft and do not mark it verified/Ready based on compile-only evidence.
+\n
