@@ -343,7 +343,7 @@ impl PreparedAssociationDeclaration {
     pub(crate) fn confirm(&self) {
         let _ = self
             .state
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
                 (state != SUPERSEDED).then_some(CONFIRMED)
             });
     }

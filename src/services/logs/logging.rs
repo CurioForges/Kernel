@@ -834,7 +834,7 @@ impl KernelLogHub {
             return;
         };
         let mut reason = 2;
-        let reserved = self.pending_bytes.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |pending| {
+        let reserved = self.pending_bytes.try_update(Ordering::Relaxed, Ordering::Relaxed, |pending| {
             let Some(limit) = self.memory_limit.load(Ordering::Acquire).checked_sub(1) else {
                 reason = 3;
                 return None;
