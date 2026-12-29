@@ -1,13 +1,18 @@
 use crate::services::outbox;
 use crate::services::ports::{Forwarder, PortBinding, PrepareRelay};
 use crate::transactions::{Prepare, Publisher, TransactionError};
-use crate::diag::process_diagnostics::{ProcessDiagnostics, io_error};
+use crate::diag::process_diagnostics::ProcessDiagnostics;
+#[cfg(test)]
+use crate::diag::process_diagnostics::io_error;
 use job::DomainTree;
 use std::collections::HashMap;
-use std::net::{SocketAddr, TcpListener};
-use std::process::{Child, Command, ExitStatus, Stdio};
+#[cfg(test)]
+use std::net::SocketAddr;
+use std::net::TcpListener;
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,7 +22,6 @@ use serde_json::{Value, json};
 
 #[cfg(test)]
 use crate::core::protocol::KernelToDomainFrame;
-use crate::core::protocol::LogRecord;
 use crate::services::events::{Fact, ObjectState};
 use crate::router::KernelRouter;
 
@@ -29,6 +33,8 @@ pub(crate) mod job;
 mod linux_guard;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux_launcher;
+mod process;
+mod transport;
 #[cfg(test)]
 #[path = "../../tests/cases/lifecycle/transaction_cutover.rs"]
 mod transaction_cutover;
@@ -49,502 +55,21 @@ struct CutoverFixture {
     before_observation: Option<Box<dyn FnOnce() + Send>>,
 }
 
-pub(crate) fn configure_process_group(_command: &mut Command) {
-    #[cfg(unix)]
-    unsafe {
-        use std::os::unix::process::CommandExt;
-        _command.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-}
-
 use crate::supervisor::client::DomainPipeClient;
+use process::ManagedProcess;
+pub(crate) use process::configure_process_group;
+pub(crate) use transport::pump_frames;
+use transport::bind_process_endpoint;
+#[cfg(unix)]
+use transport::nonblocking;
+#[cfg(test)]
+use transport::{MAX_DIAGNOSTIC_LINE, pump_lines_lossy, write_frame};
+#[cfg(test)]
+use atelier_sdk::wire;
 pub use crate::supervisor::config::{
     DomainProcessSpec, DomainUpdateResult, SupervisorError,
 };
 
-#[cfg(unix)]
-unsafe extern "C" {
-    fn fcntl(fd: std::os::raw::c_int, cmd: std::os::raw::c_int, ...) -> std::os::raw::c_int;
-}
-
-#[cfg(unix)]
-fn nonblocking<T: std::os::fd::AsRawFd>(io: &T) -> std::io::Result<()> {
-    #[cfg(target_os = "macos")]
-    const NONBLOCK: i32 = 4;
-    #[cfg(not(target_os = "macos"))]
-    const NONBLOCK: i32 = 2048;
-    let fd = io.as_raw_fd();
-    let flags = unsafe { fcntl(fd, 3) };
-    if flags < 0 || unsafe { fcntl(fd, 4, flags | NONBLOCK) } < 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
-#[cfg(windows)]
-fn cancel_worker(handle: &thread::JoinHandle<()>) {
-    use std::os::windows::io::AsRawHandle;
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn CancelSynchronousIo(thread: *mut std::ffi::c_void) -> i32;
-    }
-    unsafe {
-        CancelSynchronousIo(handle.as_raw_handle());
-    }
-}
-fn bind_process_endpoint(path: &str, diagnostics: &ProcessDiagnostics) -> std::io::Result<crate::edge::endpoint::EndpointListener> {
-    crate::edge::endpoint::bind(path).inspect_err(|error| diagnostics.record_error("ipc_bind", error, true))
-}
-
-/// 在工作线程里接受端点并取出内核侧的一半（`in` 取写端、`out` 取读端）。
-/// accept 放在这里而不是 spawn 路径，避免「域没连上」阻塞 supervisor。
-///
-/// 必须能被 `stop` 打断：域在连接前就退出（例如 stop/restart 立刻 kill）时，
-/// 阻塞 accept 会让 `terminate()` 的 `worker.join()` 永远等下去。
-/// Unix 用非阻塞 listener 轮询；Windows 仍靠 `cancel_worker` 取消同步 accept。
-fn accept_stream(
-    mut listener: crate::edge::endpoint::EndpointListener,
-    stop: &AtomicBool,
-    drain: Option<&AtomicBool>,
-) -> std::io::Result<Option<crate::edge::endpoint::EndpointStream>> {
-    #[cfg(unix)]
-    listener.set_nonblocking(true)?;
-    loop {
-        if stop.load(Ordering::Acquire) {
-            return Ok(None);
-        }
-        match listener.accept() {
-            Ok(stream) => return Ok(Some(stream)),
-            #[cfg(windows)]
-            Err(error) if error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_OPERATION_ABORTED as i32)
-                && drain.is_some_and(|flag| flag.load(Ordering::Acquire)) =>
-            {
-                return Ok(None);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                if drain.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-                    return Ok(None);
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-fn accept_writer(
-    listener: crate::edge::endpoint::EndpointListener,
-    stop: &AtomicBool,
-) -> std::io::Result<Option<crate::edge::endpoint::EndpointWriter>> {
-    let Some(stream) = accept_stream(listener, stop, None)? else {
-        return Ok(None);
-    };
-    let (_reader, writer) = stream.into_split();
-    #[cfg(unix)]
-    writer.set_nonblocking(true)?;
-    Ok(Some(writer))
-}
-
-fn accept_reader(
-    listener: crate::edge::endpoint::EndpointListener,
-    stop: &AtomicBool,
-    drain: Option<&AtomicBool>,
-) -> std::io::Result<Option<crate::edge::endpoint::EndpointReader>> {
-    let Some(stream) = accept_stream(listener, stop, drain)? else {
-        return Ok(None);
-    };
-    let (reader, _writer) = stream.into_split();
-    #[cfg(unix)]
-    reader.set_nonblocking(true)?;
-    Ok(Some(reader))
-}
-
-use atelier_sdk::wire;
-#[cfg(unix)]
-use std::os::fd::AsRawFd as Pollable;
-#[cfg(windows)]
-use std::marker::Sized as Pollable;
-
-// Retain the stop-check interval, but resume as soon as the socket is ready.
-#[cfg(unix)]
-fn wait_ready(io: &impl Pollable, events: libc::c_short) -> std::io::Result<()> {
-    let mut pfd = libc::pollfd { fd: io.as_raw_fd(), events, revents: 0 };
-    // SAFETY: the borrowed descriptor stays open throughout this one-element poll.
-    if unsafe { libc::poll(&mut pfd, 1, 5) } < 0 {
-        let error = std::io::Error::last_os_error();
-        if error.kind() != std::io::ErrorKind::Interrupted { return Err(error); }
-    }
-    Ok(())
-}
-
-struct DomainReader<'a, R> {
-    input: R,
-    stop: &'a AtomicBool,
-    drain: Option<&'a AtomicBool>,
-    drained: usize,
-}
-
-impl<R: std::io::Read + Pollable> std::io::Read for DomainReader<'_, R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        while !self.stop.load(Ordering::Acquire) {
-            let result = self.input.read(buf);
-            let draining = self.drain.is_some_and(|flag| flag.load(Ordering::Acquire));
-            match result {
-                Ok(n) => {
-                    if draining {
-                        self.drained += n;
-                        if self.drained > FAILURE_DRAIN_BYTES {
-                            return Err(std::io::Error::other("IPC failure drain exceeds limit"));
-                        }
-                    }
-                    return Ok(n);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if draining {
-                        return Err(std::io::Error::other("domain transport ended after draining buffered frames"));
-                    }
-                    #[cfg(unix)]
-                    wait_ready(&self.input, libc::POLLIN)?;
-                    #[cfg(windows)]
-                    thread::sleep(Duration::from_millis(5));
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(0)
-    }
-}
-
-pub(crate) fn pump_frames(
-    input: impl std::io::Read + Pollable,
-    stop: &AtomicBool,
-    drain: Option<&AtomicBool>,
-    mut handle: impl FnMut(wire::Parts) -> std::io::Result<()>,
-) -> std::io::Result<()> {
-    let mut reader = DomainReader { input, stop, drain, drained: 0 };
-    while let Some(parts) = wire::read(&mut reader)? {
-        handle(parts)?;
-    }
-    Ok(())
-}
-
-const MAX_DIAGNOSTIC_LINE: usize = 16 * 1024 * 1024;
-const FAILURE_DRAIN_BYTES: usize = 16 * 1024 * 1024;
-
-/// Only stdout/stderr use lossy, bounded line decoding.
-fn pump_lines_lossy(
-    mut input: impl std::io::Read,
-    stop: &AtomicBool,
-    mut line: impl FnMut(&str),
-) -> std::io::Result<()> {
-    let mut bytes = Vec::new();
-    let mut chunk = [0u8; 8192];
-    while !stop.load(Ordering::Acquire) {
-        match input.read(&mut chunk) {
-            Ok(0) => {
-                if !bytes.is_empty() {
-                    line(&String::from_utf8_lossy(&bytes));
-                }
-                return Ok(());
-            }
-            Ok(n) => {
-                for part in chunk[..n].split_inclusive(|b| *b == b'\n') {
-                    if bytes.len() + part.len() > MAX_DIAGNOSTIC_LINE {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::InvalidData,
-                            "IPC/diagnostic frame exceeds limit",
-                        ));
-                    }
-                    bytes.extend_from_slice(part);
-                    if bytes.last() == Some(&b'\n') {
-                        let text = String::from_utf8_lossy(&bytes);
-                        line(&text);
-                        bytes.clear();
-                    }
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(5))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(())
-}
-fn write_frame<W: std::io::Write + Pollable>(
-    output: &mut W,
-    frame: &crate::core::packet::Packet,
-    stop: &AtomicBool,
-) -> std::io::Result<()> {
-    let prefix = wire::header(frame.envelope.len(), frame.body().len());
-    for bytes in [&prefix[..], frame.envelope.as_bytes(), frame.body().as_bytes()] {
-        write_section(output, bytes, stop)?;
-    }
-    output.flush()
-}
-
-fn write_section(output: &mut (impl std::io::Write + Pollable), bytes: &[u8], stop: &AtomicBool) -> std::io::Result<()> {
-    let mut offset = 0;
-    while offset < bytes.len() {
-        if stop.load(Ordering::Acquire) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "process stopping",
-            ));
-        }
-        match output.write(&bytes[offset..]) {
-            Ok(0) => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::WriteZero,
-                    "closed domain pipe",
-                ));
-            }
-            Ok(n) => offset += n,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                #[cfg(unix)]
-                wait_ready(output, libc::POLLOUT)?;
-                #[cfg(windows)]
-                thread::sleep(Duration::from_millis(5))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(())
-}
-/// One owner for Child and all its workers. Workers never hold this owner or Child.
-struct ManagedProcess {
-    instance_id: u64,
-    pid: u32,
-    child: Option<Child>,
-    /// 整棵进程树的边界。孙进程不会随 `Child::kill` 消失，也不会松开继承的输出管道。
-    tree: DomainTree,
-    diagnostics: Arc<ProcessDiagnostics>,
-    #[cfg(test)]
-    wait_failure: Option<std::io::Error>,
-    exit_status: Option<std::process::ExitStatus>,
-    cleanup_requested: Option<Arc<ProcessDiagnostics>>,
-    stop: Arc<AtomicBool>,
-    drain: Arc<AtomicBool>,
-    output: crate::services::outbox::PipeSender,
-    workers: Vec<thread::JoinHandle<()>>,
-    output_workers: Vec<thread::JoinHandle<()>>,
-    output_stop: Arc<AtomicBool>,
-    app_ready: Arc<AtomicBool>,
-    pending_assembly: Option<(DomainProcessSpec, bool)>,
-    bindings: Vec<(Arc<Forwarder>, SocketAddr)>,
-    ingress_active: bool,
-}
-
-struct ExitObservation {
-    child: Option<std::io::Result<Option<ExitStatus>>>,
-    output_failure: Option<String>,
-    tx_finished: bool,
-    rx_finished: bool,
-}
-
-impl ExitObservation {
-    fn should_drain(&self) -> bool {
-        !matches!(self.child, Some(Ok(None))) || self.tx_finished || self.output_failure.is_some()
-    }
-}
-
-impl ManagedProcess {
-    fn exited(&mut self) -> bool {
-        let exit = self.poll_exit();
-        self.apply_exit(exit)
-    }
-
-    fn poll_exit(&mut self) -> ExitObservation {
-        ExitObservation {
-            child: self.poll_child(),
-            output_failure: self.output.failure(),
-            tx_finished: self.workers.first().is_some_and(|w| w.is_finished()),
-            rx_finished: self.workers.get(1).is_some_and(|w| w.is_finished()),
-        }
-    }
-
-    fn apply_exit(&mut self, exit: ExitObservation) -> bool {
-        // Process exit and writer failure are not proof that the receive pipe is empty.
-        // Let its sole reader consume buffered frames before revoking this generation.
-        let should_drain = exit.should_drain();
-        self.observe_child(exit.child);
-        if let Some(reason) = &exit.output_failure {
-            self.diagnostics
-                .record_once("outbox", json!({"message":reason}), true);
-        }
-        if should_drain {
-            self.drain.store(true, Ordering::Release);
-        }
-        // The startup can fail before connecting its reader. No buffered
-        // frames can drain through a listener that is still waiting for it.
-        #[cfg(windows)]
-        if self.exit_status.is_some() && self.pending_assembly.is_some() && !self.diagnostics.rx_connected()
-            && let Some(worker) = self.workers.get(1)
-        {
-            cancel_worker(worker);
-        }
-        exit.rx_finished || self.workers.get(1).is_some_and(|w| w.is_finished())
-    }
-
-    fn observe_exit(&mut self) -> bool {
-        let child = self.poll_child();
-        self.observe_child(child)
-    }
-
-    fn poll_child(&mut self) -> Option<std::io::Result<Option<ExitStatus>>> {
-        if let Some(status) = self.exit_status {
-            return Some(Ok(Some(status)));
-        }
-        self.child.as_mut().map(|child| child.try_wait())
-    }
-
-    fn observe_child(&mut self, child: Option<std::io::Result<Option<ExitStatus>>>) -> bool {
-        if self.exit_status.is_some() {
-            return true;
-        }
-        #[cfg(target_os = "linux")]
-        if let Some(failure) = self.tree.guard_failure() {
-            self.diagnostics.record("process_group_guard", failure, true);
-        }
-        match child {
-            Some(Ok(Some(status))) => {
-                #[cfg(target_os = "linux")]
-                self.tree.release();
-                self.exit_status = Some(status);
-                if let Some(cleanup) = &self.cleanup_requested {
-                    cleanup.exit(status, true);
-                } else {
-                    self.diagnostics.exit(status, false);
-                }
-                true
-            }
-            Some(Ok(None)) => false,
-            Some(Err(error)) => {
-                #[cfg(target_os = "linux")]
-                self.tree.release();
-                self.diagnostics
-                    .record_once("child_poll", io_error(&error), true);
-                true
-            }
-            None => true,
-        }
-    }
-
-    fn terminate(&mut self) -> Option<std::io::Error> {
-        self.terminate_for(None)
-    }
-
-    fn terminate_for(&mut self, attempt: Option<&Arc<ProcessDiagnostics>>) -> Option<std::io::Error> {
-        let mut wait_error = None;
-        // Observe natural exit before any administrative kill; cleanup is not the cause.
-        self.observe_exit();
-        // 端点断开与进程退出不同步：域关闭端点后立刻 exit 时，上面这一次 `try_wait`
-        // 可能扑空，紧接着的 kill 就会把原始退出码顶成"被清理"。端点已断开（drain）
-        // 时给一个很短的窗口让子进程公布自己的退出码，避免诊断丢失真实死因。
-        if self.exit_status.is_none() && self.drain.load(Ordering::Acquire) {
-            let deadline = Instant::now() + std::time::Duration::from_millis(50);
-            while self.exit_status.is_none() && Instant::now() < deadline {
-                std::thread::sleep(std::time::Duration::from_millis(2));
-                self.observe_exit();
-            }
-        }
-        self.stop.store(true, Ordering::Release);
-        self.output.close();
-        #[cfg(windows)]
-        for worker in &self.workers {
-            cancel_worker(worker);
-        }
-        let diagnostics = attempt.unwrap_or(&self.diagnostics);
-        if let Some(child) = self.child.as_mut() {
-            let cleanup = self.exit_status.is_none();
-            if cleanup {
-                self.cleanup_requested.get_or_insert_with(|| diagnostics.clone());
-                diagnostics
-                    .record("cleanup_requested", json!({"action":"terminate_tree"}), false);
-                // 先拆整棵树：孙进程继承着 stdout/stderr 写端，只杀直系子进程的话
-                // 下面的 worker.join() 会永远等不到 EOF，停了域却停不下来。
-                if let Err(error) = self.tree.terminate() {
-                    diagnostics.record_error("tree_terminate", &error, false);
-                }
-                #[cfg(not(target_os = "linux"))]
-                if let Err(error) = child.kill() {
-                    diagnostics
-                        .record("child_kill", io_error(&error), false);
-                }
-            }
-            loop {
-                #[cfg(test)]
-                let result = self.wait_failure.take().map_or_else(|| child.wait(), Err);
-                #[cfg(not(test))]
-                let result = child.wait();
-                match result {
-                    Ok(status) => {
-                        self.exit_status = Some(status);
-                        if cleanup && let Some(owner) = &self.cleanup_requested {
-                            owner.exit(status, true);
-                        }
-                        self.child = None;
-                        #[cfg(windows)]
-                        self.tree.release();
-                        break;
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(error) => {
-                        diagnostics
-                            .record_error("child_wait", &error, attempt.is_some());
-                        wait_error = Some(error);
-                        break; // Preserve ownership for the supervisor's next cleanup attempt.
-                    }
-                }
-            }
-        }
-        for worker in self.workers.drain(..) {
-            if let Some(message) = join_worker_bounded(worker, self.pid) {
-                diagnostics
-                    .record("worker_join", json!({"message": message}), false);
-            }
-        }
-        // Log readers reach EOF after the child/tree exits. They do not share the
-        // transport stop signal, which would discard output already in their pipes.
-        for worker in self.output_workers.drain(..) {
-            if let Some(message) = join_worker_bounded(worker, self.pid) {
-                self.output_stop.store(true, Ordering::Release);
-                diagnostics.record("worker_join", json!({"message": message}), false);
-            }
-        }
-        wait_error
-    }
-}
-/// 有界 join：进程树拆掉后管道理应很快 EOF，但万一还有别处继承的句柄，
-/// 也不允许把「停域」永久卡死——超时只记录，线程留到句柄关闭时自然结束。
-fn join_worker_bounded(worker: thread::JoinHandle<()>, pid: u32) -> Option<&'static str> {
-    let (done, wait) = mpsc::channel();
-    let _ = thread::Builder::new()
-        .name(format!("kernel-join-{pid}"))
-        .spawn(move || {
-            let panicked = worker.join().is_err();
-            let _ = done.send(panicked);
-        });
-    match wait.recv_timeout(Duration::from_secs(5)) {
-        Ok(true) => Some("worker panicked"),
-        Ok(false) => None,
-        Err(_) => Some("worker did not finish after tree termination"),
-    }
-}
-
-impl Drop for ManagedProcess {
-    fn drop(&mut self) {
-        self.terminate();
-    }
-}
 pub(crate) struct DomainState {
     spec: DomainProcessSpec,
     assembled: bool,
@@ -877,27 +402,7 @@ impl DomainSupervisorInner {
             self.router.attach_domain_pipe(id, sender.clone())
         };
         diagnostics.bind(pid, generation);
-        let mut process = ManagedProcess {
-            instance_id: generation,
-            pid,
-            child: Some(child),
-            tree,
-            diagnostics: diagnostics.clone(),
-            #[cfg(test)]
-            wait_failure: None,
-            exit_status: None,
-            cleanup_requested: None,
-            stop: Arc::new(AtomicBool::new(false)),
-            drain: Arc::new(AtomicBool::new(false)),
-            output: sender,
-            workers: Vec::new(),
-            output_workers: Vec::new(),
-            output_stop: Arc::new(AtomicBool::new(false)),
-            app_ready: Arc::new(AtomicBool::new(false)),
-            pending_assembly: None,
-            bindings,
-            ingress_active: false,
-        };
+        let mut process = ManagedProcess::new(generation, pid, child, tree, diagnostics.clone(), sender, bindings);
         let result = (|| -> std::io::Result<()> {
             #[cfg(unix)]
             {
@@ -908,60 +413,9 @@ impl DomainSupervisorInner {
                     nonblocking(io)?;
                 }
             }
-            let stop = process.stop.clone();
-            let drain = process.drain.clone();
-            let diagnostics = process.diagnostics.clone();
-            let output = process.output.clone();
-            let delivery_router = Arc::downgrade(&self.router);
-            process.workers.push(
-                thread::Builder::new()
-                    .name(format!("kernel-tx-{id}-{generation}"))
-                    .spawn(move || {
-                        let mut tx = match accept_writer(in_listener, &stop) {
-                            Ok(Some(writer)) => writer,
-                            Ok(None) => return,
-                            Err(error) => {
-                                if !stop.load(Ordering::Acquire) {
-                                    diagnostics.record("tx_accept", io_error(&error), true);
-                                }
-                                drain.store(true, Ordering::Release);
-                                return;
-                            }
-                        };
-                        diagnostics.connected(true);
-                        while !stop.load(Ordering::Acquire) {
-                            match inbox.recv_packet(Duration::from_millis(50)) {
-                                Ok(frame) => {
-                                    let send = delivery_router.upgrade()
-                                        .is_some_and(|router| router.delivery_is_live(&frame.frame));
-                                    if send && let Err(error) = write_frame(&mut tx, &frame, &stop) {
-                                        if !stop.load(Ordering::Acquire) {
-                                            diagnostics.record("tx_write", io_error(&error), true);
-                                        }
-                                        break;
-                                    }
-                                    if let Err(error) = inbox.acknowledge() {
-                                        diagnostics.record("tx_acknowledge", json!({"message":error.0}), true);
-                                        break;
-                                    }
-                                }
-                                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                                Err(_) => {
-                                    if !stop.load(Ordering::Acquire) {
-                                        diagnostics.record_once("outbox", json!({"message":output.failure().unwrap_or_else(|| "output queue disconnected".into())}), true);
-                                    }
-                                    break;
-                                }
-                            }
-                        }
-                        if !stop.load(Ordering::Acquire) {
-                            drain.store(true, Ordering::Release);
-                        }
-                    })?,
-            );
+            process.start_transmit(id, in_listener, inbox, Arc::downgrade(&self.router))?;
             let diagnostics = process.diagnostics.clone();
             let weak = Arc::downgrade(&self.router);
-            let stop = process.stop.clone();
             let domain = id.clone();
             let drain = process.drain.clone();
             let app_ready = process.app_ready.clone();
@@ -995,160 +449,68 @@ impl DomainSupervisorInner {
             if notify_assembly {
                 self.router.on_candidate_registered(id, generation, schedule_assembly.clone());
             }
-            process.workers.push(
-                thread::Builder::new()
-                    .name(format!("kernel-rx-{id}-{generation}"))
-                    .spawn(move || {
-                        let rx = match accept_reader(out_listener, &stop, notify_assembly.then_some(drain.as_ref())) {
-                            Ok(Some(reader)) => reader,
-                            Ok(None) => return,
-                            Err(error) => {
-                                if !stop.load(Ordering::Acquire) {
-                                    diagnostics.record("rx_accept", io_error(&error), true);
-                                }
-                                drain.store(true, Ordering::Release);
-                                return;
-                            }
-                        };
-                        diagnostics.connected(false);
-                        let result = pump_frames(rx, &stop, Some(&drain), |parts| {
-                            let size = parts.envelope.len();
-                            let (frame, payload) = crate::core::packet::inbound(parts)?;
-                            if let crate::DomainToKernelFrame::Ready { ref error, ref storage_associations } = frame {
-                                if size >= 8192 && (storage_associations.as_ref().is_none()
-                                    || error.as_deref().is_some()) {
+            process.start_receive(
+                out_listener,
+                notify_assembly,
+                domain,
+                weak,
+                move |parts, domain, weak, diagnostics, drain| {
+                    let size = parts.envelope.len();
+                    let (frame, payload) = crate::core::packet::inbound(parts)?;
+                    if let crate::DomainToKernelFrame::Ready { ref error, ref storage_associations } = frame {
+                        if size >= 8192 && (storage_associations.as_ref().is_none()
+                            || error.as_deref().is_some()) {
+                            return Ok(());
+                        }
+                        if let Some(error)=error.as_deref() {
+                            diagnostics.record("application_startup",json!({"message":error}),true);
+                            drain.store(true,Ordering::Release);
+                        } else if !app_ready.load(Ordering::Acquire) {
+                            let declaration = if size <= 256 * 1024 {
+                                storage_associations.as_ref()
+                            } else {
+                                Some(&Value::Bool(false))
+                            };
+                            let has_declaration = declaration.is_some();
+                            if !has_declaration {
+                                app_ready.store(true, Ordering::Release);
+                                // A managed handoff treats an empty candidate slot as omission.
+                                if candidate && declaration.is_none() {
+                                    schedule_assembly();
                                     return Ok(());
                                 }
-                                if let Some(error)=error.as_deref() {
-                                    diagnostics.record("application_startup",json!({"message":error}),true);
-                                    drain.store(true,Ordering::Release);
-                                } else if !app_ready.load(Ordering::Acquire) {
-                                    let declaration = if size <= 256 * 1024 {
-                                        storage_associations.as_ref()
-                                    } else {
-                                        Some(&Value::Bool(false))
-                                    };
-                                    let has_declaration = declaration.is_some();
-                                    if !has_declaration {
-                                        app_ready.store(true, Ordering::Release);
-                                        // A managed handoff treats an empty candidate slot as omission.
-                                        if candidate && declaration.is_none() {
-                                            schedule_assembly();
-                                            return Ok(());
-                                        }
-                                    }
-                                    let Some(router) = weak.upgrade() else {
-                                        app_ready.store(true, Ordering::Release);
-                                        return Ok(());
-                                    };
-                                    let prepared = router.stage_association_declaration(&domain, generation, declaration);
-                                    if has_declaration {
-                                        app_ready.store(true, Ordering::Release);
-                                    }
-                                    if let Some(prepared) = prepared {
-                                        let weak = Arc::downgrade(&router);
-                                        let owner = domain.clone();
-                                        let attempt = prepared.clone();
-                                        if thread::Builder::new().name(format!("kernel-bindings-{domain}-{generation}"))
-                                            .spawn(move || {
-                                                if let Some(router) = weak.upgrade() {
-                                                    router.confirm_association_declaration(&owner, generation, &attempt);
-                                                }
-                                            }).is_err() {
-                                            prepared.confirm();
-                                            router.association_worker_failed(&domain, generation);
-                                        }
-                                    }
-                                    schedule_assembly();
-                                }
-                            } else if let Some(router) = weak.upgrade() {
-                                router.handle_packet_for_instance(&domain, generation, frame, payload);
                             }
-                            Ok(())
-                        });
-                        if !stop.load(Ordering::Acquire) {
-                            drain.store(true, Ordering::Release);
-                            // Only the synthesized drain marker is secondary; retain real
-                            // read/decoding errors even when a concurrent drain has begun.
-                            let draining = matches!(&result, Err(error) if error.to_string() == "domain transport ended after draining buffered frames");
-                            let details = match &result {
-                                Ok(()) => json!({"eof":true,"draining":draining}),
-                                Err(error) => io_error(error),
+                            let Some(router) = weak.upgrade() else {
+                                app_ready.store(true, Ordering::Release);
+                                return Ok(());
                             };
-                            diagnostics.record(
-                                if draining { "rx_drain" } else { "rx_read" },
-                                details,
-                                !draining,
-                            );
-                            if let Some(router) = weak.upgrade() {
-                                router.mark_domain_faulted_for_instance(
-                                    &domain,
-                                    Some(generation),
-                                    &format!("domain IPC closed: {result:?}"),
-                                );
+                            let prepared = router.stage_association_declaration(domain, generation, declaration);
+                            if has_declaration {
+                                app_ready.store(true, Ordering::Release);
                             }
-                        }
-                    })?,
-            );
-            for (label, input) in [
-                (
-                    "stdout",
-                    stdout.map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-                ),
-                (
-                    "stderr",
-                    stderr.map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-                ),
-            ] {
-                if let Some(input) = input {
-                    let weak = Arc::downgrade(&self.router);
-                    let stop = process.output_stop.clone();
-                    let domain = id.clone();
-                    let diagnostics = process.diagnostics.clone();
-                    process.output_workers.push(
-                        thread::Builder::new()
-                            .name(format!("kernel-{label}-{id}-{generation}"))
-                            .spawn(move || {
-                                let result = pump_lines_lossy(input, &stop, |text| {
-                                    let text = text.trim_end();
-
-                                    if let Some(router) = weak.upgrade() {
-                                        router.logger().reinject_from(
-                                            LogRecord {
-                                                source_domain: Some(domain.clone()),
-                                                component: domain.clone(),
-                                                layer: "SUBPROCESS".into(),
-                                                level: if label == "stderr" {
-                                                    "WARNING"
-                                                } else {
-                                                    "INFO"
-                                                }
-                                                .into(),
-                                                message: text.into(),
-                                                lifecycle: Some(diagnostics.lifecycle(label)),
-                                                ..LogRecord::default()
-                                            },
-                                            Some(generation),
-                                        );
-                                    }
-                                });
-                                if let Err(error) = result {
-                                    if !stop.load(Ordering::Acquire) {
-                                        diagnostics.record(
-                                            if label == "stderr" {
-                                                "stderr_read"
-                                            } else {
-                                                "stdout_read"
-                                            },
-                                            io_error(&error),
-                                            false,
-                                        );
-                                    }
+                            if let Some(prepared) = prepared {
+                                let weak = Arc::downgrade(&router);
+                                let owner = domain.to_owned();
+                                let attempt = prepared.clone();
+                                if thread::Builder::new().name(format!("kernel-bindings-{domain}-{generation}"))
+                                    .spawn(move || {
+                                        if let Some(router) = weak.upgrade() {
+                                            router.confirm_association_declaration(&owner, generation, &attempt);
+                                        }
+                                    }).is_err() {
+                                    prepared.confirm();
+                                    router.association_worker_failed(domain, generation);
                                 }
-                            })?,
-                    );
-                }
-            }
+                            }
+                            schedule_assembly();
+                        }
+                    } else if let Some(router) = weak.upgrade() {
+                        router.handle_packet_for_instance(domain, generation, frame, payload);
+                    }
+                    Ok(())
+                },
+            )?;
+            process.start_diagnostic_workers(id, stdout, stderr, &self.router)?;
             Ok(())
         })();
         if let Err(source) = result {
@@ -2369,26 +1731,17 @@ mod exit_drain_regression {
         });
         child.wait().unwrap(); // OS exit is certain, while all receipts remain unread.
         let (output, _inbox) = outbox::channel(k.ledger().db_conn.as_ref().unwrap().clone());
-        let mut process = ManagedProcess {
-            instance_id: 1,
+        let mut process = ManagedProcess::new(
+            1,
             pid,
-            child: Some(child),
-            tree: DomainTree::detached(pid),
-            diagnostics: Arc::new(ProcessDiagnostics::new("probe", pid, 1)),
-            wait_failure: None,
-            exit_status: None,
-            cleanup_requested: None,
-            stop,
-            drain: Arc::new(AtomicBool::new(false)),
+            child,
+            DomainTree::detached(pid),
+            Arc::new(ProcessDiagnostics::new("probe", pid, 1)),
             output,
-            workers: vec![thread::spawn(|| {}), rx],
-            output_workers: Vec::new(),
-            output_stop: Arc::new(AtomicBool::new(false)),
-            app_ready: Arc::new(AtomicBool::new(false)),
-            pending_assembly: None,
-            bindings: Vec::new(),
-            ingress_active: false,
-        };
+            Vec::new(),
+        );
+        process.stop = stop;
+        process.workers = vec![thread::spawn(|| {}), rx];
         let premature = process.exited();
         release.send(()).unwrap(); // Always release before assertion, including on the old code.
         let deadline = Instant::now() + Duration::from_secs(2);
