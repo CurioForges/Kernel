@@ -1129,7 +1129,16 @@ fn discovery_cli_projects_the_same_contracts_offline_and_through_control() {
     });
     contract["messages"][0]["example"]["params"] = json!({"limit":5});
     contract["messages"][0]["example"]["data"] = json!("fixture");
-    worker.register_handlers(&[contract.clone()]);
+    let registration = worker.register_handlers(std::slice::from_ref(&contract));
+    loop {
+        if let atelier_kernel::KernelToDomainFrame::Receipt(receipt) =
+            worker.recv_frame_timeout(Duration::from_secs(5)).unwrap()
+            && receipt.message_id == registration && receipt.status.is_terminal()
+        {
+            assert_eq!(receipt.status, atelier_kernel::ContractStatus::Completed);
+            break;
+        }
+    }
 
     let text = cli(&["--target", "schema_fixture.read"], Some(token));
     assert!(text.status.success());
