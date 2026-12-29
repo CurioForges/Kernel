@@ -970,9 +970,12 @@ class AtelierDomain:
                 try:
                     handle = open(meta["physical_path"], "rb+")
                 except OSError as error:
-                    reason = (f"open object owner={meta['owner']!r}, virtual_path={meta['virtual_path']!r}, "
-                              f"physical_path={meta['physical_path']!r} in mode 'rb+': {error!r}")
-                    raise DomainExecutionFailed({"error": "handler_exception", "reason": reason}) from error
+                    error.strerror = (
+                        f"open object owner={meta['owner']!r}, virtual_path={meta['virtual_path']!r}, "
+                        f"physical_path={meta['physical_path']!r} in mode 'rb+': "
+                        f"{type(error).__name__}: {error.strerror}"
+                    )
+                    raise
                 return self._attach(handle, meta)
             return {key: await self._decode_files(item) for key, item in value.items()}
         if isinstance(value, list):
