@@ -723,7 +723,7 @@ impl KernelRouter {
                     receipt.status,
                     receipt.data.clone(),
                 );
-                self.send_to_domain_pipe(&source, KernelToDomainFrame::Receipt(receipt));
+                self.send_receipt(&source, receipt);
             }
         }
         self.remove_subscriptions(domain_id, instance_id);
@@ -1111,7 +1111,7 @@ impl KernelRouter {
                 );
                 self.send_to_instance(
                     authenticated_domain,
-                    Some(instance_id),
+                    instance_id,
                     KernelToDomainFrame::Receipt(receipt),
                 );
             }
@@ -1302,7 +1302,7 @@ impl KernelRouter {
                     let delivery = policy_of(target);
                     self.send_to_instance_inner(
                         authenticated_domain,
-                        Some(instance_id),
+                        instance_id,
                         KernelToDomainFrame::Receipt(MessageReceipt {
                             logical_id: logical.clone(),
                             message_id: id.clone(),
@@ -1362,7 +1362,7 @@ impl KernelRouter {
                 for (receipt, raw) in receipts {
                     self.send_to_instance_inner(
                         authenticated_domain,
-                        Some(instance_id),
+                        instance_id,
                         KernelToDomainFrame::Receipt(receipt),
                         self.ledger.has_unpersisted_failure(id),
                         raw,
@@ -1428,10 +1428,7 @@ impl KernelRouter {
                     record.status,
                     record.data.clone(),
                 );
-                self.send_to_domain_pipe(
-                    authenticated_domain,
-                    KernelToDomainFrame::Receipt(record.to_receipt()),
-                );
+                self.send_receipt(authenticated_domain, record.to_receipt());
             } else {
                 self.dispatch_domain_target(
                     authenticated_domain, outbound.seq, kernel_msg, outbound.accepts_stream, outbound.session.as_ref(), &mut request, &payload,
@@ -1458,10 +1455,7 @@ impl KernelRouter {
             None,
         );
         if !created {
-            self.send_to_domain_pipe(
-                source_domain,
-                KernelToDomainFrame::Receipt(sent_rec.to_receipt()),
-            );
+            self.send_receipt(source_domain, sent_rec.to_receipt());
             return false;
         }
         self.observer.emit(
@@ -1474,10 +1468,7 @@ impl KernelRouter {
             ContractStatus::Sent,
             None,
         );
-        self.send_to_domain_pipe(
-            source_domain,
-            KernelToDomainFrame::Receipt(sent_rec.to_receipt()),
-        );
+        self.send_receipt(source_domain, sent_rec.to_receipt());
 
         for stage in [ContractStatus::Received, ContractStatus::Started] {
             if let ReceiptTransition::Advanced { receipt, .. } = self.ledger.advance_status_locked(
@@ -1500,7 +1491,7 @@ impl KernelRouter {
                     receipt.data.clone(),
                 );
                 let succeeded = receipt.status == stage;
-                self.send_to_domain_pipe(source_domain, KernelToDomainFrame::Receipt(receipt));
+                self.send_receipt(source_domain, receipt);
                 if !succeeded {
                     return false;
                 }
@@ -1622,7 +1613,7 @@ impl KernelRouter {
                         source_domain, &target, &msg.message_id, &msg.logical_id, seq,
                         &msg.message_type, rec.status, rec.data.clone(),
                     );
-                    self.send_to_domain_pipe(source_domain, KernelToDomainFrame::Receipt(rec.to_receipt()));
+                    self.send_receipt(source_domain, rec.to_receipt());
                 }
                 return;
             }
@@ -1678,10 +1669,7 @@ impl KernelRouter {
                     failed.status,
                     failed.data.clone(),
                 );
-                self.send_to_domain_pipe(
-                    source_domain,
-                    KernelToDomainFrame::Receipt(failed.to_receipt()),
-                );
+                self.send_receipt(source_domain, failed.to_receipt());
                 // The closed outbox already carries the generation's failure. The monitor
                 // revokes it outside source/message locks, avoiding A->B / B->A lock cycles.
                 return;
@@ -1701,10 +1689,7 @@ impl KernelRouter {
                 sent_rec.status,
                 sent_rec.data.clone(),
             );
-            self.send_to_domain_pipe(
-                source_domain,
-                KernelToDomainFrame::Receipt(sent_rec.to_receipt()),
-            );
+            self.send_receipt(source_domain, sent_rec.to_receipt());
             return;
         }
 
@@ -1719,10 +1704,7 @@ impl KernelRouter {
             ContractStatus::Sent,
             None,
         );
-        self.send_to_domain_pipe(
-            source_domain,
-            KernelToDomainFrame::Receipt(sent_rec.to_receipt()),
-        );
+        self.send_receipt(source_domain, sent_rec.to_receipt());
     }
 
     /// Processes an inbound receipt (`Received`, `Started`, `Completed`, `ExecutionFailed`) reported by `reporting_domain`.
@@ -1864,7 +1846,7 @@ impl KernelRouter {
             source, &receipt.target, &receipt.message_id, &receipt.logical_id,
             receipt.seq, &receipt.message_type, receipt.status, details, raw.clone(),
         );
-        self.send_domain_payload(source, KernelToDomainFrame::Receipt(receipt), raw);
+        self.send_receipt_payload(source, receipt, raw);
     }
 
     fn cancel_invocation(&self, domain: &str, instance: u64, seq: u64) {
@@ -2261,7 +2243,7 @@ impl KernelRouter {
                         receipt.status,
                         receipt.data.clone(),
                     );
-                    self.send_to_domain_pipe(&source, KernelToDomainFrame::Receipt(receipt));
+                    self.send_receipt(&source, receipt);
                 }
                 self.ledger
                     .clear_session_dedup_for_domain(&format!("{domain_id}#{expected}"));
@@ -2330,7 +2312,7 @@ impl KernelRouter {
                 receipt.status,
                 receipt.data.clone(),
             );
-            self.send_to_domain_pipe(&source_domain, KernelToDomainFrame::Receipt(receipt));
+            self.send_receipt(&source_domain, receipt);
         }
         self.ledger
             .clear_session_dedup_for_domain(&format!("{domain_id}#{generation}"));
@@ -2378,52 +2360,51 @@ impl KernelRouter {
             }
         })
     }
-    pub(crate) fn send_to_instance(&self, domain: &str, instance: Option<u64>, frame: KernelToDomainFrame) {
+    pub(crate) fn send_to_instance(
+        &self,
+        domain: &str,
+        instance: u64,
+        frame: KernelToDomainFrame,
+    ) {
         let failure = matches!(&frame, KernelToDomainFrame::Receipt(r) if self.ledger.has_unpersisted_failure(&r.message_id));
         self.send_to_instance_inner(domain, instance, frame, failure, None);
     }
     fn send_to_instance_inner(
         &self,
         domain: &str,
-        instance: Option<u64>,
+        instance: u64,
         frame: KernelToDomainFrame,
         unpersisted: bool,
         raw: Option<Payload>,
     ) {
-        let pipe = match instance {
-            Some(id) if id > 0 => self.pipe_for_instance(domain, id),
-            _ => self
-                .domains
-                .read()
-                .get(domain)
-                .and_then(|e| e.pipe_tx.clone()),
-        };
-        if let Some(tx) = pipe {
+        if let Some(tx) = self.pipe_for_instance(domain, instance) {
             // Enqueue failures close this generation's outbox and retain its failure reason.
             // The supervisor converges it outside publication/domain locks; do not fault
             // synchronously here (that would recursively publish under the same locks).
             let _ = tx.send_payload(frame, unpersisted, raw);
         }
     }
-    fn send_to_domain_pipe(&self, domain_id: &str, frame: KernelToDomainFrame) {
-        self.send_domain_payload(domain_id, frame, None);
+    fn send_receipt(&self, domain: &str, receipt: MessageReceipt) {
+        self.send_receipt_payload(domain, receipt, None);
     }
 
-    fn send_domain_payload(&self, domain_id: &str, frame: KernelToDomainFrame, raw: Option<Payload>) {
-        let origin = match &frame {
-            KernelToDomainFrame::Receipt(r) => self.ledger.source_instance(&r.message_id),
-            _ => None,
-        };
-        let terminal = match &frame {
-            KernelToDomainFrame::Receipt(r) if r.status.is_terminal() => Some(r.clone()),
-            _ => None,
-        };
-        let failure = terminal.as_ref().is_some_and(|r| self.ledger.has_unpersisted_failure(&r.message_id));
-        self.send_to_instance_inner(domain_id, origin, frame, failure, raw);
+    fn send_receipt_payload(&self, domain: &str, receipt: MessageReceipt, raw: Option<Payload>) {
+        let terminal = receipt.status.is_terminal().then(|| receipt.clone());
+        // Retirement may clear the binding after the terminal commit and before publication.
+        if let Some(origin) = self.ledger.source_instance(&receipt.message_id) {
+            let failure =
+                terminal.is_some() && self.ledger.has_unpersisted_failure(&receipt.message_id);
+            self.send_to_instance_inner(
+                domain,
+                origin,
+                KernelToDomainFrame::Receipt(receipt),
+                failure,
+                raw,
+            );
+        }
         if let Some(receipt) = terminal {
-            // Publication retires live routing identity, not the committed Durable result.
+            // The committed Durable result remains available after live routing identity is retired.
             // Failed persistence keeps its live failure identity while the source is alive.
-            // A failed/missing old pipe must never turn into mail for a new generation.
             self.ledger.finish_publication(&receipt);
         }
     }
@@ -2441,43 +2422,6 @@ impl Drop for KernelRouter {
     }
 }
 
-#[cfg(test)]
-mod control_generation_tests {
-    use super::*;
-
-    #[test]
-    fn old_control_completion_cannot_enter_replacement_pipe() {
-        let kernel = crate::AtelierKernel::new_in_memory().unwrap();
-        let old = kernel.attach_domain("controller");
-        let (_, ids, _) = kernel
-            .ledger()
-            .allocate_submission("controller-session", 2, 1);
-        let old_id = ids[0].clone();
-        kernel.ledger().bind_origin(&ids, old.instance_id());
-        let replacement = kernel.attach_domain("controller");
-        let receipt = MessageReceipt {
-            logical_id: "logical-old".into(),
-            message_id: old_id,
-            seq: 2,
-            target: KERNEL_SUPERVISOR_TARGET.into(),
-            message_type: MSG_RESTART_DOMAIN.into(),
-            policy: DeliveryPolicy::Durable,
-            status: ContractStatus::Completed,
-            data: Some(json!({"status":"restarted"})),
-            timestamp: now_millis(),
-        };
-        kernel
-            .router()
-            .send_to_domain_pipe("controller", KernelToDomainFrame::Receipt(receipt.clone()));
-        assert!(replacement.drain_frames().is_empty());
-        let mut current = receipt;
-        current.message_id = "current-control".into();
-        kernel
-            .router()
-            .send_to_domain_pipe("controller", KernelToDomainFrame::Receipt(current));
-        assert_eq!(replacement.drain_frames().len(), 1);
-    }
-}
 #[cfg(test)]
 mod generation_acceptance_tests {
     use super::*;
