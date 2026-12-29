@@ -18,19 +18,13 @@ Use it when one host runs multiple independently evolving business domains, espe
 
 ## Quickstart
 
-[Download v0.0.9](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9) for Windows x64, Linux x64, Linux ARM64 or macOS ARM64. The files are public; no GitHub or Gitea token is required. Follow the [quickstart](docs/current/operations/QUICKSTART.md) to verify SHA-256, install the bundled Python SDK and verify handler registration and optionally run a real message round trip. The quickstart also covers building from source with `cargo build --locked --release`.
+[Download v0.0.9](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9) for Windows x64, Linux x64, Linux ARM64 or macOS ARM64. The files are public; no GitHub or Gitea token is required. Follow the [quickstart](docs/versions/v0.0.9/README.md) to verify SHA-256, install the bundled Python SDK and verify handler registration and optionally run a real message round trip. The quickstart also covers building from source with `cargo build --locked --release`.
 
 Maintainers: [Gitea and GitHub release entry points](docs/current/operations/GITHUB_DISTRIBUTION.md#manual-release-entry-points) are manual; merges and tag mirroring do not start a formal release.
 
-## SDKs
+## Native client
 
-| Language | Release artifact | Guide |
-| --- | --- | --- |
-| Python | `atelier_sdk-<version>-py3-none-any.whl` | [Python SDK](docs/current/sdk/python.md) |
-| Node.js | `atelier-sdk-<version>.tgz` | [Node.js SDK](docs/current/sdk/nodejs.md) |
-| Rust | `atelier-sdk-<version>.crate` | [Rust SDK](docs/current/sdk/rust.md) |
-
-Use the SDK released with your kernel. The [SDK contract](docs/current/protocol/SDK_CONTRACT.md) is the shared reference; language-specific differences, such as Rust's explicit virtual-file APIs, are documented in the SDK guides.
+The development build includes one Rust client library. Python, Node.js, C, Go and Rust domains call its [C ABI](docs/current/protocol/CLIENT_ABI.md) from independent processes. See the [quickstart](docs/current/operations/QUICKSTART.md) and [message contract](docs/current/protocol/SDK_CONTRACT.md). Use versioned instructions for older releases.
 
 ## Built with Atelier Kernel
 
@@ -42,4 +36,4 @@ Use the SDK released with your kernel. The [SDK contract](docs/current/protocol/
 
 The [Constitution](docs/current/architecture/CONSTITUTION.md) is authoritative: C1–C4 define core contracts, M1–M7 are checked by `--check`, and B1–B6 guide behavior. Start at the [architecture map](docs/current/architecture/ARCHITECTURE.md) or [documentation index](docs/INDEX.md). Read [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), the [Code of Conduct](CODE_OF_CONDUCT.md), and the [Changelog](CHANGELOG.md) for project policies and release history.
 
-Atelier Kernel and the three SDKs are licensed under [MIT](LICENSE). Third-party dependencies retain their original terms; see [Third-party notices](THIRD_PARTY_NOTICES.md).
+Atelier Kernel and the native client are licensed under [MIT](LICENSE). Third-party dependencies retain their original terms; see [Third-party notices](THIRD_PARTY_NOTICES.md).

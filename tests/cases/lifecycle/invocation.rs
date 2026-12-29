@@ -104,7 +104,7 @@ impl Host {
                 "args": args,
                 "auto_restart": false,
                 "env": {
-                    "PYTHONPATH": Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python")
+                    "PYTHONPATH": Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ffi/python")
                 }
         });
         let pipe = format!("invoke-{}", uuid::Uuid::new_v4().simple());

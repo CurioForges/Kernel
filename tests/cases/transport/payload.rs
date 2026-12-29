@@ -3,7 +3,7 @@ use crate::core::packet::{Packet, Payload, inbound};
 use crate::{
     AtelierKernel, ContractStatus as Status, DomainPipeClient, KernelToDomainFrame as Frame,
 };
-use atelier_sdk::wire;
+use atelier_client::wire;
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,

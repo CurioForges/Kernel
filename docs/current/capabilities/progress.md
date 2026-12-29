@@ -2,18 +2,13 @@
 
 进度是**瞬态日志的一种形态**，不是独立 API：用 `logger` 的多状态字段表达。
 
-```python
-# 进行中
-domain.logger.info("正在下载分片 1/2", ephemeral=True, key=f"dl_{order_id}", frac=0.50)
+通过 `atelier_call` 发送 `log`。以下依次是进度更新、完成和失败示例，后两种终态按实际结果选其一。
 
-# 完成（等价于 done=True）
-domain.logger.info("分片下载完成", ephemeral=True, key=f"dl_{order_id}", frac=1.0, done=True)
-
-# 显式失败 —— UI 才能区分"还没跑完"和"失败了"
-domain.logger.info("下载失败", ephemeral=True, key=f"dl_{order_id}", state="failed")
+```json
+{"op":"log","level":"info","message":"正在下载分片 1/2","fields":{"ephemeral":true,"key":"dl_42","frac":0.5}}
+{"op":"log","level":"info","message":"分片下载完成","fields":{"ephemeral":true,"key":"dl_42","frac":1.0,"done":true}}
+{"op":"log","level":"info","message":"下载失败","fields":{"ephemeral":true,"key":"dl_42","state":"failed"}}
 ```
-
-Node 端字段名相同，作为 options 传入：`domain.logger.info(msg, { ephemeral: true, key, frac, state })`。
 
 ## 语义
 

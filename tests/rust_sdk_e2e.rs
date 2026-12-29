@@ -26,9 +26,9 @@ fn call(client:&DomainPipeClient,target:&str,data:Value)->atelier_kernel::Messag
 #[test]
 #[ignore="requires built Rust SDK example and Python/Node runtimes; invoked by Rust SDK CI"]
 fn rust_python_node_roundtrip(){
-    let sdk=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("sdk");
-    let executable=sdk.join("rust/target/debug/examples").join(if cfg!(windows){"domain.exe"}else{"domain"});
-    assert!(executable.is_file(),"build sdk/rust example first: {}",executable.display());
+    let sdk=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/ffi");
+    let executable=sdk.join("../../target/debug/examples").join(if cfg!(windows){"domain.exe"}else{"domain"});
+    assert!(executable.is_file(),"build client example first: {}",executable.display());
     let tmp=std::env::temp_dir().join(format!("rust-sdk-e2e-{}",uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&tmp).unwrap();
     let db=tmp.join("kernel.db");
@@ -403,7 +403,7 @@ fn rust_managed_ports_ready_and_failed_update(){
         s.write_all(b"ping\n").unwrap();let mut got=String::new();BufReader::new(s.try_clone().unwrap()).read_line(&mut got).unwrap();got.trim().into()
     }
     let public=TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
-    let executable=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("sdk/rust/target/debug/examples").join(if cfg!(windows){"domain.exe"}else{"domain"});
+    let executable=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/examples").join(if cfg!(windows){"domain.exe"}else{"domain"});
     let make=|mode:&str,delay:&str|->DomainProcessSpec{
         serde_json::from_value(json!({"domain_id":"rust_sdk_test","command":executable.to_string_lossy(),"args":[mode,delay],"auto_restart":false,"ports":[{"name":"http","listen":public}]})).unwrap()
     };

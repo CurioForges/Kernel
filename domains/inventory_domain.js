@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-const { AtelierDomain } = require("./atelier_sdk");
-
-const domain = new AtelierDomain("inventory");
+const { handler, run } = require("./demo");
 
 const empty = { const: {} };
 const stockChange = {
@@ -19,15 +17,15 @@ function stockContract(purpose, messages) {
     })),
   };
 }
-domain.handler("deduct", async () => ({ ok: true }), stockContract("确认示例库存扣减请求", [
+handler("deduct", async () => ({ ok: true }), stockContract("确认示例库存扣减请求", [
   ["DeductStock", { type: "object" }, stockChange, { sku: "sample", qty: 1 }],
 ]));
-domain.handler("restock", async () => ({ ok: true }), stockContract("确认示例补货请求", [
+handler("restock", async () => ({ ok: true }), stockContract("确认示例补货请求", [
   ["Restock", empty, stockChange, { sku: "sample", qty: 1 }],
 ]));
-domain.handler("stock_info", async () => ({ ok: true }), stockContract("确认示例库存查询请求", [
+handler("stock_info", async () => ({ ok: true }), stockContract("确认示例库存查询请求", [
   ["CheckRecoveredStock", empty, empty, {}],
   ["MultiTargetInspect", { type: "object" }, { type: "object" }, { query: "status_check" }],
 ]));
 
-domain.run();
+run("inventory");

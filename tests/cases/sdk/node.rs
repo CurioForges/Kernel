@@ -21,7 +21,7 @@ fn terminal(client: &atelier_kernel::DomainPipeClient, timeout: Duration) -> ate
 #[test]
 fn sdk_v2_node_round_trip() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let sdk = root.join("sdk/nodejs/index.js");
+    let sdk = root.join("tests/ffi/nodejs/index.js");
     let script = format!(
         r#"
 const {{ AtelierDomain }} = require({:?});
@@ -165,7 +165,7 @@ domain.handler("stress", async () => {{
     const result = await domain.request("v2node.echo", "Echo", {{}}, {{ value: i }});
     if (result.data.echo !== i) return {{ failed_at: i, got: result.data }};
   }}
-  return {{ ok: true, pending: domain._pending.size, results: domain._results.size }};
+  return {{ ok: true, pending: domain.stats().pending, results: domain.stats().results }};
 }}, contract("Stress"));
 domain.run();
 "#,

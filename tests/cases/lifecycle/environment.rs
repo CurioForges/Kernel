@@ -16,7 +16,7 @@ fn python() -> String {
     std::env::var("PYTHON")
         .unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into())
 }
-const SCRIPT: &str = concat!(include_str!("../../../sdk/python/atelier_sdk/_ipc.py"), r#"import os,json,time,sys,socket
+const SCRIPT: &str = concat!(include_str!("../../../tests/ffi/raw_frames.py"), r#"import os,json,time,sys,socket
 from pathlib import Path
 
 

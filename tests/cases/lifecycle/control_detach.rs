@@ -137,7 +137,7 @@ asyncio.run(d.run_async(on_start=start))
     let spec = |v: &str| json!({
         "domain_id":"assembly", "command":"python3", "args":[script], "working_dir":root,
         "auto_restart":false,
-        "env":{"PYTHONPATH":format!("{}/sdk/python", env!("CARGO_MANIFEST_DIR")),
+        "env":{"PYTHONPATH":format!("{}/tests/ffi/python", env!("CARGO_MANIFEST_DIR")),
                "ASSEMBLY_PROBE_VERSION":v, "PRIVATE_ENV_FIXTURE":"unpublished-fixture-secret"}
     });
     let until = |predicate: &dyn Fn() -> bool| {
@@ -729,7 +729,7 @@ asyncio.run(domain.run_async(on_start=start))
     let initial_spec = json!({
         "domain_id":"worker", "command": if cfg!(windows) { "python" } else { "python3" },
         "args":["-u", "worker.py"], "working_dir": &dir.0, "auto_restart":false,
-        "env":{"PYTHONPATH": std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python")}
+        "env":{"PYTHONPATH": std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ffi/python")}
     });
     let padded = initial_spec.to_string() + &" ".repeat(4 << 20);
     std::fs::write(&spec, padded).unwrap();

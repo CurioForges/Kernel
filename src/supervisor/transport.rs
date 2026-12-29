@@ -104,7 +104,7 @@ fn accept_reader(
     Ok(Some(reader))
 }
 
-use atelier_sdk::wire;
+use atelier_client::wire;
 #[cfg(windows)]
 use std::marker::Sized as Pollable;
 #[cfg(unix)]

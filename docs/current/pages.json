@@ -61,21 +61,9 @@
   ],
   [
     "Reference",
-    "python",
-    "Python SDK",
-    "sdk/python.md"
-  ],
-  [
-    "Reference",
-    "node",
-    "Node.js SDK",
-    "sdk/nodejs.md"
-  ],
-  [
-    "Reference",
-    "rust",
-    "Rust SDK",
-    "sdk/rust.md"
+    "client",
+    "Native client ABI",
+    "protocol/CLIENT_ABI.md"
   ],
   [
     "Reference",

@@ -34,9 +34,9 @@ def stop(host):
         raise RuntimeError("Kernel did not shut down cleanly")
 
 
-def smoke(binary, sdk):
+def smoke(binary):
     binary = str(Path(binary).resolve())
-    env = dict(os.environ, PYTHONPATH=str(Path(sdk).resolve()))
+    env = os.environ.copy()
     with tempfile.TemporaryDirectory(prefix="atelier-smoke-") as temp:
         root = Path(temp)
         db = root / "kernel.db"

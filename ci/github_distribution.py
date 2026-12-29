@@ -17,20 +17,28 @@ PLATFORMS = {
 }
 
 
-def sdk_names(version):
-    return (
-        f"atelier_sdk-{version}-py3-none-any.whl",
-        f"atelier-sdk-{version}.tgz",
-        f"atelier-sdk-{version}.crate",
-    )
+# Validation-only targets are not added to the configured release inventory.
+FORMATS = {**PLATFORMS, "windows-aarch64": "zip", "darwin-x86_64": "tar.gz"}
+
+
+def stage_client(stage, platform):
+    windows = platform.startswith("windows")
+    lib = "atelier_client.dll" if windows else ("libatelier_client.dylib" if platform.startswith("darwin") else "libatelier_client.so")
+    shutil.copy2(Path("target/release") / lib, stage / lib)
+    if windows:
+        shutil.copy2("target/release/atelier_client.dll.lib", stage / "atelier_client.dll.lib")
+    shutil.copytree("client/include", stage / "include")
+    shutil.copytree("client/c4", stage / "c4", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree("domains", stage / "domains", ignore=shutil.ignore_patterns("__pycache__"))
+    return lib
 
 
 def runtime_name(version, platform):
-    return f"Atelier-Kernel-runtime-{platform}-v{version}.{PLATFORMS[platform]}"
+    return f"Atelier-Kernel-runtime-{platform}-v{version}.{FORMATS[platform]}"
 
 
 def payload_names(version):
-    return sorted((*sdk_names(version), *(runtime_name(version, p) for p in PLATFORMS)))
+    return sorted(runtime_name(version, p) for p in PLATFORMS)
 
 
 def bundle(version, platform):
@@ -45,16 +53,10 @@ def bundle(version, platform):
                  "CODE_OF_CONDUCT.md", "CHANGELOG.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_LICENSES.txt"):
         shutil.copy2(name, stage / name)
     shutil.copytree("docs", stage / "docs")
-    sdk = stage / "sdk"
-    sdk.mkdir()
-    for name in sdk_names(version):
-        shutil.copy2(dist / "sdk" / name, sdk / name)
-    for lang in ("python", "nodejs", "rust"):
-        (sdk / lang).mkdir()
-        shutil.copy2(Path("sdk") / lang / "README.md", sdk / lang / "README.md")
+    stage_client(stage, platform)
     files = sorted(p for p in stage.rglob("*") if p.is_file())
     archive = out / runtime_name(version, platform)
-    if PLATFORMS[platform] == "zip":
+    if FORMATS[platform] == "zip":
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as packed:
             for file in files:
                 packed.write(file, file.relative_to(stage).as_posix())
@@ -93,7 +95,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", help="Version without the leading v; defaults to Cargo.toml")
     actions = parser.add_subparsers(dest="action", required=True)
-    actions.add_parser("bundle").add_argument("platform", choices=PLATFORMS)
+    actions.add_parser("bundle").add_argument("platform", choices=FORMATS)
     for name in ("checksums", "verify"):
         actions.add_parser(name).add_argument("directory", type=Path)
     args = parser.parse_args()

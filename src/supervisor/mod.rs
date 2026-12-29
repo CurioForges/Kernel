@@ -65,7 +65,7 @@ use transport::nonblocking;
 #[cfg(test)]
 use transport::{MAX_DIAGNOSTIC_LINE, pump_lines_lossy, write_frame};
 #[cfg(test)]
-use atelier_sdk::wire;
+use atelier_client::wire;
 pub use crate::supervisor::config::{
     DomainProcessSpec, DomainUpdateResult, SupervisorError,
 };

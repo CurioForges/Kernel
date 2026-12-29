@@ -1,10 +1,9 @@
 import asyncio
-from atelier_sdk import AtelierDomain
-
-domain = AtelierDomain("order")
+from demo import handler, run
 
 
-@domain.handler("create", {
+
+@handler("create", {
     "purpose": "接收销售订单示例并确认受理",
     "version": 1,
     "messages": [{
@@ -18,12 +17,12 @@ domain = AtelierDomain("order")
                     "result": {"ok": True}},
     }],
 })
-async def on_create(msg):
+async def on_create(msg, call):
     """创建销售订单并持久化到本域存储表 store_order"""
     return {"ok": True}
 
 
-@domain.handler("echo", {
+@handler("echo", {
     "purpose": "返回路由标识以验证连通性",
     "version": 1,
     "messages": [{
@@ -34,9 +33,9 @@ async def on_create(msg):
         "example": {"params": {}, "data": {}, "result": {"echo_from": "order.echo"}},
     } for message_type in ("echo", "MultiTargetInspect", "RiskHeartbeatPing")],
 })
-def on_echo(msg):
+def on_echo(msg, call):
     """原样回显请求参数与载荷数据（连通性测试）"""
     return {"echo_from": "order.echo"}
 
 
-asyncio.run(domain.run_async())
+asyncio.run(run("order"))

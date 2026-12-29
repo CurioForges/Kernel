@@ -35,20 +35,16 @@ active表示内核处理器注册状态，不等同业务ping.ready或模型加�
 ## Web接入示例
 
 ```js
-let latestSnapshot = null;                 // 自己保存最新镜像（SDK 不提供缓存）
-// 1) 先登记回调——内核在订阅被处理时会立刻推一条初始快照，那时回调必须已经在。
-domain.onObservation(event => {
-  if (event.message_type === 'DomainStateSnapshot') {
-    const prev = latestSnapshot;
-    // 同 stream_id 下忽略旧 revision；stream_id 变化时整体替换基线。
-    if (!prev || prev.stream_id !== event.details.stream_id || event.details.revision >= prev.revision) {
-      latestSnapshot = event.details;
-    }
+// 打开客户端时选择 events: ["observation"]，然后提交 subscribe_observer。
+let latestSnapshot = null;
+function onEvent({event, data}) {
+  if (event !== "observation" || data.message_type !== "DomainStateSnapshot") return;
+  const prev = latestSnapshot;
+  if (!prev || prev.stream_id !== data.details.stream_id || data.details.revision >= prev.revision) {
+    latestSnapshot = data.details;
     publishStateToSse(latestSnapshot);
   }
-});
-// 2) 再订阅，才会真正收到事件（含那条初始快照）。
-await domain.subscribeObserver();
+}
 // 每个新浏览器连接：
 if (latestSnapshot) sendInitialState(latestSnapshot);
 ```

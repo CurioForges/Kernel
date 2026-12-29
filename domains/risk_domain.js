@@ -1,10 +1,8 @@
 #!/usr/bin/env node
 /**
- * Node.js Domain (`risk`) for Atelier Kernel — powered by `atelier_sdk.js`.
+ * Node.js Domain (`risk`) for Atelier Kernel.
  */
-const { AtelierDomain } = require("./atelier_sdk");
-
-const domain = new AtelierDomain("risk");
+const { handler, run } = require("./demo");
 let autoTrafficEnabled = true;
 let evaluatedCount = 0;
 
@@ -15,7 +13,7 @@ function contract(purpose, message_type, params_schema, data_schema, result_sche
 }
 
 // 评估订单或传感器遥测数据的安全风险等级与得分
-domain.handler("evaluate", () => {
+handler("evaluate", () => {
   const score = Math.floor(Math.random() * 35) + 65;
   return {
     ok: true,
@@ -37,7 +35,7 @@ domain.handler("evaluate", () => {
 /**
  * 查询风控域累计审计次数与合规状态
  */
-domain.handler("audit", () => ({
+handler("audit", () => ({
   audited: true,
   total_evaluated: evaluatedCount,
 }), contract("查询风控域累计审计次数与合规状态", "audit", empty, empty,
@@ -45,7 +43,7 @@ domain.handler("audit", () => ({
   { params: {}, data: {}, result: { audited: true, total_evaluated: 0 } },
 ));
 
-domain.handler("set_auto_traffic", async (msg) => {
+handler("set_auto_traffic", async (msg) => {
   // 动态开启或关闭风控域自动心跳与审计任务
   if (typeof msg.data.enabled === "boolean") {
     autoTrafficEnabled = msg.data.enabled;
@@ -60,30 +58,17 @@ domain.handler("set_auto_traffic", async (msg) => {
   { params: {}, data: { enabled: true }, result: { domain: "risk", auto_traffic_enabled: true } },
 ));
 
-let timer;
-async function tick() {
+async function tick(call) {
   if (!autoTrafficEnabled) return;
   evaluatedCount++;
   if (Math.random() < 0.6) {
-    await submit(
-      ["order.echo"],
-      "RiskHeartbeatPing",
-      { audit_round: evaluatedCount },
-      { auditor: "risk (Node.js)", check: "ok" }
-    );
+    const ids = call({op:"send", targets:["order.echo"], message_type:"RiskHeartbeatPing",
+      params:{audit_round:evaluatedCount}, data:{auditor:"risk (Node.js)",check:"ok"}});
+    call({op:"wait_results", message_ids:ids});
   } else {
-    await domain.storageInsertAsync(`audit_${evaluatedCount % 8}`, "risk_audit", {
-      audit_round: evaluatedCount,
-      status: "clean",
-      ts: Date.now(),
-    });
+    call({op:"storage_insert", record_id:"audit_"+(evaluatedCount % 8), category:"risk_audit",
+      data:{audit_round:evaluatedCount,status:"clean",ts:Date.now()}});
   }
 }
 
-async function submit(...args) { return domain.waitResults(await domain.send(...args)); }
-domain.runAsync({
-  onStart: () => { timer = setInterval(() => {
-    void tick().catch(error => domain.logger.error(String(error)));
-  }, 3400); },
-  onClose: () => clearInterval(timer),
-}).catch(error=>{process.stderr.write(String(error));process.exitCode=1;});
+run("risk",tick);

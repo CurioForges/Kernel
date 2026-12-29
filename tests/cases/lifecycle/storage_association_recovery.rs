@@ -210,7 +210,7 @@ fn boot_associations_recover_across_native_process_exit() {
         json!({
             "domain_id":name, "command":if cfg!(windows) {"python"} else {"python3"},
             "args":["-u", "recovery.py", name],
-            "env":{"PYTHONPATH":Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python")},
+            "env":{"PYTHONPATH":Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ffi/python")},
             "auto_restart":false
         })
     });

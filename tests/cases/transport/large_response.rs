@@ -8,7 +8,7 @@ fn large_checkpoint_query_returns_over_real_pipe_without_replacing_domain() {
         "atelier-large-storage-{}.json",
         uuid::Uuid::new_v4()
     ));
-    let script = concat!(include_str!("../../../sdk/python/atelier_sdk/_ipc.py"), r#"
+    let script = concat!(include_str!("../../../tests/ffi/raw_frames.py"), r#"
 import os,json,sys,socket
 def _o(n,m):
  s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ[n]); return s.makefile(m,buffering=1<<20)

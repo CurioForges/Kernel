@@ -1,0 +1,62 @@
+name: Native client acceptance
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  native:
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, platform: linux-x86_64 }
+          - { runner: ubuntu-24.04-arm, platform: linux-aarch64 }
+          - { runner: windows-2022, platform: windows-x86_64 }
+          - { runner: windows-11-arm, platform: windows-aarch64 }
+          - { runner: macos-15-intel, platform: darwin-x86_64 }
+          - { runner: macos-15, platform: darwin-arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - name: Test packaged ABI on the host architecture
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          exec > >(tee acceptance.log) 2>&1
+          git rev-parse HEAD
+          rustc -vV
+          go version
+          python --version
+          node --version
+          npm install --no-save --ignore-scripts koffi@2.16.4
+          cargo test --locked
+          cargo build --locked -p atelier-client --example domain
+          cargo build --locked --release
+          python ci/github_distribution.py bundle "$PLATFORM"
+          python tests/ffi/distribution.py "$PLATFORM"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-${{ matrix.platform }}
+          path: |
+            acceptance.log
+            dist/packages/*
+          if-no-files-found: error

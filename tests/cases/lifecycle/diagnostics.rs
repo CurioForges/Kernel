@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const IPC_OPEN: &str = concat!(include_str!("../../../sdk/python/atelier_sdk/_ipc.py"), r#"import os, socket, sys
+const IPC_OPEN: &str = concat!(include_str!("../../../tests/ffi/raw_frames.py"), r#"import os, socket, sys
 def _ipc(name, mode):
     path = os.environ[name]
     if sys.platform == "win32":

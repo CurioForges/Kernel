@@ -2,17 +2,15 @@
 
 ## Run a two-domain application
 
-Use the current development runtime and matching Python SDK. From one working directory, create the two scripts and process specifications below. Keep the SDK's virtual environment first on PATH.
+Copy `domains/demo.py` from the runtime into your example directory. Set `ATELIER_CLIENT` to the absolute path of the [shared library](../protocol/CLIENT_ABI.md) in the shell starting the host. Create the two scripts below. On Windows change `python3` in the specs to `python`.
 
 ### worker.py
 
 ```python
 import asyncio
-from atelier_sdk import AtelierDomain
+from demo import handler, run
 
-domain = AtelierDomain("worker")
-
-@domain.handler("echo", {
+@handler("echo", {
     "purpose": "Echo the request data",
     "version": 1,
     "messages": [{
@@ -23,22 +21,20 @@ domain = AtelierDomain("worker")
         "example": {"params": {}, "data": {"text": "hello"}, "result": {"echo": {"text": "hello"}}},
     } for kind in ("echo", "Echo")],
 })
-async def echo(msg):
+async def echo(msg, call):
     return {"echo": msg.data}
 
 if __name__ == "__main__":
-    asyncio.run(domain.run_async())
+    asyncio.run(run("worker"))
 ```
 
 ### client.py
 
 ```python
 import asyncio
-from atelier_sdk import AtelierDomain
+from demo import handler, run
 
-client = AtelierDomain("client")
-
-@client.handler("forward", {
+@handler("forward", {
     "purpose": "Forward the request to worker.echo",
     "version": 1,
     "messages": [{
@@ -49,12 +45,13 @@ client = AtelierDomain("client")
         "example": {"params": {}, "data": {"text": "hello"}, "result": {"echo": {"text": "hello"}}},
     } for kind in ("forward",)],
 })
-async def forward(msg):
-    receipt = await client.request("worker.echo", "Echo", {}, msg.data)
+async def forward(msg, call):
+    receipt = await asyncio.to_thread(call, "request", context=msg.context,
+                                      target="worker.echo", message_type="Echo", data=msg.data)
     return receipt["data"]
 
 if __name__ == "__main__":
-    asyncio.run(client.run_async())
+    asyncio.run(run("client"))
 ```
 
 ### Attach the two domains
@@ -88,4 +85,4 @@ atelier-kernel call client.forward '{"text":"hello"}' --db ./data/atelier_kernel
 
 The second call travels from the CLI to `client.forward`, then from that domain to `worker.echo`. The CLI prints the **complete terminal receipt JSON**; for these execution calls, use the authoritative `data` directly: `{"echo":{"text":"hello"}}`. A `completed` receipt exits with code 0; other terminal receipts exit nonzero. CLI argument or IPC failures may exit without a receipt. See the [CLI reference](../operations/cli.md#cli-and-error-handling).
 
-See [the Python SDK guide](../sdk/python.md) for the SDK and [the domain guide](../operations/VARIANT_GUIDE.md) for configuration details. For a production-scale public example, see [RunnerMeld](https://github.com/CurioForges/RunnerMeld).
+See [the event loop](../protocol/CLIENT_ABI.md#event-pump) and [the domain guide](../operations/VARIANT_GUIDE.md) for configuration details. For a production-scale public example, see [RunnerMeld](https://github.com/CurioForges/RunnerMeld).

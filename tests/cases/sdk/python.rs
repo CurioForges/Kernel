@@ -190,14 +190,14 @@ async def stress_handler(msg):
         result = await domain.request("v2test.echo", "Echo", {}, {"value": i})
         if result["data"].get("echo") != i:
             return {"failed_at": i, "got": result["data"]}
-    return {"ok": True, "pending": len(domain._pending), "results": len(domain._results)}
+    return {"ok": True, "pending": domain.stats()["pending"], "results": domain.stats()["results"]}
 
 import asyncio
 asyncio.run(domain.run_async())
 "#;
 #[test]
 fn sdk_v2_round_trip() {
-    let v2 = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("sdk/python");
+    let v2 = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/ffi/python");
     let tmp = std::env::temp_dir().join(format!("sdk-v2-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&tmp).unwrap();
     let db = tmp.join("kernel.db");
