@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 name = {"win32": "atelier_client.dll", "darwin": "libatelier_client.dylib"}.get(sys.platform, "libatelier_client.so")
-library = os.environ.get("ATELIER_CLIENT") or str(Path(__file__).resolve().parents[1] / "target/debug/deps" / name)
+library = os.environ.get("ATELIER_CLIENT") or str(Path(__file__).resolve().parents[1] / "target/debug" / name)
 abi = c.CDLL(library)
 if abi.atelier_version() >> 16 != 1:
     raise RuntimeError("Expected Atelier ABI 1")

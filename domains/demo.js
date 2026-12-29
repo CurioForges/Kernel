@@ -2,7 +2,7 @@
 const koffi = require("koffi");
 const path = require("node:path");
 const name = {win32: "atelier_client.dll", darwin: "libatelier_client.dylib"}[process.platform] || "libatelier_client.so";
-const abi = koffi.load(process.env.ATELIER_CLIENT || path.resolve(__dirname, "../target/debug/deps", name));
+const abi = koffi.load(process.env.ATELIER_CLIENT || path.resolve(__dirname, "../target/debug", name));
 if (abi.func("uint32_t atelier_version()")() >>> 16 !== 1) throw Error("Expected Atelier ABI 1");
 const open = abi.func("void *atelier_open(const char *)");
 const callback = koffi.proto("void *Callback(uint64_t, const char *)");

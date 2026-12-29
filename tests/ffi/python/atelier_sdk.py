@@ -20,7 +20,7 @@ program = os.environ.get("NATIVE_VECTOR")
 if program:
     from native_vectors import NativeVectors
 else:
-    lib = c.CDLL(os.environ.get("ATELIER_CLIENT", str(root / "target/debug/deps" / name)))
+    lib = c.CDLL(os.environ.get("ATELIER_CLIENT", str(root / "target/debug" / name)))
     for fn, args in [(lib.atelier_open, [c.c_char_p]), (lib.atelier_call, [c.c_uint64, c.c_char_p]),
                      (lib.atelier_next, [c.c_uint64]), (lib.atelier_close, [c.c_uint64])]:
         fn.argtypes, fn.restype = args, c.c_void_p

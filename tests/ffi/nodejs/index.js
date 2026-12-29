@@ -4,7 +4,7 @@ const path = require("node:path");
 const koffi = require("koffi");
 const { Files, DomainExecutionFailed, DomainRequestError, handlerException } = require(process.env.ATELIER_CLIENT ? path.join(path.dirname(process.env.ATELIER_CLIENT), "c4/files.cjs") : "../../../client/c4/files.cjs");
 const name = { win32: "atelier_client.dll", darwin: "libatelier_client.dylib" }[process.platform] || "libatelier_client.so";
-const lib = koffi.load(process.env.ATELIER_CLIENT || path.resolve(__dirname,"../../../target/debug/deps",name));
+const lib = koffi.load(process.env.ATELIER_CLIENT || path.resolve(__dirname,"../../../target/debug",name));
 if ((lib.func("uint32_t atelier_version()")() >>> 16) !== 1) throw new Error("ABI mismatch");
 const open = lib.func("void *atelier_open(const char *)");
 const call = lib.func("void *atelier_call(uint64_t, const char *)");

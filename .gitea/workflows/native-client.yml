@@ -45,6 +45,7 @@ jobs:
       - name: Test the native client and kernel
         run: |
           npm install --no-save --ignore-scripts koffi@2.16.4
+          cargo build --locked -p atelier-client
           cargo build --locked -p atelier-client --example domain
           cargo test --locked --test rust_sdk_e2e -- --ignored --test-threads=1
           # Run on the cloud host and reap orphaned grandchildren from the process-tree tests.

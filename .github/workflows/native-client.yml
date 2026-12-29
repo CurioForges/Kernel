@@ -50,11 +50,15 @@ jobs:
           python --version
           node --version
           npm install --no-save --ignore-scripts koffi@2.16.4
-          cargo test --locked
+          cargo build --locked -p atelier-client
+          # Preserve the workspace verdict while collecting independent package results.
+          workspace=0
+          cargo test --locked --no-fail-fast || workspace=$?
           cargo build --locked -p atelier-client --example domain
           cargo build --locked --release
           python ci/github_distribution.py bundle "$PLATFORM"
           python tests/ffi/distribution.py "$PLATFORM"
+          exit "$workspace"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
