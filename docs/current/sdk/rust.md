@@ -2,7 +2,7 @@
 独立 Cargo crate，单层 AtelierDomain、snake_case、Tokio 异步；不链接内核私有实现。
 
 ## 安装
-从 [v0.0.9 发行页](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9) 下载 `atelier-sdk-0.0.9.crate` 并核对 SHA-256。在域的 Cargo 项目中执行 `tar -xzf atelier-sdk-0.0.9.crate`，再声明 `atelier-sdk = { path = "atelier-sdk-0.0.9" }`。路径相对于使用方的 Cargo.toml。这不是 crates.io 安装项。开发时需要 Rust/Cargo，运行编译后的业务域无需额外语言运行时；kernel_boot.json 的 command 指向可执行文件。
+从 [v0.0.9 发行页](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9) 下载 `atelier-sdk-0.0.9.crate` 并核对 SHA-256。在域的 Cargo 项目中执行 `tar -xzf atelier-sdk-0.0.9.crate`，再声明 `atelier-sdk = { path = "atelier-sdk-0.0.9" }`。路径相对于使用方的 Cargo.toml。这不是 crates.io 安装项。开发时需要 Rust/Cargo，运行编译后的业务域无需额外语言运行时；单域进程规格的 `command` 指向可执行文件。
 
 以下示例使用包含处理器契约的内核和 SDK，另需 `serde_json = "1"` 和 `tokio = { version = "1", features = ["macros", "rt-multi-thread"] }`。
 
@@ -39,7 +39,7 @@ let result = domain.storage_query(serde_json::json!({"domain":"verifier","catego
 
 ## 原子数据关联
 
-有关启动声明、查询和条件写入参数，请见[原子数据关联](../capabilities/atomic-data-associations.md#sdk)。
+用 `run_with_associations` 传入本域 `StorageAssociationDeclaration`，在 Ready 前注册 `on_ready_result` 获取结果。有关查询和条件写入参数，请见[原子数据关联](../capabilities/atomic-data-associations.md#sdk)。
 
 ## 存储查询分页
 
@@ -54,6 +54,8 @@ let page = domain.storage_query(serde_json::json!({
 
 ## API
 run/run_with/shutdown/bindings；handler(name, contract, f)；send/send_many/request；wait_result/wait_results/forget_result/report_receipt；on_*；storage_*；query_*；supervisor_*；subscribe_*/unsubscribe_*；notify/log；stats。request 成功时返回完整 `completed` 回执，直接使用契约内权威结果 data；基础设施方法返回 data；Option<Duration> 的 None 不设置默认超时；DomainExecutionFailed(Value) 原样传递业务失败。
+
+`wait_results` 按输入顺序返回 `Vec<Result<Receipt>>`，单项超时后可用同一 ID 再调 `wait_result`。`storage_insert` 始终显式接收 `upsert: bool`。直接调用原生 `StorageInsert` 时，省略 JSON 参数 `upsert` 等同于 `true`。
 
 在滚动更新或托管端口场景下，`run_with` 等待 `on_start` 完成再报告应用就绪。无需初始化时可用 `run`。详见 [启动握手](../protocol/SDK_CONTRACT.md#application-startup-handshake)。
 
@@ -81,3 +83,7 @@ let directory = domain.query_handlers(json!({"view":"directory","scope":"all"}))
 ```
 
 Pass `target` for an exact address and `view: "full"` for its complete contract. Filters use the kernel field names, including `message_type` and `include_inactive`. See [query parameters, response shapes and errors](../protocol/SDK_CONTRACT.md#handler-discovery). Built-in descriptions refer to native SDK/IPC facilities. Discovery never runs examples.
+
+## Handler periods
+
+`domain.period("name", async { ... }).await` observes one directly nested period in an active handler. Names are nonempty ASCII letters, digits, hyphens or underscores. Sends and dedicated log frames use the current native task context. For independently scheduled work use `domain.capture_context() and CausalContext::run` to capture the active context explicitly. Capturing a context does not extend the handler lifetime. Once the handler has exited, ordinary communication continues and its expired context is not a verified parent. The message still has only one direct message parent, including when its submission originated inside a period. Use [QueryLogs](../capabilities/log-query-pagination.md#message-and-period-observations) for the recorded evidence.

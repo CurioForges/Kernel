@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
@@ -7,11 +8,16 @@ use serde_json::{Value, json};
 
 use crate::core::protocol::{
     ContractStatus, DomainToKernelFrame, InboundReceipt, KERNEL_REGISTRY_TARGET,
-    KERNEL_STORAGE_TARGET, KernelToDomainFrame, MSG_REGISTER_HANDLERS, MSG_STORAGE_DELETE,
+    KERNEL_STORAGE_TARGET, KernelToDomainFrame, LogFramePayload, MSG_REGISTER_HANDLERS, MSG_STORAGE_DELETE,
     MSG_STORAGE_INSERT, MSG_STORAGE_QUERY, MSG_STORAGE_UPDATE, OutboundMessage,
 };
+use crate::core::packet::{Packet, Payload};
 use crate::router::KernelRouter;
 use crate::services::outbox::PipeReceiver;
+
+thread_local! {
+    static HANDLER_CONTEXT: RefCell<Option<(*const DomainPipeClient, String)>> = const { RefCell::new(None) };
+}
 
 pub struct DomainPipeClient {
     domain_id: String,
@@ -19,6 +25,7 @@ pub struct DomainPipeClient {
     router: Arc<KernelRouter>,
     inbox: Mutex<PipeReceiver>,
     next_seq: std::sync::atomic::AtomicU64,
+    submit: Mutex<()>,
 }
 
 impl DomainPipeClient {
@@ -34,6 +41,7 @@ impl DomainPipeClient {
             router,
             inbox,
             next_seq: std::sync::atomic::AtomicU64::new(1),
+            submit: Mutex::new(()),
         }
     }
 
@@ -68,6 +76,7 @@ impl DomainPipeClient {
         params: Value,
         data: Value,
     ) -> Vec<String> {
+        let _submission = self.submit.lock();
         let seq = self.next_seq();
         self.send_with_seq(seq, targets, message_type, params, data)
     }
@@ -81,7 +90,12 @@ impl DomainPipeClient {
         params: Value,
         data: Value,
     ) -> Vec<String> {
+        let context = HANDLER_CONTEXT.with_borrow(|active| {
+            active.as_ref().filter(|(client, _)| std::ptr::eq(*client, self))
+                .map_or_else(|| json!({"root":true}), |(_, id)| json!({"message_id": id}))
+        });
         let outbound = OutboundMessage {
+            context,
             session: None,
             accepts_stream: false,
             seq,
@@ -96,8 +110,11 @@ impl DomainPipeClient {
     }
 
     pub(crate) fn submit_frame(&self, frame: DomainToKernelFrame) -> Option<Vec<String>> {
-        self.router
-            .handle_frame_for_instance(&self.domain_id, self.instance_id, frame)
+        self.submit_packet(frame, None)
+    }
+
+    pub(crate) fn submit_packet(&self, frame: DomainToKernelFrame, payload: Option<Payload>) -> Option<Vec<String>> {
+        self.router.handle_packet_for_instance(&self.domain_id, self.instance_id, frame, payload)
     }
 
     /// Convenience for an explicitly single-target submission.
@@ -138,17 +155,38 @@ impl DomainPipeClient {
         status: ContractStatus,
         data: Option<Value>,
     ) {
-        let receipt = InboundReceipt {
+        self.report_execution(message_id, target, status, data);
+    }
+
+    pub(crate) fn report_execution(
+        &self,
+        message_id: impl Into<String>,
+        target: impl Into<String>,
+        status: ContractStatus,
+        data: Option<Value>,
+    ) -> bool {
+        self.router.handle_inbound_receipt_for_instance(&self.domain_id, self.instance_id, InboundReceipt {
             message_id: message_id.into(),
             target: target.into(),
             status,
             data,
-        };
-        self.router.handle_frame_for_instance(
-            &self.domain_id,
-            self.instance_id,
-            DomainToKernelFrame::Receipt(receipt),
-        );
+        })
+    }
+
+    pub(crate) fn execute_handler(
+        &self, id: &str, execute: impl FnOnce() -> (ContractStatus, Option<Value>),
+    ) -> (ContractStatus, Option<Value>) {
+        let mark = |context| self.submit_frame(DomainToKernelFrame::Log(LogFramePayload {
+            context, record: None, flat: None,
+        }));
+        mark(json!({"event":"handler_enter", "message_id":id}));
+        let previous = HANDLER_CONTEXT.replace(Some((self, id.into())));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(execute));
+        HANDLER_CONTEXT.replace(previous);
+        let result = result.unwrap_or_else(|_| (ContractStatus::ExecutionFailed, Some(json!({"error":"handler_panicked"}))));
+        let status = if result.0 == ContractStatus::Completed { "completed" } else { "failed" };
+        mark(json!({"event":"handler_exit", "message_id":id, "status":status}));
+        result
     }
 
     /// Helper: Sends a `StorageInsert` message to `kernel.storage`.
@@ -209,11 +247,15 @@ impl DomainPipeClient {
         &self,
         timeout: std::time::Duration,
     ) -> Result<KernelToDomainFrame, mpsc::RecvTimeoutError> {
+        self.recv_packet(timeout)?.materialize().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+    }
+
+    pub(crate) fn recv_packet(&self, timeout: std::time::Duration) -> Result<Packet, mpsc::RecvTimeoutError> {
         let inbox = self.inbox.lock();
         let deadline = std::time::Instant::now() + timeout;
         loop {
-            let frame = inbox.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))?;
-            let deliver = self.router.delivery_is_live(&frame);
+            let frame = inbox.recv_packet(deadline.saturating_duration_since(std::time::Instant::now()))?;
+            let deliver = self.router.delivery_is_live(&frame.frame);
             inbox.acknowledge().map_err(|_| mpsc::RecvTimeoutError::Disconnected)?;
             if deliver {
                 return Ok(frame);

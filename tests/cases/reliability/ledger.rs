@@ -24,8 +24,7 @@ fn crash_after_physical_write_fixture() {
     k.logger().set_console_enabled(false);
     let sender = k.attach_domain("sender");
     let worker = k.attach_domain("worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-    worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
     let mut ids = Vec::new();
     for status in [
         ContractStatus::Sent,
@@ -54,7 +53,17 @@ fn crash_after_physical_write_fixture() {
         }
         ids.push(id);
     }
+    let pending = sender.send_one(
+        vec!["worker.run".into()], "Durable", json!({}), json!("x".repeat(17 * 1024 * 1024)),
+    );
     let db = rusqlite::Connection::open(&path).unwrap();
+    let length: i64 = db.query_row(
+        "SELECT length(CAST(frame AS BLOB)) FROM kernel_outbox WHERE delivery_id=? AND priority=1",
+        [&pending], |row| row.get(0),
+    ).unwrap();
+    assert!(length > 16 * 1024 * 1024);
+    eprintln!("RECOVERY88 committed pending bytes={length}");
+    ids.push(pending);
     let retained: i64 = db
         .query_row(
             "SELECT count(*) FROM kernel_outbox WHERE delivery_id IS NOT NULL",
@@ -63,7 +72,7 @@ fn crash_after_physical_write_fixture() {
         )
         .unwrap();
     assert_eq!(
-        retained, 2,
+        retained, 3,
         "physical acknowledgement must not delete unconfirmed business envelopes"
     );
     std::fs::write(format!("{path}.ids"), serde_json::to_vec(&ids).unwrap()).unwrap();
@@ -86,7 +95,7 @@ fn process_recovery_closes_every_old_nonterminal_and_clears_old_terminal_rows() 
     let ids: Vec<String> =
         serde_json::from_slice(&std::fs::read(format!("{}.ids", path.display())).unwrap()).unwrap();
     let k = AtelierKernel::open_with_db(&path).unwrap();
-    for id in &ids[..2] {
+    for id in [&ids[0], &ids[1], &ids[3]] {
         let r = k.ledger().get_persisted_record(id).unwrap();
         assert_eq!(r.status, ContractStatus::ExecutionFailed);
         assert_eq!(r.data.unwrap()["execution_outcome"], "unknown");
@@ -97,7 +106,7 @@ fn process_recovery_closes_every_old_nonterminal_and_clears_old_terminal_rows() 
         ContractStatus::Completed
     );
     let worker = k.attach_domain("worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
     assert!(
         !worker
             .drain_frames()
@@ -105,6 +114,11 @@ fn process_recovery_closes_every_old_nonterminal_and_clears_old_terminal_rows() 
             .any(|f| matches!(f, Frame::Deliver(_)))
     );
     assert_eq!(k.ledger().retention_counts()["durable_records"], 0);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let rows: i64 = db.query_row("SELECT count(*) FROM kernel_outbox WHERE delivery_id=?",
+        [&ids[3]], |row| row.get(0)).unwrap();
+    assert_eq!(rows, 0);
+    eprintln!("RECOVERY88 execution_failed outcome=unknown remaining={rows} no_redelivery");
 }
 #[test]
 fn outbox_and_ledger_admission_are_one_transaction_and_failure_replay_does_not_execute() {
@@ -112,8 +126,7 @@ fn outbox_and_ledger_admission_are_one_transaction_and_failure_replay_does_not_e
     let k = AtelierKernel::open_with_db(&path).unwrap();
     let sender = k.attach_domain("sender");
     let worker = k.attach_domain("worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-    worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch("CREATE TRIGGER reject_frame BEFORE INSERT ON kernel_outbox BEGIN SELECT RAISE(FAIL,'injected envelope write failure'); END;").unwrap();
     let ids = sender.send_with_seq(
@@ -158,8 +171,7 @@ fn locked_durable_writer_does_not_hold_unrelated_runtime_query_or_routes() {
     let k = Arc::new(AtelierKernel::open_with_db(&path).unwrap());
     let sender = k.attach_domain("sender");
     let worker = k.attach_domain("worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-    worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
     let query = k.attach_domain("query");
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch("BEGIN IMMEDIATE;").unwrap();
@@ -177,8 +189,9 @@ fn locked_durable_writer_does_not_hold_unrelated_runtime_query_or_routes() {
         json!({}),
         json!({}),
     );
+    let frames = crate::receipt_fixture::through_terminal(&query, Some(&ids[0]));
     let elapsed = at.elapsed();
-    let completed=query.drain_frames().iter().any(|f|matches!(f,Frame::Receipt(r) if r.message_id==ids[0] && r.status==ContractStatus::Completed));
+    let completed=frames.iter().any(|f|matches!(f,Frame::Receipt(r) if r.message_id==ids[0] && r.status==ContractStatus::Completed));
     db.execute_batch("ROLLBACK;").unwrap();
     job.join().unwrap();
     eprintln!("unrelated QueryRuntime: {elapsed:?}");
@@ -193,8 +206,7 @@ fn completed_durable_history_keeps_results_on_disk_without_live_identity_growth(
     let k = AtelierKernel::new_in_memory().unwrap();
     let sender = k.attach_domain("sender");
     let worker = k.attach_domain("worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-    worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
     let before = k.ledger().retention_counts();
     let payload = json!({"result":"x".repeat(65536)});
     let mut last = String::new();
@@ -225,8 +237,7 @@ fn late_target_result_is_not_delivered_to_replacement_source_process() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let old = k.attach_domain("sender");
     let worker = k.attach_domain("worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-    worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
     let id = old.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));
     worker.drain_frames();
     old.drain_frames();
@@ -301,16 +312,16 @@ fn corrupt_persisted_transport_is_rejected_before_startup_cleanup() {
 }
 #[cfg(unix)]
 #[test]
-fn overlong_unterminated_ipc_frame_is_bounded_and_terminates_only_its_owner() {
+fn malformed_frame_terminates_only_its_owner() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let query = k.attach_domain("query");
-    let spec:DomainProcessSpec=serde_json::from_value(json!({"domain_id":"oversized","command":"python3","args":["-c","import os,socket,time; s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ['ATELIER_IPC_OUT']); b=b'x'*8192\ntry:\n for _ in range(2050): s.sendall(b)\nexcept OSError: pass\ntime.sleep(5)"],"auto_restart":false})).unwrap();
+    let spec:DomainProcessSpec=serde_json::from_value(json!({"domain_id":"malformed","command":"python3","args":["-c","import os,socket,time; s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ['ATELIER_IPC_OUT']); s.sendall(b'AK01'); time.sleep(5)"],"auto_restart":false})).unwrap();
     let pid = k.spawn_process_domain(spec).unwrap();
     let deadline = Instant::now() + Duration::from_secs(4);
-    while k.supervisor().get_pid("oversized").is_some() && Instant::now() < deadline {
+    while k.supervisor().get_pid("malformed").is_some() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(k.supervisor().get_pid("oversized"), None);
+    assert_eq!(k.supervisor().get_pid("malformed"), None);
     assert!(!PathBuf::from(format!("/proc/{pid}")).exists());
     let ids = query.send(
         vec!["kernel.runtime".into()],
@@ -318,13 +329,13 @@ fn overlong_unterminated_ipc_frame_is_bounded_and_terminates_only_its_owner() {
         json!({}),
         json!({}),
     );
-    assert!(query.drain_frames().iter().any(|f|matches!(f,Frame::Receipt(r) if r.message_id==ids[0] && r.status==ContractStatus::Completed)));
+    assert_eq!(crate::receipt_fixture::terminal(&query, Some(&ids[0])).status, ContractStatus::Completed);
 }
 #[cfg(unix)]
 #[test]
 fn concurrent_stop_and_failed_update_reclaim_both_children_without_global_query_lock() {
     let k = Arc::new(AtelierKernel::new_in_memory().unwrap());
-    let old_spec:DomainProcessSpec=serde_json::from_value(json!({"domain_id":"managed","command":"python3","args":["-c","import os,json,time,socket; s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ['ATELIER_IPC_OUT']); s.sendall((json.dumps({'frame_type':'send','seq':1,'targets':['kernel.registry'],'message_type':'RegisterHandlers','params':{'handlers':[dict(name='run',purpose='Test process transport',version=1,messages=[dict(message_type='Durable',params_schema=dict(type='object'),data_schema=True,result_schema=True,example=dict(params=dict(),data=dict(),result=dict()))])]},'data':{}})+'\\n').encode()); time.sleep(30)"],"auto_restart":false})).unwrap();
+    let old_spec:DomainProcessSpec=serde_json::from_value(json!({"domain_id":"managed","command":"python3","args":["-c",concat!(include_str!("../../../sdk/python/atelier_sdk/_ipc.py"), "import os,json,time,socket; s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ['ATELIER_IPC_OUT']); s.sendall(b''.join(_encode_frame({'frame_type':'send','seq':1,'targets':['kernel.registry'],'message_type':'RegisterHandlers','params':{'handlers':[dict(name='run',purpose='Test process transport',version=1,messages=[dict(message_type='Durable',params_schema=dict(type='object'),data_schema=True,result_schema=True,example=dict(params=dict(),data=dict(),result=dict()))])]},'data':{}}))); time.sleep(30)")],"auto_restart":false})).unwrap();
     let old_pid = k.spawn_process_domain(old_spec).unwrap();
     let deadline = Instant::now() + Duration::from_secs(2);
     while k.router().domain_status("managed") != Some(DomainStatus::Active)
@@ -366,7 +377,7 @@ fn concurrent_stop_and_failed_update_reclaim_both_children_without_global_query_
         json!({}),
     );
     assert!(at.elapsed() < Duration::from_millis(300));
-    assert!(client.drain_frames().iter().any(|f|matches!(f,Frame::Receipt(r) if r.message_id==ids[0] && r.status==ContractStatus::Completed)));
+    assert_eq!(crate::receipt_fixture::terminal(&client, Some(&ids[0])).status, ContractStatus::Completed);
     std::fs::write(marker.with_extension("release"), b"finish candidate").unwrap();
     assert!(update.join().unwrap().is_err());
     assert!(stop.join().unwrap());

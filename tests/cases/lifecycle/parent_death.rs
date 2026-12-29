@@ -74,13 +74,8 @@ fn sigkill_of_running_kernel_reclaims_a_stopped_domain_group() {
 fn assert_group_reclaimed(stop_group_first: bool) {
     let root = std::env::temp_dir().join(format!("atelier-pdeath-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&root).unwrap();
-    let config = root.join("boot.json");
-    fs::write(
-        &config,
-        json!({
-            "db_path": root.join("kernel.db"),
-            "web_ui_enabled": false,
-            "domains": [{
+    let pipe = format!("crash-{}", uuid::Uuid::new_v4().simple());
+    let spec = json!({
                 "domain_id": "crash_probe",
                 "command": "python3",
                 "args": ["-c", r#"
@@ -104,15 +99,10 @@ os.execl('/bin/sleep', 'sleep', '120')
 "#],
                 "working_dir": root,
                 "auto_restart": false
-            }]
-        })
-        .to_string(),
-    )
-    .unwrap();
+    });
     let mut host = Host(
         Command::new(env!("CARGO_BIN_EXE_atelier-kernel"))
-            .args(["--headless", "--config"])
-            .arg(config)
+            .args(["--control-pipe", &pipe, "--db", "kernel.db", "--root", "files"])
             .current_dir(&root)
             .env_remove("ATELIER_CONTROL_TOKEN")
             .stdin(Stdio::null())
@@ -121,6 +111,8 @@ os.execl('/bin/sleep', 'sleep', '120')
             .spawn()
             .unwrap(),
     );
+    let mut control = super::control_detach::ControlClient::for_host(&pipe);
+    assert_eq!(control.call("attach", json!({"spec":spec}))["ok"], true);
     let unrelated = Host(Command::new("/bin/sleep").arg("120").spawn().unwrap());
     let probes = ["domain", "same_group", "reparented"]
         .map(|name| wait_for_domain(&mut host, &root.join(format!("{name}.pid"))));

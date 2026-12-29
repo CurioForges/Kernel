@@ -230,8 +230,7 @@ fn query_logs_wire_preserves_shape_and_rejects_invalid_cursor() {
         (json!({"limit":0}), ContractStatus::ContractInvalid),
     ] {
         let ids = client.send(vec!["kernel.logger".into()], "QueryLogs", params, json!({}));
-        let receipt = client
-            .drain_frames()
+        let receipt = crate::receipt_fixture::through_terminal(&client, Some(&ids[0]))
             .into_iter()
             .find_map(|f| match f {
                 KernelToDomainFrame::Receipt(r) if r.message_id == ids[0] && r.status == status => {

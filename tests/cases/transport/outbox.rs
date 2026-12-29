@@ -1,10 +1,7 @@
 use atelier_kernel::{
-    AtelierKernel, ContractStatus, DomainStatus, KernelToDomainFrame as Frame,
+    AtelierKernel, ContractStatus, DomainProcessSpec, DomainStatus, KernelToDomainFrame as Frame,
 };
-#[cfg(target_os = "linux")]
-use atelier_kernel::DomainProcessSpec;
 use serde_json::json;
-#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 #[test]
@@ -19,7 +16,7 @@ fn invalid_target_is_terminal_and_never_becomes_pending_work() {
     );
     assert!(sender.drain_frames().iter().any(|f|matches!(f,Frame::Receipt(r) if r.message_id==ids[0] && r.status==ContractStatus::TargetInvalid)));
     let new = k.attach_domain("absent");
-    new.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
+    crate::receipt_fixture::registered(&new, &new.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
     assert!(
         !new.drain_frames()
             .iter()
@@ -27,23 +24,172 @@ fn invalid_target_is_terminal_and_never_becomes_pending_work() {
     );
 }
 
+fn connect_fixture_endpoint(path: &str) -> impl std::io::Read + std::io::Write + use<> {
+    #[cfg(windows)]
+    return std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    #[cfg(unix)]
+    std::os::unix::net::UnixStream::connect(path).unwrap()
+}
+
+#[test]
+#[ignore = "subprocess fixture invoked explicitly by the business read fault test"]
+fn business_read_fault_endpoint_fixture() {
+    use std::io::Write;
+
+    let mut output = connect_fixture_endpoint(&std::env::var("ATELIER_IPC_OUT").unwrap());
+    // The parent opens the receive endpoint only after enqueuing and injecting the fault.
+    std::fs::write(
+        std::env::var_os("ATELIER_OUTBOX_READ_FIXTURE").unwrap(),
+        std::env::var("ATELIER_IPC_IN").unwrap(),
+    )
+    .unwrap();
+    atelier_sdk::wire::Parts::encode(json!({"frame_type":"send","seq":1,"targets":["kernel.registry"],
+            "message_type":"RegisterHandlers","params":{
+                "handlers":[crate::handler_fixture::handler("run", &["Durable", "Volatile"])]
+            },"data":{}})
+    ).unwrap().write(&mut output).unwrap();
+    atelier_sdk::wire::Parts::encode(json!({"frame_type":"ready"})).unwrap().write(&mut output).unwrap();
+    output.flush().unwrap();
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+#[test]
+fn business_read_fault_ends_only_the_affected_real_transport() {
+
+    let root = tempfile::tempdir().unwrap();
+    let db_path = root.path().join("kernel.db");
+    let endpoint_path = root.path().join("endpoint");
+    let k = AtelierKernel::open_with_db(&db_path).unwrap();
+    let spec: DomainProcessSpec = serde_json::from_value(json!({
+        "domain_id":"broken", "command":std::env::current_exe().unwrap(),
+        "args":["--exact", "outbox::business_read_fault_endpoint_fixture", "--ignored"],
+        "env":{"ATELIER_OUTBOX_READ_FIXTURE":endpoint_path}, "auto_restart":false,
+    }))
+    .unwrap();
+    k.spawn_process_domain(spec).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while k.router().domain_status("broken") != Some(DomainStatus::Active) {
+        assert!(Instant::now() < deadline, "fixture failed to register");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let generation = k.router().domain_instance_id("broken").unwrap();
+    let sender = k.attach_domain("sender");
+    let healthy = k.attach_domain("healthy");
+    crate::receipt_fixture::registered(&healthy, &healthy.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
+
+    let durable = sender.send_one(vec!["broken.run".into()], "Durable", json!({}), json!({}));
+    let fallback = sender.send_one(vec!["broken.run".into()], "Volatile", json!({}), json!({}));
+    assert!(sender.drain_frames().iter().any(|frame| {
+        matches!(frame, Frame::Receipt(r) if r.message_id == fallback && r.status == ContractStatus::Sent)
+    }));
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    // Only this row fails query_row's String conversion. The shared database is still usable.
+    assert_eq!(
+        db.execute(
+            "UPDATE kernel_outbox SET frame=X'00' WHERE delivery_id=?1",
+            [&durable]
+        )
+        .unwrap(),
+        1
+    );
+    let input = connect_fixture_endpoint(&std::fs::read_to_string(endpoint_path).unwrap());
+
+    let healthy_id = sender.send_one(vec!["healthy.run".into()], "Durable", json!({}), json!({}));
+    let delivered = healthy.recv_frame_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(delivered, Frame::Deliver(m) if m.message_id == healthy_id));
+    for status in [
+        ContractStatus::Received,
+        ContractStatus::Started,
+        ContractStatus::Completed,
+    ] {
+        healthy.report_receipt(&healthy_id, "healthy.run", status, None);
+    }
+    assert_eq!(
+        k.router().domain_status("healthy"),
+        Some(DomainStatus::Active)
+    );
+    assert_eq!(
+        k.ledger().get_persisted_record(&healthy_id).unwrap().status,
+        ContractStatus::Completed
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let frame = sender
+            .recv_frame_timeout(remaining)
+            .expect("missing failure receipt");
+        if matches!(frame, Frame::Receipt(r) if r.message_id == durable && r.status == ContractStatus::ExecutionFailed)
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "missing failure receipt");
+    }
+    assert_eq!(
+        k.router().domain_status("broken"),
+        Some(DomainStatus::Faulted)
+    );
+    assert!(k.logger().recent_logs().iter().any(|log| {
+        log.lifecycle
+            .as_ref()
+            .is_some_and(|life| life.stage == "outbox" && life.generation == Some(generation))
+            && log
+                .message
+                .contains("outbox read failed: Invalid column type Blob")
+    }));
+    let mut input = input;
+    loop {
+        match atelier_sdk::wire::read(&mut input) {
+            Ok(Some(parts)) => assert!(!matches!(
+                serde_json::from_value::<Frame>(parts.decode().unwrap()).unwrap(), Frame::Deliver(_)
+            )),
+            Ok(None) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => break,
+            Err(error) => panic!("fixture receive failed: {error}"),
+        }
+    }
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM kernel_outbox WHERE delivery_id=?1",
+            [&durable],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
 #[cfg(target_os = "linux")]
-fn slow_domain(k: &AtelierKernel, id: &str, message_type: &str) {
+fn slow_domain(k: &AtelierKernel, id: &str, message_type: &str, endpoint_file: Option<&std::path::Path>) {
     let register = serde_json::to_string(
         &json!({"frame_type":"send","seq":1,"targets":["kernel.registry"],
         "message_type":"RegisterHandlers","params":{"handlers":[crate::handler_fixture::handler("run", &[message_type])]},"data":{}}),
     )
     .unwrap();
-    let script = r#"
+    let script = concat!(include_str!("../../../sdk/python/atelier_sdk/_ipc.py"), r#"
 import os,sys,socket,time
+from pathlib import Path
 s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ['ATELIER_IPC_OUT'])
-s.sendall((sys.argv[1]+'\n').encode())
+s.sendall(b''.join(_encode_frame(json.loads(sys.argv[1]))))
+s.sendall(b''.join(_encode_frame(dict(frame_type='ready'))))
+if endpoint := os.environ.get("ATELIER_OUTBOX_RECEIVE_ENDPOINT"):
+    path=Path(endpoint)
+    temporary=path.with_suffix(".pending")
+    temporary.write_text(os.environ["ATELIER_IPC_IN"])
+    temporary.replace(path)
 time.sleep(60)
-"#;
-    let spec: DomainProcessSpec = serde_json::from_value(
+"#);
+    let mut spec: DomainProcessSpec = serde_json::from_value(
         json!({"domain_id":id,"command":"python3","args":["-c",script,register],"auto_restart":false}),
     )
     .unwrap();
+    if let Some(path) = endpoint_file {
+        spec.env.insert("ATELIER_OUTBOX_RECEIVE_ENDPOINT".into(), path.to_string_lossy().into_owned());
+    }
     k.supervisor().spawn_process_domain(spec).unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     while k.router().domain_status(id) != Some(DomainStatus::Active) && Instant::now() < deadline {
@@ -59,7 +205,7 @@ fn unread_real_process_spools_durable_work_without_blocking_other_domains() {
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join(format!("{}.db", uuid::Uuid::new_v4()));
     let k = AtelierKernel::open_with_db(&path).unwrap();
-    slow_domain(&k, "slow", "Durable");
+    slow_domain(&k, "slow", "Durable", None);
     struct Stop<'a>(&'a AtelierKernel);
     impl Drop for Stop<'_> {
         fn drop(&mut self) {
@@ -69,8 +215,7 @@ fn unread_real_process_spools_durable_work_without_blocking_other_domains() {
     let _stop = Stop(&k);
     let sender = k.attach_domain("sender");
     let fast = k.attach_domain("fast");
-    fast.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]);
-    fast.drain_frames();
+    crate::receipt_fixture::registered(&fast, &fast.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]));
     let before = std::fs::read_to_string("/proc/self/status").unwrap();
     let start = Instant::now();
     let mut ids = Vec::new();
@@ -133,8 +278,7 @@ fn transient_backlog_preserves_delivery_without_persistent_ledger_upgrade() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let sender = k.attach_domain("sender");
     let slow = k.attach_domain("slow");
-    slow.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile"])]);
-    slow.drain_frames();
+    crate::receipt_fixture::registered(&slow, &slow.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile"])]));
     let mut ids = Vec::new();
     for _ in 0..100 {
         ids.extend(sender.send(
@@ -164,7 +308,7 @@ fn transient_backlog_preserves_delivery_without_persistent_ledger_upgrade() {
 #[test]
 fn real_transient_backlog_keeps_generation_alive() {
     let k = AtelierKernel::new_in_memory().unwrap();
-    slow_domain(&k, "slow_budget", "Volatile");
+    slow_domain(&k, "slow_budget", "Volatile", None);
     struct Stop<'a>(&'a AtelierKernel);
     impl Drop for Stop<'_> {
         fn drop(&mut self) {
@@ -190,8 +334,7 @@ fn real_transient_backlog_keeps_generation_alive() {
         Some(DomainStatus::Active)
     );
     let fast = k.attach_domain("fast");
-    fast.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]);
-    fast.drain_frames();
+    crate::receipt_fixture::registered(&fast, &fast.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]));
     sender.send(vec!["fast.run".into()], "Ephemeral", json!({}), json!({}));
     assert!(
         fast.drain_frames()
@@ -206,12 +349,11 @@ fn abrupt_exit_fixture() {
     let path = std::env::var("ATELIER_OUTBOX_CRASH_FIXTURE").unwrap();
     let k = AtelierKernel::open_with_db(&path).unwrap();
     #[cfg(target_os = "linux")]
-    slow_domain(&k, "worker", "Durable");
+    slow_domain(&k, "worker", "Durable", Some(&std::path::PathBuf::from(&path).with_extension("endpoint")));
     #[cfg(not(target_os = "linux"))]
     let _worker = {
         let worker = k.attach_domain("worker");
-        worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-        worker.drain_frames();
+        crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
         worker
     };
 
@@ -319,12 +461,38 @@ fn actual_host_restart_preserves_failure_record_without_replaying_old_generation
     db.execute_batch("DROP TRIGGER refuse_outbox_delete;")
         .unwrap();
 
+    #[cfg(target_os = "linux")]
+    let endpoint = path.with_extension("endpoint");
+    #[cfg(target_os = "linux")]
+    if endpoint.exists() {
+        std::fs::remove_file(&endpoint).unwrap();
+    }
     let k = AtelierKernel::open_with_db(&path).unwrap();
     let record = k.ledger().get_persisted_record(id).unwrap();
     assert_eq!(record.status, ContractStatus::ExecutionFailed);
     let data = record.data.unwrap();
     assert_eq!(data["error"], "kernel_restarted_with_inflight_delivery");
     assert_eq!(data["execution_outcome"], "unknown");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        let page = k.logger().query_logs_page(&atelier_kernel::LogQuery {
+            message_id: Some(id), ..Default::default()
+        }).unwrap();
+        if page.logs.iter().any(|log| log.causal.as_ref().is_some_and(|fact| {
+            fact["status"] == "execution_failed"
+                && fact["cause"] == "kernel_restarted_with_inflight_delivery"
+        })) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "committed recovery was not recorded");
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    let orphan_logs = k.logger().query_logs_page(&atelier_kernel::LogQuery {
+        message_id: Some(orphan), ..Default::default()
+    }).unwrap();
+    assert!(!orphan_logs.logs.iter().any(|log| log.causal.as_ref().is_some_and(|fact| {
+        fact["cause"] == "kernel_restarted_with_inflight_delivery"
+    })), "orphan cleanup does not transition an already terminal message");
     let count_old = || db.query_row(
         "SELECT count(*) FROM kernel_outbox WHERE delivery_id IN (?1, ?2)",
         rusqlite::params![id, orphan],
@@ -335,25 +503,38 @@ fn actual_host_restart_preserves_failure_record_without_replaying_old_generation
         count("SELECT count(*) FROM audit WHERE status='execution_failed'"),
         2
     );
-    assert_eq!(count("SELECT count(*) FROM messages"), 0);
-    let worker = k.attach_domain("worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-    assert!(
-        !worker
-            .drain_frames()
-            .iter()
-            .any(|f| matches!(f, Frame::Deliver(_)))
-    );
     let sender = k.attach_domain("sender");
-    let fresh = sender.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));
-    assert!(
-        worker
-            .drain_frames()
-            .iter()
-            .any(|f| matches!(f, Frame::Deliver(m) if m.message_id == fresh))
-    );
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::net::UnixStream;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while k.router().domain_status("worker") != Some(DomainStatus::Active) || !endpoint.exists() {
+            assert!(Instant::now() < deadline, "worker did not restore its route");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(count("SELECT count(*) FROM messages"), 0);
+        let receive = UnixStream::connect(std::fs::read_to_string(endpoint).unwrap()).unwrap();
+        receive.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let fresh = sender.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));
+        let mut receive = receive;
+        let first = loop {
+            let parts = atelier_sdk::wire::read(&mut receive).unwrap().unwrap();
+            if let Frame::Deliver(delivery) = serde_json::from_value(parts.decode().unwrap()).unwrap() {
+                break delivery.message_id;
+            }
+        };
+        assert_eq!(first, fresh);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        assert_eq!(count("SELECT count(*) FROM messages"), 0);
+        let worker = k.attach_domain("worker");
+        crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
+        assert!(!worker.drain_frames().iter().any(|f| matches!(f, Frame::Deliver(_))));
+        let fresh = sender.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));
+        assert!(worker.drain_frames().iter().any(|f| matches!(f, Frame::Deliver(m) if m.message_id == fresh)));
+    }
     drop(sender);
-    drop(worker);
     drop(k);
     let _again = AtelierKernel::open_with_db(&path).unwrap();
     let after_second = count_old();

@@ -36,3 +36,26 @@ that the application has stopped executing or rolled back its side effects.
 
 The [Observer](observation.md) serves the existing separate log and lifecycle observation contracts.
 Issue [#56](https://github.com/CurioForges/Kernel/issues/56) tracks acceptance across producers, including associations.
+
+## Storage associations
+
+A subscribing generation sees its committed groups as `storage_association`
+objects with the group ID as the object ID. Their state contains `group_id`,
+`state`, and `revision`. The group itself is the association fact; read the
+current member list and revision using `StorageAssociationQuery`.
+
+| Change | Commit and participants |
+| --- | --- |
+| `AssociationCreated` | First valid group commit, sent to its members |
+| `AssociationChanged` | Membership or confirmation commit, including the previous participants when members leave |
+| `AssociationSuspended` | A committed release leaves the retained group without an effective confirmation |
+| `AssociationRestored` | First successful confirmation for a suspended group |
+| `AssociationDestroyed` | Fifth completed empty cycle deletes the group metadata. It pertains to the previous members and is never replayed after startup |
+| `AssociatedDataChanged` | A successful value change is sent to the current members after the authority and replicas commit |
+
+Events use the same subscription as port and session facts. A failed declaration
+or storage transaction emits no change. A ready candidate that already received
+a successful subscription receipt and then cannot read the initial snapshot
+receives one `snapshot_failed` marker with the same subscription ID and a reason.
+That marker ends the subscription. It can subscribe again after cutover.
+A first subscription that fails before its receipt completes with `ExecutionFailed`.

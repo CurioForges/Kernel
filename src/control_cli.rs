@@ -35,19 +35,19 @@ const COMMANDS: &[Command] = &[
         op: "attach",
         operands: " --spec <FILE>",
         summary: "Start a domain from a JSON process spec.",
-        detail: "--spec <FILE> is one domain object (domain_id, command, optional args, env,\nworking_dir, ports and restart policy), not an entire boot configuration.\nUse absolute paths for working_dir and file arguments in the spec. Returns\ndomain, pid and operation_id after process attachment. Readiness follows\nasynchronously. Use update to replace a running domain. Failures can include\ndiagnostics. Use operation_id with kernel.logger QueryLogs.",
+        detail: "--spec <FILE> is one domain object (domain_id, command, optional args, env,\nworking_dir, ports and restart policy).\nUse absolute paths for working_dir and file arguments in the spec. Returns\ndomain, pid and operation_id after process attachment. Assembly is pending\nuntil registration, startup and SQLite commit. Use update to replace a running domain. Failures can include\ndiagnostics. Use operation_id with kernel.logger QueryLogs.",
     },
     Command {
         op: "detach",
         operands: " <DOMAIN>",
         summary: "Stop and unload a managed domain.",
-        detail: "Removes the runtime spec and routes and releases managed ports. Does not\ndelete business data. Returns domain, was_running and operation_id. Failures can include diagnostics.",
+        detail: "Stops and reaps the domain, releases managed ports and removes the saved spec. Does not\ndelete business data. Returns domain, was_running and operation_id. Failures can include diagnostics.",
     },
     Command {
         op: "update",
         operands: " <DOMAIN> [--spec <FILE>] [--timeout-ms <MS>]",
         summary: "Roll a managed domain to a new process generation.",
-        detail: "--spec <FILE> replaces the saved process spec; omit it to reuse the current\nspec for a dynamically attached domain. Use absolute paths in the spec.\n--timeout-ms <MS> sets the candidate readiness deadline (default: 5000).\nThe old generation serves until the candidate registers and reports startup\ncomplete. Startup error, exit or timeout retains the old generation. Public\nport bindings cannot change. With no managed process, update attaches a process\nand returns status started. Success includes domain, status, new_pid, old_pid,\ninstance_id and operation_id. Failures can include diagnostics.",
+        detail: "--spec <FILE> replaces the saved process spec; omit it to reuse the saved spec. Use absolute paths in the spec.\n--timeout-ms <MS> sets the candidate readiness deadline (default: 5000).\nThe old generation serves until the candidate registers and reports startup\ncomplete. Startup error, exit or timeout retains the old generation. Public\nport bindings cannot change. Success waits for durable assembly. A domain with\nno managed process returns status started after readiness and commit. Success includes domain, status, new_pid, old_pid,\ninstance_id and operation_id. Failures can include diagnostics.",
     },
     Command {
         op: "list",
@@ -182,7 +182,7 @@ fn print_spec_help() {
     println!(
         r#"
 Process spec (--spec <FILE>)
-Save this single JSON object as worker.json (not a boot config):
+Save this single JSON object as worker.json:
 
 {{
   "domain_id": "worker",

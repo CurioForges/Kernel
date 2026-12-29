@@ -11,9 +11,10 @@ within the source process session; generation remains internal to the kernel. Th
 allocates the complete split before dispatching the first child.
 
 The submission needs at least one target. Fan-out and active identities have no
-separate count admission limit. Each child still includes the complete
-deduplicated target list, parameters and data, so serialized cost grows with the
-number and size of child envelopes. IPC retains its single-frame size boundary.
+separate count admission limit. Each child has its own envelope with the complete
+deduplicated target list. All children reference one immutable encoded request
+payload in memory. Each delivery still transfers the payload bytes, and each
+durable delivery persists them with its own identity.
 
 For a positive `seq`, the ledger first looks up the active submission and its
 generation history. Active identity includes the entire ordered child list from
@@ -54,7 +55,7 @@ Observation records are a separate view, not a second source for the result.
 Delivery, caller receipt, observation and ledger records expose logical_id and
 message_id. Target receipts only need to report message_id; the kernel obtains
 logical_id from its authoritative ledger. Domain implementations cannot choose it.
-Native submission methods and HTTP send return the ordered child ID list.
+Native submission methods that return child message IDs provide them in target order.
 
 This is session-scoped transport idempotency, not durable exactly-once execution:
 Durable facts and completed results are retained in SQLite and read on demand;
@@ -68,3 +69,7 @@ Current reliability and compatibility evidence is recorded in
 The Python, Node.js and Rust SDKs expose async send returning kernel child IDs
 and result waits by those IDs. They learn identities from kernel receipts and
 retain results according to [SDK result ownership](SDK_CONTRACT.md#result-ownership).
+
+## Causal observations
+
+A new submission can carry a direct parent context belonging to the handler currently executing on the authenticated source generation and channel. The kernel fixes the verified edge after allocating the submission identities and before routing its children. The parent edge and Sent are separate facts. Fan-out shares the verified source context and each target keeps its own message ID. Receipt replays do not allocate another edge or execution attempt. A handler exit, authoritative terminal message status or generation loss closes eligibility for new verified edges. See [QueryLogs](../capabilities/log-query-pagination.md#message-and-period-observations) for evidence and paging.

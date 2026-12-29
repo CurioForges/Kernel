@@ -2,8 +2,7 @@ use atelier_kernel::{AtelierKernel, ContractStatus, DomainPipeClient, DomainProc
 use serde_json::{Value, json};
 use std::{
     path::Path,
-    process::Command,
-    sync::{Arc, mpsc},
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -23,43 +22,148 @@ fn request(client: &DomainPipeClient, domain: &str, data: Value) -> Value {
     receipt.data.unwrap()
 }
 
-fn snapshot(db: &rusqlite::Connection) -> (i64, i64, i64) {
-    db.query_row(
-        "SELECT json_extract(r.data,'$.n'), json_extract(p.data,'$.nested.n'),
-                json_extract(n.data,'$.x')
-         FROM store_rust_sdk_test r, store_py_peer p, store_node_peer n
-         WHERE r.record_id='rust' AND p.record_id='python' AND n.record_id='node'",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )
-    .unwrap()
+fn query(client: &DomainPipeClient, domain: &str, group: &str) -> Value {
+    request(client, domain, json!({"op":"query", "group":group}))
+}
+
+fn wait_probe(
+    client: &DomainPipeClient,
+    domain: &str,
+    predicate: impl Fn(&Value) -> bool,
+) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let result = request(client, domain, json!({"op":"probe"}));
+        if predicate(&result) {
+            return result;
+        }
+        assert!(Instant::now() < deadline, "{domain}: {result}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn event<'a>(probe: &'a Value, kind: &str, group: &str) -> Option<&'a Value> {
+    probe["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|frame| frame["event_type"] == kind && frame["object"]["id"] == group)
+}
+
+fn wait_route(kernel: &AtelierKernel, domain: &str) {
+    let target = format!("{domain}.association");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !kernel.router().active_routes().contains(&target) {
+        assert!(Instant::now() < deadline, "{target} not published");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn ready(probe: &Value) -> bool {
+    probe["ready"]
+        .as_array()
+        .is_some_and(|frames| frames.len() == 1)
+}
+
+fn verify_draining_sdk_write(
+    kernel: &AtelierKernel,
+    client: &DomainPipeClient,
+    path: &Path,
+    mut spec: DomainProcessSpec,
+) {
+    use std::io::{BufRead, BufReader};
+    use std::net::{TcpListener, TcpStream};
+
+    let domain = "drain_peer";
+    let listen = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    spec.domain_id = domain.into();
+    spec.auto_restart = false;
+    let port = serde_json::from_value(json!({"name":"drain_fixture","listen":listen})).unwrap();
+    spec.ports = vec![port];
+    spec.env.insert("ATELIER_FIXTURE_DOMAIN".into(), domain.into());
+    spec.env.insert("ATELIER_FIXTURE_ASSOCIATION_RECORD".into(),
+        json!({"id":"node","data":{"x":1,"spare":3}}).to_string());
+    let gate = path.with_file_name("draining-sdk");
+    spec.env.insert("ATELIER_FIXTURE_DRAIN_GATE".into(), gate.to_string_lossy().into());
+    declarations_with(&mut spec, json!([{"group_id":"values","record_id":"node","path":"/x"}]));
+    let supervisor = kernel.supervisor();
+    supervisor.spawn_process_domain(spec.clone()).unwrap();
+    wait_route(kernel, domain);
+    wait_probe(client, domain, ready);
+    let old = kernel.router().domain_instance_id(domain).unwrap();
+
+    let socket = TcpStream::connect(listen).unwrap();
+    socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut held = BufReader::new(socket);
+    let mut marker = String::new();
+    held.read_line(&mut marker).unwrap();
+    assert_eq!(marker, "ready\n");
+
+    let in_flight = kernel.attach_domain("drain_verifier");
+    in_flight.send(vec![format!("{domain}.association")], "IntegrationTest", json!({}),
+        json!({"op":"wait-update","id":"node","data":{"x":123,"spare":124}}));
+    let waiting = gate.with_extension("ready");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !waiting.exists() {
+        assert!(Instant::now() < deadline, "old SDK handler did not reach its gate");
+        thread::sleep(Duration::from_millis(5));
+    }
+    declarations_with(&mut spec, json!([{"group_id":"values","record_id":"node","path":"/spare"}]));
+    let cutover = supervisor.update_process_domain(domain, Some(spec), None, Duration::from_secs(10)).unwrap();
+    assert_ne!(old, cutover.instance_id);
+    assert_eq!(wait_probe(client, domain, ready)["ready"][0]["association_status"], "applied");
+    let relation = query(client, domain, "values");
+    assert!(relation["members"].as_array().unwrap().iter().any(|member| {
+        member["domain"] == domain && member["path"] == "/spare"
+    }));
+    assert!(kernel.router().is_valid_instance_for_domain(domain, old));
+
+    std::fs::write(gate.with_extension("go"), "").unwrap();
+    let update = super::terminal(&in_flight);
+    assert_eq!(update.status, ContractStatus::Completed, "{update:?}");
+    assert_eq!(update.data.unwrap()["updated_count"], 1);
+    for (peer, id, expected) in [
+        (RUST, "rust", ("/n", 124)),
+        (PYTHON, "python", ("/nested/n", 124)),
+        (domain, "node", ("/spare", 124)),
+        (domain, "node", ("/x", 123)),
+    ] {
+        let record = super::call(client, &format!("{peer}.storage_page"), json!({"record_id":id}));
+        assert_eq!(record.status, ContractStatus::Completed, "{record:?}");
+        assert_eq!(record.data.unwrap()["items"][0]["data"].pointer(expected.0), Some(&json!(expected.1)));
+    }
+    drop(held);
+}
+
+fn declarations_with(spec: &mut DomainProcessSpec, groups: Value) {
+    spec.env
+        .insert("ATELIER_FIXTURE_ASSOCIATIONS".into(), groups.to_string());
 }
 
 pub(super) fn declarations(domain: &str) -> Value {
-    let mut groups = vec![json!({"group_id":"values","members":[
-        {"domain":RUST,"record_id":"rust","path":"/n"},
-        {"domain":PYTHON,"record_id":"python","path":"/nested/n"},
-        {"domain":NODE,"record_id":"node","path":"/x"},
-    ]})];
-    if domain != NODE {
-        groups.push(json!({"group_id":"null","members":[
-            {"domain":RUST,"record_id":"rust","path":"/null~1key"},
-            {"domain":PYTHON,"record_id":"python","path":"/null~1key"},
-        ]}));
+    match domain {
+        RUST => json!([
+            {"group_id":"values","record_id":"rust","path":"/n"},
+            {"group_id":"null","record_id":"rust","path":"/null~1key"}
+        ]),
+        PYTHON => json!([
+            {"group_id":"values","record_id":"python","path":"/nested/n"},
+            {"group_id":"null","record_id":"python","path":"/null~1key"}
+        ]),
+        NODE => json!([
+            {"group_id":"values","record_id":"node","path":"/x"},
+            {"group_id":"alone","record_id":"node","path":"/alone"}
+        ]),
+        _ => unreachable!(),
     }
-    json!(groups)
 }
 
-fn wait_for_declarations(client: &DomainPipeClient) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !request(client, RUST, json!({"op":"query","group":"values"}))["members"]
-        .as_array()
-        .is_some_and(|members| members.iter().all(|member| member["authorized"] == true))
-    {
-        assert!(
-            Instant::now() < deadline,
-            "startup did not publish declarations"
-        );
+pub(super) fn seed(domain: &str) -> Value {
+    match domain {
+        RUST => json!({"id":"rust","data":{"n":1,"null/key":null,"other":"rust"}}),
+        PYTHON => json!({"id":"python","data":{"nested":{"n":1},"null/key":null}}),
+        NODE => json!({"id":"node","data":{"x":1,"alone":2,"spare":3}}),
+        _ => unreachable!(),
     }
 }
 
@@ -67,785 +171,404 @@ pub(super) fn exercise(
     kernel: &Arc<AtelierKernel>,
     client: &DomainPipeClient,
     path: &Path,
-    mut node_spec: DomainProcessSpec,
+    rust_spec: DomainProcessSpec,
+    node_spec: DomainProcessSpec,
     python_spec: DomainProcessSpec,
 ) {
-    let query = json!({"op":"query","group":"values"});
-    wait_for_declarations(client);
-    assert_eq!(request(client, RUST, query.clone())["state"], "pending");
-    assert_eq!(
-        request(
-            client,
-            RUST,
-            json!({
-                "op":"insert","id":"rust","data":{"n":1,"other":"rust","null/key":null},
-                "options":{"initialize_associations":true}
-            })
-        )["inserted"],
-        true
-    );
-    assert_eq!(
-        request(
-            client,
-            RUST,
-            json!({"op":"update","id":"rust","data":{"n":2}})
-        )["data"]["error"],
-        "association_inactive"
-    );
-    assert_eq!(
-        request(
-            client,
-            RUST,
-            json!({"op":"update","id":"rust","data":{"other":"local"}})
-        )["data"]["other"],
-        "local"
-    );
-    assert_eq!(
-        request(
-            client,
-            PYTHON,
-            json!({
-                "op":"insert","id":"python","data":{"nested":{"n":1,"other":"python"},"null/key":null},
-                "options":{"initialize_associations":true}
-            })
-        )["inserted"],
-        true
-    );
-    assert_eq!(
-        request(
-            client,
-            NODE,
-            json!({"op":"insert","id":"node","data":{"x":1}})
-        )["data"]["error"],
-        "association_inactive"
-    );
     let db = rusqlite::Connection::open(path).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
-    let before_init = request(client, NODE, query.clone());
-    db.execute_batch(
-        "CREATE TRIGGER fail_initialization BEFORE UPDATE ON storage_associations
-         WHEN NEW.group_id='values' AND NEW.state='active'
-         BEGIN SELECT RAISE(ABORT, 'fixture initialization failure'); END;",
-    )
-    .unwrap();
-    let failed = request(
-        client,
-        NODE,
-        json!({"op":"insert","id":"node","data":{"x":1,"init_probe":true},
-               "options":{"initialize_associations":true}}),
-    );
-    assert_eq!(failed["data"]["error"], "storage_execution_failed");
-    assert!(
-        failed["data"]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("fixture initialization failure")
-    );
-    assert_eq!(request(client, NODE, query.clone()), before_init);
-    let staged: (bool, bool) = db
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM store_node_peer WHERE record_id='node'),
-                    EXISTS(SELECT 1 FROM kernel_storage_index_fields
-                           WHERE table_name='store_node_peer' AND field_key='init_probe')",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(staged, (false, false));
-    db.execute_batch("DROP TRIGGER fail_initialization")
-        .unwrap();
-    assert_eq!(
-        request(
-            client,
-            NODE,
-            json!({
-                "op":"insert","id":"node","data":{"x":1},"options":{"initialize_associations":true}
-            })
-        )["inserted"],
-        true
-    );
-    assert_eq!(request(client, NODE, query.clone())["state"], "active");
-    assert_eq!(
-        request(client, PYTHON, json!({"op":"query","group":"null"}))["state"],
-        "active"
-    );
-    assert_eq!(
-        request(client, NODE, json!({"op":"query","group":"null"}))["data"]["error"],
-        "association_not_authorized"
-    );
-
-    assert_eq!(snapshot(&db), (1, 1, 1));
-    let python_msg_id = || {
+    let snapshot = || -> (i64, i64, i64) {
         db.query_row(
-            "SELECT message_id FROM store_py_peer WHERE record_id='python'",
-            [],
-            |r| r.get::<_, String>(0),
-        )
-        .unwrap()
+            "SELECT json_extract(r.data,'$.n'), json_extract(p.data,'$.nested.n'), json_extract(n.data,'$.x')
+             FROM store_rust_sdk_test r, store_py_peer p, store_node_peer n
+             WHERE r.record_id='rust' AND p.record_id='python' AND n.record_id='node'",
+            [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
+        ).unwrap()
     };
-    let original_message = python_msg_id();
-    let before_write = request(client, RUST, query.clone());
-    db.execute_batch(
-        "CREATE TRIGGER fail_source_index BEFORE INSERT ON kernel_storage_index_fields
-         WHEN NEW.table_name='store_rust_sdk_test' AND NEW.field_key='update_probe'
-         BEGIN SELECT RAISE(ABORT, 'fixture source index failure'); END;",
-    )
-    .unwrap();
-    let failed = request(
-        client,
-        RUST,
-        json!({"op":"update","id":"rust","data":{"n":2,"update_probe":true}}),
-    );
-    assert_eq!(failed["data"]["error"], "storage_execution_failed");
-    assert!(
-        failed["data"]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("fixture source index failure")
-    );
-    assert_eq!(snapshot(&db), (1, 1, 1));
-    assert_eq!(request(client, RUST, query.clone()), before_write);
-    db.execute_batch("DROP TRIGGER fail_source_index").unwrap();
-    assert_eq!(
-        request(
-            client,
-            RUST,
-            json!({"op":"update","id":"rust","data":{"n":2}})
-        )["data"]["n"],
-        2
-    );
-    assert_eq!(snapshot(&db), (2, 2, 2));
-    assert_eq!(python_msg_id(), original_message);
-    assert_eq!(
-        request(
-            client,
-            NODE,
-            json!({"op":"insert","id":"node","data":{"x":3,"extra":true}})
-        )["upserted"],
-        true
-    );
-    assert_eq!(snapshot(&db), (3, 3, 3));
-    assert_eq!(
-        request(
-            client,
-            PYTHON,
-            json!({"op":"update","id":"python","patch":false,"data":{"nested":{"n":4}}})
-        )["data"]["error"],
-        "association_conflict"
-    );
-    for command in [json!({"op":"delete","id":"python"}), json!({"op":"delete"})] {
+    for domain in [RUST, PYTHON, NODE] {
+        let probe = wait_probe(client, domain, ready);
         assert_eq!(
-            request(client, PYTHON, command)["data"]["error"],
-            "association_bound_record"
+            probe["ready"][0]["association_status"], "applied",
+            "{probe}"
         );
+        assert_eq!(probe["ready"].as_array().unwrap().len(), 1);
     }
-    assert_eq!(snapshot(&db), (3, 3, 3));
-
-    let revision = request(client, RUST, query.clone())["revision"].clone();
-    let null_revision =
-        request(client, RUST, json!({"op":"query","group":"null"}))["revision"].clone();
-    let incoming = [
-        (
-            RUST,
-            json!({"op":"update","id":"rust","data":{"n":4},"options":{"expected_revision":{
-                "values":revision,"null":null_revision
-            }}}),
-        ),
-        (
-            PYTHON,
-            json!({"op":"update","id":"python","data":{"nested":{"n":5}},"options":{"expected_revision":{
-                "values":revision
-            }}}),
-        ),
-    ];
-    let other_client = kernel.attach_domain("association_audit");
-    let (left, right) = thread::scope(|scope| {
-        let left = scope.spawn(|| request(client, incoming[0].0, incoming[0].1.clone()));
-        let right = request(&other_client, incoming[1].0, incoming[1].1.clone());
-        (left.join().unwrap(), right)
+    let alone = wait_probe(client, NODE, |probe| {
+        event(probe, "AssociationCreated", "alone").is_some()
     });
-    let committed = if left.get("status").is_some() {
-        assert_eq!(left["data"]["error"], "association_revision_conflict");
-        assert_eq!(right["updated_count"], 1);
-        5
-    } else {
-        assert_eq!(right["data"]["error"], "association_revision_conflict");
-        assert_eq!(left["updated_count"], 1);
-        4
-    };
-    assert_eq!(snapshot(&db), (committed, committed, committed));
-    let before_failure = request(client, RUST, query.clone())["revision"].clone();
-    db.execute_batch(
-        "CREATE TRIGGER test_replica_failure BEFORE UPDATE OF data ON store_py_peer
-         WHEN NEW.record_id='python' BEGIN SELECT RAISE(ABORT, 'fixture replica failure'); END;",
-    )
-    .unwrap();
-    let failure = request(
-        client,
-        RUST,
-        json!({"op":"update","id":"rust","data":{"n":6}}),
-    );
-    assert_eq!(failure["data"]["error"], "storage_execution_failed");
+    let created = event(&alone, "AssociationCreated", "alone").unwrap();
+    assert_eq!(created["recipient"]["domain_id"], NODE);
     assert!(
-        failure["data"]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("fixture replica failure")
+        event(
+            &wait_probe(client, PYTHON, ready),
+            "AssociationCreated",
+            "alone"
+        )
+        .is_none()
     );
-    assert_eq!(snapshot(&db), (committed, committed, committed));
-    assert_eq!(
-        request(client, NODE, query.clone())["revision"],
-        before_failure
-    );
-    db.execute_batch("DROP TRIGGER test_replica_failure;")
-        .unwrap();
-    db.execute_batch(
-        "CREATE TRIGGER test_index_failure BEFORE INSERT ON kernel_storage_index_fields
-         WHEN NEW.table_name='store_py_peer' AND NEW.field_column='data'
-         BEGIN SELECT RAISE(ABORT, 'fixture index failure'); END;",
-    )
-    .unwrap();
-    let failure = request(
-        client,
-        RUST,
-        json!({"op":"update","id":"rust","data":{"n":6}}),
-    );
+    assert_eq!(snapshot(), (1, 1, 1));
+    let group = query(client, RUST, "values");
+    assert_eq!(group["members"].as_array().unwrap().len(), 3);
     assert!(
-        failure["data"]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("fixture index failure")
-    );
-    assert_eq!(snapshot(&db), (committed, committed, committed));
-    assert_eq!(
-        request(client, NODE, query.clone())["revision"],
-        before_failure
-    );
-    db.execute_batch("DROP TRIGGER test_index_failure;")
-        .unwrap();
-
-    thread::scope(|scope| {
-        let left = scope.spawn(|| {
-            for n in 10..16 {
-                assert_eq!(
-                    request(
-                        client,
-                        RUST,
-                        json!({"op":"update","id":"rust","data":{"n":n}})
-                    )["updated_count"],
-                    1
-                );
-            }
-        });
-        let right = scope.spawn(|| {
-            for n in 20..26 {
-                assert_eq!(
-                    request(
-                        &other_client,
-                        PYTHON,
-                        json!({
-                            "op":"update","id":"python","data":{"nested":{"n":n}},
-                        })
-                    )["updated_count"],
-                    1
-                );
-            }
-        });
-        while !left.is_finished() || !right.is_finished() {
-            let (source, replica_a, replica_b) = snapshot(&db);
-            assert_eq!((source, source), (replica_a, replica_b));
-            thread::sleep(Duration::from_millis(2));
-        }
-        left.join().unwrap();
-        right.join().unwrap();
-    });
-    let (source, replica_a, replica_b) = snapshot(&db);
-    assert!([15, 25].contains(&source));
-    assert_eq!((source, source), (replica_a, replica_b));
-    // A SQLite writer with the old binary's function set cannot prepare a
-    // mutation of a protected store. Detached and suspended groups stay protected.
-    let old_writer = db.execute(
-        "UPDATE store_py_peer SET updated_at=updated_at WHERE record_id='python'",
-        [],
-    );
-    assert!(
-        old_writer
-            .unwrap_err()
-            .to_string()
-            .contains("atelier_association_writer")
-    );
-
-    let revision = request(client, RUST, query.clone())["revision"].clone();
-    db.execute_batch(
-        "CREATE TRIGGER test_no_binding_write BEFORE UPDATE ON storage_association_members
-         WHEN NEW.group_id='values' BEGIN SELECT RAISE(ABORT, 'unexpected no-op write'); END;",
-    )
-    .unwrap();
-    let mut start_checked = node_spec.clone();
-    start_checked
-        .env
-        .insert("ATELIER_FIXTURE_STARTUP_WRITE".into(), "1".into());
-    let ok = kernel
-        .supervisor()
-        .update_process_domain(NODE, Some(start_checked), None, Duration::from_secs(10))
-        .unwrap();
-    db.execute_batch("DROP TRIGGER test_no_binding_write")
-        .unwrap();
-    assert!(ok.association_warnings.is_empty());
-    assert_eq!(request(client, RUST, query.clone())["revision"], revision);
-
-    let mut failed_candidate = node_spec.clone();
-    failed_candidate.args = vec!["-e".into(), "process.exit(1)".into()];
-    assert!(
-        kernel
-            .supervisor()
-            .update_process_domain(NODE, Some(failed_candidate), None, Duration::from_secs(5))
-            .is_err()
-    );
-    assert_eq!(request(client, NODE, query.clone())["revision"], revision);
-
-    let update = |domain, spec| {
-        kernel
-            .supervisor()
-            .update_process_domain(domain, Some(spec), None, Duration::from_secs(10))
-            .unwrap()
-    };
-    let mut mismatching_candidate = node_spec.clone();
-    let mut mismatching = declarations(NODE);
-    mismatching[0]["members"][2]["path"] = json!("/alternate");
-    mismatching_candidate.env.insert(
-        "ATELIER_FIXTURE_ASSOCIATIONS".into(),
-        mismatching.to_string(),
-    );
-    let mismatch = update(NODE, mismatching_candidate);
-    assert_eq!(mismatch.status, "updated");
-    assert_eq!(
-        mismatch.association_warnings[0].reason,
-        "association_conflict"
-    );
-    assert_eq!(request(client, RUST, query.clone())["revision"], revision);
-
-    let mut empty = node_spec.clone();
-    empty
-        .env
-        .insert("ATELIER_FIXTURE_ASSOCIATIONS".into(), "[]".into());
-    let omitted = update(NODE, empty.clone());
-    assert_eq!(omitted.status, "updated");
-    let warning = &omitted.association_warnings[0];
-    assert_eq!(warning.domain, NODE);
-    assert_eq!(warning.group_id.as_deref(), Some("values"));
-    assert_eq!(warning.reason, "association_omitted_at_startup");
-    assert_eq!(warning.state, "active");
-    assert_eq!(snapshot(&db), (source, source, source));
-    assert_eq!(
-        request(
-            client,
-            RUST,
-            json!({"op":"update","id":"rust","data":{"n":50}})
-        )["updated_count"],
-        1
-    );
-    assert_eq!(snapshot(&db), (50, 50, source));
-    assert_eq!(
-        request(
-            client,
-            NODE,
-            json!({"op":"update","id":"node","data":{"x":7}})
-        )["updated_count"],
-        1
-    );
-
-    // Fail after alignment and grants have been staged, before the binding transaction commits.
-    db.execute_batch(
-        "CREATE TRIGGER test_handoff_failure BEFORE UPDATE OF revision ON storage_associations
-         WHEN NEW.group_id='values' BEGIN SELECT RAISE(ABORT, 'fixture handoff failure'); END;",
-    )
-    .unwrap();
-    let before_failure = request(client, RUST, query.clone())["revision"].clone();
-    let failed_binding = update(NODE, node_spec.clone());
-    assert_eq!(failed_binding.status, "updated");
-    assert_eq!(
-        failed_binding.association_warnings[0].reason,
-        "association_declaration_failed"
-    );
-    assert_eq!(snapshot(&db), (50, 50, 7));
-    let previous = request(client, RUST, query.clone());
-    assert_eq!(previous["revision"], before_failure);
-    assert!(
-        previous["members"]
+        group["members"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|m| m["domain"] == NODE && !m["authorized"].as_bool().unwrap())
+            .all(|m| m["authorized"] == true)
     );
-    assert_eq!(
-        request(
-            client,
-            NODE,
-            json!({"op":"update","id":"node","data":{"x":9}})
-        )["data"]["error"],
-        "association_inactive"
-    );
-    assert_eq!(
-        request(
-            client,
-            NODE,
-            json!({"op":"update","id":"node","data":{"extra":"local"}})
-        )["updated_count"],
-        1
-    );
-    db.execute_batch("DROP TRIGGER test_handoff_failure")
-        .unwrap();
+    for (domain, foreign_group, count) in [(RUST, "alone", 1), (PYTHON, "alone", 1), (NODE, "null", 2)] {
+        let discovery = request(client, domain, json!({"op":"query"}));
+        let groups = discovery["groups"].as_array().unwrap();
+        assert_eq!(groups.iter().map(|g| g["group_id"].as_str().unwrap()).collect::<Vec<_>>(),
+                   ["alone", "null", "values"]);
+        let foreign = groups.iter().find(|g| g["group_id"] == foreign_group).unwrap();
+        let members = foreign["members"].as_array().unwrap();
+        assert_eq!(members.len(), count);
+        assert!(members.iter().all(|m| m["domain"] != domain && m["authorized"] == true));
+        assert_eq!(&query(client, domain, foreign["group_id"].as_str().unwrap()), foreign);
+        assert_eq!(query(client, domain, "unknown")["data"]["error"], "association_not_found");
+    }
+    assert_eq!(query(client, RUST, "values"), group);
+    assert_eq!(snapshot(), (1, 1, 1));
 
-    // The candidate is still preparing while the existing pair advances its value twice.
-    let mut joining = node_spec.clone();
-    let gate = path.parent().unwrap().join("inherit-latest");
-    joining.env.insert(
-        "ATELIER_FIXTURE_READY_GATE".into(),
-        gate.to_string_lossy().into_owned(),
-    );
-    let old_instance = kernel.router().domain_instance_id(NODE);
-    thread::scope(|scope| {
-        let join = scope.spawn(|| update(NODE, joining));
-        wait_file(&gate.with_extension("ready"));
-        assert_eq!(kernel.router().domain_instance_id(NODE), old_instance);
-        for value in [51, 52] {
-            assert_eq!(
-                request(
-                    client,
-                    RUST,
-                    json!({"op":"update","id":"rust","data":{"n":value}})
-                )["updated_count"],
-                1
+    let update = |value: i64, revision: &Value| {
+        request(
+            client,
+            RUST,
+            json!({
+                "op":"update","id":"rust","data":{"n":value},
+                "options":{"expected_revision":{"values":revision}}
+            }),
+        )
+    };
+    let result = update(7, &group["revision"]);
+    assert_eq!(result["updated_count"], 1, "{result}");
+    assert_eq!(snapshot(), (7, 7, 7));
+    let revised = query(client, RUST, "values");
+    let deliveries: Vec<_> = [RUST, PYTHON, NODE]
+        .into_iter()
+        .map(|domain| {
+            let probe = wait_probe(client, domain, |probe| {
+                event(probe, "AssociatedDataChanged", "values").is_some()
+            });
+            let frame = event(&probe, "AssociatedDataChanged", "values").unwrap();
+            assert_eq!(frame["state"]["revision"], revised["revision"]);
+            assert_eq!(frame["recipient"]["domain_id"], domain);
+            assert!(
+                probe["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|marker| marker["kind"] == "snapshot_complete"
+                        && marker["sequence"].as_u64() < frame["sequence"].as_u64())
             );
-            assert_eq!(snapshot(&db), (value, value, 7));
-        }
-        std::fs::write(gate.with_extension("go"), "").unwrap();
-        assert!(join.join().unwrap().association_warnings.is_empty());
-    });
-    assert_eq!(snapshot(&db), (52, 52, 52));
+            frame["event_id"].clone()
+        })
+        .collect();
+    assert!(deliveries.windows(2).all(|same| same[0] == same[1]));
+    assert_eq!(
+        update(99, &group["revision"])["data"]["error"],
+        "association_revision_conflict"
+    );
 
-    // After a member leaves, one remaining established copy is still authoritative.
-    let mut no_null = python_spec.clone();
-    no_null.env.insert(
-        "ATELIER_FIXTURE_ASSOCIATIONS".into(),
-        json!([declarations(PYTHON)[0].clone()]).to_string(),
-    );
-    let withdrawn = update(PYTHON, no_null);
+    db.execute_batch(
+        "CREATE TRIGGER reject_replica BEFORE UPDATE ON store_py_peer
+        BEGIN SELECT RAISE(ABORT, 'replica fixture'); END;",
+    )
+    .unwrap();
     assert_eq!(
-        withdrawn.association_warnings[0].group_id.as_deref(),
-        Some("null")
+        update(8, &revised["revision"])["data"]["error"],
+        "storage_execution_failed"
     );
+    assert_eq!(snapshot(), (7, 7, 7));
     assert_eq!(
-        request(
-            client,
-            PYTHON,
-            json!({"op":"update","id":"python","data":{"null/key":"later"}})
-        )["updated_count"],
-        1
+        query(client, RUST, "values")["revision"],
+        revised["revision"]
     );
-    assert!(update(PYTHON, python_spec).association_warnings.is_empty());
-    let aligned: String = db
+    let authority: String = db
         .query_row(
-            "SELECT json_type(data,'$.\"null/key\"') FROM store_py_peer WHERE record_id='python'",
+            "SELECT authority_json FROM storage_associations WHERE group_id='values'",
             [],
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(aligned, "null");
+    assert_eq!(authority, "7");
+    db.execute_batch("DROP TRIGGER reject_replica;").unwrap();
 
-    publication_with_database_writer(kernel, &db, path.parent().unwrap(), &node_spec);
-    assert_eq!(request(client, NODE, query.clone())["state"], "active");
-    assert!(kernel.supervisor().stop_process_domain(NODE));
-    assert_eq!(request(client, RUST, query.clone())["state"], "active");
-    node_spec.auto_restart = false;
-    kernel.spawn_process_domain(node_spec).unwrap();
+    let supervisor = kernel.supervisor();
+    let roll_node = |spec: DomainProcessSpec| {
+        supervisor
+            .update_process_domain(NODE, Some(spec), None, Duration::from_secs(15))
+            .unwrap()
+    };
+    let mut reject = node_spec.clone();
+    reject
+        .env
+        .insert("ATELIER_FIXTURE_STARTUP_WRITE".into(), "1".into());
+    declarations_with(
+        &mut reject,
+        json!([
+            declarations(NODE)[0], {"group_id":"new","record_id":"node","path":"/missing"}
+        ]),
+    );
+    let receipt = roll_node(reject);
+    assert_eq!(
+        receipt.association_warnings[0].reason,
+        "association_missing_field"
+    );
+    let rejected = wait_probe(client, NODE, ready);
+    assert_eq!(
+        rejected["ready"][0]["association_status"], "rejected",
+        "{rejected}"
+    );
+    assert_eq!(
+        rejected["ready"][0]["association_warnings"][0]["record_id"],
+        "node"
+    );
+    assert_eq!(
+        rejected["ready"][0]["association_warnings"][0]["path"],
+        "/missing"
+    );
+    assert!(event(&rejected, "AssociationChanged", "alone").is_none());
+    assert_eq!(query(client, NODE, "alone")["state"], "active");
+    for (domain, mut spec, id) in [
+        (RUST, rust_spec, "rust"),
+        (PYTHON, python_spec.clone(), "python"),
+    ] {
+        declarations_with(
+            &mut spec,
+            json!([{"group_id":"missing","record_id":id,"path":"/does-not-exist"}]),
+        );
+        supervisor
+            .update_process_domain(domain, Some(spec), None, Duration::from_secs(15))
+            .unwrap();
+        let probe = wait_probe(client, domain, ready);
+        assert_eq!(probe["ready"][0]["association_status"], "rejected");
+        assert_eq!(
+            probe["ready"][0]["association_warnings"][0]["path"],
+            "/does-not-exist"
+        );
+        assert_eq!(query(client, domain, "values")["state"], "active");
+    }
+
+    let protected = request(client, NODE, json!({"op":"delete","id":"node"}));
+    assert_eq!(protected["data"]["error"], "association_bound_record");
+    assert!(supervisor.stop_process_domain(PYTHON));
+    assert_eq!(update(9, &revised["revision"])["updated_count"], 1);
+    assert_eq!(
+        snapshot(),
+        (9, 9, 9),
+        "stopped persistent members still synchronize"
+    );
+    supervisor.spawn_process_domain(python_spec).unwrap();
+    wait_route(kernel, PYTHON);
+    wait_probe(client, PYTHON, ready);
+    assert_eq!(snapshot(), (9, 9, 9));
+
+    let mut leave = node_spec.clone();
+    declarations_with(&mut leave, json!([declarations(NODE)[0]]));
+    roll_node(leave);
+    let suspended = wait_probe(client, NODE, |probe| {
+        event(probe, "AssociationSuspended", "alone").is_some()
+    });
+    let changed = event(&suspended, "AssociationChanged", "alone").unwrap();
+    let transition = event(&suspended, "AssociationSuspended", "alone").unwrap();
+    assert_eq!(transition["state"]["state"], "suspended");
+    assert!(changed["sequence"].as_u64() < transition["sequence"].as_u64());
+    let alone = query(client, RUST, "alone");
+    assert_eq!(alone["state"], "suspended");
+    assert_eq!(alone["members"], json!([]));
+    assert!(request(client, RUST, json!({"op":"query"}))["groups"]
+        .as_array().unwrap().contains(&alone));
     assert_eq!(
         request(
             client,
-            RUST,
-            json!({"op":"update","id":"rust","data":{"n":8}})
+            NODE,
+            json!({"op":"update","id":"node","data":{"alone":100}})
         )["updated_count"],
         1
     );
-    assert_eq!(snapshot(&db), (8, 8, 8));
-}
+    roll_node(node_spec.clone());
+    let restored = wait_probe(client, NODE, |probe| {
+        event(probe, "AssociationRestored", "alone").is_some()
+    });
+    assert_eq!(
+        event(&restored, "AssociationRestored", "alone").unwrap()["state"]["state"],
+        "active"
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT json_extract(data,'$.alone') FROM store_node_peer WHERE record_id='node'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        2
+    );
+    assert!(event(&restored, "AssociatedDataChanged", "alone").is_none());
 
-fn wait_file(file: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !file.is_file() {
-        assert!(
-            Instant::now() < deadline,
-            "missing startup marker at {file:?}"
-        );
-        thread::sleep(Duration::from_millis(5));
-    }
-}
-
-fn publication_with_database_writer(
-    kernel: &Arc<AtelierKernel>,
-    db: &rusqlite::Connection,
-    dir: &Path,
-    node: &DomainProcessSpec,
-) {
-    const PLAIN: &str = "independent_peer";
-    let mut plain = node.clone();
-    plain.domain_id = PLAIN.into();
-    plain.auto_restart = false;
-    plain
-        .env
-        .insert("ATELIER_FIXTURE_DOMAIN".into(), PLAIN.into());
-    plain.env.remove("ATELIER_FIXTURE_ASSOCIATIONS");
-    kernel.spawn_process_domain(plain.clone()).unwrap();
-
-    let set_gate = |spec: &mut DomainProcessSpec, name| {
-        let path = dir.join(name);
-        spec.env.insert(
-            "ATELIER_FIXTURE_READY_GATE".into(),
-            path.to_string_lossy().into_owned(),
-        );
-        path
-    };
-    let mut associated = node.clone();
-    associated.env.remove("ATELIER_FIXTURE_ASSOCIATIONS");
-    let associated_gate = set_gate(&mut associated, "associated");
-    let plain_gate = set_gate(&mut plain, "plain");
-    let wait_file = |file: &Path| {
+    // The candidate has an acknowledged pending subscription before the gate.
+    // Make its actual SQLite snapshot unreadable without changing the cutover.
+    let gate = path.with_file_name("candidate-snapshot");
+    let ready_file = gate.with_extension("ready");
+    let go_file = gate.with_extension("go");
+    let mut candidate = node_spec.clone();
+    candidate.env.insert(
+        "ATELIER_FIXTURE_READY_GATE".into(),
+        gate.to_string_lossy().into(),
+    );
+    thread::scope(|scope| {
+        let update = scope.spawn(|| roll_node(candidate));
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !file.is_file() {
+        while !ready_file.exists() {
             assert!(
                 Instant::now() < deadline,
-                "missing startup marker at {file:?}"
+                "candidate did not obtain its pending subscription"
             );
-            thread::sleep(Duration::from_millis(5));
+            thread::sleep(Duration::from_millis(10));
         }
-    };
-    let update = |domain, spec| {
-        kernel
-            .supervisor()
-            .update_process_domain(domain, Some(spec), None, Duration::from_secs(10))
-    };
-    let old_associated_generation = kernel.router().domain_instance_id(NODE);
-    let old_plain_generation = kernel.router().domain_instance_id(PLAIN);
-    let observer = kernel.attach_domain("publication_observer");
-    thread::scope(|scope| {
-        let (done_associated, associated_reply) = mpsc::channel();
-        let blocked = scope.spawn(move || {
-            done_associated.send(update(NODE, associated)).unwrap();
-        });
-        let (done, plain_reply) = mpsc::channel();
-        let plain_candidate = plain.clone();
-        let updating_plain = scope.spawn(move || {
-            done.send(update(PLAIN, plain_candidate)).unwrap();
-        });
-        wait_file(&associated_gate.with_extension("ready"));
-        wait_file(&plain_gate.with_extension("ready"));
-        db.execute_batch("BEGIN IMMEDIATE").unwrap();
-        std::fs::write(associated_gate.with_extension("go"), "").unwrap();
-        wait_file(&associated_gate.with_extension("finishing"));
-        std::fs::write(plain_gate.with_extension("go"), "").unwrap();
-
-        let (observed, unrelated) = mpsc::channel();
-        let observer = &observer;
-        let probing = scope.spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while kernel.router().domain_instance_id(PLAIN) == old_plain_generation {
-                if Instant::now() >= deadline {
-                    return;
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
-            observer.send(
-                vec!["kernel.registry".into()],
-                "QueryHandlers",
-                json!({"domain":PLAIN}),
-                json!({}),
-            );
-            let listed = super::terminal(observer);
-            observer.send(
-                vec![format!("{PLAIN}.echo")],
-                "Volatile",
-                json!({}),
-                json!({"ok":true}),
-            );
-            let receipt = super::terminal(observer);
-            observed.send((listed, receipt)).unwrap();
-        });
-        let probe_result = unrelated.recv_timeout(Duration::from_secs(2));
-        let blocked_at_probe = !blocked.is_finished();
-        let deadline = Instant::now() + Duration::from_secs(8);
-        while kernel.router().domain_instance_id(NODE) == old_associated_generation
-            && Instant::now() < deadline
-        {
-            thread::sleep(Duration::from_millis(5));
-        }
-        let associated_switched =
-            kernel.router().domain_instance_id(NODE) != old_associated_generation;
-        assert!(
-            associated_switched,
-            "route must switch before the database writer is released"
-        );
-        // With the write transaction still held, the association cannot have committed a release.
-        assert_eq!(snapshot(db), (52, 52, 52));
-        assert!(db.query_row("SELECT protected FROM storage_association_members WHERE group_id='values' AND domain=?1",
-            [NODE], |r| r.get::<_, bool>(0)).unwrap());
-        db.execute_batch("ROLLBACK").unwrap();
-
-        assert!(
-            plain_reply
-                .recv_timeout(Duration::from_secs(10))
-                .unwrap()
-                .unwrap()
-                .association_warnings
-                .is_empty()
-        );
-        let (listed, receipt) =
-            probe_result.expect("unrelated route publication or calls waited for the writer");
-        assert_eq!(listed.status, ContractStatus::Completed);
-        assert!(
-            listed.data.unwrap()["routes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|target| target == &format!("{PLAIN}.echo"))
-        );
-        assert_eq!(receipt.status, ContractStatus::Completed);
-        assert_eq!(receipt.data.unwrap(), json!({"ok":true}));
-        assert!(blocked_at_probe);
-        let result = associated_reply
-            .recv_timeout(Duration::from_secs(10))
-            .unwrap()
+        db.execute_batch("ALTER TABLE storage_association_members RENAME TO unavailable_members;")
             .unwrap();
+        std::fs::write(&go_file, "").unwrap();
+        let result = update.join().unwrap();
         assert_eq!(result.status, "updated");
-        assert_eq!(
-            result.association_warnings[0].reason,
-            "association_omitted_at_startup"
-        );
-        blocked.join().unwrap();
-        updating_plain.join().unwrap();
-        probing.join().unwrap();
     });
-    let remaining = request(&observer, RUST, json!({"op":"query","group":"values"}));
-    assert_eq!(remaining["state"], "active");
-    assert!(
-        remaining["members"]
+    let failed = wait_probe(client, NODE, |probe| {
+        probe["events"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|member| member["domain"] == NODE && member["authorized"] == false)
-    );
+            .any(|event| event["kind"] == "snapshot_failed")
+    });
+    let invalid_subscription = &failed["events"][0];
+    assert_eq!(invalid_subscription["kind"], "snapshot_failed");
+    assert_eq!(invalid_subscription["sequence"], 1);
     assert!(
-        update(NODE, node.clone())
+        invalid_subscription["reason"]
+            .as_str()
             .unwrap()
-            .association_warnings
-            .is_empty()
+            .contains("storage_association_members")
     );
+    assert_eq!(failed["events"].as_array().unwrap().len(), 1);
+    let ordinary_failure = request(client, NODE, json!({"op":"subscribe"}));
+    assert_eq!(
+        ordinary_failure["data"]["error"],
+        "association_snapshot_failed"
+    );
+    db.execute_batch("ALTER TABLE unavailable_members RENAME TO storage_association_members;")
+        .unwrap();
+    let rejoined = request(client, NODE, json!({"op":"subscribe"}));
+    assert_ne!(
+        rejoined["subscription_id"],
+        invalid_subscription["subscription_id"]
+    );
+    wait_probe(client, NODE, |probe| {
+        probe["events"].as_array().unwrap().iter().any(|event| {
+            event["kind"] == "snapshot_complete"
+                && event["subscription_id"] == rejoined["subscription_id"]
+        })
+    });
 
-    plain.env.remove("ATELIER_FIXTURE_READY_GATE");
-    let name = format!("assoc-control-{}", uuid::Uuid::new_v4().simple());
-    let token = "association-test";
-    let channel =
-        atelier_kernel::frontend::control::spawn(kernel, &name, Some(token.into())).unwrap();
-    let spec = dir.join("invalid-declaration.json");
-    let mut update_declaration = |declaration: Value| {
-        plain.env.insert(
-            "ATELIER_FIXTURE_ASSOCIATIONS".into(),
-            declaration.to_string(),
-        );
-        std::fs::write(&spec, serde_json::to_vec(&plain).unwrap()).unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_atelier-kernel"));
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000);
-        }
-        let output = command
-            .args(["control", "update", PLAIN, "--pipe", &name, "--spec"])
-            .arg(&spec)
-            .env("ATELIER_CONTROL_TOKEN", token)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(response["data"]["status"], "updated");
-        response["data"]["association_warnings"].clone()
-    };
-    let paths = json!([{"domain":PLAIN,"record_id":"plain","path":"/value"}]);
-    assert_eq!(
-        update_declaration(json!([{"group_id":"new-incomplete","members":paths}])),
-        json!([{
-            "domain":PLAIN, "group_id":"new-incomplete",
-            "reason":"invalid_storage_association", "state":"not_declared",
-        }]),
-    );
-    assert_eq!(
-        update_declaration(json!([{"members":paths}])),
-        json!([{"domain":PLAIN, "reason":"invalid_storage_association", "state":"unknown"}]),
-    );
-    let large_declaration = json!(
-        (0..16)
-            .map(|index| {
-                let record = format!("record-{index}-{}", "x".repeat(100));
-                let path = format!("/{}", "v".repeat(200));
-                json!({"group_id":format!("group-{index}"), "members":[
-                    {"domain":PLAIN,"record_id":record,"path":path},
-                    {"domain":NODE,"record_id":record,"path":path},
-                ]})
+    // A single Ready can exceed all the old association-count ceilings.
+    let fixture_path = path.with_file_name("scale-association.json");
+    let mut positions: Vec<_> = (0..1033)
+        .map(|i| {
+            json!({
+                "group_id":format!("scale{}", if i < 9 { 0 } else { i - 8 }),
+                "record_id":"scale", "path":format!("/f{i}")
             })
-            .collect::<Vec<_>>()
+        })
+        .collect();
+    positions.extend((0..33).map(|i| {
+        json!({
+            "group_id":"byte-budget", "record_id":"scale", "path":format!("/big{i}")
+        })
+    }));
+    std::fs::write(&fixture_path, json!(positions).to_string()).unwrap();
+    let data: serde_json::Map<_, _> = (0..1033)
+        .map(|i| (format!("f{i}"), json!(0)))
+        .chain((0..33).map(|i| (format!("big{i}"), json!(""))))
+        .collect();
+    let mut scale = node_spec.clone();
+    scale.domain_id = "scale_peer".into();
+    scale
+        .env
+        .insert("ATELIER_FIXTURE_DOMAIN".into(), scale.domain_id.clone());
+    scale.env.insert(
+        "ATELIER_FIXTURE_ASSOCIATION_FILE".into(),
+        fixture_path.to_string_lossy().into(),
     );
-    assert!(large_declaration.to_string().len() >= 8192);
-    assert!(update_declaration(large_declaration).is_null());
-    let pending = request(&observer, PLAIN, json!({"op":"query","group":"group-15"}));
-    assert_eq!(pending["state"], "pending");
-    channel.close();
-
-    // A newly created group has no old effective source, even if one declaration arrives first.
+    scale.env.insert(
+        "ATELIER_FIXTURE_ASSOCIATION_RECORD".into(),
+        json!({"id":"scale","data":data}).to_string(),
+    );
+    kernel.spawn_process_domain(scale).unwrap();
+    wait_route(kernel, "scale_peer");
+    let scale = wait_probe(client, "scale_peer", ready);
+    assert_eq!(scale["ready"][0]["association_status"], "applied");
+    let discovery = request(client, RUST, json!({"op":"query"}));
+    let groups = discovery["groups"].as_array().unwrap();
+    assert_eq!(
+        groups.iter().filter(|group| group["group_id"].as_str().unwrap().starts_with("scale")).count(),
+        1025
+    );
+    let first = groups.iter().find(|group| group["group_id"] == "scale0").unwrap();
+    assert_eq!(first["members"].as_array().unwrap().len(), 9);
+    assert_eq!(&query(client, RUST, first["group_id"].as_str().unwrap()), first);
+    let budget_before = query(client, "scale_peer", "byte-budget");
+    let oversized = request(
+        client,
+        "scale_peer",
+        json!({
+            "op":"update","id":"scale","data":{"big0":"a".repeat(1024*1024)}
+        }),
+    );
+    assert_eq!(oversized["data"]["error"], "resource_exhausted");
+    assert_eq!(
+        query(client, "scale_peer", "byte-budget")["revision"],
+        budget_before["revision"]
+    );
+    let indexed: String = db.query_row(
+        "EXPLAIN QUERY PLAN SELECT path FROM storage_association_members WHERE domain=?1 AND record_id=?2",
+        ["scale_peer","scale"], |row| row.get(3),
+    ).unwrap();
+    assert!(
+        indexed.contains("storage_association_protected_paths"),
+        "{indexed}"
+    );
+    let expected: serde_json::Map<_, _> = (0..33)
+        .map(|i| {
+            let id = format!("scale{i}");
+            let revision = query(client, "scale_peer", &id)["revision"].clone();
+            (id, revision)
+        })
+        .collect();
     assert_eq!(
         request(
-            &observer,
-            PLAIN,
-            json!({"op":"insert","id":"first","data":{"fresh":"left"}})
-        )["inserted"],
-        true
-    );
-    assert_eq!(
-        request(
-            &observer,
-            NODE,
-            json!({"op":"update","id":"node","data":{"fresh":"right"}})
+            client,
+            "scale_peer",
+            json!({
+                "op":"update","id":"scale","data":{"f0":8,"f1032":12},
+                "options":{"expected_revision":expected}
+            })
         )["updated_count"],
         1
     );
-    let fresh = json!({"group_id":"first-conflict","members":[
-        {"domain":PLAIN,"record_id":"first","path":"/fresh"},
-        {"domain":NODE,"record_id":"node","path":"/fresh"},
-    ]});
-    plain.env.insert(
-        "ATELIER_FIXTURE_ASSOCIATIONS".into(),
-        json!([fresh]).to_string(),
-    );
-    update(PLAIN, plain).unwrap();
-    let mut node_conflict = node.clone();
-    node_conflict.env.insert(
-        "ATELIER_FIXTURE_ASSOCIATIONS".into(),
-        json!([declarations(NODE)[0].clone(), fresh]).to_string(),
-    );
-    let result = update(NODE, node_conflict).unwrap();
     assert_eq!(
-        result.association_warnings[0].reason,
-        "association_initial_values_differ"
+        db.query_row(
+            "SELECT json_extract(data,'$.f8'), json_extract(data,'$.f1032') FROM store_scale_peer",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        )
+        .unwrap(),
+        (8, 12)
     );
-    assert_eq!(
-        request(
-            &observer,
-            NODE,
-            json!({"op":"query","group":"first-conflict"})
-        )["state"],
-        "suspended"
+    assert!(
+        scale["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["object"]["id"] != "values")
     );
-    let values = db.query_row("SELECT json_extract(p.data,'$.fresh'), json_extract(n.data,'$.fresh')
-        FROM store_independent_peer p, store_node_peer n WHERE p.record_id='first' AND n.record_id='node'",
-        [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap();
-    assert_eq!(values, ("left".into(), "right".into()));
+    verify_draining_sdk_write(kernel, client, path, node_spec);
 }

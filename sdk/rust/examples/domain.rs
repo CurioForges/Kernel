@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 mod strict_contract;
 #[path = "support/domain_events.rs"]
 mod domain_events;
+#[path = "support/causal.rs"]
+mod causal;
 
 fn contract(purpose: &str, types: &[&str], data: (Value, Value), result: (Value, Value)) -> Value {
     let messages: Vec<_> = types.iter().map(|message_type| json!({
@@ -31,6 +33,19 @@ async fn main() -> Result<(),Box<dyn std::error::Error>>{
         _ => {}
     }
     let domain=AtelierDomain::new("rust_sdk_test");
+    causal::register(&domain, contract("Exercise handler scope boundaries", &["IntegrationTest"], opaque_json(), opaque_json()));
+    let d = domain.clone();
+    domain.handler("causal", contract("Observe a nested call", &["IntegrationTest"], opaque_json(), opaque_json()), move |msg| {
+        let d = d.clone();
+        async move {
+            d.period("nested", async {
+                d.log("info", "rust causal period", json!({})).await?;
+                let target = msg.data["target"].as_str().unwrap_or("rust_sdk_test.echo");
+                let result = d.request(target, "Echo", json!({}), json!({"value":"rust"}), None).await?;
+                Ok(json!({"child":result.message_id}))
+            }).await
+        }
+    });
     domain.handler("echo", contract("Echo opaque JSON", &["echo", "Echo", "IntegrationTest"], opaque_json(), opaque_json()),|msg|async move{Ok(msg.data)});
     let d=domain.clone();
     domain.handler("storage", contract("Storage roundtrip", &["IntegrationTest"], empty(), object(json!({"items": [{"data": {"value": 2}}], "count": 1}))),move|msg|{
@@ -55,14 +70,23 @@ async fn main() -> Result<(),Box<dyn std::error::Error>>{
         }
     });
     let d = domain.clone();
+    let association_observations = std::sync::Arc::new(std::sync::Mutex::new((Vec::new(), Vec::new())));
+    let observe_ready = association_observations.clone();
+    domain.on_ready_result(move |result| observe_ready.lock().unwrap().0.push(result));
+    let observe_event = association_observations.clone();
+    domain.on_domain_event(move |event| {
+        let observe_event = observe_event.clone();
+        async move { observe_event.lock().unwrap().1.push(event); }
+    });
     domain.handler(
         "association",
         contract("Exercise storage association methods", &["IntegrationTest"], opaque_json(), opaque_json()),
         move |msg| {
             let d = d.clone();
+            let association_observations = association_observations.clone();
             async move {
                 let input = msg.data;
-                let group_id = input["group"].as_str().unwrap_or_default();
+                let group_id = input["group"].as_str();
                 let record_id = input["id"].as_str().unwrap_or_default();
                 let options = || -> Result<StorageAssociationWriteOptions, DomainExecutionFailed> {
                     serde_json::from_value(input["options"].clone()).or_else(|error| {
@@ -71,8 +95,13 @@ async fn main() -> Result<(),Box<dyn std::error::Error>>{
                 };
                 let result = match input["op"].as_str() {
                     Some("query") => d.storage_association_query(group_id).await,
+                    Some("probe") => {
+                        let state = association_observations.lock().unwrap();
+                        return Ok(json!({"ready":state.0,"events":state.1}));
+                    }
+                    Some("delete") => d.storage_delete(json!({"record_id":record_id})).await,
                     Some("insert") => d.storage_insert_with_associations(
-                        record_id, "associations", input["data"].clone(), true, options()?,
+                        record_id, "associations", input["data"].clone(), input["options"]["upsert"].as_bool().unwrap_or(true), options()?,
                     ).await,
                     Some("update") => d.storage_update_with_associations(
                         record_id, input["data"].clone(), input["patch"] != false, options()?,
@@ -98,6 +127,40 @@ async fn main() -> Result<(),Box<dyn std::error::Error>>{
         }
     });
     domain.handler("fail", contract("Return opaque application error", &["IntegrationTest"], empty(), (json!({"const": {"ok": true}}), json!({"ok": true}))),|_|async{Err(atelier_sdk::DomainExecutionFailed(json!({"error":{"code":"demo","retryable":false}})))});
+    let batch_gate = std::sync::Arc::new(tokio::sync::Notify::new());
+    let wait_for_release = batch_gate.clone();
+    domain.handler("batch_blocked", contract("Hold a batch item", &["IntegrationTest"], empty(), empty()), move |_| {
+        let gate = wait_for_release.clone();
+        async move { gate.notified().await; Ok(json!({})) }
+    });
+    domain.handler("batch_release", contract("Release a batch item", &["IntegrationTest"], empty(), empty()), move |_| {
+        batch_gate.notify_one();
+        async { Ok(json!({})) }
+    });
+    let d = domain.clone();
+    domain.handler("batch_wait", contract("Check ordered waits for a real batch", &["IntegrationTest"], empty(), opaque_json()), move |_| {
+        let d = d.clone();
+        async move {
+            let targets = ["rust_sdk_test.fail", "rust_sdk_test.echo", "rust_sdk_test.batch_blocked"];
+            let ids = d.send_many(&targets, "IntegrationTest", json!({}), json!({}), None).await?;
+            let batch = d.wait_results(&ids, Some(std::time::Duration::from_secs(1))).await;
+            let failed = batch[0].as_ref().unwrap_err();
+            assert_eq!(failed.message_id.as_deref(), Some(ids[0].as_str()));
+            assert_eq!(failed.status, "execution_failed");
+            assert_eq!(failed.data, json!({"error":{"code":"demo","retryable":false}}));
+            let success = batch[1].as_ref().unwrap();
+            assert_eq!(success.message_id, ids[1]);
+            assert_eq!(success.target, targets[1]);
+            assert_eq!(success.data, json!({}));
+            assert_eq!(batch[2].as_ref().unwrap_err().status, "local_timeout");
+            assert_eq!(d.stats().results, 1);
+            assert!(!d.forget_result(&ids[0])? && !d.forget_result(&ids[1])?);
+            d.request("rust_sdk_test.batch_release", "IntegrationTest", json!({}), json!({}), None).await?;
+            assert_eq!(d.wait_result(&ids[2], None).await?.message_id, ids[2]);
+            assert_eq!(d.stats().results, 0);
+            Ok(json!(ids))
+        }
+    });
     let d=domain.clone();
     domain.handler("file_write", contract("C4 write and reference", &["IntegrationTest"], object(json!({"path": "out/rust.bin", "text": "hello"})), object(json!({"meta": {"size": 5}, "file": {"__atelier_file__": {"owner": "rust_sdk_test", "virtual_path": "out/rust.bin"}}}))),move|msg|{
         let d=d.clone();async move{
@@ -136,6 +199,14 @@ async fn main() -> Result<(),Box<dyn std::error::Error>>{
         let error=|reason:String|DomainRequestError{status:"startup_failed".into(),data:json!({"reason":reason}),message_id:None};
         if mode=="bad"{return Err(error("intentional Rust startup failure".into()));}
         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        if let Ok(raw) = std::env::var("ATELIER_FIXTURE_ASSOCIATION_RECORD") {
+            let seed: Value = serde_json::from_str(&raw).map_err(|e|error(e.to_string()))?;
+            let id = seed["id"].as_str().unwrap();
+            if d.storage_query(json!({"record_id":id})).await?["items"].as_array().unwrap().is_empty() {
+                d.storage_insert(id, "associations", seed["data"].clone(), true).await?;
+            }
+            d.subscribe_domain_events().await?;
+        }
         if let Some(bindings)=d.bindings().as_object(){
             for ep in bindings.values(){
                 let host=ep["host"].as_str().unwrap();

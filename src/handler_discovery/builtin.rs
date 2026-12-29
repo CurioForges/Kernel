@@ -1,5 +1,4 @@
-//! Descriptions of the native domain protocols. These schemas document the
-//! dispatcher behavior and are not part of business message admission.
+//! Native handler contracts and the adjacent frame and event protocols.
 use std::sync::LazyLock;
 
 use serde_json::{Value, json};
@@ -68,6 +67,24 @@ pub(super) fn catalog() -> &'static [(&'static str, Value, usize)] {
         .collect()
     });
     &CATALOG
+}
+
+pub(crate) fn handler_definitions() -> Value {
+    Value::Array(catalog().iter().map(|(_, description, _)| {
+        let mut definition = description.clone();
+        let messages = definition["messages"].as_array_mut().unwrap();
+        messages.retain(|message| message["protocol"] == "domain_message");
+        // QueryObserver has historically advertised its fixed name and the
+        // same schema for other caller-defined names in a single entry.
+        if let Some(shared) = messages.iter().find(|message| message["accepts_other_message_types"] == true) {
+            let mut fallback = shared.clone();
+            let fields = fallback.as_object_mut().unwrap();
+            fields.remove("message_type");
+            fields.insert("message_type_mode".into(), json!("caller_defined"));
+            messages.push(fallback);
+        }
+        definition
+    }).collect())
 }
 
 fn object(required: &[&str], properties: Value) -> Value {
@@ -152,7 +169,7 @@ fn domain_events() -> Vec<Value> {
         "type": "object",
         "required": ["kind", "event_id", "subscription_id", "sequence", "timestamp", "recipient"],
         "properties": {
-            "kind": {"enum": ["snapshot_item", "snapshot_complete", "change"]},
+            "kind": {"enum": ["snapshot_item", "snapshot_complete", "snapshot_failed", "change"]},
             "event_id": string(),
             "subscription_id": string(),
             "sequence": {"type":"integer", "minimum":1},
@@ -163,10 +180,13 @@ fn domain_events() -> Vec<Value> {
             "state": true,
             "event_type": string(),
             "cause": string(),
+            "reason": string(),
         },
         "allOf": [
             {"if":{"properties":{"kind":{"const":"snapshot_item"}}},
              "then":{"required":["object","state"]}},
+            {"if":{"properties":{"kind":{"const":"snapshot_failed"}}},
+             "then":{"required":["reason"]}},
             {"if":{"properties":{"kind":{"const":"change"}}},
              "then":{"required":["object","state","event_type","cause"]}},
         ],
@@ -193,7 +213,7 @@ fn domain_events() -> Vec<Value> {
         ),
         event(
             MSG_SYSTEM_DOMAIN_EVENT,
-            "An ordered snapshot item, snapshot completion marker, or committed change.",
+            "An ordered snapshot item, completion or failure marker, or committed change. Storage association changes use the same subscription.",
             exact(json!({})),
             data,
             json!({}),
@@ -241,25 +261,7 @@ fn registry() -> Vec<Value> {
         query(
             MSG_REGISTER_HANDLERS,
             "Compile a nonempty batch of strict business contracts and publish it atomically for the calling generation. Candidate routes stay private until cutover. Schemas use JSON Schema 2020-12 with bounded local references. Each example must validate.",
-            object(
-                &["handlers"],
-                json!({"handlers": {
-                    "type":"array","minItems":1,"maxItems":128,"items":object(
-                        &["name","purpose","version","messages"], json!({
-                        "name":{"type":"string","minLength":1,"pattern":"^[^.]+$"},
-                        "purpose":{"type":"string","pattern":"\\S"},
-                        "version":{"type":"integer","minimum":1},
-                        "messages":{"type":"array","minItems":1,"maxItems":32,"items":object(
-                            &["message_type","params_schema","data_schema","result_schema","example"], json!({
-                            "message_type":{"type":"string","minLength":1},
-                            "params_schema":{"type":["object","boolean"]},
-                            "data_schema":{"type":["object","boolean"]},
-                            "result_schema":{"type":["object","boolean"]},
-                            "example":object(&["params","data","result"],json!({})),
-                        }))},
-                    }))
-                }}),
-            ),
+            object(&[], json!({"handlers":{"description":"Batch of named handler contracts. The registration compiler checks the whole batch and returns detailed registration errors."}})),
             object(
                 &["domain", "status", "registered_routes", "handlers"],
                 json!({
@@ -290,10 +292,11 @@ fn registry() -> Vec<Value> {
             "Describe registered business and built-in handlers. Default full/business preserves the legacy response. Candidate generations are private. Empty string filters are unset; message_type selects targets declaring that literal type, preserving each matching contract in full.",
             object(
                 &[],
-                json!({"view":{"enum":["directory","full"],"default":"full"},
-                "scope":{"enum":["business","builtin","all"],"default":"business"},
-                "domain":string(),"target":string(),"handler":string(),"message_type":string(),
-                "include_inactive":{"type":"boolean","default":false}}),
+                json!({"view":{"examples":["directory","full"],"default":"full"},
+                "scope":{"examples":["business","builtin","all"],"default":"business"},
+                "domain":{"description":"Domain ID filter."},"target":{"description":"Full address filter."},
+                "handler":{"description":"Handler name filter."},"message_type":{"description":"Literal message type filter."},
+                "include_inactive":{"default":false}}),
             ),
             object(
                 &["count", "routes", "handlers", "description"],
@@ -342,8 +345,8 @@ fn storage() -> Vec<Value> {
         "size":3,"file_type":file_type_for("out/clip.bin"),"created_at":1700000000000_i64,"updated_at":1700000000000_i64});
     let id = json!({"type":"string","pattern":"\\S"});
     let owner_path = object(
-        &["virtual_path"],
-        json!({"owner":string(),"virtual_path":string()}),
+        &[],
+        json!({"owner":{"description":"Defaults to the caller."},"virtual_path":{"description":"Required logical path for the object."}}),
     );
     let page_order = json!({
         "type":"object","additionalProperties":false,"required":["column"],
@@ -355,6 +358,7 @@ fn storage() -> Vec<Value> {
     });
     let query_params = json!({
         "type":"object",
+        "x-atelier-rejection-code":"invalid_storage_query",
         "properties":{"domain":string(),"target_domain":string(),"record_id":string(),
             "category":string(),"filter":{"type":"object"},"page":boolean(),"limit":{"type":"integer","minimum":0,"description":"Defaults to 500 for lists and pages only."},
             "order_by":page_order,"cursor":{"type":["string","null"]},"aggregate":{"enum":["count","exists"]}},
@@ -369,12 +373,11 @@ fn storage() -> Vec<Value> {
     let mut messages = vec![
         message(
             MSG_STORAGE_INSERT,
-            "Insert in the calling domain's store. Blank record_id/category use the message ID/type. An existing record_id is an idempotent replay when its stored message_id matches the incoming message_id. A different message_id yields DuplicateRecord unless upsert=true. Active association changes are atomic.",
+            "Insert in the calling domain's store. Blank record_id/category use the message ID/type. A matching stored message_id is an idempotent replay. The boolean upsert defaults to true, so a different message_id replaces the record unless upsert=false, which yields DuplicateRecord. Active association changes are atomic.",
             object(
                 &[],
                 json!({"domain":string(),"target_domain":string(),"record_id":string(),"category":string(),
-                    "upsert":{"type":"boolean","default":false},"expected_revision":association_revisions(),
-                    "initialize_associations":boolean()}),
+                    "upsert":{"type":"boolean","default":true},"expected_revision":association_revisions()}),
             ),
             json!(true),
             json!({"type":"object","required":["domain","record_id","inserted"],"properties":{
@@ -403,11 +406,11 @@ fn storage() -> Vec<Value> {
         ),
         message(
             MSG_STORAGE_UPDATE,
-            "Patch data recursively by default, or replace it with patch=false. Active associations synchronize atomically. expected_revision maps group IDs to revisions and initialize_associations permits explicitly filling absent pending fields.",
+            "Patch data recursively by default, or replace it with patch=false. Active associations synchronize atomically. expected_revision maps group IDs to revisions.",
             object(
                 &["record_id"],
                 json!({"domain":string(),"target_domain":string(),"record_id":id,"patch":{"type":"boolean","default":true},
-                    "expected_revision":association_revisions(),"initialize_associations":boolean()}),
+                    "expected_revision":association_revisions()}),
             ),
             json!(true),
             json!({"type":"object","required":["record_id","updated_count"],"properties":{
@@ -432,8 +435,8 @@ fn storage() -> Vec<Value> {
             MSG_STORAGE_OBJECT_PUT,
             "Publish a file staged below <project_root>/.staging/<caller>/ under the calling domain's virtual path. Creates or replaces the object.",
             object(
-                &["virtual_path", "staging_path"],
-                json!({"virtual_path":string(),"staging_path":string()}),
+                &[],
+                json!({"virtual_path":{"description":"Required logical path."},"staging_path":{"description":"Required path in the caller's staging directory."}}),
             ),
             file.clone(),
             json!({"virtual_path":"out/clip.bin","staging_path":"/project/.staging/worker/clip.bin"}),
@@ -458,7 +461,7 @@ fn storage() -> Vec<Value> {
         query(
             MSG_STORAGE_OBJECT_LIST,
             "List file objects for the caller or selected owner.",
-            object(&[], json!({"owner":string()})),
+            object(&[], json!({"owner":{"description":"Defaults to the caller."}})),
             object(&["objects"], json!({"objects":array(file)})),
             json!({"owner":"worker"}),
             json!({"objects":[file_example]}),
@@ -469,36 +472,38 @@ fn storage() -> Vec<Value> {
 }
 
 fn association_revisions() -> Value {
-    json!({"type":"object","maxProperties":crate::services::storage::associations::MAX_RECORD_MEMBERS,
+    json!({"type":"object",
            "additionalProperties":{"type":"string","minLength":1}})
 }
 
 fn association_query() -> Value {
-    use crate::services::storage::associations::{MAX_ID, MAX_MEMBERS, MAX_PATH};
+    use crate::services::storage::associations::{MAX_ID, MAX_PATH};
 
     let id = json!({"type":"string","pattern":"\\S","maxLength":MAX_ID});
     let mut member = json!({"type":"object","additionalProperties":false,
         "required":["domain","record_id","path"],
         "properties":{"domain":{"type":"string","pattern":"^[A-Za-z0-9_]+$","maxLength":MAX_ID},
         "record_id":id,"path":{"type":"string","pattern":"^(/([^~/]|~[01])*)+$","maxLength":MAX_PATH}}});
-    let reference = json!({"type":"object","required":["group_id"],"additionalProperties":false,
-        "properties":{"group_id":id}});
+    let params = json!({"type":"object","additionalProperties":false,
+        "properties":{"group_id":id},"examples":[{},{"group_id":"job-status"}]});
     member["required"].as_array_mut().unwrap().push(json!("authorized"));
     member["properties"]["authorized"] = boolean();
-    let result = |states: &[&str]| json!({"type":"object","additionalProperties":false,
+    let group = json!({"type":"object","additionalProperties":false,
         "required":["group_id","state","revision","members"],"properties":{
-        "group_id":id,"state":{"enum":states},"revision":string(),
-        "members":{"type":"array","maxItems":MAX_MEMBERS,"items":member}}});
-    let pending = json!({"group_id":"job-status","state":"pending","revision":"9fb2ce64-fe85-4499-a901-4effc600ce11","members":[
+        "group_id":id,"state":{"enum":["active","suspended"]},"revision":string(),
+        "members":{"type":"array","items":member}}});
+    let result = json!({"oneOf":[group, {
+        "type":"object","additionalProperties":false,"required":["groups"],
+        "properties":{"groups":array(group)},"examples":[{"groups":[]}]
+    }]});
+    let active = json!({"group_id":"job-status","state":"active","revision":"9fb2ce64-fe85-4499-a901-4effc600ce11","members":[
         {"domain":"dashboard","record_id":"row9","path":"/item/status","authorized":false},
         {"domain":"worker","record_id":"r1","path":"/state","authorized":true},
     ]});
-    let states = ["pending", "active", "suspended"];
-    let reference_example = json!({"group_id":"job-status"});
     message(MSG_STORAGE_ASSOCIATION_QUERY,
-        "Read a member's startup-declared association metadata and revision without business values. Uses ephemeral delivery by default.",
-        reference, exact(json!({})), result(&states),
-        example(reference_example, json!({}), pending))
+        "Discover all association groups and member bindings as groups (empty when none), or pass group_id for one group's state, revision and bindings. Any authenticated domain can read committed metadata, including offline members and suspended groups. An unknown group returns association_not_found. Uses ephemeral delivery by default.",
+        params, exact(json!({})), result,
+        example(json!({"group_id":"job-status"}), json!({}), active))
 
 }
 
@@ -510,6 +515,7 @@ fn logger() -> Vec<Value> {
         "key":{"type":["string","null"]},"frac":{"type":["number","null"]},
         "waiting":boolean(),"done":boolean(),
                 "state":{"enum":["running","completed","failed","cancelled",null]},
+        "causal":{"type":"object","description":"Kernel-verified message, handler or period observation"},
         "lifecycle":object(&["operation_id","operation","generation","pid","stage"],json!({
             "operation_id":string(),"operation":string(),"generation":{"type":["integer","null"]},
             "pid":{"type":["integer","null"]},"stage":string()
@@ -540,20 +546,33 @@ fn logger() -> Vec<Value> {
     vec![
         query(
             MSG_QUERY_LOGS,
-            "Read persisted logs newest-first. before_id is an exclusive cursor. Limit defaults to 200 and is clamped to the maximum. domain_id, domain and source_domain are aliases; keyword/query match message text.",
+            "Read persisted logs newest-first. Select message_id for message and period observations. A relation page distinguishes recorded rejections from missing evidence. Follow the continuation when has_more is true.",
             object(
                 &[],
                 json!({"limit":{"type":"integer","minimum":1,"default":200,
                 "description":format!("Clamped to {LOG_PAGE_MAX_ROWS}")},
                 "before_id":{"type":["integer","null"],"minimum":1},"layer":string(),"level":string(),
                 "component":string(),"phase":string(),"since_ts":{"type":["number","null"]},
-                "domain_id":string(),"domain":string(),"source_domain":string(),"keyword":string(),"query":string(),"operation_id":{"type":["string","null"],"minLength":1}}),
+                "domain_id":string(),"domain":string(),"source_domain":string(),"keyword":string(),"query":string(),"operation_id":{"type":["string","null"],"minLength":1},
+                "message_id":string(),"logical_id":string(),"period_instance":{"type":"integer","minimum":1},
+                "source_route":string(),"producer_route":string(),"status":string(),
+                "source_generation":{"type":"integer","minimum":1},"producer_generation":{"type":"integer","minimum":1},
+                "execution_generation":{"type":"integer","minimum":1},"until_ts":{"type":"number"},
+                "relation":{"enum":["parent","children","ancestors","subtree"]},"relation_cursor":{"type":["string","null"]}}),
             ),
-            object(
-                &["logs", "total", "has_more", "next_before_id"],
-                json!({"logs":array(record.clone()),
-                "total":count(),"has_more":boolean(),"next_before_id":{"type":["integer","null"]}}),
-            ),
+            json!({"oneOf":[
+                object(&["logs", "total", "has_more", "next_before_id"], json!({
+                    "logs":array(record.clone()),"total":count(),"has_more":boolean(),
+                    "next_before_id":{"type":["integer","null"]},
+                    "coverage":{"const":"observed"},"records_missed":count(),
+                    "period_ends_unknown":array(json!({"type":"object"})),
+                })),
+                object(&["nodes","total","has_more","next_relation_cursor","evidence_incomplete","coverage"], json!({
+                    "nodes":array(json!({"type":"object"})),"total":count(),"has_more":boolean(),
+                    "next_relation_cursor":{"type":["string","null"]},"anchor_missing":boolean(),
+                    "evidence_incomplete":boolean(),"coverage":{"const":"observed"},"records_missed":count(),
+                })),
+            ]}),
             json!({"level":"ERROR","limit":20}),
             json!({"logs":[],"total":0,"has_more":false,"next_before_id":null}),
         ),
@@ -639,7 +658,7 @@ fn stream(target: &str) -> Vec<Value> {
             MSG_UNSUBSCRIBE_NOTIFY,
             MSG_SYSTEM_NOTIFY_EVENT,
             "Send a notification under a caller-selected type. severity (alias level) defaults to info. The first of text, greeting or message supplies the log text, with message type as fallback.",
-            object(&[], json!({"severity":string(),"level":string()})),
+            object(&[], json!({"severity":{"description":"Severity string, defaults to info."},"level":{"description":"Alias for severity."}})),
             object(
                 &["status", "notification_type", "source"],
                 json!({"status":{"const":"delivered"},"notification_type":string(),"source":string()}),
@@ -821,26 +840,18 @@ fn observer() -> Vec<Value> {
 }
 
 fn supervisor() -> Vec<Value> {
-    let spec = json!({
-        "type":"object","additionalProperties":false,"required":["domain_id","command"],
-        "properties":{"domain_id":string(),"command":string(),"args":array(string()),
-            "env":{"type":"object","additionalProperties":string()},
-            "ports":array(object(&["name","listen"],json!({"name":string(),"listen":string()}))),
-            "working_dir":{"type":["string","null"]},"windows_job":boolean(),"auto_restart":boolean(),
-            "max_restarts":{"type":["integer","null"],"minimum":0},"restart_delay_ms":count()},
-    });
     [
-        (MSG_START_DOMAIN,"Start a managed domain with a supplied spec or its saved spec.","started"),
+        (MSG_START_DOMAIN,"Start a managed process with a supplied spec or its saved spec. A spec-bearing start may report pending durable assembly.","started"),
         (MSG_STOP_DOMAIN,"Stop the domain and retain its saved spec.","stopped"),
         (MSG_RESTART_DOMAIN,"Respawn a managed domain using its saved spec.","restarted"),
-        (MSG_UPDATE_DOMAIN,"Roll to a ready candidate generation; preserve the active generation on failure. Without spec, file-backed domains reread their configuration. probe_handler is accepted for compatibility and ignored.","updated"),
+        (MSG_UPDATE_DOMAIN,"Roll to a ready candidate and commit its process spec. Without spec, reuse the saved spec. probe_handler is accepted for compatibility and ignored.","updated"),
     ].into_iter().map(|(name,purpose,status)| {
         let mut fields = json!({"domain":string(),"domain_id":string()});
         if matches!(name, MSG_START_DOMAIN | MSG_UPDATE_DOMAIN) {
-            fields["spec"] = spec.clone();
+            fields["spec"] = json!({"description":"Optional DomainProcessSpec. The supervisor validates the specification and reports lifecycle diagnostics on failure."});
         }
         if name == MSG_UPDATE_DOMAIN {
-            fields["timeout_ms"] = json!({"type":"integer","minimum":0,"default":5000});
+            fields["timeout_ms"] = json!({"default":5000,"description":"Nonnegative timeout in milliseconds."});
             fields["probe_handler"] = string();
         }
         let (result, output) = match name {
@@ -851,12 +862,17 @@ fn supervisor() -> Vec<Value> {
                 object(&["domain_id","status","new_pid","old_pid","instance_id"],json!({"domain_id":string(),
                     "status":{"enum":["started","updated"]},"operation_id":string(),"new_pid":count(),"old_pid":{"type":["integer","null"]},"instance_id":count(),
                     "association_warnings":array(object(&["domain","reason","state"],
-                        json!({"domain":string(),"group_id":string(),"reason":string(),"state":string()})))})),
+                        json!({"domain":string(),"group_id":string(),"reason":string(),"state":string(),
+                            "record_id":string(),"path":string(),"detail":string()})))})),
                 json!({"domain_id":"worker","status":status,"new_pid":7001,"old_pid":7000,"instance_id":2})),
+            MSG_START_DOMAIN => (
+                object(&["domain_id","status","pid"],json!({"domain_id":string(),"status":{"const":status},
+                    "pid":count(),"operation_id":string(),"assembly_status":{"const":"pending"}})),
+                json!({"domain_id":"worker","status":status,"pid":7000})),
             _ => (object(&["domain_id","status","pid"],json!({"domain_id":string(),"status":{"const":status},"pid":count(),"operation_id":string()})),
                 json!({"domain_id":"worker","status":status,"pid":7000})),
         };
-        let mut description = message(name,purpose,object(&[],fields.clone()),object(&[],fields),result,
+        let mut description = message(name,purpose,object(&[],fields),json!({"description":"Optional fallback fields when omitted from params."}),result,
             example(json!({"domain":"worker"}),json!({}),output));
         description["input_constraints"] = json!("Supply domain or domain_id in params or data. Params take precedence. A supplied spec's domain_id is overwritten by the selected domain. Existing process configuration and port rules apply.");
         description
@@ -866,6 +882,25 @@ fn supervisor() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_handler_contracts_compile_with_the_ordinary_compiler() {
+        let handlers = crate::handler_contracts::compile_native(&handler_definitions())
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(handlers.len(), catalog().len());
+        for (handler, fixed, event) in [
+            ("telemetry", MSG_SUBSCRIBE_TELEMETRY, MSG_SYSTEM_TELEMETRY_EVENT),
+            ("notify", MSG_SUBSCRIBE_NOTIFY, MSG_SYSTEM_NOTIFY_EVENT),
+            ("observer", MSG_QUERY_OBSERVER, MSG_SYSTEM_OBSERVER_EVENT),
+        ] {
+            let handler = &handlers[handler];
+            let fixed = handler.message(fixed).unwrap();
+            let dynamic = handler.message("ApplicationMessageType").unwrap();
+            assert!(!std::sync::Arc::ptr_eq(&fixed, &dynamic));
+            assert!(std::sync::Arc::ptr_eq(&dynamic, &handler.message(event).unwrap()));
+        }
+        assert!(handlers["logger"].message(MSG_SYSTEM_LOG_EVENT).is_none());
+    }
 
     #[test]
     fn catalog_examples_are_valid_descriptions_without_executing_messages() {

@@ -7,7 +7,7 @@
 在维护窗口停止使用目标数据库的内核，再用同一份配置执行：
 
 ```bash
-atelier-kernel --config ./kernel_boot.json --rebuild-storage-indexes
+atelier-kernel --db ./data/atelier_kernel.db --rebuild-storage-indexes
 ```
 
 命令使用现有的数据库独占锁，只打开域存储服务，并遍历库中已有的域表，包括本次配置中未启动的域。每张旧表首次回填时读取历史的 `data` 和 `params` 并登记字段。命令以原生 `CREATE INDEX` 和 `ANALYZE` 构建缺失索引及其统计。每个索引独立提交，失败退出后重新执行会继续处理仍缺失的索引。若回填遇到损坏的历史 JSON，命令会报告表、记录和列，修复数据后可以重试。
