@@ -31,13 +31,24 @@ impl Drop for Cleanup {
     }
 }
 
-struct ControlClient {
+pub(super) struct ControlClient {
     reader: BufReader<PipeConn>,
     writer: PipeConn,
     seq: u64,
 }
 
 impl ControlClient {
+    pub(super) fn for_host(name: &str) -> Self {
+        let path = if cfg!(windows) {
+            format!(r"\\.\pipe\{name}")
+        } else {
+            format!("/tmp/{name}.sock")
+        };
+        let mut client = Self::connect(&path);
+        assert_eq!(client.call("hello", json!({}))["ok"], true);
+        client
+    }
+
     fn connect(path: &str) -> Self {
         let deadline = Instant::now() + Duration::from_secs(5);
         let stream = loop {
@@ -59,7 +70,7 @@ impl ControlClient {
         }
     }
 
-    fn call(&mut self, op: &str, body: Value) -> Value {
+    pub(super) fn call(&mut self, op: &str, body: Value) -> Value {
         self.send(op, body);
         self.receive()
     }
@@ -82,6 +93,161 @@ impl ControlClient {
         assert_eq!(resp["id"], json!(self.seq));
         resp
     }
+}
+
+#[test]
+fn persistent_assembly_waits_for_ready_and_preserves_the_last_commit_on_errors() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let db_path = root.join("kernel.db");
+    let script = root.join("domain.py");
+    std::fs::write(&script, r#"
+import asyncio, os
+from pathlib import Path
+from atelier_sdk import AtelierDomain
+d = AtelierDomain("assembly")
+@d.handler("read", {
+    "purpose":"Report which spec was started", "version":1,
+    "messages":[{"message_type":"read","params_schema":{"const":{}},
+                 "data_schema":{"const":{}}, "result_schema":{"type":"string"},
+                 "example":{"params":{},"data":{},"result":"old"}}]
+})
+def read(msg):
+    return os.environ["ASSEMBLY_PROBE_VERSION"]
+async def start():
+    Path("entered").touch()
+    while not Path("ready").exists():
+        await asyncio.sleep(0.01)
+    if os.environ.get("ASSEMBLY_STARTUP_ERROR"):
+        raise RuntimeError("fixture startup failed")
+asyncio.run(d.run_async(on_start=start))
+"#).unwrap();
+
+    let open = || Arc::new(AtelierKernel::open_with_db_and_root(&db_path, root.join("files")).unwrap());
+    let kernel = open();
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    let stored = || {
+        db.query_row(
+            "SELECT json_extract(spec_json, '$.env.ASSEMBLY_PROBE_VERSION')
+             FROM kernel_domain_assembly WHERE domain_id = 'assembly'",
+            [],
+            |row| row.get::<_, String>(0),
+        ).ok()
+    };
+    let spec = |v: &str| json!({
+        "domain_id":"assembly", "command":"python3", "args":[script], "working_dir":root,
+        "auto_restart":false,
+        "env":{"PYTHONPATH":format!("{}/sdk/python", env!("CARGO_MANIFEST_DIR")),
+               "ASSEMBLY_PROBE_VERSION":v, "PRIVATE_ENV_FIXTURE":"unpublished-fixture-secret"}
+    });
+    let until = |predicate: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while !predicate() {
+            assert!(Instant::now() < deadline, "fixture did not converge");
+            thread::sleep(Duration::from_millis(15));
+        }
+    };
+    let pipe = format!("assembly-{}", uuid::Uuid::new_v4().simple());
+    let channel = control::spawn(&kernel, &pipe, None).unwrap();
+    let mut client = ControlClient::for_host(&pipe);
+    let mut other = ControlClient::for_host(&pipe);
+    let response = client.call("attach", json!({"spec":spec("cancelled")}));
+    assert_eq!(response["data"]["assembly_status"], "pending");
+    until(&|| root.join("entered").exists());
+    thread::sleep(Duration::from_millis(5200));
+    assert_eq!(other.call("snapshot", json!({"domain":"assembly"}))["data"]["pid"], response["data"]["pid"]);
+    assert_eq!(stored(), None);
+    assert!(kernel.router().active_routes().is_empty());
+    assert_eq!(other.call("detach", json!({"domain":"assembly"}))["ok"], true);
+    assert_eq!(stored(), None);
+
+    std::fs::write(root.join("ready"), "").unwrap();
+    let mut fails = spec("failed");
+    fails["env"]["ASSEMBLY_STARTUP_ERROR"] = json!("1");
+    assert_eq!(client.call("attach", json!({"spec":fails}))["ok"], true);
+    until(&|| kernel.supervisor().get_pid("assembly").is_none());
+    assert_eq!(stored(), None);
+
+    db.execute_batch(
+        "CREATE TRIGGER assembly_insert_failure BEFORE INSERT ON kernel_domain_assembly
+         BEGIN SELECT RAISE(ABORT, 'fixture'); END;"
+    ).unwrap();
+    assert_eq!(client.call("attach", json!({"spec":spec("not-committed")}))["ok"], true);
+    until(&|| kernel.supervisor().get_pid("assembly").is_none());
+    assert_eq!(stored(), None);
+    db.execute_batch("DROP TRIGGER assembly_insert_failure").unwrap();
+    assert_eq!(client.call("attach", json!({"spec":spec("old")}))["ok"], true);
+    until(&|| kernel.router().active_routes().iter().any(|r| r == "assembly.read"));
+    assert_eq!(stored().as_deref(), Some("old"));
+    let old_pid = kernel.supervisor().get_pid("assembly").unwrap();
+    assert_eq!(other.call("attach", json!({"spec":spec("duplicate")}))["error"], "already_attached");
+    let malformed = client.call("attach", json!({
+        "spec":{"domain_id":"invalid","command":"python3","env":"unpublished-fixture-secret"}
+    }));
+    assert_eq!(malformed["error"], "invalid_spec");
+    assert!(!malformed.to_string().contains("unpublished-fixture-secret"));
+
+    let peer_db = root.join("peer.db");
+    let peer = AtelierKernel::open_with_db_and_root(&peer_db, root.join("peer-files")).unwrap();
+    assert!(peer.supervisor().list_specs().is_empty());
+    peer.spawn_process_domain(serde_json::from_value(spec("isolated")).unwrap()).unwrap();
+    until(&|| peer.router().active_routes().iter().any(|r| r == "assembly.read"));
+    assert_eq!(peer.supervisor().get_spec("assembly").unwrap().env["ASSEMBLY_PROBE_VERSION"], "isolated");
+    assert_eq!(stored().as_deref(), Some("old"));
+    drop(peer);
+
+    db.execute_batch(
+        "CREATE TRIGGER assembly_write_failure BEFORE UPDATE ON kernel_domain_assembly
+         BEGIN SELECT RAISE(ABORT, 'fixture'); END;"
+    ).unwrap();
+    let failed = client.call("update", json!({"domain":"assembly","spec":spec("new")}));
+    assert_eq!(failed["error"], "assembly_persistence_failed", "{failed}");
+    assert_eq!(kernel.supervisor().get_pid("assembly"), Some(old_pid));
+    assert_eq!(stored().as_deref(), Some("old"));
+    db.execute_batch("DROP TRIGGER assembly_write_failure").unwrap();
+
+    let updated = client.call("update", json!({"domain":"assembly","spec":spec("new")}));
+    assert_eq!(updated["ok"], true, "{updated}");
+    assert_eq!(stored().as_deref(), Some("new"));
+    assert!(!other.call("snapshot", json!({"domain":"assembly"})).to_string().contains("unpublished-fixture-secret"));
+    db.execute_batch(
+        "CREATE TRIGGER assembly_delete_failure BEFORE DELETE ON kernel_domain_assembly
+         BEGIN SELECT RAISE(ABORT, 'fixture'); END;"
+    ).unwrap();
+    let failed = client.call("detach", json!({"domain":"assembly"}));
+    assert_eq!(failed["error"], "assembly_persistence_failed", "{failed}");
+    assert_eq!(kernel.supervisor().get_pid("assembly"), None);
+    assert_eq!(stored().as_deref(), Some("new"));
+    db.execute_batch("DROP TRIGGER assembly_delete_failure").unwrap();
+    let retried = client.call("detach", json!({"domain":"assembly"}));
+    assert_eq!(retried["ok"], true, "{retried}");
+    assert_eq!(retried["data"]["was_running"], false);
+    assert_eq!(stored(), None);
+    let from_stopped = client.call("update", json!({"domain":"assembly","spec":spec("new")}));
+    assert_eq!(from_stopped["ok"], true, "{from_stopped}");
+    assert_eq!(from_stopped["data"]["status"], "started");
+    assert_eq!(stored().as_deref(), Some("new"));
+    drop(other);
+    drop(client);
+    channel.close();
+    drop(kernel);
+
+    let saved_script = root.join("domain.saved");
+    std::fs::rename(&script, &saved_script).unwrap();
+    let failed_recovery = open();
+    until(&|| failed_recovery.supervisor().get_pid("assembly").is_none());
+    assert_eq!(stored().as_deref(), Some("new"));
+    assert!(failed_recovery.router().active_routes().is_empty());
+    drop(failed_recovery);
+    std::fs::rename(&saved_script, &script).unwrap();
+
+    let restored = open();
+    until(&|| restored.router().active_routes().iter().any(|r| r == "assembly.read"));
+    assert_eq!(restored.supervisor().get_spec("assembly").unwrap().env["ASSEMBLY_PROBE_VERSION"], "new");
+    assert!(restored.supervisor().detach_process_domain("assembly"));
+    assert_eq!(stored(), None);
+    drop(restored);
+    assert!(open().supervisor().list_specs().is_empty());
 }
 
 #[test]
@@ -589,7 +755,7 @@ asyncio.run(domain.run_async(on_start=start))
 
     let db = dir.0.join("kernel.db");
     std::fs::File::create(&db).unwrap();
-    let _invocation = atelier_kernel::frontend::invocation::InvocationHost::start(&kernel, &db, None)
+    let _invocation = atelier_kernel::frontend::invocation::InvocationHost::start(&kernel, &db)
         .unwrap();
     let call_pid = || {
         let result = run_binary(&["worker.ping", "{}", "--db", db.to_str().unwrap()], None);
@@ -1066,11 +1232,18 @@ fn raw_discovery_is_read_only_and_builtin_write_contracts_match_the_dispatchers(
     assert_eq!(output["inserted"], true);
     assert!(schema(&storage,"StorageInsert","params_schema",&item));
     assert!(schema(&storage,"StorageInsert","result_schema",&output));
-    let duplicate = call("kernel.storage", "StorageInsert", item.clone(), json!({"marker":8}));
+    let mut insert_only = item.clone();
+    insert_only["upsert"] = json!(false);
+    let duplicate = call("kernel.storage", "StorageInsert", insert_only, json!({"marker":8}));
     assert_ne!(duplicate.message_id, original_message_id);
     assert_eq!(duplicate.status, ContractStatus::ExecutionFailed);
     assert_eq!(duplicate.data.unwrap(), json!({"error":"storage_execution_failed",
         "reason":"record 'fixture-001' already exists in domain 'catalog_check'"}));
+    let mut invalid = item.clone();
+    invalid["upsert"] = json!("true");
+    assert!(!schema(&storage, "StorageInsert", "params_schema", &invalid));
+    assert_eq!(call("kernel.storage", "StorageInsert", invalid, json!({"marker":8})).status,
+        ContractStatus::ContractInvalid);
     let page = json!({"page":true,"category":"integration","limit":1,"order_by":{"column":"created_at"}});
     let output = result(call("kernel.storage","StorageQuery",page.clone(),json!({})));
     assert!(schema(&storage,"StorageQuery","params_schema",&page));
@@ -1092,6 +1265,9 @@ fn raw_discovery_is_read_only_and_builtin_write_contracts_match_the_dispatchers(
         assert!(!schema(&storage, "StorageQuery", "params_schema", &params));
     }
 
+    let default_upsert = call("kernel.storage", "StorageInsert", item.clone(), json!({"marker":8}));
+    assert_ne!(default_upsert.message_id, original_message_id);
+    assert_eq!(result(default_upsert)["upserted"], true);
     let mut replace = item.clone();
     replace["upsert"] = json!(true);
     let upsert = call("kernel.storage", "StorageInsert", replace, json!({"replacement":9}));

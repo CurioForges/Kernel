@@ -92,7 +92,12 @@ impl ProcessDiagnostics {
 
     pub(crate) fn connected(&self, writer: bool) {
         self.connections
-            .fetch_or(if writer { 1 } else { 2 }, Ordering::Relaxed);
+            .fetch_or(if writer { 1 } else { 2 }, Ordering::Release);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn rx_connected(&self) -> bool {
+        self.connections.load(Ordering::Acquire) & 2 != 0
     }
 
     pub(crate) fn bind(&self, pid: u32, generation: u64) {

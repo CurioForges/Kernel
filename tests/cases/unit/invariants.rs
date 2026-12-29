@@ -18,8 +18,7 @@ fn i2_stage_monotonic_single_terminal() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let sender = k.attach_domain("i2_sender");
     let worker = k.attach_domain("i2_worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-    worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
 
     let id = sender.send_one(vec!["i2_worker.run".into()], "Durable", json!({}), json!({}));
     let F::Deliver(m) = worker.recv_frame_timeout(Duration::from_secs(5)).unwrap() else {
@@ -59,20 +58,30 @@ fn i1_durable_result_unique_and_queryable() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let sender = k.attach_domain("i1_sender");
     let worker = k.attach_domain("i1_worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-    worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
 
-    let before = k.ledger().retention_counts();
+    // The registration terminal receipt is published before its routing binding is
+    // retired. Sample only after the actual drain, not a transient count.
+    let drained_counts = || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let counts = k.ledger().retention_counts();
+            if counts["child_links"] == 0 {
+                return counts;
+            }
+            assert!(std::time::Instant::now() < deadline, "binding did not drain: {counts}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let before = drained_counts();
     let id = sender.send_one(vec!["i1_worker.run".into()], "Durable", json!({}), json!({}));
     let F::Deliver(m) = worker.recv_frame_timeout(Duration::from_secs(5)).unwrap() else {
         panic!("expected delivery")
     };
     worker.report_receipt(&m.message_id, &m.target, S::Completed, Some(json!({"kept": 1})));
-    while let Ok(frame) = sender.recv_frame_timeout(Duration::from_millis(300)) {
-        if matches!(frame, F::Receipt(_)) {}
-    }
-
-    let after = k.ledger().retention_counts();
+    let receipt = crate::receipt_fixture::terminal(&sender, Some(&id));
+    assert_eq!(receipt.status, S::Completed);
+    let after = drained_counts();
     // Durable 结果可读且唯一
     let rec = k.ledger().get_persisted_record(&id).expect("durable result must survive");
     assert_eq!(rec.status, S::Completed);
@@ -87,11 +96,11 @@ fn sdk_declared_policy_overrides_string_inference() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let sender = k.attach_domain("decl_sender");
     let worker = k.attach_domain("decl_worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Run"])]);
-    worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Run"])]));
 
     // message_type "Run" 会被字符串推断为 Durable；SDK 声明 Volatile 必须覆盖它。
     let outbound = OutboundMessage {
+        context: serde_json::Value::Null,
         session: None,
         accepts_stream: false,
         seq: 1,
@@ -134,8 +143,7 @@ fn i3_nondurable_terminal_leaves_no_resident_state() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let sender = k.attach_domain("i3_sender");
     let worker = k.attach_domain("i3_worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile"])]);
-    worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile"])]));
 
     for seq in 1..=100u64 {
         let id = sender.send_one_with_seq(
@@ -180,8 +188,7 @@ fn i1_live_and_historical_rows_never_coexist_on_disk() {
         let k = AtelierKernel::open_with_db(&path).unwrap();
         let sender = k.attach_domain("i1_disk_sender");
         let worker = k.attach_domain("i1_disk_worker");
-        worker.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile", "Run"])]);
-        worker.drain_frames();
+        crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile", "Run"])]));
         id = sender.send_one_with_seq(
             1,
             vec!["i1_disk_worker.run".into()],

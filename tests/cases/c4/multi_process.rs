@@ -1,6 +1,6 @@
 //! C4 多进程端到端：真实 Python 域经 SDK 用 `vfs://` 写文件、消息携带 object_id、另一域读回。
 
-use atelier_kernel::{AtelierKernel, DomainProcessSpec, KernelBootConfig, KernelToDomainFrame as F};
+use atelier_kernel::{AtelierKernel, DomainProcessSpec, KernelToDomainFrame as F};
 use serde_json::json;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -91,18 +91,8 @@ fn c4_multi_process_object_round_trip() {
         s.auto_restart = false;
         s
     };
-    let cfg = KernelBootConfig {
-        source_path: None,
-        db_path: db.to_string_lossy().to_string(),
-        project_root: project_root.to_string_lossy().to_string(),
-        web_ui_bind: "127.0.0.1:0".into(),
-        web_ui_enabled: false,
-        domains: vec![
-            spec("producer", PRODUCER),
-            spec("consumer", CONSUMER),
-        ],
-    };
-    k.supervisor().boot_from_config(&cfg);
+    k.spawn_process_domain(spec("producer", PRODUCER)).unwrap();
+    k.spawn_process_domain(spec("consumer", CONSUMER)).unwrap();
 
     // 等两个域都注册并 Active
     let deadline = Instant::now() + Duration::from_secs(15);

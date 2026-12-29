@@ -3,8 +3,6 @@ use serde_json::Value;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub(crate) const MAX_IPC_FRAME: usize = 16 * 1024 * 1024;
-
 /// Standard Unix timestamp in seconds with fractional precision (matches Python `time.time()`).
 pub fn now_secs_f64() -> f64 {
     SystemTime::now()
@@ -35,6 +33,8 @@ pub enum ProgressState {
 /// 3. **Console Only**: `console_only=true` (high-frequency heartbeats). Printed only to terminal, excluded from both `hub_logs` and SSE fanout.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LogRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub causal: Option<Value>,
     /// Kernel-assigned correlation for supervised process output and lifecycle events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lifecycle: Option<LifecycleLog>,
@@ -93,6 +93,7 @@ pub struct LifecycleLog {
 impl Default for LogRecord {
     fn default() -> Self {
         Self {
+            causal: None,
             lifecycle: None,
             source_domain: None,
             id: None,
@@ -118,6 +119,8 @@ impl Default for LogRecord {
 /// Tolerates either `{"frame_type": "log", "record": {...}}` or flattened `{"frame_type": "log", ...}`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LogFramePayload {
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub context: Value,
     #[serde(default)]
     pub record: Option<LogRecord>,
     #[serde(flatten)]
@@ -127,6 +130,7 @@ pub struct LogFramePayload {
 impl LogFramePayload {
     pub fn from_record(record: LogRecord) -> Self {
         Self {
+            context: Value::Null,
             record: Some(record),
             flat: None,
         }
@@ -146,6 +150,8 @@ impl LogFramePayload {
 
 /// Built-in kernel target for domain handler registration.
 pub const KERNEL_REGISTRY_TARGET: &str = "kernel.registry";
+pub(crate) const KERNEL_DOMAIN_ID: &str = "kernel";
+
 /// Built-in kernel target for message-driven domain storage CRUD.
 pub const KERNEL_STORAGE_TARGET: &str = "kernel.storage";
 /// Built-in kernel target for querying logs and active task progress.
@@ -282,11 +288,10 @@ impl DeliveryPolicy {
             || target == KERNEL_STORAGE_TARGET
             || target == KERNEL_LOGGER_TARGET
             || target == KERNEL_NOTIFY_TARGET
-            || target == "web_ui.push_alert"
         {
             return Self::Volatile;
         }
-        if target == KERNEL_TELEMETRY_TARGET || target == "web_ui.metric_tick" {
+        if target == KERNEL_TELEMETRY_TARGET {
             return Self::Ephemeral;
         }
         Self::from_message_type(message_type)
@@ -384,7 +389,7 @@ impl ContractStatus {
     }
 }
 
-/// Top-level JSON-Lines frame sent from a Domain (`stdout`) to the Kernel.
+/// Logical frame sent from a Domain to the Kernel.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "frame_type", rename_all = "snake_case")]
 pub enum DomainToKernelFrame {
@@ -409,10 +414,15 @@ pub enum DomainToKernelFrame {
     Log(LogFramePayload),
 }
 
-/// Top-level JSON-Lines frame sent from the Kernel to a Domain (`stdin`).
+/// Logical frame sent from the Kernel to a Domain.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "frame_type", rename_all = "snake_case")]
 pub enum KernelToDomainFrame {
+    /// Outcome of the association declaration in this generation's Ready.
+    ReadyResult {
+        association_status: ReadyAssociationStatus,
+        association_warnings: Vec<crate::AssociationWarning>,
+    },
     /// Deliver a routed message to a target domain handler.
     Deliver(KernelMessage),
     /// Deliver one increment to the original calling generation.
@@ -423,6 +433,13 @@ pub enum KernelToDomainFrame {
     CancelInvocation { message_id: String, cause: String },
     /// Push a lifecycle receipt or contract status back to the sender domain.
     Receipt(MessageReceipt),
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadyAssociationStatus {
+    Applied,
+    Rejected,
 }
 
 /// Coordinates of a stream increment within one kernel-assigned message.
@@ -481,6 +498,8 @@ fn is_false(value: &bool) -> bool {
 /// Outbound message submitted by a Domain (no `message_id` or `source_domain` needed).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OutboundMessage {
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub context: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionOperation>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -571,40 +590,6 @@ pub struct MessageReceipt {
     pub data: Option<Value>,
     /// Kernel timestamp when this receipt was recorded (Unix milliseconds).
     pub timestamp: i64,
-}
-
-impl MessageReceipt {
-    pub(crate) fn fit_ipc_frame(self) -> Self {
-        struct ByteCount(usize);
-        impl std::io::Write for ByteCount {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0 += bytes.len();
-                Ok(bytes.len())
-            }
-
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        // Count the actual kernel envelope, including the newline, without buffering a second copy.
-        let frame = KernelToDomainFrame::Receipt(self);
-        let mut bytes = ByteCount(1);
-        let oversized =
-            serde_json::to_writer(&mut bytes, &frame).is_ok() && bytes.0 > MAX_IPC_FRAME;
-        let KernelToDomainFrame::Receipt(mut receipt) = frame else {
-            unreachable!();
-        };
-        if oversized {
-            receipt.status = ContractStatus::ExecutionFailed;
-            receipt.data = Some(serde_json::json!({
-                "error": "response_too_large",
-                "actual_bytes": bytes.0,
-                "limit_bytes": MAX_IPC_FRAME,
-            }));
-        }
-        receipt
-    }
 }
 
 /// Real-time event emitted by the dedicated `KernelObserver` component.

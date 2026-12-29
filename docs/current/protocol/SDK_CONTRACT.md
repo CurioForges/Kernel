@@ -5,15 +5,14 @@ global receipt state, persistence, and process supervision. `RegisterHandlers`
 publishes the domain's declared handler contracts. Rolling updates and managed ports also use the
 [startup handshake](#application-startup-handshake).
 
-The SDK is a protocol client: JSON-lines transport, handler invocation and protocol
+The SDK is a protocol client: length-prefixed [domain IPC](../capabilities/transport.md#帧格式), handler invocation and protocol
 receipts, asynchronous receipt correlation, awaitable kernel storage messages, and
 cleanup of its local connection resources. Request timeout or cancellation only
 stops local waiting; it does not undo remote work. No automatic business retry.
 
 Business semantics, authorization, error payload shape, concurrency, task queues, and dependency
 orchestration belong to domains or product assembly. The kernel checks the declared JSON structure at
-the message boundary. `DomainExecutionFailed` passes the domain's error payload through
-when the encoded response fits the [domain IPC frame limit](../capabilities/transport.md#响应帧大小).
+the message boundary. `DomainExecutionFailed` passes the domain's error payload through unchanged.
 
 For business facts, use the Constitution’s [producer authority rule](../architecture/CONSTITUTION.md#producer-authority).
 
@@ -70,9 +69,13 @@ This is one entry of `params.handlers` for a handler with an empty `params` and 
 
 - Each batch contains 1–128 unique handler names, each without a dot, and at most 1 MiB of
   serialized declarations per generation. Each handler has a nonblank `purpose`, a positive
-  integer producer `version`, and 1–32 unique message types. Names and message types are at most
+  integer producer `version`, and 1–32 message definitions. Names and fixed message types are at most
   128 UTF-8 bytes, with no surrounding whitespace or control characters.
-- Each message type has three JSON Schema 2020-12 schemas and one example with all three fields.
+- Declare fixed types with unique `message_type` values. A handler may also declare one
+  `message_type_mode: "caller_defined"` definition without `message_type`. The kernel uses the
+  fixed definition when it matches and the caller-defined contract for any remaining type. The
+  delivered message retains the caller's original `message_type`.
+- Each definition has three JSON Schema 2020-12 schemas and one example with all three fields.
   Objects are required for envelope `params`; `data` and successful results can be any JSON value.
   The kernel fixes the dialect to 2020-12; omit `$schema` or use the canonical draft URI. The kernel
   supports document-local JSON Pointer references such as `#/$defs/value`. The schema profile
@@ -90,8 +93,8 @@ This is one entry of `params.handlers` for a handler with an empty `params` and 
   embedding request or result values. `execution_failed` still carries original domain failures.
 
 Name-only registration and inferred descriptions are unsupported. Migrate producers and callers
-as part of the same deployment. Built-in operations and kernel event subscriptions retain their
-own protocols.
+as part of the same deployment. Built-in operations use the same handler admission, delivery and
+receipt mechanisms. One-way native frames and events retain their transport protocols.
 
 ### Streaming results (development)
 
@@ -157,7 +160,7 @@ and its local connection owns cancellation of that call when disconnected.
 
 ## Handler discovery
 
-Send `QueryHandlers` to `kernel.registry` using authenticated domain IPC, local `atelier-kernel call` with `--envelope`, or the HTTP invocation endpoint with a message envelope. The authenticated local control pipe also provides a `handlers` operation. Python `query_handlers`, Node.js `queryHandlers` and Rust `query_handlers` forward the same parameters. All paths default to `view=full` and `scope=business`.
+Send `QueryHandlers` to `kernel.registry` using authenticated domain IPC or local `atelier-kernel call` with `--envelope`. The authenticated local control pipe also provides a `handlers` operation. Python `query_handlers`, Node.js `queryHandlers` and Rust `query_handlers` forward the same parameters. All paths default to `view=full` and `scope=business`.
 
 | Parameter | Meaning |
 | --- | --- |
@@ -169,12 +172,12 @@ Send `QueryHandlers` to `kernel.registry` using authenticated domain IPC, local 
 
 The body has `count`, `routes`, `handlers` and `description`. Results sort by target; `routes` contains the selected target names and `description` contains the purpose of the sole match or null. An empty match has count zero. Each row has `target`, `domain`, `handler` and `description`. Business rows carry `status` and `instance_id`. Directory and mixed full rows identify `kind`; the full/business response preserves the historical business row shape. A full built-in row has `kind: "builtin"` and carries no generation or process state.
 
-Directory rows keep literal types in `message_types`. Built-in rows also report `frame_types` when they accept native frames, `caller_defined_message_types: true` when callers can publish under their own type, and `accepts_other_message_types: true` when other types use a dispatcher fallback. These optional fields describe capabilities. The literal `message_type` filter still matches only `message_types`.
+Directory rows keep literal types in `message_types` and report `caller_defined_message_types: true` for a caller-defined contract. Built-in rows report `frame_types` for native frames and preserve `accepts_other_message_types: true` for the observer query fallback. The literal `message_type` filter still matches only `message_types`.
 Business directory rows with matched modes also list their types in
 `streaming_message_types` and `session_message_types`. Full rows include the declarations,
 increment schemas and examples.
 
-Built-in messages identify their native protocol and whether they return a completed receipt. Caller-defined message types are marked explicitly, and one-way frames or events have no result. These schemas describe the native protocol. Business schema admission still applies only to business handlers. Discovery displays examples as data and never invokes them. Local `atelier-kernel call` and HTTP invocation both send messages through the existing dispatchers and wait for a terminal receipt.
+Built-in declarations identify their protocol and whether they return a completed receipt. The host registers the `domain_message` declarations with the ordinary compiler and uses their schemas for admission and successful replies. One-way frames and events have no result. Discovery displays examples as data. Local `atelier-kernel call` uses ordinary routing and waits for a terminal receipt.
 
 Invalid view, scope and filter types return `invalid_handler_view`, `invalid_handler_scope` and `invalid_handler_filter`. When a projection exceeds the 3 MiB discovery budget, the kernel returns `handler_discovery_limit`; choose directory or narrow a filter. The existing full business size accounting and transport budgets still apply. No partial result is returned.
 
@@ -187,6 +190,8 @@ For CLI usage and JSON migration see [Control Pipe handler discovery](../operati
 ### Lifecycle operation diagnostics
 
 `kernel.supervisor` StartDomain, RestartDomain, and UpdateDomain may return an `operation_id` in successful receipt data. A failed call can carry `data.diagnostics` alongside its existing error and reason. Python, Node.js, and Rust expose that payload as `DomainRequestError.data`. StopDomain retains its existing `completed` envelope and can include diagnostics when process cleanup remains incomplete. Use `kernel.logger.QueryLogs` with `operation_id` to retrieve associated lifecycle records and subprocess output through existing Logger access. See [process diagnostics](../capabilities/process-diagnostics.md).
+
+The host owns the `kernel` domain lifecycle. Domain management requests targeting `kernel` are rejected. Ordinary calls to its published handlers use the caller's normal causal context.
 
 ## Event Stream Delivery Contract
 
@@ -207,7 +212,7 @@ System pushes use `DeliveryPolicy::Ephemeral`.
 
 ## Local Transport Safeguards
 
-SDK 负责命名端点传输、JSON-Lines 编解码、handler 分发、回执上报与关联。SDK 的本地状态不是内核的准入或执行判决。
+SDK 负责命名端点传输、独立信封与载荷编解码、handler 分发、回执上报与关联。SDK 的本地状态不是内核的准入或执行判决。
 
 调用方法见 [三语言 API 对照](#api-semantics-and-naming-python-nodejs-and-rust)。本地时限、初始回执关联和已知 ID 的结果槽见[等待与结果所有权](#result-ownership)。
 
@@ -224,7 +229,7 @@ SDK 负责命名端点传输、JSON-Lines 编解码、handler 分发、回执上
 - `_dispatch` 在域内**没有该 handler** 时回 `target_invalid`：路由仍在，是**本域自己**对无法处理的消息给出的回执，不是内核的准入裁决。
 - handler 抛出的非 `DomainExecutionFailed` 异常由 SDK 兜底上报 `execution_failed`，载荷固定为 `{error:"handler_exception", reason}`。这是 SDK 定义的兜底 schema；业务需要自己的错误结构时应显式抛 `DomainExecutionFailed`。
 - Python / Node.js SDK 对 handler 的返回值和 `DomainExecutionFailed` 载荷执行终态回执编码。编码失败时，SDK 用原 `message_id` 和 `target` 上报 `execution_failed`，沿用 `{error:"handler_exception", reason}`，其中 `reason` 描述编码错误。合法业务错误按既有 JSON 语义传递。Python 的终态回执拒绝 `NaN` 和正负无穷。Node.js 继续使用 `JSON.stringify` 的值转换规则，例如对象属性中的 `undefined` 被省略，非有限数编码为 `null`。Rust 的 handler 返回值和错误载荷均为 `serde_json::Value`，应用对象到 `Value` 的转换由 handler 处理。
-- 业务响应的 `completed` 或 `execution_failed` 帧超过 16 MiB 时，SDK 用原 `message_id` 和 `target` 上报 `execution_failed`。如果 SDK 发出的响应在上限内，而内核发往调用域的封装超限，内核在提交终态前应用同一失败语义。回执的 `data` 为 `{error:"response_too_large", actual_bytes, limit_bytes}`，字节数包含触发拒绝的那一侧的完整 JSON 信封和末尾换行。调用方按既有 SDK 错误 API 取得回执身份和错误数据。域保持在线，其他调用继续处理。处理器可能已经执行业务操作，超限仅描述响应的交付结果。参见[命名端点传输](../capabilities/transport.md#响应帧大小)。
+- SDK 使用内核提供的消息身份和已完成的逐消息契约检查。业务对象转换或打开 C4 文件失败时，用该消息的 `execution_failed` 回执表达实际错误。信封损坏、协议版本不匹配和传输中断沿用[域 IPC 故障路径](../capabilities/transport.md#帧格式)。业务响应按原内容传递，不按编码大小改写终态。
 - 内核接受并持久化 Durable 消息的终态，再向调用方发布。SDK 的编码兜底发生在写入 IPC 之前。IPC 写入失败沿用传输故障路径，未完成消息由内核按 [C3 故障收敛规则](../architecture/CONSTITUTION.md#c3--四阶段回执与零盲发契约)处理。
 - 回执状态若既不在四阶段（`sent`/`received`/`started`）也不在终态集合内，计入 `stats().unknown_statuses` 并丢弃，绝不静默当作"非终态"永久等待；找不到归属的回执计入 `unmatched_receipts`，无法解析的帧计入 `malformed_frames`。
 
@@ -244,8 +249,10 @@ See the [StorageQuery contract](../capabilities/storage-query-pagination.md#精�
 for result shapes, matching and snapshot scope.
 
 The three SDKs submit complete domain declarations and forward association queries
-and revision conditions to `kernel.storage`. The storage transaction owns authorization,
-alignment and synchronized writes. See [atomic data associations](../capabilities/atomic-data-associations.md).
+and revision conditions to `kernel.storage`. Any authenticated domain can omit
+`group_id` to discover all groups as `{"groups":[...]}` or pass a group ID to read
+its committed metadata. The storage transaction owns write authorization, alignment
+and synchronized writes. See [atomic data associations](../capabilities/atomic-data-associations.md).
 
 Request context is a read-only snapshot of the current kernel envelope identity:
 logical_id, message_id, source_domain, target and message_type. The SDK generates
@@ -302,6 +309,7 @@ Rules:
 - Staging lives in `<project_root>/.staging/<domain>/` (outside the domain root); the kernel renames it into the flat object path on `put`.
 - `put` is index-first: a file never appears in the domain root without an index row. Overwrites reuse the same `object_id` / `physical_path`.
 - `get` refreshes `size/file_mtime` with one `stat`; no content reads, no hashes, no implicit index cleanup.
+- A failed index write returns an execution failure. If the file has already moved or is already absent, the failure reports that state and the failed index stage. A failed `put` before the move removes only its newly created index entry and reports any rollback failure. A failed metadata write leaves the index at its last persisted values. Python opens resolved incoming references in `rb+` and reports an open error with the object identity, path, access mode and underlying cause.
 - Creation is owner-scoped; `get`/`list`/`delete` accept an `owner` argument for cross-domain access. Deleting an object removes the physical file.
 - `atelier-kernel --check` flags recognized Python and Node.js file calls with literal paths outside `vfs://`, subject to C4 native asset declarations. See [domain source checks](../operations/cli.md#域源码静态检查开发分支未随-v009-发布) for coverage and the Rust rule.
 
@@ -309,6 +317,7 @@ Rules:
 
 - **发送**：Python/Node.js 的 `send` 接收一个目标字符串或目标列表，相应返回一个 ID 或有序 ID 列表；Rust 分别用 `send` / `send_many`，并显式传入可选 `Duration`。ID 是消息标识，不能据此认定执行成功。显式多目标、代际身份重放及查询故障回执见 [消息身份与扇出](MESSAGE_IDENTITY.md)。重放复用的消息 ID 与原回执是否仍可读取分别受内核身份和结果保留契约约束。
 - **请求**：`request` 只支持一个目标，等待完整终态回执；Python/Node.js 成功回包为对象，Rust 返回类型化 `Receipt`，错误为相应语言的 `DomainRequestError`。业务结果见回执的 `data`，它的含义由生产者契约定义；阶段定义以 [宪法 C3](../architecture/CONSTITUTION.md#c3--四阶段回执与零盲发契约) 为准。
+- `StorageInsert` 的 `upsert` 缺省为 `true`。相同记录与同一消息 ID 的重放仍是幂等操作；不同消息 ID 默认覆盖，显式 `false` 时拒绝重复记录。提供 `upsert` 时必须是布尔值。Python 和 Node.js 便捷方法缺省为 `true`，Rust 便捷方法显式接收 `bool`。`StorageUpdate` 在记录不存在时返回 `updated_count: 0`，提供关联版本条件时则返回 `association_revision_conflict`。
 
 Naming rules:
 
@@ -337,6 +346,7 @@ Naming rules:
 - **尚未取得 ID**：已提交的调用停止等待后，SDK 按连接、序号和预期目标保留关联，直到所有目标都取得各自的首个权威回执，或连接关闭。迟到的在途结果可由已知该 ID 的等待者接收。终态到达后释放无等待者的孤立结果槽。已结束的原调用不会收到补交 ID。`dropped_orphan_receipts` 保留用于统计兼容，本实现不按数量淘汰关联。
 - **`request` 已取得 ID**：`request` 自己拥有结果槽，调用结束时负责释放，包括超时及支持的本地取消。错误即使带 ID，也不保证该 ID 还能再等。
 - **调用方持有 ID**：需要等待迟到结果时，用 `send`（Rust 多目标用 `send_many`）取得 ID，再用独立的 `wait_result`／`waitResult`。仅本地超时不会释放该已知 ID 的未消费结果。观察到终态（含失败）后，待现有等待者退出即消费结果；也可在无等待者时显式 `forget_result`／`forgetResult`。这不提供跨连接或跨代际保留；连接失效参见[本地传输边界](#local-transport-safeguards)。
+- **批量等待**：并发等待传入的消息 ID，按输入顺序返回每项结果。Python `wait_results` 每项是完整成功回执或原等待异常。Node.js `waitResults` 使用 `Promise.allSettled` 结构，`fulfilled` 的 `value` 是完整回执，`rejected` 的 `reason` 是原等待错误。Rust `wait_results` 每项为 `Result<Receipt>`。批量中的单项失败或超时保留在该位置，超时后可以用同一 ID 再等。单条等待仍按各语言原有方式报告失败。
 
 ## 域侧端点与 SDK 形态
 
@@ -350,7 +360,7 @@ Naming rules:
 - Windows 用命名管道（`\\.\pipe\atelier-<domain>-<nonce>-{in,out}`），可以用文件 API 直接开；
 - Unix 是 domain socket，**必须 `connect()`**：`open()` 对 socket 文件会失败。自带客户端时别照抄 Windows 的写法；
 - 两条端点各自单向——**不要**合成一条双向连接：Windows 上同一句柄的阻塞读会串行化写；
-- 域在 `on_start` 完成后发送 `{"frame_type":"ready"}`。内核照常据此处理托管端口和候选就绪。成功 Ready 可用 `storage_associations` 提交完整清单，声明在域接任后随存储事务生效。
+- 域在 `on_start` 完成后发送 `{"frame_type":"ready"}`。内核照常据此处理托管端口和候选就绪。成功 Ready 可用 `storage_associations` 提交自己的 `group_id/record_id/path` 位置。声明在域接任后随存储事务生效，`ready_result` 沿原代管道报告独立的关联结果。详见[原子数据关联](../capabilities/atomic-data-associations.md)。
 
 **SDK**：单层 `AtelierDomain`、全异步、无门面客户端类、无同步 API、无 `_async` 别名。旧版 `domain.registry` / `domain.supervisor` / `attach_stdlib_logging` / `discover_handlers` / `get_handler_description` / `close` 均已移除，对应能力改为上表中的主类方法。
 
@@ -366,14 +376,10 @@ The Rust SDK is published as a version-matched crate in [v0.0.9](../release/READ
 The release workflow packages the Rust crate alongside the wheel and tgz, checks version alignment, and runs the same four-platform matrix as the kernel.
 ## Application startup handshake
 
-The kernel sets `ATELIER_MANAGED_READY=1` for rolling-update candidates and
-processes with managed ports. After handler registration, the Python, Node.js
+The kernel sets `ATELIER_MANAGED_READY=1` for managed assembly and recovery,
+rolling-update candidates, and processes with managed ports. After handler registration, the Python, Node.js
 and Rust SDKs run the startup hook, if supplied, then send
 `{"frame_type":"ready"}` on the domain's IPC output. If the hook fails, the SDK
 sends a `ready` frame with an `error` string and returns the startup failure.
 
-Rolling candidates must register handlers and finish the handshake. SDKs or
-custom clients that only register handlers can still start as ordinary domains
-without managed ports. As rolling candidates they time out and the previous
-generation continues serving. Custom clients can send the same frame after
-initialization completes.
+Managed assembly requires successful contract registration and the application Ready frame before publication. Custom clients send the same Ready frame after initialization completes. A handler in a domain that is still starting is unavailable to startup hooks. Initial attach and spec-bearing StartDomain report process attachment asynchronously. A successful update waits for durable assembly.

@@ -148,6 +148,7 @@ fn kernel_storage_checkpoint(path: &Path) {
                 domain.domain_id(),
                 domain.instance_id(),
                 DomainToKernelFrame::Send(OutboundMessage {
+                    context: serde_json::Value::Null,
                     session: None,
                     accepts_stream: false,
                     seq: domain.next_seq(),
@@ -164,7 +165,7 @@ fn kernel_storage_checkpoint(path: &Path) {
             .unwrap()
     };
     let initial = insert(json!({"record_id":"baseline"}), json!({"value":-1}));
-    assert!(domain.drain_frames().iter().any(|frame| matches!(
+    assert!(crate::receipt_fixture::through_terminal(&domain, Some(&initial)).iter().any(|frame| matches!(
         frame, KernelToDomainFrame::Receipt(r)
         if r.message_id == initial && r.status == ContractStatus::Completed
     )));
@@ -194,7 +195,7 @@ fn kernel_storage_checkpoint(path: &Path) {
                 json!({"record_id":format!("row-{i}"),"category":"wal"}),
                 json!({"value":i}),
             );
-            ok &= domain.drain_frames().iter().any(|frame| {
+            ok &= crate::receipt_fixture::through_terminal(&domain, Some(&id)).iter().any(|frame| {
                 matches!(
                     frame, KernelToDomainFrame::Receipt(r)
                     if r.message_id == id && r.status == ContractStatus::Completed

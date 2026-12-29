@@ -63,11 +63,14 @@ export interface BuiltinHandlerDetails extends HandlerAddress {
   };
 }
 
-export type HandlerDirectoryEntry = HandlerAddress & { version: number; message_types: string[] } & (
+export type HandlerDirectoryEntry = HandlerAddress & {
+  version: number;
+  message_types: string[];
+  caller_defined_message_types?: true;
+} & (
   {
     kind: "builtin";
     frame_types?: string[];
-    caller_defined_message_types?: true;
     accepts_other_message_types?: true;
   } | ({ kind: "business"; streaming_message_types?: string[]; session_message_types?: string[] } & BusinessHandlerGeneration)
 );
@@ -112,8 +115,10 @@ export type Handler = (msg: Message) => unknown | Promise<unknown>;
 export interface HandlerContract {
   purpose: string;
   version: number;
-  messages: ({
-    message_type: string;
+  messages: ((
+    | { message_type: string; message_type_mode?: never }
+    | { message_type?: never; message_type_mode: "caller_defined" }
+  ) & {
     params_schema: Json | boolean;
     data_schema: Json | boolean;
     result_schema: Json | boolean;
@@ -195,21 +200,34 @@ export interface StorageAssociationMember {
 
 export interface StorageAssociationDeclaration {
   group_id: string;
-  members: StorageAssociationMember[];
+  record_id: string;
+  path: string;
 }
 
 export interface StorageAssociation {
   group_id: string;
-  state: "pending" | "active" | "suspended";
+  state: "active" | "suspended";
   revision: string;
   members: (StorageAssociationMember & { authorized: boolean })[];
+}
+
+export interface ReadyAssociationResult {
+  frame_type: "ready_result";
+  association_status: "applied" | "rejected";
+  association_warnings: {
+    domain: string;
+    group_id?: string;
+    record_id?: string;
+    path?: string;
+    reason: string;
+    state: string;
+    detail?: string;
+  }[];
 }
 
 export interface StorageAssociationWriteOptions {
   /** Match these group IDs against the revision strings returned by the kernel. A mismatch rejects the write. */
   expected_revision?: Record<string, string>;
-  /** Explicitly allow filling this domain's missing fields in declared associations. */
-  initialize_associations?: boolean;
 }
 
 /** A domain client. Methods implemented as kernel requests resolve with the completed receipt or
@@ -254,12 +272,12 @@ export declare class AtelierDomain {
    * A local timeout has status "timeout" and leaves the result available for a later wait.
    */
   waitResult(messageId: string, options?: { timeout?: number }): Promise<MessageReceipt>;
-  /** Wait concurrently and return completed receipts in input order. Timeout is in seconds
+  /** Wait concurrently and return one fulfilled or rejected result per ID in input order. Timeout is in seconds
    * for each wait. Omit it for no local deadline.
-   * @throws {DomainRequestError} The aggregate rejects if any individual wait rejects.
+   * A fulfilled result contains the completed receipt. A rejected result contains the original wait error.
    * A local timeout does not cancel other waits or remove the timed-out result.
    */
-  waitResults(messageIds: string[], options?: { timeout?: number }): Promise<MessageReceipt[]>;
+  waitResults(messageIds: string[], options?: { timeout?: number }): Promise<PromiseSettledResult<MessageReceipt>[]>;
   /** Release a local result. Returns false for an untracked ID and throws result_in_use while a waiter holds it. */
   forgetResult(messageId: string): boolean;
   /** 本地传输计数；不代表内核状态。 */
@@ -283,6 +301,8 @@ export declare class AtelierDomain {
   onObservation(fn: (payload: Json) => void): this;
   /** Register before subscribing to receive the snapshot. Async callbacks can overlap. */
   onDomainEvent(fn: (payload: Json) => void | Promise<void>): this;
+  /** Receive the local Ready association result without blocking application startup. */
+  onReadyResult(fn: (result: ReadyAssociationResult) => void | Promise<void>): this;
   /** Register a local telemetry callback. Use subscribeTelemetry to start the stream. */
   onTelemetry(fn: (payload: Json) => void): this;
 
@@ -296,7 +316,9 @@ export declare class AtelierDomain {
    * Returns updated_count and, when updated, the resulting data. Association conflicts reject the write.
    */
   storageUpdate(recordId: string, data: Json, patch?: boolean, options?: StorageAssociationWriteOptions): Promise<Json>;
-  /** Read the group's state, revision and visible members. An unknown group rejects with association_not_found in the error data. */
+  /** Discover all groups and their member bindings. */
+  storageAssociationQuery(groupId?: undefined): Promise<{ groups: StorageAssociation[] }>;
+  /** Read one group's state, revision and member bindings. An unknown group rejects with association_not_found in the error data. */
   storageAssociationQuery(groupId: string): Promise<StorageAssociation>;
   /** Delete from the calling domain's store and return deleted_count. recordId takes precedence over
    * category. Supply at least one selector. A match protected by an association rejects the whole delete.
@@ -326,6 +348,10 @@ export declare class AtelierDomain {
    * set to next_before_id when has_more is true. Returns logs, total and the paging fields.
    */
   queryLogs(params?: Json): Promise<Json>;
+  /** Capture the active scope for an independently scheduled callback. */
+  captureContext(): <T>(callback: () => T) => T;
+  /** Observe one direct period inside a running handler. */
+  period<T>(name: string, callback: () => T | Promise<T>): Promise<T>;
   /** Read full business handler contracts by default. Optional selectors narrow the shared catalog. */
   queryHandlers(params?: HandlerQuery & { view?: "full"; scope?: "business" }): Promise<HandlerQueryResult<BusinessHandlerDetails>>;
   /** Read summarized handler rows, including literal message types and any applicable frame types. */
@@ -343,7 +369,7 @@ export declare class AtelierDomain {
 
   // 10. supervisor
   /** Start a process with the supplied specification, or use its saved specification when omitted.
-   * Returns the process ID and started status. Invalid specs and spawn failures reject the call.
+   * Returns the process ID and started status. Spec-bearing starts on persistent hosts report assembly_status pending.
    */
   supervisorStart(domain: string, spec?: Json): Promise<Json>;
   /** Stop the managed process and retain its spec. Returns was_running to distinguish a completed stop from no running process. */
@@ -351,10 +377,10 @@ export declare class AtelierDomain {
   /** Respawn the process with its saved spec. Returns the new process ID and restarted status or rejects on failure. */
   supervisorRestart(domain: string): Promise<Json>;
   /** Update using the supplied spec, which must include domain_id and command. The domain argument
-   * supplies the effective identity. When spec is omitted, file-backed domains reread their boot
-   * config and dynamic domains use the saved spec. probeHandler is forwarded as probe_handler
+   * supplies the effective identity. When spec is omitted, the kernel uses the saved spec.
+   * probeHandler is forwarded as probe_handler
    * for compatibility and ignored by the kernel.
-   * A running domain switches after its candidate is ready, with a kernel readiness deadline
+   * A persistent update finishes after its candidate is ready and committed, with a kernel readiness deadline
    * of 5000 ms. Changing an active public port binding rejects the update. Success returns
    * status, new_pid, old_pid and instance_id, with association_warnings when present. A stopped
    * domain can return started. Candidate failure rejects the call and preserves the active process.

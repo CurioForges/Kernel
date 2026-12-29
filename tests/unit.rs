@@ -17,3 +17,6 @@ mod ordering;
 mod observer_memory;
 #[path = "cases/unit/discipline.rs"]
 mod discipline;
+
+#[path = "cases/receipt_fixture.rs"]
+mod receipt_fixture;

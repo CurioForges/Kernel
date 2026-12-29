@@ -1,6 +1,6 @@
 //! C4 文件对象消息 e2e：生产方写 `vfs://` 并把**文件对象**放进消息，消费方收到原生文件对象。
 
-use atelier_kernel::{AtelierKernel, DomainProcessSpec, KernelBootConfig, KernelToDomainFrame as F};
+use atelier_kernel::{AtelierKernel, DomainProcessSpec, KernelToDomainFrame as F};
 use serde_json::json;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -88,15 +88,8 @@ fn c4_file_object_round_trip() {
         s.auto_restart = false;
         s
     };
-    let cfg = KernelBootConfig {
-        source_path: None,
-        db_path: db.to_string_lossy().to_string(),
-        project_root: project_root.to_string_lossy().to_string(),
-        web_ui_bind: "127.0.0.1:0".into(),
-        web_ui_enabled: false,
-        domains: vec![spec("producer", PRODUCER), spec("consumer", CONSUMER)],
-    };
-    k.supervisor().boot_from_config(&cfg);
+    k.spawn_process_domain(spec("producer", PRODUCER)).unwrap();
+    k.spawn_process_domain(spec("consumer", CONSUMER)).unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -115,6 +108,36 @@ fn c4_file_object_round_trip() {
     let data = produced.data.unwrap();
     assert_eq!(data["content"], "hello-file-object");
     assert_eq!(data["is_file"], true);
+
+    let virtual_path = "out/payload.bin";
+    verifier.send(vec!["kernel.storage".into()], "StorageObjectGet",
+        json!({"owner":"producer","virtual_path":virtual_path}), json!({}));
+    let object = terminal(&verifier, Duration::from_secs(15));
+    assert_eq!(object.status, atelier_kernel::ContractStatus::Completed, "{object:?}");
+    let physical = PathBuf::from(object.data.unwrap()["physical_path"].as_str().unwrap());
+    let saved = physical.with_extension("saved");
+    std::fs::rename(&physical, &saved).unwrap();
+    std::fs::create_dir(&physical).unwrap();
+    let send_reference = || {
+        verifier.send(vec!["consumer.take".into()], "Take", json!({}),
+            json!({"report":{"__atelier_file__":{"owner":"producer","virtual_path":virtual_path}}}));
+        terminal(&verifier, Duration::from_secs(15))
+    };
+    let failed = send_reference();
+    assert_eq!(failed.status, atelier_kernel::ContractStatus::ExecutionFailed, "{failed:?}");
+    let error = failed.data.unwrap();
+    assert_eq!(error["error"], "handler_exception");
+    let reason = error["reason"].as_str().unwrap();
+    for detail in ["open object", "owner='producer'", virtual_path, "physical_path=", "'rb+'",
+        physical.file_name().unwrap().to_str().unwrap()] {
+        assert!(reason.contains(detail), "{reason}");
+    }
+    assert!(reason.contains("IsADirectoryError") || reason.contains("PermissionError"), "{reason}");
+    std::fs::remove_dir(&physical).unwrap();
+    std::fs::rename(&saved, &physical).unwrap();
+    let readable = send_reference();
+    assert_eq!(readable.status, atelier_kernel::ContractStatus::Completed, "{readable:?}");
+    assert_eq!(readable.data.unwrap()["content"], "X".repeat("hello-file-object".len()));
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

@@ -226,6 +226,19 @@ impl Forwarder {
         *self.backend.lock()
     }
 
+    pub(crate) fn close(&self) -> io::Result<()> {
+        let mut child = self.child.lock();
+        if child.try_wait()?.is_none() {
+            if let Err(error) = child.kill() {
+                if child.try_wait()?.is_none() {
+                    return Err(error);
+                }
+            }
+            child.wait()?;
+        }
+        Ok(())
+    }
+
     pub fn connections(&self, backend: SocketAddr) -> io::Result<u64> {
         let v = self.request(RelayCommand::Count(backend))?;
         v["count"]

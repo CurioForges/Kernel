@@ -12,15 +12,17 @@ async function main(): Promise<void> {
   void closed;
   const storageAssociations: StorageAssociationDeclaration[] = [{
     group_id: "order-status",
-    members: [
-      { domain: "order", record_id: "order1", path: "/status" },
-      { domain: "billing", record_id: "bill1", path: "/order_status" },
-    ],
+    record_id: "order1",
+    path: "/status",
   }];
   const association = await domain.storageAssociationQuery("order-status");
+  const discovered = await domain.storageAssociationQuery();
+  const discoveredId: string | undefined = discovered.groups[0]?.group_id;
+  void discoveredId;
   await domain.storageUpdate("order1", { status: "paid" }, true, {
     expected_revision: { "order-status": association.revision },
   });
+  domain.onReadyResult(result => { const status: "applied" | "rejected" = result.association_status; void status; });
   void (() => domain.runAsync({ storageAssociations }));
 
   // 2. 注册处理器
@@ -28,6 +30,9 @@ async function main(): Promise<void> {
     purpose: "创建订单", version: 1, messages: [{
       message_type: "CreateOrder", params_schema: { const: {} }, data_schema: { type: "object" },
       result_schema: { type: "object" }, example: { params: {}, data: {}, result: { ok: true, got: {} } },
+    }, {
+      message_type_mode: "caller_defined", params_schema: { const: {} }, data_schema: true,
+      result_schema: { type: "object" }, example: { params: {}, data: false, result: { ok: true, got: false } },
     }],
   });
 
@@ -42,6 +47,10 @@ async function main(): Promise<void> {
   // 5. 等待 / 遗忘
   const waited = await domain.waitResult(one);
   const batch = await domain.waitResults(many);
+  for (const outcome of batch) {
+    if (outcome.status === "fulfilled") void outcome.value.message_id;
+    else void outcome.reason;
+  }
   domain.forgetResult(one);
   const total: number = batch.length;
 

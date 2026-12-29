@@ -158,8 +158,7 @@ fn durable_storage_faults_are_standard_failures_without_delivering_or_replaying_
     let kernel = AtelierKernel::open_with_db(&path).unwrap();
     let sender = kernel.attach_domain("sender");
     let worker = kernel.attach_domain("worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
-    worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
     let blocker = rusqlite::Connection::open(&path).unwrap();
     blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
     let ids = sender.send_with_seq(
@@ -262,8 +261,7 @@ fn slow_observer_spills_while_business_deliveries_continue() {
     slow.drain_frames();
     let sender = kernel.attach_domain("sender");
     let worker = kernel.attach_domain("worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]);
-    worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]));
     let start = Instant::now();
     let event_count = 320;
     for i in 0..event_count {
@@ -324,8 +322,7 @@ fn observation_larger_than_history_budget_reaches_the_live_subscriber() {
     let worker = kernel.attach_domain("worker");
     let observer = kernel.attach_domain("observer");
     observer.send(vec!["kernel.observer".into()], "SubscribeObserver", json!({}), json!({}));
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]);
-    worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]));
     let ids = sender.send(vec!["worker.run".into()], "Ephemeral", json!({}), json!({}));
     worker.drain_frames();
     sender.drain_frames();
@@ -366,12 +363,12 @@ fn real_process_not_reading_observer_pipe_does_not_block_other_domains() {
     let frame = serde_json::to_string(&json!({"frame_type":"send","seq":1,
         "targets":["kernel.observer"],"message_type":"SubscribeObserver","params":{},"data":{}}))
     .unwrap();
-    let script = r#"
+    let script = concat!(include_str!("../../../sdk/python/atelier_sdk/_ipc.py"), r#"
 import os,sys,socket,time
 s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ['ATELIER_IPC_OUT'])
-s.sendall((sys.argv[1]+'\n').encode())
+s.sendall(b''.join(_encode_frame(json.loads(sys.argv[1]))))
 time.sleep(15)
-"#;
+"#);
     let spec: DomainProcessSpec = serde_json::from_value(json!({"domain_id":"slow_os",
         "command":"python3","args":["-c",script,frame],"auto_restart":false}))
     .unwrap();
@@ -383,8 +380,7 @@ time.sleep(15)
     let subscribed = kernel.router().observer_subscribers_count() == 1;
     let sender = kernel.attach_domain("sender");
     let worker = kernel.attach_domain("worker");
-    worker.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]);
-    worker.drain_frames();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]));
     let start = Instant::now();
     for i in 0..320 {
         kernel.observer().emit(

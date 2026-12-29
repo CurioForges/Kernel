@@ -12,6 +12,26 @@ from unittest.mock import AsyncMock
 from atelier_sdk import AtelierDomain
 
 
+class WireTests(unittest.TestCase):
+    def test_partial_unicode_control_and_truncation(self):
+        from io import BytesIO
+        from atelier_sdk._ipc import _encode_frame, _read_frame
+
+        class Short(BytesIO):
+            def read(self, n):
+                return super().read(min(2, n))
+
+        receipt = {"frame_type": "receipt", "data": "雪🌍"}
+        control = {"frame_type": "ready"}
+        encoded = b"".join(_encode_frame(receipt))
+        pipe = Short(encoded + b"".join(_encode_frame(control)))
+        self.assertEqual(_read_frame(pipe), receipt)
+        self.assertEqual(_read_frame(pipe), control)
+        for broken in [b"AK01", encoded[:-1], b"AK02" + bytes([255]) * 16]:
+            with self.assertRaises((ValueError, EOFError)):
+                _read_frame(Short(broken))
+
+
 class FakeDomain(AtelierDomain):
     def __init__(self):
         super().__init__("test")
@@ -125,6 +145,14 @@ class CapabilityRoutingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(frame["targets"], ["kernel.logger"])
         self.assertEqual(frame["message_type"], "QueryLogs")
         self.assertEqual(frame["params"], {"limit": 5})
+
+    async def test_storage_association_query_omits_an_unspecified_group(self):
+        for args, params in [((), {}), (("job-status",), {"group_id": "job-status"})]:
+            frame = await self._capture(self.domain.storage_association_query(*args))
+            self.assertEqual(frame["targets"], ["kernel.storage"])
+            self.assertEqual(frame["message_type"], "StorageAssociationQuery")
+            self.assertEqual(frame["params"], params)
+            self.assertEqual(frame["data"], {})
 
     async def test_supervisor_restart_routes(self):
         frame = await self._capture(self.domain.supervisor_restart("web"))
@@ -380,3 +408,21 @@ class FileHandleLogicalPathTest(unittest.TestCase):
                 self.assertEqual(handle.owner, domain.domain)
                 self.assertEqual(handle.read(), b"local content")
             domain.get_object.assert_awaited_once_with(virtual_path, None)
+
+    def test_reference_open_error_keeps_native_type_and_identifies_the_object(self):
+        domain = FakeDomain()
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "missing-object"
+            virtual_path = "out/local.bin"
+            domain.get_object = AsyncMock(return_value={
+                "owner": "producer",
+                "virtual_path": virtual_path,
+                "physical_path": str(path),
+            })
+            reference = {"__atelier_file__": {"owner": "producer", "virtual_path": virtual_path}}
+            with self.assertRaises(FileNotFoundError) as raised:
+                asyncio.run(domain._decode_files(reference))
+            self.assertEqual(raised.exception.filename, str(path))
+            for detail in ("owner='producer'", f"virtual_path={virtual_path!r}",
+                           f"physical_path={str(path)!r}", "'rb+'", "FileNotFoundError"):
+                self.assertIn(detail, str(raised.exception))

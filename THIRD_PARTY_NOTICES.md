@@ -33,7 +33,6 @@ each crate's notices and separately bundled native code before the next release.
 | allocator-api2 | 0.2.21 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a |
 | ar_archive_writer | 0.5.3 | Apache-2.0 WITH LLVM-exception | b3ab415c1713 |
 | arrayvec | 0.7.8 | MIT OR Apache-2.0 | 954f335b8baf, 92c666480f81 |
-| ascii | 1.1.0 | Apache-2.0 OR MIT | e07c56fea52c, 46684c22dcda |
 | attribute-derive | 0.11.0 | MIT OR Apache-2.0 | 1aafbb76ce1d, 68708793d1ff |
 | attribute-derive-macro | 0.11.0 | MIT | c3a6f1c4421d |
 | autocfg | 1.5.1 | Apache-2.0 OR MIT | 954f335b8baf, 99afaa30c178 |
@@ -50,7 +49,6 @@ each crate's notices and separately bundled native code before the next release.
 | cfg-if | 1.0.5 | MIT OR Apache-2.0 | 954f335b8baf, 84e1bbfebd74 |
 | char_str | 0.0.4 | MIT | c8aa62424461 |
 | chrono | 0.4.45 | MIT OR Apache-2.0 | ce4a94c006fa |
-| chunked_transfer | 1.5.0 | MIT OR Apache-2.0 | 954f335b8baf, 60a4acac640f |
 | collection_literals | 1.0.3 | MIT | e0c0fbf3aa50 |
 | compact_str | 0.10.0 | MIT | 66316831909c |
 | core-foundation-sys | 0.8.7 | MIT OR Apache-2.0 | 954f335b8baf, 3bfacc197ff2 |
@@ -82,7 +80,6 @@ each crate's notices and separately bundled native code before the next release.
 | hashlink | 0.12.2 | MIT OR Apache-2.0 | 7e1b38c60796, e915669a595b |
 | heck | 0.5.0 | MIT OR Apache-2.0 | 954f335b8baf, 033a9383ff21 |
 | hmac | 0.12.1 | MIT OR Apache-2.0 | e8541ea93f02, 9c5127ab88e8 |
-| httpdate | 1.0.3 | MIT OR Apache-2.0 | 793b7448f5be, 8ee77b53f701 |
 | iana-time-zone | 0.1.65 | MIT OR Apache-2.0 | 793420c92f3c, 3444712f3370 |
 | icu_collections | 2.4.0 | Unicode-3.0 | cde87abe221f |
 | icu_locale_core | 2.4.0 | Unicode-3.0 | cde87abe221f |
@@ -196,7 +193,6 @@ each crate's notices and separately bundled native code before the next release.
 | thin-vec | 0.2.21 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a |
 | thiserror-impl | 2.0.21 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a |
-| tiny_http | 0.12.0 | MIT OR Apache-2.0 | 954f335b8baf, 4f6ec25394d4 |
 | tinystr | 0.8.5 | Unicode-3.0 | cde87abe221f |
 | tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT | 283ea6cc2997, bccaa8b6c09f, 943f36fd309f |
 | typenum | 1.20.1 | MIT OR Apache-2.0 | db11fec99467, 65dc2a869ff7, 87ebb37988ef |

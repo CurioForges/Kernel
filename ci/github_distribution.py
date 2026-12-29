@@ -41,7 +41,6 @@ def bundle(version, platform):
     out.mkdir(exist_ok=True)
     exe = "atelier-kernel.exe" if platform.startswith("windows") else "atelier-kernel"
     shutil.copy2(Path("target/release") / exe, stage / exe)
-    shutil.copy2("kernel_boot.json", stage / "kernel_boot.template.json")
     for name in ("README.md", "README.zh-CN.md", "SHOWCASE.md", "CONTRIBUTING.md", "SECURITY.md",
                  "CODE_OF_CONDUCT.md", "CHANGELOG.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_LICENSES.txt"):
         shutil.copy2(name, stage / name)

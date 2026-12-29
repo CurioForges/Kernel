@@ -4,7 +4,7 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 const BIN: &str = env!("CARGO_BIN_EXE_atelier-kernel");
 
@@ -16,14 +16,6 @@ impl Root {
             uuid::Uuid::new_v4().simple()
         ));
         fs::create_dir(&path).unwrap();
-        fs::write(
-            path.join("kernel_boot.json"),
-            json!({
-                "db_path": "./kernel.db", "project_root": "./files", "domains": [],
-            })
-            .to_string(),
-        )
-        .unwrap();
         Self(path)
     }
 
@@ -170,7 +162,7 @@ fn persistent_zero_domain_boot_checks_paths_and_services_before_readiness() {
         .unwrap();
     assert_eq!(tables, 0);
 
-    let second = root.command().args(["--smoke-test"]).output().unwrap();
+    let second = root.command().args(["--smoke-test", "--db", "kernel.db", "--root", "files"]).output().unwrap();
     assert!(!second.status.success());
     assert!(String::from_utf8_lossy(&second.stderr).contains("exclusive kernel database owner"));
     root.assert_no_probe_dirs();
@@ -180,7 +172,7 @@ fn persistent_zero_domain_boot_checks_paths_and_services_before_readiness() {
 fn invalid_root_gates_boot_and_a_corrected_path_allows_restart() {
     let root = Root::new();
     fs::write(root.0.join("files"), b"occupied").unwrap();
-    let result = root.command().args(["--smoke-test"]).output().unwrap();
+    let result = root.command().args(["--smoke-test", "--db", "kernel.db", "--root", "files"]).output().unwrap();
     assert!(!result.status.success());
     let stderr = String::from_utf8(result.stderr).unwrap();
     assert!(
@@ -195,7 +187,7 @@ fn invalid_root_gates_boot_and_a_corrected_path_allows_restart() {
     assert_eq!(fs::read(root.0.join("files")).unwrap(), b"occupied");
 
     fs::remove_file(root.0.join("files")).unwrap();
-    let mut host = start(&root, &["--headless"]);
+    let mut host = start(&root, &["--headless", "--db", "kernel.db", "--root", "files"]);
     wait_ready(
         &mut host,
         &root.0.join("stdout"),
@@ -209,7 +201,7 @@ fn invalid_root_gates_boot_and_a_corrected_path_allows_restart() {
 fn static_and_offline_cli_do_not_run_boot_preflight() {
     let root = Root::new();
     for args in [
-        &["--check", "kernel_boot.json"][..],
+        &["--check", "."][..],
         &["--help"],
         &["--version"],
         &["call", "--help"],
@@ -232,7 +224,7 @@ fn live_sqlite_contention_reports_pending_initialization_and_recovers() {
          BEGIN IMMEDIATE;",
     )
     .unwrap();
-    let mut host = start(&root, &["--headless"]);
+    let mut host = start(&root, &["--headless", "--db", "kernel.db", "--root", "files"]);
     let stdout = root.0.join("stdout");
     let stderr = root.0.join("stderr");
     wait_ready(

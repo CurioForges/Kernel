@@ -246,7 +246,6 @@ jobs:
               (rt / sub).mkdir(parents=True, exist_ok=True)
 
           shutil.copy2(bin_path, rt / exe)
-          shutil.copy2("kernel_boot.json", rt / "kernel_boot.template.json")
           for name in ("README.md", "README.zh-CN.md", "SHOWCASE.md", "CONTRIBUTING.md", "SECURITY.md",
                        "CODE_OF_CONDUCT.md", "CHANGELOG.md", "LICENSE", "THIRD_PARTY_NOTICES.md",
                        "THIRD_PARTY_LICENSES.txt"):
