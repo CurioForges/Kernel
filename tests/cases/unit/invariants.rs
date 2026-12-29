@@ -60,17 +60,28 @@ fn i1_durable_result_unique_and_queryable() {
     let worker = k.attach_domain("i1_worker");
     crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
 
-    let before = k.ledger().retention_counts();
+    // The registration terminal receipt is published before its routing binding is
+    // retired. Sample only after the actual drain, not a transient count.
+    let drained_counts = || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let counts = k.ledger().retention_counts();
+            if counts["child_links"] == 0 {
+                return counts;
+            }
+            assert!(std::time::Instant::now() < deadline, "binding did not drain: {counts}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let before = drained_counts();
     let id = sender.send_one(vec!["i1_worker.run".into()], "Durable", json!({}), json!({}));
     let F::Deliver(m) = worker.recv_frame_timeout(Duration::from_secs(5)).unwrap() else {
         panic!("expected delivery")
     };
     worker.report_receipt(&m.message_id, &m.target, S::Completed, Some(json!({"kept": 1})));
-    while let Ok(frame) = sender.recv_frame_timeout(Duration::from_millis(300)) {
-        if matches!(frame, F::Receipt(_)) {}
-    }
-
-    let after = k.ledger().retention_counts();
+    let receipt = crate::receipt_fixture::terminal(&sender, Some(&id));
+    assert_eq!(receipt.status, S::Completed);
+    let after = drained_counts();
     // Durable 结果可读且唯一
     let rec = k.ledger().get_persisted_record(&id).expect("durable result must survive");
     assert_eq!(rec.status, S::Completed);

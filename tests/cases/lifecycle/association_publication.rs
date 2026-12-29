@@ -200,9 +200,6 @@ fn lock_sequence(commit_first: bool) {
         assert!(cutover.join().unwrap());
         assert_eq!(writer.join().unwrap().status, ContractStatus::Completed);
     });
-    let retired = write(&worker, 99);
-    assert_eq!(retired.status, ContractStatus::ExecutionFailed);
-    assert_eq!(retired.data.unwrap()["error"], "association_not_authorized");
     let snapshot = next_event(|| from_candidate(&candidate_pipe));
     assert_eq!(snapshot["kind"], "snapshot_item");
     assert_eq!(snapshot["object"]["id"], "group");
@@ -226,12 +223,67 @@ fn lock_sequence(commit_first: bool) {
     assert_eq!(change["subscription_id"], marker["subscription_id"]);
     assert_eq!(change["recipient"]["instance_id"], generation);
     assert_ne!(snapshot["state"]["revision"], change["state"]["revision"]);
+
+    assert!(router.is_valid_instance_for_domain("worker", worker.instance_id()));
+    let drained_write = write(&worker, 99);
+    assert_eq!(drained_write.status, ContractStatus::Completed, "{drained_write:?}");
+    let replica = call(&peer, "kernel.storage", "StorageQuery", json!({"record_id":"row"}), json!({}));
+    assert_eq!(replica.data.unwrap()["items"][0]["data"]["value"], 99);
 }
 
 #[test]
 fn association_snapshot_and_commit_take_both_orders_without_global_locks() {
     lock_sequence(true);
     lock_sequence(false);
+}
+
+#[test]
+fn draining_association_writes_use_the_confirmed_replacement_group_until_retirement() {
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let router = kernel.router();
+    let worker = setup_member(&kernel, "worker", 1);
+    let former = setup_member(&kernel, "former", 1);
+    let replacement = setup_member(&kernel, "replacement", 8);
+    bind(&kernel, &worker, "worker");
+    bind(&kernel, &former, "former");
+
+    let declaration = json!([{"group_id":"replacement-group","record_id":"row","path":"/value"}]);
+    let next_member = router.stage_association_declaration("replacement", replacement.instance_id(), Some(&declaration)).unwrap();
+    assert!(router.confirm_association_declaration("replacement", replacement.instance_id(), &next_member).is_empty());
+    let (new_generation, _pipe) = candidate(&kernel, false);
+    assert!(router.stage_association_declaration("worker", new_generation, Some(&declaration)).is_none());
+    let committed = router.commit_candidate_declaration("worker", new_generation).unwrap();
+    let warnings = router.confirm_association_declaration("worker", new_generation, &committed);
+    assert!(warnings.iter().all(|warning| warning.reason == "association_omitted_at_startup"), "{warnings:?}");
+
+    let old_generation = worker.instance_id();
+    assert!(router.is_valid_instance_for_domain("worker", old_generation));
+    assert!(router.stage_association_declaration("worker", old_generation, Some(&json!([]))).is_none());
+    let value = |client| {
+        let receipt = call(client, "kernel.storage", "StorageQuery", json!({"record_id":"row"}), json!({}));
+        assert_eq!(receipt.status, ContractStatus::Completed, "{receipt:?}");
+        receipt.data.unwrap()["items"][0]["data"]["value"].clone()
+    };
+    assert_eq!(value(&worker), 8);
+    assert_eq!(write(&replacement, 10).status, ContractStatus::Completed);
+    assert_eq!(value(&worker), 10);
+    let stale = call(&worker, "kernel.storage", "StorageUpdate",
+        json!({"record_id":"row","expected_revision":{"replacement-group":"stale"}}), json!({"value":11}));
+    assert_eq!(stale.status, ContractStatus::ExecutionFailed);
+    assert_eq!(stale.data.unwrap()["error"], "association_revision_conflict");
+    assert_eq!(value(&replacement), 10);
+
+    let write = write(&worker, 12);
+    assert_eq!(write.status, ContractStatus::Completed, "{write:?}");
+    assert_eq!(value(&worker), 12);
+    assert_eq!(value(&replacement), 12);
+    assert_eq!(value(&former), 1);
+
+    router.cleanup_draining_instance("worker", old_generation);
+    assert!(!router.is_valid_instance_for_domain("worker", old_generation));
+    assert!(worker.send_one(vec!["kernel.storage".into()], "StorageUpdate", json!({"record_id":"row"}),
+        json!({"value":13})).is_empty());
+    assert_eq!(value(&replacement), 12);
 }
 
 #[test]

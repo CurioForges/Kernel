@@ -272,12 +272,12 @@ export declare class AtelierDomain {
    * A local timeout has status "timeout" and leaves the result available for a later wait.
    */
   waitResult(messageId: string, options?: { timeout?: number }): Promise<MessageReceipt>;
-  /** Wait concurrently and return completed receipts in input order. Timeout is in seconds
+  /** Wait concurrently and return one fulfilled or rejected result per ID in input order. Timeout is in seconds
    * for each wait. Omit it for no local deadline.
-   * @throws {DomainRequestError} The aggregate rejects if any individual wait rejects.
+   * A fulfilled result contains the completed receipt. A rejected result contains the original wait error.
    * A local timeout does not cancel other waits or remove the timed-out result.
    */
-  waitResults(messageIds: string[], options?: { timeout?: number }): Promise<MessageReceipt[]>;
+  waitResults(messageIds: string[], options?: { timeout?: number }): Promise<PromiseSettledResult<MessageReceipt>[]>;
   /** Release a local result. Returns false for an untracked ID and throws result_in_use while a waiter holds it. */
   forgetResult(messageId: string): boolean;
   /** 本地传输计数；不代表内核状态。 */

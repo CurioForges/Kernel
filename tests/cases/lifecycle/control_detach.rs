@@ -1232,11 +1232,18 @@ fn raw_discovery_is_read_only_and_builtin_write_contracts_match_the_dispatchers(
     assert_eq!(output["inserted"], true);
     assert!(schema(&storage,"StorageInsert","params_schema",&item));
     assert!(schema(&storage,"StorageInsert","result_schema",&output));
-    let duplicate = call("kernel.storage", "StorageInsert", item.clone(), json!({"marker":8}));
+    let mut insert_only = item.clone();
+    insert_only["upsert"] = json!(false);
+    let duplicate = call("kernel.storage", "StorageInsert", insert_only, json!({"marker":8}));
     assert_ne!(duplicate.message_id, original_message_id);
     assert_eq!(duplicate.status, ContractStatus::ExecutionFailed);
     assert_eq!(duplicate.data.unwrap(), json!({"error":"storage_execution_failed",
         "reason":"record 'fixture-001' already exists in domain 'catalog_check'"}));
+    let mut invalid = item.clone();
+    invalid["upsert"] = json!("true");
+    assert!(!schema(&storage, "StorageInsert", "params_schema", &invalid));
+    assert_eq!(call("kernel.storage", "StorageInsert", invalid, json!({"marker":8})).status,
+        ContractStatus::ContractInvalid);
     let page = json!({"page":true,"category":"integration","limit":1,"order_by":{"column":"created_at"}});
     let output = result(call("kernel.storage","StorageQuery",page.clone(),json!({})));
     assert!(schema(&storage,"StorageQuery","params_schema",&page));
@@ -1258,6 +1265,9 @@ fn raw_discovery_is_read_only_and_builtin_write_contracts_match_the_dispatchers(
         assert!(!schema(&storage, "StorageQuery", "params_schema", &params));
     }
 
+    let default_upsert = call("kernel.storage", "StorageInsert", item.clone(), json!({"marker":8}));
+    assert_ne!(default_upsert.message_id, original_message_id);
+    assert_eq!(result(default_upsert)["upserted"], true);
     let mut replace = item.clone();
     replace["upsert"] = json!(true);
     let upsert = call("kernel.storage", "StorageInsert", replace, json!({"replacement":9}));

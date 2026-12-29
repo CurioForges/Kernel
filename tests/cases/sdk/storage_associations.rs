@@ -65,6 +65,76 @@ fn ready(probe: &Value) -> bool {
         .is_some_and(|frames| frames.len() == 1)
 }
 
+fn verify_draining_sdk_write(
+    kernel: &AtelierKernel,
+    client: &DomainPipeClient,
+    path: &Path,
+    mut spec: DomainProcessSpec,
+) {
+    use std::io::{BufRead, BufReader};
+    use std::net::{TcpListener, TcpStream};
+
+    let domain = "drain_peer";
+    let listen = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    spec.domain_id = domain.into();
+    spec.auto_restart = false;
+    let port = serde_json::from_value(json!({"name":"drain_fixture","listen":listen})).unwrap();
+    spec.ports = vec![port];
+    spec.env.insert("ATELIER_FIXTURE_DOMAIN".into(), domain.into());
+    spec.env.insert("ATELIER_FIXTURE_ASSOCIATION_RECORD".into(),
+        json!({"id":"node","data":{"x":1,"spare":3}}).to_string());
+    let gate = path.with_file_name("draining-sdk");
+    spec.env.insert("ATELIER_FIXTURE_DRAIN_GATE".into(), gate.to_string_lossy().into());
+    declarations_with(&mut spec, json!([{"group_id":"values","record_id":"node","path":"/x"}]));
+    let supervisor = kernel.supervisor();
+    supervisor.spawn_process_domain(spec.clone()).unwrap();
+    wait_route(kernel, domain);
+    wait_probe(client, domain, ready);
+    let old = kernel.router().domain_instance_id(domain).unwrap();
+
+    let socket = TcpStream::connect(listen).unwrap();
+    socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut held = BufReader::new(socket);
+    let mut marker = String::new();
+    held.read_line(&mut marker).unwrap();
+    assert_eq!(marker, "ready\n");
+
+    let in_flight = kernel.attach_domain("drain_verifier");
+    in_flight.send(vec![format!("{domain}.association")], "IntegrationTest", json!({}),
+        json!({"op":"wait-update","id":"node","data":{"x":123,"spare":124}}));
+    let waiting = gate.with_extension("ready");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !waiting.exists() {
+        assert!(Instant::now() < deadline, "old SDK handler did not reach its gate");
+        thread::sleep(Duration::from_millis(5));
+    }
+    declarations_with(&mut spec, json!([{"group_id":"values","record_id":"node","path":"/spare"}]));
+    let cutover = supervisor.update_process_domain(domain, Some(spec), None, Duration::from_secs(10)).unwrap();
+    assert_ne!(old, cutover.instance_id);
+    assert_eq!(wait_probe(client, domain, ready)["ready"][0]["association_status"], "applied");
+    let relation = query(client, domain, "values");
+    assert!(relation["members"].as_array().unwrap().iter().any(|member| {
+        member["domain"] == domain && member["path"] == "/spare"
+    }));
+    assert!(kernel.router().is_valid_instance_for_domain(domain, old));
+
+    std::fs::write(gate.with_extension("go"), "").unwrap();
+    let update = super::terminal(&in_flight);
+    assert_eq!(update.status, ContractStatus::Completed, "{update:?}");
+    assert_eq!(update.data.unwrap()["updated_count"], 1);
+    for (peer, id, expected) in [
+        (RUST, "rust", ("/n", 124)),
+        (PYTHON, "python", ("/nested/n", 124)),
+        (domain, "node", ("/spare", 124)),
+        (domain, "node", ("/x", 123)),
+    ] {
+        let record = super::call(client, &format!("{peer}.storage_page"), json!({"record_id":id}));
+        assert_eq!(record.status, ContractStatus::Completed, "{record:?}");
+        assert_eq!(record.data.unwrap()["items"][0]["data"].pointer(expected.0), Some(&json!(expected.1)));
+    }
+    drop(held);
+}
+
 fn declarations_with(spec: &mut DomainProcessSpec, groups: Value) {
     spec.env
         .insert("ATELIER_FIXTURE_ASSOCIATIONS".into(), groups.to_string());
@@ -419,7 +489,7 @@ pub(super) fn exercise(
         .map(|i| (format!("f{i}"), json!(0)))
         .chain((0..33).map(|i| (format!("big{i}"), json!(""))))
         .collect();
-    let mut scale = node_spec;
+    let mut scale = node_spec.clone();
     scale.domain_id = "scale_peer".into();
     scale
         .env
@@ -500,4 +570,5 @@ pub(super) fn exercise(
             .iter()
             .all(|e| e["object"]["id"] != "values")
     );
+    verify_draining_sdk_write(kernel, client, path, node_spec);
 }

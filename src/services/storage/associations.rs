@@ -343,7 +343,7 @@ impl PreparedAssociationDeclaration {
     pub(crate) fn confirm(&self) {
         let _ = self
             .state
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
                 (state != SUPERSEDED).then_some(CONFIRMED)
             });
     }
@@ -1080,7 +1080,7 @@ pub(super) fn reject_delete(
 
 #[derive(Clone, Copy)]
 pub(crate) struct AssociationWriteContext<'a> {
-    pub current_generation: bool,
+    pub can_write_values: bool,
     pub declaration: Option<&'a PreparedAssociationDeclaration>,
 }
 
@@ -1163,13 +1163,13 @@ pub(super) fn synchronize(
         if previous == next {
             continue;
         }
-        if !context.current_generation
+        if !context.can_write_values
             || member.domain != *source
             || msg.delivery == DeliveryPolicy::Ephemeral
         {
             return Err(rejected(
                 "association_not_authorized",
-                "association writes require the exact member domain and a tracked delivery",
+                "association writes require an active or draining generation of the exact member domain and a tracked delivery",
             ));
         }
         let Some(next) = next else {

@@ -406,13 +406,17 @@ class AtelierDomain:
             if (observed or (entry["orphan"] and entry["future"].done())) and not entry["waiters"]:
                 self._results.pop(message_id, None)
 
-    async def wait_results(self, message_ids, *, timeout=None):
-        """Wait concurrently and return completed receipts in input order.
+    async def wait_results(self, message_ids, *, timeout=None) -> List[Union[Dict[str, Any], BaseException]]:
+        """Wait concurrently and return each completed receipt or exception in input order.
 
         Each wait uses the same timeout in seconds, with None for no deadline.
-        An individual failure raises from the combined wait.
+        An individual failure or timeout is returned in its own slot. A timed-out
+        ID remains available for a later wait.
         """
-        return await asyncio.gather(*(self.wait_result(mid, timeout=timeout) for mid in message_ids))
+        return await asyncio.gather(
+            *(self.wait_result(mid, timeout=timeout) for mid in message_ids),
+            return_exceptions=True,
+        )
 
     def forget_result(self, message_id):
         """Release a tracked result. Raises DomainRequestError while it has waiters."""
@@ -963,7 +967,15 @@ class AtelierDomain:
                 except DomainRequestError as error:
                     raise DomainExecutionFailed({"error": "handler_exception", "reason": error.status,
                                                  "cause": error.data}) from error
-                handle = open(meta["physical_path"], "rb+")
+                try:
+                    handle = open(meta["physical_path"], "rb+")
+                except OSError as error:
+                    error.strerror = (
+                        f"open object owner={meta['owner']!r}, virtual_path={meta['virtual_path']!r}, "
+                        f"physical_path={meta['physical_path']!r} in mode 'rb+': "
+                        f"{type(error).__name__}: {error.strerror}"
+                    )
+                    raise
                 return self._attach(handle, meta)
             return {key: await self._decode_files(item) for key, item in value.items()}
         if isinstance(value, list):

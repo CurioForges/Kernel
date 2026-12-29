@@ -408,3 +408,21 @@ class FileHandleLogicalPathTest(unittest.TestCase):
                 self.assertEqual(handle.owner, domain.domain)
                 self.assertEqual(handle.read(), b"local content")
             domain.get_object.assert_awaited_once_with(virtual_path, None)
+
+    def test_reference_open_error_keeps_native_type_and_identifies_the_object(self):
+        domain = FakeDomain()
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "missing-object"
+            virtual_path = "out/local.bin"
+            domain.get_object = AsyncMock(return_value={
+                "owner": "producer",
+                "virtual_path": virtual_path,
+                "physical_path": str(path),
+            })
+            reference = {"__atelier_file__": {"owner": "producer", "virtual_path": virtual_path}}
+            with self.assertRaises(FileNotFoundError) as raised:
+                asyncio.run(domain._decode_files(reference))
+            self.assertEqual(raised.exception.filename, str(path))
+            for detail in ("owner='producer'", f"virtual_path={virtual_path!r}",
+                           f"physical_path={str(path)!r}", "'rb+'", "FileNotFoundError"):
+                self.assertIn(detail, str(raised.exception))

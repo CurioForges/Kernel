@@ -77,7 +77,7 @@ test("waitResult rejects a non-completed terminal", async () => {
   await assert.rejects(task);
 });
 
-test("waitResults resolves every terminal receipt", async () => {
+test("waitResults preserves receipts and errors in input order", async () => {
   const domain = makeDomain();
   const first = domain.send("t.h", "T");
   const second = domain.send("t.h", "T");
@@ -87,10 +87,16 @@ test("waitResults resolves every terminal receipt", async () => {
   receipt(domain, "m6", "t.h", "sent", null, f2.seq);
   assert.deepEqual(await Promise.all([first, second]), ["m5", "m6"]);
   const task = domain.waitResults(["m5", "m6"]);
-  receipt(domain, "m5", "t.h", "completed", { n: 1 });
   receipt(domain, "m6", "t.h", "completed", { n: 2 });
+  receipt(domain, "m5", "t.h", "execution_failed", { error: "boom" });
   const results = await task;
-  assert.deepEqual(results.map((r) => r.data.n), [1, 2]);
+  assert.deepEqual(results.map((result) => result.status), ["rejected", "fulfilled"]);
+  assert.equal(results[0].reason.message_id, "m5");
+  assert.equal(results[0].reason.status, "execution_failed");
+  assert.deepEqual(results[0].reason.data, { error: "boom" });
+  assert.equal(results[1].value.message_id, "m6");
+  assert.deepEqual(results[1].value.data, { n: 2 });
+  assert.equal(domain.stats().results, 0);
 });
 
 // ── 能力转发 ──────────────────────────────────────────────────────────

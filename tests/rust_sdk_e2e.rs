@@ -58,6 +58,21 @@ async def echo(msg):
 @d.handler("call_rust", contract("IntegrationTest"))
 async def call_rust(msg):
     return (await d.request("rust_sdk_test.echo","Echo",{},msg.data))["data"]
+@d.handler("batch_wait", contract("IntegrationTest"))
+async def batch_wait(msg):
+    targets = ["rust_sdk_test.fail", "rust_sdk_test.echo", "rust_sdk_test.batch_blocked"]
+    ids = await d.send(targets, "IntegrationTest")
+    failure, success, late = await d.wait_results(ids, timeout=1)
+    assert isinstance(failure, DomainRequestError) and failure.message_id == ids[0]
+    assert failure.status == "execution_failed" and failure.data == {"error":{"code":"demo","retryable":False}}
+    assert success["message_id"] == ids[1] and success["target"] == targets[1]
+    assert success["status"] == "completed" and success["data"] == {}
+    assert isinstance(late, asyncio.TimeoutError)
+    assert d.stats()["results"] == 1 and all(not d.forget_result(mid) for mid in ids[:2])
+    await d.request("rust_sdk_test.batch_release", "IntegrationTest")
+    assert (await d.wait_result(ids[2]))["message_id"] == ids[2]
+    assert d.stats()["results"] == 0
+    return ids
 @d.handler("storage_page", contract("IntegrationTest"))
 async def storage_page(msg):
     try:
@@ -103,9 +118,11 @@ asyncio.run(d.run_async(on_start=prepare_associations,
     python.env.insert("PYTHONIOENCODING".into(),"utf-8".into());
     let script=format!(r#"
 const {{ AtelierDomain }} = require({});
+const assert = require("node:assert/strict");
 const d = new AtelierDomain(process.env.ATELIER_FIXTURE_DOMAIN || "node_peer");
 const readyResults = [];
 const associationEvents = [];
+let drainServer;
 d.onReadyResult(result => readyResults.push(result));
 d.onDomainEvent(event => associationEvents.push(event));
 function contract(...types) {{
@@ -115,6 +132,28 @@ function contract(...types) {{
   }})) }};
 }}
 d.handler("echo", msg => msg.data, contract("IntegrationTest", "Echo", "Volatile"));
+d.handler("batch_wait", async () => {{
+  const targets = ["rust_sdk_test.fail", "rust_sdk_test.echo", "rust_sdk_test.batch_blocked"];
+  const ids = await d.send(targets, "IntegrationTest");
+  const [failure, success, late] = await d.waitResults(ids, {{ timeout: 1 }});
+  assert.equal(failure.status, "rejected");
+  assert.equal(failure.reason.message_id, ids[0]);
+  assert.equal(failure.reason.status, "execution_failed");
+  assert.deepEqual(failure.reason.data, {{ error: {{ code: "demo", retryable: false }} }});
+  assert.equal(success.status, "fulfilled");
+  assert.equal(success.value.message_id, ids[1]);
+  assert.equal(success.value.target, targets[1]);
+  assert.equal(success.value.status, "completed");
+  assert.deepEqual(success.value.data, {{}});
+  assert.equal(late.status, "rejected");
+  assert.equal(late.reason.status, "timeout");
+  assert.equal(d.stats().results, 1);
+  for (const id of ids.slice(0, 2)) assert.equal(d.forgetResult(id), false);
+  await d.request("rust_sdk_test.batch_release", "IntegrationTest");
+  assert.equal((await d.waitResult(ids[2])).message_id, ids[2]);
+  assert.equal(d.stats().results, 0);
+  return ids;
+}}, contract("IntegrationTest"));
 d.handler("storage_page", async msg => {{
     try {{
         return await d.storageQuery(msg.data);
@@ -130,7 +169,16 @@ d.handler("association", async msg => {{
       case "probe": return {{ ready: readyResults, events: associationEvents }};
       case "subscribe": return await d.subscribeDomainEvents();
       case "delete": return await d.storageDelete(data.id);
-      case "insert": return await d.storageInsert(data.id, "associations", data.data, true, data.options);
+      case "insert": return await d.storageInsert(data.id, "associations", data.data, data.options?.upsert, data.options);
+      case "wait-update": {{
+        const files = require("node:fs/promises");
+        const gate = process.env.ATELIER_FIXTURE_DRAIN_GATE;
+        await files.writeFile(gate + ".ready", "");
+        while (!(await files.stat(gate + ".go").then(() => true, () => false))) {{
+          await new Promise(resolve => setTimeout(resolve, 5));
+        }}
+        return await d.storageUpdate(data.id, data.data);
+      }}
       case "update": return await d.storageUpdate(data.id, data.data, data.patch, data.options);
     }}
   }} catch (error) {{
@@ -146,6 +194,14 @@ d.run({{
     : process.env.ATELIER_FIXTURE_ASSOCIATIONS === undefined
     ? undefined : JSON.parse(process.env.ATELIER_FIXTURE_ASSOCIATIONS),
   onStart: async () => {{
+    const binding = d.bindings.drain_fixture;
+    if (binding) {{
+      drainServer = require("node:net").createServer(socket => socket.write("ready\n"));
+      await new Promise((resolve, reject) => {{
+        drainServer.once("error", reject);
+        drainServer.listen(binding.port, binding.host, resolve);
+      }});
+    }}
     const seed = JSON.parse(process.env.ATELIER_FIXTURE_ASSOCIATION_RECORD || "null");
     if (seed && !(await d.storageQuery({{ record_id: seed.id }})).items.length) {{
       await d.storageInsert(seed.id, "associations", seed.data);
@@ -169,6 +225,7 @@ d.run({{
     }}
     throw new Error("protected write was accepted during candidate startup");
   }},
+  onClose: () => drainServer?.close(),
 }});
 "#,serde_json::to_string(&sdk.join("nodejs").to_string_lossy()).unwrap());
     let mut node=DomainProcessSpec::new("node_peer","node",vec!["-e".into(),script]);
@@ -191,6 +248,41 @@ d.run({{
         std::thread::sleep(Duration::from_millis(50));
     }
     let client=kernel.attach_domain("verifier");
+    let audit = rusqlite::Connection::open(&db).unwrap();
+    for peer in ["rust_sdk_test", "py_peer", "node_peer"] {
+        let batch = call(&client, &format!("{peer}.batch_wait"), json!({}));
+        assert_eq!(batch.status, ContractStatus::Completed, "{peer}: {batch:?}");
+        let batch = batch.data.unwrap();
+        let ids = batch.as_array().unwrap();
+        assert_eq!(ids.len(), 3);
+        for (id, status) in ids.iter().zip(["execution_failed", "completed", "completed"]) {
+            let recorded: String = audit.query_row(
+                "SELECT status FROM audit WHERE message_id=?1", [id.as_str().unwrap()], |row| row.get(0),
+            ).unwrap();
+            assert_eq!(recorded, status, "{peer}: {id}");
+        }
+
+        let storage = |body| {
+            let result = call(&client, &format!("{peer}.association"), body);
+            assert_eq!(result.status, ContractStatus::Completed, "{peer}: {result:?}");
+            result.data.unwrap()
+        };
+        let row = "insert-default-probe";
+        assert_eq!(storage(json!({"op":"insert","id":row,"data":{"value":1}}))["inserted"], true);
+        assert_eq!(storage(json!({"op":"insert","id":row,"data":{"value":2}}))["upserted"], true);
+        let duplicate = storage(json!({"op":"insert","id":row,"data":{"value":3},"options":{"upsert":false}}));
+        assert_eq!(duplicate["status"], "execution_failed");
+        assert_eq!(storage(json!({"op":"insert","id":row,"data":{"value":4},"options":{"upsert":true}}))["upserted"], true);
+        if peer != "rust_sdk_test" {
+            let invalid = storage(json!({"op":"insert","id":row,"data":{"value":5},"options":{"upsert":"true"}}));
+            assert_eq!(invalid["status"], "contract_invalid");
+        }
+        let row_data = call(&client, &format!("{peer}.storage_page"), json!({"record_id":row}));
+        assert_eq!(row_data.data.unwrap()["items"][0]["data"], json!({"value":4}));
+        assert_eq!(storage(json!({"op":"update","id":"absent","data":{"value":1}}))["updated_count"], 0);
+        let missing = storage(json!({"op":"update","id":"absent","data":{"value":1},"options":{"expected_revision":{"values":"stale"}}}));
+        assert_eq!(missing["data"]["error"], "association_revision_conflict");
+    }
     let payload=json!({"text":"跨语言 🦀","n":42,"nested":{"bool":true}});
     for target in ["rust_sdk_test.echo","rust_sdk_test.rpc","py_peer.call_rust","node_peer.call_rust"]{
         let r=call(&client,target,payload.clone());assert_eq!(r.status,ContractStatus::Completed,"{:?}",r.data);assert_eq!(r.data.unwrap(),payload);

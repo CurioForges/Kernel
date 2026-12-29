@@ -74,6 +74,7 @@ pub enum GetOutcome {
     /// 索引行在、物理文件消失：显式报错，不隐式删行。
     FileMissing,
     Unknown,
+    IndexUpdateFailed(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +82,7 @@ pub enum DeleteOutcome {
     Deleted,
     Unknown,
     UnlinkFailed(String),
+    IndexDeleteFailed(String),
 }
 
 pub struct ObjectHub {
@@ -298,23 +300,32 @@ impl ObjectHub {
         Ok(())
     }
 
-    fn persist_meta(&self, object_id: &str, size: u64, file_mtime: u64, updated_at: u64) {
+    fn persist_meta(&self, object_id: &str, size: u64, file_mtime: u64, updated_at: u64) -> rusqlite::Result<()> {
         if let Some(db) = &self.db {
             let db = db.lock();
             let _writer = acquire_writer(self._owner.as_deref());
-            let _ = db.execute(
+            db.execute(
                 "UPDATE objects SET size=?1,file_mtime=?2,updated_at=?3 WHERE object_id=?4",
                 params![size as i64, file_mtime as i64, updated_at as i64, object_id],
-            );
+            )?;
         }
+        Ok(())
     }
 
-    fn delete_row(&self, object_id: &str) {
+    fn delete_row(&self, object_id: &str) -> rusqlite::Result<()> {
         if let Some(db) = &self.db {
             let db = db.lock();
             let _writer = acquire_writer(self._owner.as_deref());
-            let _ = db.execute("DELETE FROM objects WHERE object_id=?", [object_id]);
+            db.execute("DELETE FROM objects WHERE object_id=?", [object_id])?;
         }
+        Ok(())
+    }
+
+    fn remove_index(&mut self, key: &(String, String), object_id: &str) -> rusqlite::Result<()> {
+        self.delete_row(object_id)?;
+        self.by_path.remove(key);
+        self.objects.remove(object_id);
+        Ok(())
     }
 
     /// 创建或覆盖：**先索引、后原子替换**，覆盖时复用同一 id/物理路径。
@@ -325,10 +336,8 @@ impl ObjectHub {
         staging_path: &str,
     ) -> Result<FileObject, String> {
         let staging = self.checked_staging(owner, staging_path)?;
-        let existing = self
-            .by_path
-            .get(&(owner.to_string(), virtual_path.to_string()))
-            .cloned();
+        let key = (owner.to_string(), virtual_path.to_string());
+        let existing = self.by_path.get(&key).cloned();
         let created = existing.is_none();
         let object_id = match existing {
             Some(id) => id,
@@ -341,6 +350,7 @@ impl ObjectHub {
             .unwrap_or_else(|| self.physical_for(owner, &object_id));
         let now = now_millis();
         let file_type = file_type_for(virtual_path);
+        let location = || format!("owner={owner:?}, virtual_path={virtual_path:?}, physical_path={physical:?}");
         if created {
             let obj = Object {
                 object_id: object_id.clone(),
@@ -353,38 +363,43 @@ impl ObjectHub {
                 created_at: now,
                 updated_at: now,
             };
-            self.objects.insert(object_id.clone(), obj.clone());
-            self.by_path
-                .insert((owner.to_string(), virtual_path.to_string()), object_id.clone());
-            self.persist_put(&obj)?;
+            self.persist_put(&obj).map_err(|error| {
+                format!("persist new index for {}: {error}; memory index was not added; staged file was not moved", location())
+            })?;
+            self.objects.insert(object_id.clone(), obj);
+            self.by_path.insert(key.clone(), object_id.clone());
         }
-        if let Some(parent) = physical.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("object_rename_failed: {e}"))?;
-        }
-        if let Err(error) = std::fs::rename(&staging, &physical) {
-            if created {
-                self.objects.remove(&object_id);
-                self.by_path
-                    .remove(&(owner.to_string(), virtual_path.to_string()));
-                self.delete_row(&object_id);
-            }
-            return Err(format!("object_rename_failed: {error}"));
+        let moved = physical.parent().map_or(Ok(()), std::fs::create_dir_all)
+            .map_err(|error| format!("create object directory: {error}"))
+            .and_then(|()| std::fs::rename(&staging, &physical)
+                .map_err(|error| format!("object_rename_failed: {error}")));
+        if let Err(error) = moved {
+            let rollback = if created {
+                match self.remove_index(&key, &object_id) {
+                    Ok(()) => "new index removed".to_string(),
+                    Err(error) => format!("new index rollback failed while deleting the persistent row: {error}; memory index retained"),
+                }
+            } else {
+                "existing index retained".to_string()
+            };
+            return Err(format!("{error} for {}; staged file was not moved; {rollback}", location()));
         }
         let size = std::fs::metadata(&physical).map(|m| m.len()).unwrap_or(0);
         let file_mtime = mtime_millis(&physical);
         let updated_at = now_millis();
-        let view = match self.objects.get_mut(&object_id) {
+        self.persist_meta(&object_id, size, file_mtime, updated_at).map_err(|error| {
+            format!("persist object metadata for {}: {error}; file moved; index metadata was not updated", location())
+        })?;
+        match self.objects.get_mut(&object_id) {
             Some(object) => {
                 object.size = size;
                 object.file_mtime = file_mtime;
                 object.file_type = file_type;
                 object.updated_at = updated_at;
-                object.view()
+                Ok(object.view())
             }
-            None => return Err("object_put_failed: 索引行丢失".into()),
-        };
-        self.persist_meta(&object_id, size, file_mtime, updated_at);
-        Ok(view)
+            None => Err("object_put_failed: 索引行丢失".into()),
+        }
     }
 
     /// 读取：命中后 stat 一次刷新 size/mtime；文件缺失返回 `FileMissing`（不删行）。
@@ -407,12 +422,16 @@ impl ObjectHub {
         let file_mtime = mtime_millis(&physical);
         if size != object.size || file_mtime != object.file_mtime {
             let updated_at = now_millis();
+            if let Err(error) = self.persist_meta(&object_id, size, file_mtime, updated_at) {
+                return GetOutcome::IndexUpdateFailed(format!(
+                    "persist object metadata for owner={owner:?}, virtual_path={virtual_path:?}, physical_path={physical:?}: {error}; file was present at stat; index metadata was not updated"
+                ));
+            }
             if let Some(object) = self.objects.get_mut(&object_id) {
                 object.size = size;
                 object.file_mtime = file_mtime;
                 object.updated_at = updated_at;
             }
-            self.persist_meta(&object_id, size, file_mtime, updated_at);
         }
         match self.objects.get(&object_id) {
             Some(object) => GetOutcome::Found(object.view()),
@@ -431,25 +450,26 @@ impl ObjectHub {
 
     /// 删除：删文件 + 删行，幂等。
     pub fn delete(&mut self, owner: &str, virtual_path: &str) -> DeleteOutcome {
-        let Some(object_id) = self
-            .by_path
-            .get(&(owner.to_string(), virtual_path.to_string()))
-            .cloned()
-        else {
+        let key = (owner.to_string(), virtual_path.to_string());
+        let Some(object_id) = self.by_path.get(&key).cloned() else {
             return DeleteOutcome::Unknown;
         };
         let Some(object) = self.objects.get(&object_id) else {
             return DeleteOutcome::Unknown;
         };
-        match std::fs::remove_file(&object.physical_path) {
+        let physical = object.physical_path.clone();
+        match std::fs::remove_file(&physical) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return DeleteOutcome::UnlinkFailed(e.to_string()),
+            Err(error) => return DeleteOutcome::UnlinkFailed(format!(
+                "unlink object for owner={owner:?}, virtual_path={virtual_path:?}, physical_path={physical:?}: {error}; index retained"
+            )),
         }
-        self.objects.remove(&object_id);
-        self.by_path
-            .remove(&(owner.to_string(), virtual_path.to_string()));
-        self.delete_row(&object_id);
+        if let Err(error) = self.remove_index(&key, &object_id) {
+            return DeleteOutcome::IndexDeleteFailed(format!(
+                "delete persistent index for owner={owner:?}, virtual_path={virtual_path:?}, physical_path={physical:?}: {error}; file is absent; memory index retained"
+            ));
+        }
         DeleteOutcome::Deleted
     }
 

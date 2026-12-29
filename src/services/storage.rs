@@ -68,6 +68,8 @@ pub enum StorageError {
     UnsupportedStorageOperation(String),
     #[error("missing required parameter '{0}' for storage operation")]
     MissingParameter(&'static str),
+    #[error("StorageInsert upsert must be a boolean")]
+    InvalidUpsert,
     #[error("record '{0}' already exists in domain '{1}'")]
     DuplicateRecord(String, String),
     #[error("cross-domain write forbidden: domain '{0}' cannot modify storage of domain '{1}'")]
@@ -306,7 +308,7 @@ impl DomainStorageEngine {
     ///   to `msg.source_domain`.
     pub fn execute_message(&self, msg: &KernelMessage) -> Result<Value, StorageError> {
         self.execute_message_with_context(msg, associations::AssociationWriteContext {
-            current_generation: true, declaration: None,
+            can_write_values: true, declaration: None,
         })
     }
 
@@ -320,9 +322,9 @@ impl DomainStorageEngine {
         // transaction, independently of frame ingress and the route directory.
         let gate = router.association_generation_gate(&msg.source_domain);
         let _generation = gate.lock();
-        let (current_generation, declaration) = router.association_write_context(&msg.source_domain, generation);
+        let (can_write_values, declaration) = router.association_write_context(&msg.source_domain, generation);
         self.execute_message_with_context(msg, associations::AssociationWriteContext {
-            current_generation, declaration: declaration.as_deref(),
+            can_write_values, declaration: declaration.as_deref(),
         })
     }
 
@@ -389,11 +391,10 @@ impl DomainStorageEngine {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(&msg.message_type);
 
-        let upsert = msg
-            .params
-            .get("upsert")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let upsert = match msg.params.get("upsert") {
+            Some(value) => value.as_bool().ok_or(StorageError::InvalidUpsert)?,
+            None => true,
+        };
 
         let params_str = serde_json::to_string(&msg.params)?;
         let now = now_millis();
