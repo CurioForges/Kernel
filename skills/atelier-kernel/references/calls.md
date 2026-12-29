@@ -20,7 +20,7 @@ Use the exact declared message type and construct one JSON argument with `messag
 | --- | --- |
 | Ordinary, single result | Use local `call`. Inside an SDK domain use `request` for the terminal receipt. `send` submits and returns a message identity. |
 | Ordinary, streaming result | Use `call --stream` for increment frames followed by the terminal receipt. In an SDK domain use `request` with Python `on_chunk`, Node.js `onChunk` or Rust `RequestOptions::on_chunk`. Increment delivery is ordered and temporary. A partial stream can end in failure. |
-| Session, single or streaming result | Use the authenticated SDK participants. Both generations subscribe to directed domain events before open. Open returns the kernel-issued session ID and opening result. Use the ID as SDK session metadata for later calls and close. Each operation has its own receipt. Supply a stream consumer when the selected message declares it. A live session belongs to its original participants and can end on explicit close, generation exit or successful cutover. |
+| Session, single or streaming result | Use the authenticated SDK participants. Both generations subscribe to directed domain events before open. Open returns the kernel-issued session ID and opening result. Use the ID as SDK session metadata for later calls and close. Each operation has its own receipt. Supply a stream consumer when the selected message declares it. A live session belongs to its original participants and can end on explicit close, generation exit or successful cutover. See the installed SDK's `open_session`/`close_session` or Node.js `openSession`/`closeSession` help. |
 
 ## Interpret
 

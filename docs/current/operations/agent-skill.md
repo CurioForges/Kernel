@@ -6,7 +6,7 @@
 
 From a source checkout containing this Skill, copy the entire `skills/atelier-kernel` directory into the **project that Codex will open**. Use `.agents/skills/atelier-kernel` for that project or the corresponding directory under `~/.agents/skills/` for your user account. Keep the `references/` directory beside `SKILL.md`. Update an existing installation from the selected checkout as a unit. The Skill follows the [Agent Skills format](https://agentskills.io/specification). This guide uses [Codex project discovery](https://developers.openai.com/codex/skills).
 
-For a fresh project, set `REPO` to the absolute path of your Kernel source checkout and run one of these blocks from the target project:
+For a fresh project, set `REPO` in a POSIX shell or `$Repo` in PowerShell to the absolute path of your Kernel source checkout. Run the corresponding block from the target project.
 
 **POSIX shell**
 
@@ -26,7 +26,17 @@ Open the target project in a fresh Codex session and select `$atelier-kernel`. F
 
 ## Prepare an isolated runtime
 
-The walkthrough uses a current development build with the matching Python SDK. Check `atelier-kernel --version` and `atelier-kernel sdk --help`. [Released runtimes](https://github.com/CurioForges/Kernel/releases) use their own versioned documentation. The public preview v0.0.9 predates the SDK project commands used by this walkthrough. Use the files from a matching build and verify release archives against their [published checksums](GITHUB_DISTRIBUTION.md). For an unreleased checkout, build with `cargo build --locked --release --bin atelier-kernel` and put its executable on PATH. Follow the [SDK CLI reference](cli.md#sdk-project-commands) for versioned local SDK packages and checksums. You can also install the matching Python SDK source into an activated virtual environment with `python -m pip install PATH_TO_CHECKOUT/sdk/python`.
+The walkthrough uses a current development build with the matching Python SDK. Check `atelier-kernel --version` and `atelier-kernel sdk --help`. [Released runtimes](https://github.com/CurioForges/Kernel/releases) use their own versioned documentation. The public preview v0.0.9 predates the SDK project commands below. Verify release archives against their [published checksums](GITHUB_DISTRIBUTION.md). For an unreleased checkout, build with `cargo build --locked --release --bin atelier-kernel` and put its executable on PATH.
+
+Create a fresh Python environment with `python -m venv .venv` in the target project. For a matching local wheel and its checksum, put both in `SDK_DIR` and use the [SDK CLI](cli.md#sdk-project-commands). Replace `SDK_DIR` with an actual directory. Python installation through the CLI requires uv in offline mode.
+
+```sh
+atelier-kernel sdk install python --project . --env .venv --artifacts SDK_DIR --offline
+atelier-kernel sdk status python --project . --env .venv
+atelier-kernel sdk python --help AtelierDomain.request --project . --env .venv
+```
+
+With the virtual environment active, you can instead install the verified local wheel via `python -m pip install --no-index PATH_TO_WHEEL` or install the matching source with `python -m pip install PATH_TO_CHECKOUT/sdk/python`. The status and help commands can inspect this installation too.
 
 Use the target project as the working directory in both terminals. Activate the Python environment with the matching SDK in each terminal. On Windows use PowerShell 7.3 or later with its default native argument passing, and run `atelier-kernel.exe`. The generated sample uses the Python interpreter on the **host's** PATH. The CLI accepts a bare pipe name. Pick an unused name and substitute it consistently if `atelier-skill-demo` is already in use.
 
@@ -78,7 +88,7 @@ atelier-kernel control handlers --pipe atelier-skill-demo --target skill_demo.re
 atelier-kernel call skill_demo.relay '{"message_type":"relay","params":{},"data":{"text":"hello"}}' --envelope --db ./demo/kernel.db
 ```
 
-Wait for `active` before invoking. The returned `data` is `{"echo":"hello","version":"v1"}`. Use the new receipt's `message_id` to read the call's timeline and its verified child. Replace `MESSAGE_ID` with that value:
+Wait for `active` before invoking. The returned `data` is `{"echo":"hello","version":"v1"}`. Replace `MESSAGE_ID` with the new receipt's `message_id` to read the call's timeline and its verified child.
 
 ```sh
 atelier-kernel handlers --builtin --target kernel.logger --message-type QueryLogs
@@ -100,13 +110,13 @@ atelier-kernel control snapshot skill_demo --pipe atelier-skill-demo
 atelier-kernel call skill_demo.relay '{"message_type":"relay","params":{},"data":{"text":"hello"}}' --envelope --db ./demo/kernel.db
 ```
 
-Both calls should return `version: v2`. The second update should fail and leave the v2 generation serving. Use its `diagnostics.operation_id` to find the corresponding operation log:
+Both calls should return `version: v2`. The second update should fail and leave the v2 generation serving. Replace `OPERATION_ID` with its `diagnostics.operation_id` to find the corresponding operation log.
 
 ```sh
 atelier-kernel call kernel.logger '{"message_type":"QueryLogs","params":{"operation_id":"OPERATION_ID"}}' --envelope --db ./demo/kernel.db
 ```
 
-Stop the isolated host with Ctrl+C. Run the offline check, then optionally run the explicit sample probe to exercise actual message delivery and log persistence.
+Stop the isolated host and wait for it to exit. On Linux use Ctrl+C or SIGTERM. For a Windows headless launcher, use the [host shutdown event](VARIANT_GUIDE.md). Run the offline check, then optionally run the explicit sample probe to exercise actual message delivery and log persistence.
 
 ```sh
 atelier-kernel --db ./demo/kernel.db --root ./demo/data --smoke-test
