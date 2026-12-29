@@ -26,7 +26,7 @@ impl KernelHandlers {
                 let event = self.router.observer().domain_state_snapshot();
                 self.router.send_to_instance(
                     source_domain,
-                    Some(invocation.generation),
+                    invocation.generation,
                     KernelToDomainFrame::Deliver(KernelMessage {
                         session: None,
                         result_mode: Default::default(),

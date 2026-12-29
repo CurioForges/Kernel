@@ -1588,6 +1588,10 @@ fn insert_audit_tx(db: &Connection, r: &DeliveryRecord, raw: Option<&Payload>) -
 }
 
 #[cfg(test)]
+#[path = "../../tests/cases/reliability/receipt_generation.rs"]
+mod receipt_generation;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
