@@ -30,7 +30,10 @@ handler(client, "stock_info", () => ({ ok: true }), stockContract("确认示例�
 ]));
 
 run.async(client, null, null, null, (error, result) => {
-  take(close(client));
-  if (error) throw error;
-  take(result);
+  close.async(client, (closeError, released) => {
+    if (closeError) throw closeError;
+    take(released);
+    if (error) throw error;
+    take(result);
+  });
 });

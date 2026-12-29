@@ -1,4 +1,4 @@
-from demo import abi, handler, take, encode, Callback
+from demo import abi, handler, take, encode
 
 client = take(abi.atelier_open(encode(dict(abi=1, domain="sample_py"))))
 

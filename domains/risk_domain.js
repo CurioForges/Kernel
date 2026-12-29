@@ -2,7 +2,7 @@
 /**
  * Node.js Domain (`risk`) for Atelier Kernel.
  */
-const { open, handler, run, take, close, storage, fanout } = require("./demo");
+const { open, handler, run, take, close, storage, fanout, log, retain } = require("./demo");
 const client = take(open(JSON.stringify({abi:1, domain:"risk"})));
 let autoTrafficEnabled = true;
 let evaluatedCount = 0;
@@ -59,21 +59,42 @@ handler(client, "set_auto_traffic", (msg) => {
   { params: {}, data: { enabled: true }, result: { domain: "risk", auto_traffic_enabled: true } },
 ));
 
-const timer = setInterval(() => {
+let timer;
+function recorded(error, reply) {
+  try {
+    if (error) throw error;
+    take(reply);
+  } catch (e) {
+    take(log(client, "error", String(e), null));
+  }
+}
+
+function tick() {
   if (!autoTrafficEnabled) return;
   evaluatedCount++;
   if (Math.random() < 0.6) {
-    take(fanout(client, '["order.echo"]', "RiskHeartbeatPing", JSON.stringify({
-      params:{audit_round:evaluatedCount}, data:{auditor:"risk (Node.js)",check:"ok"}})));
+    fanout.async(client, '["order.echo"]', "RiskHeartbeatPing", JSON.stringify({
+      params:{audit_round:evaluatedCount}, data:{auditor:"risk (Node.js)",check:"ok"}}), recorded);
   } else {
-    take(storage(client,"StorageInsert",JSON.stringify({
+    storage.async(client,"StorageInsert",JSON.stringify({
       params:{record_id:"audit_"+(evaluatedCount % 8),category:"risk_audit"},
-      data:{audit_round:evaluatedCount,status:"clean",ts:Date.now()}})));
+      data:{audit_round:evaluatedCount,status:"clean",ts:Date.now()}}), recorded);
   }
-}, 3400);
-run.async(client, null, null, null, (error, result) => {
+}
+
+const start = retain(() => {
+  timer = setInterval(tick, 3400);
+  return null;
+});
+const stop = retain(() => {
   clearInterval(timer);
-  take(close(client));
-  if (error) throw error;
-  take(result);
+  return null;
+});
+run.async(client, null, start, stop, (error, result) => {
+  close.async(client, (closeError, released) => {
+    if (closeError) throw closeError;
+    take(released);
+    if (error) throw error;
+    take(result);
+  });
 });
