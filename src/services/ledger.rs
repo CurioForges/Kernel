@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use crate::core::packet::Payload;
 use crate::core::nucleus::{AuditRecord, Message, Nucleus, SubmissionEntry};
 use crate::core::protocol::{
-    ContractStatus, DeliveryPolicy, InboundReceipt, KernelMessage, KernelToDomainFrame,
+    ContractStatus, DeliveryPolicy, InboundReceipt, KernelMessage,
     MessageReceipt, SessionContext, StreamChunk, StreamPosition, now_millis, parse_target_address,
 };
 use crate::services::logs::logging::KernelLogHub;
@@ -302,17 +302,14 @@ impl KernelLedger {
                 let delivery: Option<String> = row.get(1)?;
                 let priority: i64 = row.get(2)?;
                 let raw: String = row.get(3)?;
-                let valid = crate::core::packet::Packet::recovery_frame(&raw).is_ok_and(
-                    |frame| match frame {
-                        KernelToDomainFrame::Deliver(message) => {
-                            priority == 1
-                                && delivery.as_deref() == Some(message.message_id.as_str())
-                        }
-                        KernelToDomainFrame::Receipt(_) => priority == 0 && delivery.is_none(),
-                        _ => false,
-                    },
-                );
-                if !valid {
+                let frame = crate::core::packet::Packet::recovery_frame(&raw).and_then(|frame| {
+                    crate::services::outbox::check_persistent_frame(
+                        &frame,
+                        delivery.as_deref(),
+                        priority,
+                    )
+                });
+                if frame.is_err() {
                     return Err(StorageError::CorruptLedgerRecord(format!("outbox:{id}")));
                 }
             }
@@ -1594,6 +1591,7 @@ mod receipt_generation;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::protocol::KernelToDomainFrame;
 
     #[test]
     fn live_ledger_crosses_the_old_admission_limit_and_reclaims_terminal_rows() {

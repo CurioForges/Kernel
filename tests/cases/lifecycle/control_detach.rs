@@ -624,6 +624,18 @@ fn control_cli_help_prints_valid_process_spec_and_current_defaults() {
 }
 
 #[test]
+fn control_accepts_a_large_valid_hello_through_the_local_client() {
+    let kernel = Arc::new(AtelierKernel::new_in_memory().unwrap());
+    let name = format!("atelier-control-large-{}", uuid::Uuid::new_v4().simple());
+    let token = "x".repeat((4 << 20) + 1);
+    let _channel = control::spawn(&kernel, &name, Some(token.clone())).unwrap();
+
+    let reply = control::client::request(&name, Some(&token), json!({"op":"ping"})).unwrap();
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["data"]["pong"], true);
+}
+
+#[test]
 fn control_cli_translates_authenticated_domain_lifecycle() {
     let kernel = Arc::new(AtelierKernel::new_in_memory().unwrap());
     kernel.logger().set_console_enabled(false);
@@ -719,7 +731,8 @@ asyncio.run(domain.run_async(on_start=start))
         "args":["-u", "worker.py"], "working_dir": &dir.0, "auto_restart":false,
         "env":{"PYTHONPATH": std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python")}
     });
-    std::fs::write(&spec, initial_spec.to_string()).unwrap();
+    let padded = initial_spec.to_string() + &" ".repeat(4 << 20);
+    std::fs::write(&spec, padded).unwrap();
     let attach = ["attach", "--spec", spec.to_str().unwrap()];
     let attached = cli(&attach, Some(&token));
     assert_eq!(attached["ok"], true, "{attached}");
@@ -1153,9 +1166,7 @@ fn raw_discovery_is_read_only_and_builtin_write_contracts_match_the_dispatchers(
     let mut seq = 0;
     let mut call = |target: &str, message: &str, params: Value, data: Value| {
         seq += 1;
-        let line = json!({"frame_type":"send","seq":seq,"targets":[target],
-            "message_type":message,"params":params,"data":data});
-        k.router().handle_raw_pipe_line("catalog_check", &line.to_string());
+        client.send_one_with_seq(seq, vec![target.into()], message, params, data);
         loop {
             if let KernelToDomainFrame::Receipt(receipt) =
                 client.recv_frame_timeout(Duration::from_secs(5)).unwrap()

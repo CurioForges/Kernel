@@ -1,5 +1,5 @@
 //! CLI argument translation only; the Control Pipe owns all lifecycle behavior.
-use std::io::{self, Read};
+use std::io;
 
 use atelier_kernel::frontend::control::client;
 use atelier_kernel::supervisor::config::{
@@ -131,15 +131,7 @@ pub fn run(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
         return Err(invalid("attach requires --spec <FILE>").into());
     }
     if let Some(file) = spec {
-        // The wire limit is 4 MiB; whitespace in a formatted spec need not be sent.
-        const MAX_SPEC: u64 = 4 * 1024 * 1024;
-        let mut contents = Vec::new();
-        std::fs::File::open(file)?
-            .take(MAX_SPEC + 1)
-            .read_to_end(&mut contents)?;
-        if contents.len() as u64 > MAX_SPEC {
-            return Err(invalid("spec file exceeds 4 MiB").into());
-        }
+        let contents = std::fs::read(file)?;
         let value: Value = serde_json::from_slice(&contents)?;
         if !value.is_object() {
             return Err(invalid("--spec must contain a JSON object").into());

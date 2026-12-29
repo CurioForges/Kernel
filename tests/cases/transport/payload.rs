@@ -281,11 +281,18 @@ fn recovery_rejects_mismatched_pending_rows_before_cleanup() {
         None,
     )
     .unwrap();
+    let missing_payload = format!("[{}]", packet.envelope);
+    let unexpected_payload = format!("[{},\nnull]", wrong_type.envelope);
+    for row in [&missing_payload, &unexpected_payload] {
+        assert!(Packet::restore(row).is_err());
+        assert!(Packet::recovery_frame(row).is_err());
+    }
     let db = rusqlite::Connection::open(&path).unwrap();
     for (priority, id, frame) in [
         (0, "child", packet.stored()),
         (1, "other", packet.stored()),
         (1, "child", wrong_type.stored()),
+        (1, "child", missing_payload),
         (
             1,
             "child",

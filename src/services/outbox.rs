@@ -9,8 +9,9 @@ use super::ledger::KernelLedger;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{RecvError, RecvTimeoutError, TryRecvError};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvError, RecvTimeoutError, TryRecvError};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::core::packet::{Packet, Payload, Request};
@@ -20,6 +21,29 @@ pub const OUTBOX_COLUMNS: &[&str] = &["id", "channel", "delivery_id", "priority"
 const MEMORY_BYTES: usize = 2 * 1024 * 1024;
 const EVENT_BYTES: usize = 256 * 1024;
 const MEMORY_ITEMS: usize = 1024;
+
+pub(crate) type SystemFrameSender = mpsc::Sender<(PipeSender, KernelToDomainFrame)>;
+
+/// Handoff for frames ordered under a producer's lock. Only this worker may
+/// wait for the destination queue and its temporary storage.
+pub(crate) fn start_system_delivery(stop: Arc<AtomicBool>) -> (SystemFrameSender, JoinHandle<()>) {
+    let (sender, receiver) = mpsc::channel::<(PipeSender, KernelToDomainFrame)>();
+    let worker = thread::Builder::new()
+        .name("kernel-system-delivery".into())
+        .spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                match receiver.recv_timeout(Duration::from_millis(50)) {
+                    Ok((pipe, frame)) => {
+                        let _ = pipe.send(frame);
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        })
+        .expect("cannot start kernel system delivery");
+    (sender, worker)
+}
 
 pub(crate) fn initialize(conn: &Connection) -> Result<(), crate::services::storage::StorageError> {
     conn.execute_batch(
@@ -51,6 +75,24 @@ pub(crate) fn insert_frame(
         params![channel, id, lane as i64, seq as i64, packet.stored()],
     )?;
     Ok(())
+}
+
+pub(crate) fn check_persistent_frame(
+    frame: &KernelToDomainFrame,
+    delivery_id: Option<&str>,
+    priority: i64,
+) -> std::io::Result<()> {
+    match frame {
+        KernelToDomainFrame::Deliver(message)
+            if priority == 1 && delivery_id == Some(message.message_id.as_str()) =>
+        {
+            Ok(())
+        }
+        KernelToDomainFrame::Receipt(_) if priority == 0 && delivery_id.is_none() => Ok(()),
+        _ => Err(atelier_sdk::wire::invalid(
+            "outbox frame does not match stored delivery ID or priority",
+        )),
+    }
 }
 
 #[derive(Debug)]
@@ -276,6 +318,14 @@ fn peek_temp_seq(s: &State, lane: usize) -> Result<Option<u64>, QueueError> {
 // reported separately from a database read failure.
 struct StoredPacket(std::io::Result<Packet>);
 
+impl StoredPacket {
+    fn persistent(self, delivery_id: Option<&str>, priority: i64) -> std::io::Result<Packet> {
+        let packet = self.0?;
+        check_persistent_frame(&packet.frame, delivery_id, priority)?;
+        Ok(packet)
+    }
+}
+
 impl rusqlite::types::FromSql for StoredPacket {
     fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
         Ok(Self(Packet::restore(value.as_str()?)))
@@ -302,6 +352,9 @@ fn take_temporary(
             )
             .map_err(|e| e.to_string())?;
         let frame = packet.map_err(|e| e.to_string())?;
+        if classify(&frame.frame).1 != lane {
+            return Err("outbox frame does not match temporary lane".into());
+        }
         s.lease = Some(Lease::Temporary(id, lane, seq as u64));
         Ok(frame)
     })();
@@ -554,9 +607,12 @@ impl PipeReceiver {
             // Durable receipts spilled to SQLite (priority 0). Business is fully handled above.
             if s.pending_receipts > 0 {
                 let row: rusqlite::Result<Option<(i64, _)>> = self.0.db.lock().query_row(
-                    "SELECT id,frame FROM kernel_outbox WHERE channel=?1 AND priority=0 AND id>?2 ORDER BY id LIMIT 1",
+                    "SELECT id,frame,delivery_id FROM kernel_outbox WHERE channel=?1 AND priority=0 AND id>?2 ORDER BY id LIMIT 1",
                     params![self.0.channel, s.sent[0]],
-                    |r| Ok((r.get(0)?, r.get::<_, StoredPacket>(1)?.0)),
+                    |r| {
+                        let delivery_id: Option<String> = r.get(2)?;
+                        Ok((r.get(0)?, r.get::<_, StoredPacket>(1)?.persistent(delivery_id.as_deref(), 0)))
+                    },
                 ).optional();
                 match row {
                     Ok(Some((id, packet))) => match packet {
@@ -610,9 +666,12 @@ impl PipeReceiver {
         let disk = if s.pending > s.pending_receipts {
             let db = self.0.db.lock();
             db.query_row(
-                "SELECT seq,id,frame FROM kernel_outbox WHERE channel=?1 AND priority=1 AND seq>?2 ORDER BY seq,id LIMIT 1",
+                "SELECT seq,id,frame,delivery_id FROM kernel_outbox WHERE channel=?1 AND priority=1 AND seq>?2 ORDER BY seq,id LIMIT 1",
                 params![self.0.channel, s.sent_business_seq as i64],
-                |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)?, r.get::<_, StoredPacket>(2)?.0)),
+                |r| {
+                    let delivery_id: Option<String> = r.get(3)?;
+                    Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)?, r.get::<_, StoredPacket>(2)?.persistent(delivery_id.as_deref(), 1)))
+                },
             )
             .optional()
         } else {
@@ -807,6 +866,30 @@ mod tests {
             data: json!({"text":"x".repeat(8192)}),
         })
     }
+    #[test]
+    fn persistent_dequeue_rejects_mismatched_delivery_id() {
+        let kernel = AtelierKernel::new_in_memory().unwrap();
+        let db = kernel.ledger().db_conn.as_ref().unwrap().clone();
+        let (tx, rx) = channel(db.clone());
+        tx.send(frame("Durable", 1)).unwrap();
+        db.lock()
+            .execute(
+                "UPDATE kernel_outbox SET delivery_id = 'different' WHERE channel = ?1",
+                [tx.channel_id()],
+            )
+            .unwrap();
+
+        assert!(matches!(
+            rx.recv_packet(Duration::from_millis(100)),
+            Err(RecvTimeoutError::Disconnected)
+        ));
+        assert!(
+            tx.failure()
+                .unwrap()
+                .contains("stored delivery ID or priority")
+        );
+    }
+
     /// 审计 A2：Durable 与 Volatile/Ephemeral 共享每通道单调 seq，跨策略 FIFO 按投递顺序，
     /// 与存储层（SQLite / 内存）无关。
     #[test]

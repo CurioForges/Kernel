@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{MAX_FRAME_BYTES, pipe_path};
+use super::pipe_path;
 use crate::edge::endpoint;
 
 /// Authenticate and send one operation on the same local connection.
@@ -66,12 +66,6 @@ pub fn request(name: &str, token: Option<&str>, mut operation: Value) -> io::Res
 
 fn encode(frame: &Value) -> io::Result<Vec<u8>> {
     let mut line = serde_json::to_vec(frame).map_err(io::Error::other)?;
-    if line.len() > MAX_FRAME_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "control request exceeds 4 MiB",
-        ));
-    }
     line.push(b'\n');
     Ok(line)
 }

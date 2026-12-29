@@ -11,7 +11,7 @@
 
 pub mod client;
 
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
@@ -25,12 +25,6 @@ use crate::diag::process_diagnostics::ProcessDiagnostics;
 use crate::edge::endpoint::{ControlListener, ControlStream};
 use crate::supervisor::{DetachOutcome, DomainSupervisor};
 use crate::supervisor::config::{DomainProcessSpec, SupervisorError};
-
-/// 单帧上限。超过即视为坏帧：拒绝没有 `\n` 的无限输入把内核内存吃光。
-const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
-
-/// 单次管道读取的块大小。
-const READ_CHUNK: usize = 8 * 1024;
 
 /// 无 spec 滚动更新的默认超时（毫秒）。
 const DEFAULT_UPDATE_TIMEOUT_MS: u64 = 5_000;
@@ -195,30 +189,20 @@ impl Write for SessionIo<'_> {
 
 /// 一条连接的服务循环。返回即表示连接结束（对端关闭、坏帧、或内核停机）。
 fn serve(stream: ControlStream, host: &ControlHost, expected_token: Option<&str>) {
-    let mut stream = SessionIo { stream, host };
+    let mut stream = BufReader::new(SessionIo { stream, host });
     let mut session = Session::new(expected_token);
     let mut buffer: Vec<u8> = Vec::new();
 
     while !host.stopping() {
-        let line = match read_frame(&mut stream, &mut buffer) {
-            Ok(Some(line)) => line,
-            Ok(None) => return,
-            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-                // 超长帧：回一帧再断开，否则客户端只会看到静默。
-                let _ = write_frame(
-                    &mut stream,
-                    &error_response(Value::Null, "invalid_frame", error.to_string()),
-                );
-                return;
-            }
-            Err(_) => return,
+        let Ok(Some(line)) = read_frame(&mut stream, &mut buffer) else {
+            return;
         };
 
         let request: Value = match serde_json::from_str(&line) {
             Ok(request) => request,
             Err(error) => {
                 if write_frame(
-                    &mut stream,
+                    stream.get_mut(),
                     &error_response(Value::Null, "invalid_frame", error.to_string()),
                 )
                 .is_err()
@@ -234,7 +218,7 @@ fn serve(stream: ControlStream, host: &ControlHost, expected_token: Option<&str>
         }
 
         let (response, next) = dispatch(host, &mut session, &request);
-        if write_frame(&mut stream, &response).is_err() {
+        if write_frame(stream.get_mut(), &response).is_err() {
             return;
         }
         if next == Next::Close {
@@ -243,38 +227,25 @@ fn serve(stream: ControlStream, host: &ControlHost, expected_token: Option<&str>
     }
 }
 
-/// 读完一行。返回 `Ok(None)` 表示对端关闭；`InvalidData` 表示帧超过上限。
-fn read_frame(
-    stream: &mut impl Read,
-    buffer: &mut Vec<u8>,
-) -> io::Result<Option<String>> {
+/// Read one complete line, ignoring empty lines and incomplete data at EOF.
+fn read_frame<'a>(
+    stream: &mut impl BufRead,
+    buffer: &'a mut Vec<u8>,
+) -> io::Result<Option<std::borrow::Cow<'a, str>>> {
     loop {
-        if let Some(position) = buffer.iter().position(|byte| *byte == b'\n') {
-            let mut line: Vec<u8> = buffer.drain(..=position).collect();
-            line.pop(); // 分隔用的 '\n'
-            if line.last() == Some(&b'\r') {
-                line.pop();
-            }
-            if line.iter().all(|byte| byte.is_ascii_whitespace()) {
-                continue; // 空行不属于协议
-            }
-            return Ok(Some(String::from_utf8_lossy(&line).into_owned()));
-        }
-        if buffer.len() > MAX_FRAME_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("frame exceeds {MAX_FRAME_BYTES} bytes without a newline"),
-            ));
-        }
-        let mut chunk = [0u8; READ_CHUNK];
-        match stream.read(&mut chunk) {
-            Ok(0) => return Ok(None),
-            Ok(read) => buffer.extend_from_slice(&chunk[..read]),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+        buffer.clear();
+        match stream.read_until(b'\n', buffer) {
+            Ok(_) if buffer.last() != Some(&b'\n') => return Ok(None),
+            Ok(_) if buffer.iter().all(u8::is_ascii_whitespace) => continue,
+            Ok(_) => break,
             Err(error) if is_peer_closed(&error) => return Ok(None),
             Err(error) => return Err(error),
         }
     }
+    let line = &buffer[..buffer.len() - 1];
+    Ok(Some(String::from_utf8_lossy(
+        line.strip_suffix(b"\r").unwrap_or(line),
+    )))
 }
 
 /// 对端关闭在 Windows 上是 `ERROR_BROKEN_PIPE`(109) / `ERROR_NO_DATA`(232)，

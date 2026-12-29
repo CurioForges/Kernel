@@ -12,7 +12,7 @@ use parking_lot::RwLock;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -166,13 +166,8 @@ pub(super) fn start_observer_fanout(
     observer_subscribers: &Arc<RwLock<HashSet<String>>>,
     domains: &Arc<RwLock<HashMap<String, DomainEntry>>>,
     stop_log_pump: &Arc<AtomicBool>,
-) -> (
-    mpsc::Sender<(PipeSender, KernelToDomainFrame)>,
-    JoinHandle<()>,
-) {
+) -> JoinHandle<()> {
     let obs_rx = observer.subscribe_encoded();
-    let (system_events, system_rx) =
-        std::sync::mpsc::channel::<(PipeSender, KernelToDomainFrame)>();
     let state_rx = observer.subscribe_domain_states();
     let state_observer = observer.clone();
     let counters_worker = Arc::clone(ledger);
@@ -180,7 +175,7 @@ pub(super) fn start_observer_fanout(
     let obs_domains_worker = Arc::clone(domains);
     let obs_stop_flag = Arc::clone(stop_log_pump);
 
-    let observer_pump_handle = thread::Builder::new()
+    thread::Builder::new()
         .name("kernel-observer-fanout".to_string())
         .spawn(move || {
             while !obs_stop_flag.load(Ordering::Relaxed) {
@@ -207,15 +202,7 @@ pub(super) fn start_observer_fanout(
                         }
                     }
                 }
-                // Telemetry and notify select the destination generation at publication,
-                // then release the producer to continue without doing overflow I/O.
-                let wait = if let Ok((tx, frame)) = system_rx.try_recv() {
-                    let _ = tx.send(frame);
-                    Duration::ZERO
-                } else {
-                    Duration::from_millis(50)
-                };
-                match obs_rx.recv_timeout(wait) {
+                match obs_rx.recv_timeout(Duration::from_millis(50)) {
                     Ok(event) => {
                         let subs = obs_subs_worker.read().clone();
                         if subs.is_empty() {
@@ -261,8 +248,7 @@ pub(super) fn start_observer_fanout(
                 }
             }
         })
-        .expect("cannot start kernel stream fanout");
-    (system_events, observer_pump_handle)
+        .expect("cannot start kernel observer fanout")
 }
 
 impl KernelRouter {

@@ -29,7 +29,7 @@ use crate::core::protocol::{
     StreamResult, now_millis, parse_target_address,
 };
 #[cfg(test)]
-use crate::core::protocol::{KERNEL_REGISTRY_TARGET, KERNEL_SUPERVISOR_TARGET, MSG_REGISTER_HANDLERS, MSG_RESTART_DOMAIN};
+use crate::core::protocol::{KERNEL_REGISTRY_TARGET, MSG_REGISTER_HANDLERS};
 use crate::services::storage::{DomainStorageEngine, StorageError};
 use crate::services::storage::associations::PreparedAssociationDeclaration;
 
@@ -124,13 +124,14 @@ pub struct KernelRouter {
     observer_subscribers: Arc<RwLock<HashSet<String>>>,
     domain_events: DomainEvents,
     sessions: Mutex<Sessions>,
-    system_events: std::sync::mpsc::Sender<(PipeSender, KernelToDomainFrame)>,
-    /// Shutdown signal for the background log fanout thread.
-    stop_log_pump: Arc<AtomicBool>,
+    system_events: crate::services::outbox::SystemFrameSender,
+    /// Shutdown signal for the background fanout and delivery workers.
+    stop_fanout: Arc<AtomicBool>,
     /// Handle to the background log fanout worker thread.
     log_pump_handle: Mutex<Option<thread::JoinHandle<()>>>,
     /// Handle to the background observer fanout worker thread.
     observer_pump_handle: Mutex<Option<thread::JoinHandle<()>>>,
+    system_delivery_handle: Option<thread::JoinHandle<()>>,
     /// Optional back-reference to domain supervisor for runtime queries and domain control.
     supervisor: RwLock<Option<(Weak<crate::supervisor::DomainSupervisor>, Arc<AtomicBool>)>>,
     control_inflight: Arc<AtomicUsize>,
@@ -155,12 +156,14 @@ impl KernelRouter {
         let telemetry_subscribers = Arc::new(RwLock::new(HashSet::new()));
         let notify_subscribers = Arc::new(RwLock::new(HashSet::new()));
         let observer_subscribers = Arc::new(RwLock::new(HashSet::<String>::new()));
-        let stop_log_pump = Arc::new(AtomicBool::new(false));
+        let stop_fanout = Arc::new(AtomicBool::new(false));
 
-        let pump_handle = subscriptions::start_log_fanout(&logger, &log_subscribers, &domains, &stop_log_pump);
-        let (system_events, observer_pump_handle) = subscriptions::start_observer_fanout(
-            &observer, &ledger, &observer_subscribers, &domains, &stop_log_pump,
+        let pump_handle = subscriptions::start_log_fanout(&logger, &log_subscribers, &domains, &stop_fanout);
+        let observer_pump_handle = subscriptions::start_observer_fanout(
+            &observer, &ledger, &observer_subscribers, &domains, &stop_fanout,
         );
+        let (system_events, system_delivery_handle) =
+            crate::services::outbox::start_system_delivery(Arc::clone(&stop_fanout));
 
         Self {
             next_instance_id: AtomicU64::new(1),
@@ -177,9 +180,10 @@ impl KernelRouter {
             domain_events: DomainEvents::new(system_events.clone()),
             sessions: Mutex::new(Sessions::new()),
             system_events,
-            stop_log_pump,
+            stop_fanout,
             log_pump_handle: Mutex::new(pump_handle),
             observer_pump_handle: Mutex::new(Some(observer_pump_handle)),
+            system_delivery_handle: Some(system_delivery_handle),
             supervisor: RwLock::new(None),
             control_inflight: Arc::new(AtomicUsize::new(0)),
             ledger,
@@ -277,8 +281,7 @@ impl KernelRouter {
     /// Attaches a physical pipe channel (`Kernel -> Domain`) for `domain_id` and returns
     /// the newly assigned process/pipe generation `instance_id`.
     ///
-    /// Acquires the per-domain serialization gate so a domain replacement can NEVER interleave
-    /// mid-execution of an old instance's `handle_raw_pipe_line_for_instance`.
+    /// The per-domain gate serializes attachment with ingress from the previous generation.
     pub fn attach_domain_pipe(&self, domain_id: &str, pipe_tx: PipeSender) -> u64 {
         if domain_id == crate::core::protocol::KERNEL_DOMAIN_ID {
             pipe_tx.close();
@@ -1015,107 +1018,6 @@ impl KernelRouter {
         domains.get(domain_id)
             .and_then(|entry| entry.handlers.get(handler))
             .map(|contract| handler_discovery::purpose(&contract.definition).to_owned())
-    }
-
-    /// Processes a local JSON adapter input from a specific process generation `instance_id` of `authenticated_domain`.
-    /// Holds the per-domain serialization gate across both the `instance_id` check and frame execution,
-    /// completely eliminating any TOCTOU window against `attach_domain_pipe`.
-    pub fn handle_raw_pipe_line_for_instance(
-        &self,
-        authenticated_domain: &str,
-        instance_id: u64,
-        raw_line: &str,
-    ) {
-        self.handle_pipe_line(authenticated_domain, instance_id, raw_line);
-    }
-
-    fn handle_pipe_line(
-        &self,
-        domain: &str,
-        generation: u64,
-        line: &str,
-    ) {
-        let _capture = Capture::start(&self.logger);
-        let gate = self.domain_gate(domain);
-        let _domain_guard = gate.lock();
-        if self.is_valid_instance_for_domain(domain, generation) {
-            self.handle_raw_pipe_line_inner(domain, generation, line);
-        }
-    }
-
-    /// Processes a local JSON adapter input for `authenticated_domain`.
-    pub fn handle_raw_pipe_line(&self, authenticated_domain: &str, raw_line: &str) {
-        let _capture = Capture::start(&self.logger);
-        let gate = self.domain_gate(authenticated_domain);
-        let _domain_guard = gate.lock();
-        let instance = self.domain_instance_id(authenticated_domain).unwrap_or(0);
-        if self.is_valid_instance_for_domain(authenticated_domain, instance) {
-            self.handle_raw_pipe_line_inner(authenticated_domain, instance, raw_line);
-        }
-    }
-
-    fn handle_raw_pipe_line_inner(
-        &self,
-        authenticated_domain: &str,
-        instance_id: u64,
-        raw_line: &str,
-    ) {
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        match serde_json::from_str::<DomainToKernelFrame>(trimmed) {
-            Ok(frame) => {
-                self.handle_frame_inner(authenticated_domain, instance_id, frame, None);
-            }
-            Err(err) => {
-                if !self.admission_open() {
-                    return;
-                }
-                let msg_id = self.ledger.generate_message_id();
-                let err_data = Some(json!({
-                    "error": "invalid_json_frame",
-                    "reason": err.to_string(),
-                }));
-                let node = Node {
-                    id: msg_id.clone(), logical: msg_id.replacen("msg_", "logical_", 1),
-                    source: authenticated_domain.into(), source_generation: Some(instance_id),
-                    target: "kernel.contract".into(), kernel: self.ledger.instance_id().into(),
-                    parent: Arc::new(Parent::unresolved(&Value::Null)),
-                };
-                let mut fact = node.fact("submission_rejected", "kernel", None);
-                let meta = fact.causal.as_mut().unwrap();
-                meta["status"] = json!(ContractStatus::ContractInvalid);
-                meta["cause"] = json!("invalid_json_frame");
-                causal::record(fact);
-                let receipt = MessageReceipt {
-                    logical_id: node.logical,
-                    message_id: msg_id.clone(),
-                    seq: 0,
-                    target: "kernel.contract".to_string(),
-                    message_type: "MalformedFrame".to_string(),
-                    policy: DeliveryPolicy::Durable,
-                    status: ContractStatus::ContractInvalid,
-                    data: err_data.clone(),
-                    timestamp: now_millis(),
-                };
-                self.observer.emit(
-                    authenticated_domain,
-                    "kernel.contract",
-                    &msg_id,
-                    &msg_id.replacen("msg_", "logical_", 1),
-                    0,
-                    "MalformedFrame",
-                    ContractStatus::ContractInvalid,
-                    err_data,
-                );
-                self.send_to_instance(
-                    authenticated_domain,
-                    instance_id,
-                    KernelToDomainFrame::Receipt(receipt),
-                );
-            }
-        }
     }
 
     /// Processes a structured `DomainToKernelFrame` for a specific `instance_id` of `authenticated_domain`.
@@ -2412,11 +2314,14 @@ impl KernelRouter {
 
 impl Drop for KernelRouter {
     fn drop(&mut self) {
-        self.stop_log_pump.store(true, Ordering::SeqCst);
+        self.stop_fanout.store(true, Ordering::SeqCst);
         if let Some(handle) = self.log_pump_handle.lock().take() {
             let _ = handle.join();
         }
         if let Some(handle) = self.observer_pump_handle.lock().take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.system_delivery_handle.take() {
             let _ = handle.join();
         }
     }

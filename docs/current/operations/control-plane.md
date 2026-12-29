@@ -49,7 +49,7 @@ UTF-8、一行一个 JSON、`\n` 分隔（`\r\n` 也接受）。
 ```
 
 - 空行被忽略。
-- 单帧上限 **4 MiB**。超过上限（且始终没有换行）会被当作坏帧，回一帧 `invalid_frame` 后断开连接，避免无限输入吃光内核内存。
+- 单条管理请求和 CLI 提交的规格文件需要实际可用的内存和 I/O 资源，无固定字节上限。
 - 无法解析的行回 `invalid_frame` 后**继续服务**，不因此断开。
 
 ---
@@ -127,7 +127,7 @@ Full business text includes a request envelope built from the registered example
 | code | 含义 | 调用方动作 |
 | :--- | :--- | :--- |
 | `unauthorized` | 令牌不符，或没先 `hello` 就发别的 op | 终止，不重试；随后内核会关闭连接 |
-| `invalid_frame` | JSON 解析失败 / 缺 `id` 或 `op` / 单帧超限 | 报告并跳过；超长帧会断开连接 |
+| `invalid_frame` | JSON 解析失败 / 缺 `id` 或 `op` | 报告并跳过 |
 | `unknown_op` | 不认识的 op | 报告并跳过 |
 | `invalid_spec` | `spec` 反序列化或校验失败 | 报告，**不重试**（改配置才有意义） |
 | `spawn_failed` | 进程启动失败 | 报告；是否重试由调用方决定 |

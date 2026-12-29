@@ -1707,6 +1707,36 @@ mod domain_resource_acceptance {
 #[cfg(test)]
 mod exit_drain_regression {
     use super::*;
+
+    #[test]
+    fn failure_drain_delivers_a_complete_large_receipt() {
+        use std::io::{Seek, SeekFrom};
+
+        let mut input = tempfile::tempfile().unwrap();
+        let receipt = wire::Parts::encode(json!({
+            "frame_type": "receipt", "message_id": "existing", "target": "worker.run",
+            "status": "completed", "data": "x".repeat(17 << 20),
+        }))
+        .unwrap();
+        receipt.write(&mut input).unwrap();
+        input.seek(SeekFrom::Start(0)).unwrap();
+
+        let mut delivered = 0;
+        pump_frames(
+            input,
+            &AtomicBool::new(false),
+            Some(&AtomicBool::new(true)),
+            |parts| {
+                assert_eq!(parts.envelope, receipt.envelope);
+                assert!(parts.payload == receipt.payload);
+                delivered += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(delivered, 1);
+    }
+
     #[test]
     fn exited_child_must_not_cancel_its_buffered_receipts() {
         let k = crate::AtelierKernel::new_in_memory().unwrap();
