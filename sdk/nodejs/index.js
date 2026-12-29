@@ -357,7 +357,7 @@ class AtelierDomain {
   }
 
   async waitResults(messageIds, options = {}) {
-    return Promise.all(messageIds.map((id) => this.waitResult(id, options)));
+    return Promise.allSettled(messageIds.map((id) => this.waitResult(id, options)));
   }
 
   forgetResult(messageId) {

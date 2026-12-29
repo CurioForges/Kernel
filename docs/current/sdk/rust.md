@@ -55,6 +55,8 @@ let page = domain.storage_query(serde_json::json!({
 ## API
 run/run_with/shutdown/bindings；handler(name, contract, f)；send/send_many/request；wait_result/wait_results/forget_result/report_receipt；on_*；storage_*；query_*；supervisor_*；subscribe_*/unsubscribe_*；notify/log；stats。request 成功时返回完整 `completed` 回执，直接使用契约内权威结果 data；基础设施方法返回 data；Option<Duration> 的 None 不设置默认超时；DomainExecutionFailed(Value) 原样传递业务失败。
 
+`wait_results` 按输入顺序返回 `Vec<Result<Receipt>>`，单项超时后可用同一 ID 再调 `wait_result`。`storage_insert` 始终显式接收 `upsert: bool`。直接调用原生 `StorageInsert` 时，省略 JSON 参数 `upsert` 等同于 `true`。
+
 在滚动更新或托管端口场景下，`run_with` 等待 `on_start` 完成再报告应用就绪。无需初始化时可用 `run`。详见 [启动握手](../protocol/SDK_CONTRACT.md#application-startup-handshake)。
 
 ## C4

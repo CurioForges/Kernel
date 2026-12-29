@@ -161,7 +161,7 @@ async def wait_handler(msg):
     return {
         "echo": receipt["data"]["echo"],
         "batch": len(batch),
-        "batch_ok": all(one.get("status") == "completed" for one in batch),
+        "batch_ok": all(isinstance(one, dict) and one["status"] == "completed" for one in batch),
     }
 
 @domain.handler("log", contract("Log"))

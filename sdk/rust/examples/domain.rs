@@ -101,7 +101,7 @@ async fn main() -> Result<(),Box<dyn std::error::Error>>{
                     }
                     Some("delete") => d.storage_delete(json!({"record_id":record_id})).await,
                     Some("insert") => d.storage_insert_with_associations(
-                        record_id, "associations", input["data"].clone(), true, options()?,
+                        record_id, "associations", input["data"].clone(), input["options"]["upsert"].as_bool().unwrap_or(true), options()?,
                     ).await,
                     Some("update") => d.storage_update_with_associations(
                         record_id, input["data"].clone(), input["patch"] != false, options()?,
@@ -127,6 +127,40 @@ async fn main() -> Result<(),Box<dyn std::error::Error>>{
         }
     });
     domain.handler("fail", contract("Return opaque application error", &["IntegrationTest"], empty(), (json!({"const": {"ok": true}}), json!({"ok": true}))),|_|async{Err(atelier_sdk::DomainExecutionFailed(json!({"error":{"code":"demo","retryable":false}})))});
+    let batch_gate = std::sync::Arc::new(tokio::sync::Notify::new());
+    let wait_for_release = batch_gate.clone();
+    domain.handler("batch_blocked", contract("Hold a batch item", &["IntegrationTest"], empty(), empty()), move |_| {
+        let gate = wait_for_release.clone();
+        async move { gate.notified().await; Ok(json!({})) }
+    });
+    domain.handler("batch_release", contract("Release a batch item", &["IntegrationTest"], empty(), empty()), move |_| {
+        batch_gate.notify_one();
+        async { Ok(json!({})) }
+    });
+    let d = domain.clone();
+    domain.handler("batch_wait", contract("Check ordered waits for a real batch", &["IntegrationTest"], empty(), opaque_json()), move |_| {
+        let d = d.clone();
+        async move {
+            let targets = ["rust_sdk_test.fail", "rust_sdk_test.echo", "rust_sdk_test.batch_blocked"];
+            let ids = d.send_many(&targets, "IntegrationTest", json!({}), json!({}), None).await?;
+            let batch = d.wait_results(&ids, Some(std::time::Duration::from_secs(1))).await;
+            let failed = batch[0].as_ref().unwrap_err();
+            assert_eq!(failed.message_id.as_deref(), Some(ids[0].as_str()));
+            assert_eq!(failed.status, "execution_failed");
+            assert_eq!(failed.data, json!({"error":{"code":"demo","retryable":false}}));
+            let success = batch[1].as_ref().unwrap();
+            assert_eq!(success.message_id, ids[1]);
+            assert_eq!(success.target, targets[1]);
+            assert_eq!(success.data, json!({}));
+            assert_eq!(batch[2].as_ref().unwrap_err().status, "local_timeout");
+            assert_eq!(d.stats().results, 1);
+            assert!(!d.forget_result(&ids[0])? && !d.forget_result(&ids[1])?);
+            d.request("rust_sdk_test.batch_release", "IntegrationTest", json!({}), json!({}), None).await?;
+            assert_eq!(d.wait_result(&ids[2], None).await?.message_id, ids[2]);
+            assert_eq!(d.stats().results, 0);
+            Ok(json!(ids))
+        }
+    });
     let d=domain.clone();
     domain.handler("file_write", contract("C4 write and reference", &["IntegrationTest"], object(json!({"path": "out/rust.bin", "text": "hello"})), object(json!({"meta": {"size": 5}, "file": {"__atelier_file__": {"owner": "rust_sdk_test", "virtual_path": "out/rust.bin"}}}))),move|msg|{
         let d=d.clone();async move{

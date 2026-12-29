@@ -86,6 +86,8 @@ asyncio.run(domain.run_async())
 | 14 | 日志 | `logger.debug/info/warn/error`；多状态用关键字参数：`phase=` / `ephemeral=` / `key=` / `frac=` / `waiting=` / `done=` / `state=` / `console_only=` |
 | 15 | 端口 | `bindings`（`ATELIER_PORT_BINDINGS` 的解析结果） |
 
+`wait_results` 并发等待已有消息 ID，按输入顺序返回完整成功回执或原等待异常。单项超时后可用同一 ID 再调 `wait_result`。`storage_insert` 省略 `upsert` 时允许不同消息覆盖同一记录，设为 `False` 时拒绝这种重复写入。
+
 ## 传输
 
 SDK 构造时连接内核为该代际准备的两条单向端点，域代码不需要关心传输细节：

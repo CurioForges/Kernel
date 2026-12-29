@@ -139,7 +139,7 @@ domain.handler("wait", async () => {{
   return {{
     echo: receipt.data.echo,
     batch: batch.length,
-    batch_ok: batch.every((one) => one.status === "completed"),
+    batch_ok: batch.every((one) => one.status === "fulfilled" && one.value.status === "completed"),
   }};
 }}, contract("Wait"));
 domain.handler("log", async () => {{

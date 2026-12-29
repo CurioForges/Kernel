@@ -309,6 +309,7 @@ Rules:
 - Staging lives in `<project_root>/.staging/<domain>/` (outside the domain root); the kernel renames it into the flat object path on `put`.
 - `put` is index-first: a file never appears in the domain root without an index row. Overwrites reuse the same `object_id` / `physical_path`.
 - `get` refreshes `size/file_mtime` with one `stat`; no content reads, no hashes, no implicit index cleanup.
+- A failed index write returns an execution failure. If the file has already moved or is already absent, the failure reports that state and the failed index stage. A failed `put` before the move removes only its newly created index entry and reports any rollback failure. A failed metadata write leaves the index at its last persisted values. Python opens resolved incoming references in `rb+` and reports an open error with the object identity, path, access mode and underlying cause.
 - Creation is owner-scoped; `get`/`list`/`delete` accept an `owner` argument for cross-domain access. Deleting an object removes the physical file.
 - `atelier-kernel --check` flags recognized Python and Node.js file calls with literal paths outside `vfs://`, subject to C4 native asset declarations. See [domain source checks](../operations/cli.md#域源码静态检查开发分支未随-v009-发布) for coverage and the Rust rule.
 
@@ -345,6 +346,7 @@ Naming rules:
 - **尚未取得 ID**：已提交的调用停止等待后，SDK 按连接、序号和预期目标保留关联，直到所有目标都取得各自的首个权威回执，或连接关闭。迟到的在途结果可由已知该 ID 的等待者接收。终态到达后释放无等待者的孤立结果槽。已结束的原调用不会收到补交 ID。`dropped_orphan_receipts` 保留用于统计兼容，本实现不按数量淘汰关联。
 - **`request` 已取得 ID**：`request` 自己拥有结果槽，调用结束时负责释放，包括超时及支持的本地取消。错误即使带 ID，也不保证该 ID 还能再等。
 - **调用方持有 ID**：需要等待迟到结果时，用 `send`（Rust 多目标用 `send_many`）取得 ID，再用独立的 `wait_result`／`waitResult`。仅本地超时不会释放该已知 ID 的未消费结果。观察到终态（含失败）后，待现有等待者退出即消费结果；也可在无等待者时显式 `forget_result`／`forgetResult`。这不提供跨连接或跨代际保留；连接失效参见[本地传输边界](#local-transport-safeguards)。
+- **批量等待**：并发等待传入的消息 ID，按输入顺序返回每项结果。Python `wait_results` 每项是完整成功回执或原等待异常。Node.js `waitResults` 使用 `Promise.allSettled` 结构，`fulfilled` 的 `value` 是完整回执，`rejected` 的 `reason` 是原等待错误。Rust `wait_results` 每项为 `Result<Receipt>`。批量中的单项失败或超时保留在该位置，超时后可以用同一 ID 再等。单条等待仍按各语言原有方式报告失败。
 
 ## 域侧端点与 SDK 形态
 

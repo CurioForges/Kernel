@@ -89,6 +89,8 @@ domain.run();
 | 14 | 日志 | `logger.debug/info/warn/error`；多状态用 options：`{ phase, ephemeral, key, frac, waiting, done, state, console_only }`（字段名即 `LogRecord` 字段，snake_case） |
 | 15 | 端口 | `bindings` |
 
+`waitResults` 按输入顺序返回 `Promise.allSettled` 结果。`fulfilled` 的 `value` 是完整成功回执，`rejected` 的 `reason` 是原等待错误。单项超时后可用同一 ID 再调 `waitResult`。`storageInsert` 缺省 `upsert` 为 `true`，设为 `false` 时拒绝不同消息写入已有记录。
+
 ## 传输
 
 | 变量 | 方向 |

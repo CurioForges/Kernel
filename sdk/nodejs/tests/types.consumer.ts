@@ -47,6 +47,10 @@ async function main(): Promise<void> {
   // 5. 等待 / 遗忘
   const waited = await domain.waitResult(one);
   const batch = await domain.waitResults(many);
+  for (const outcome of batch) {
+    if (outcome.status === "fulfilled") void outcome.value.message_id;
+    else void outcome.reason;
+  }
   domain.forgetResult(one);
   const total: number = batch.length;
 

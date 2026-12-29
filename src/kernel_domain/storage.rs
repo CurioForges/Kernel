@@ -85,6 +85,12 @@ impl KernelHandlers {
                             Some(json!({"error": "object_not_found"})),
                         );
                     }
+                    GetOutcome::IndexUpdateFailed(reason) => {
+                        return (
+                            ContractStatus::ExecutionFailed,
+                            Some(json!({"error": "object_get_failed", "reason": reason})),
+                        );
+                    }
                 }
             }
             MSG_STORAGE_OBJECT_DELETE => {
@@ -116,6 +122,12 @@ impl KernelHandlers {
                         return (
                             ContractStatus::ExecutionFailed,
                             Some(json!({"error": "object_unlink_failed", "reason": reason})),
+                        );
+                    }
+                    DeleteOutcome::IndexDeleteFailed(reason) => {
+                        return (
+                            ContractStatus::ExecutionFailed,
+                            Some(json!({"error": "object_delete_failed", "reason": reason})),
                         );
                     }
                 }
