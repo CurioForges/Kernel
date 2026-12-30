@@ -24,10 +24,16 @@ start a formal release.
   Manual GitHub branch builds produce CI artifacts only. Website previews
   are unchanged. The CNB/GitLab mirror job copies already published Gitea
   releases; it does not choose or increment a new Kernel version.
+- **Binding generation:** After a successful quick check for a code merge on
+  GitHub master, the separate Native language bindings workflow checks out the
+  exact successful commit, verifies ABI metadata and deterministic generation,
+  and uploads the commit-identified source bindings. A release packages the
+  same generated bindings with its matching native library; this workflow does
+  not publish or deploy a runtime.
 
 GitHub builds Linux x86_64 and AArch64, Windows x86_64, and macOS ARM64.
 The runtime archive names and root layout match Gitea. Each runtime archive
-contains the executable, the [native library and generated header](../protocol/CLIENT_ABI.md), C4 hooks, demos and docs. Each file has a SHA-256 sidecar, plus a combined
+contains the executable, the [native library and generated header](../protocol/CLIENT_ABI.md), generated Rust/Python/Node.js/Go bindings under `bindings/`, demos and docs. Each file has a SHA-256 sidecar, plus a combined
 `SHA256SUMS.txt`.
 
 [GitHub Release v0.0.9](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9) provides all four runtime archives, all three SDK packages and checksums. Gitea v0.0.9 publishes Windows and both Linux runtimes, but not the macOS runtime. Download macOS ARM64 from the GitHub release. Verify artifacts against the checksums from the same release host; independent builds do not have to be byte-identical. See the [v0.0.9 reference](../release/README.md) for behavior and compatibility notes.

@@ -30,6 +30,9 @@ def stage_client(stage, platform):
     if windows:
         shutil.copy2("target/release/atelier_client.dll.lib", stage / "atelier_client.dll.lib")
     shutil.copytree("client/include", stage / "include")
+    for name in ("atelier.h", "atelier-abi.json"):
+        declaration = stage / "include" / name
+        declaration.write_text(declaration.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
     shutil.copytree("client/c4", stage / "c4", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree("domains", stage / "domains", ignore=shutil.ignore_patterns("__pycache__"))
     # Generate language bindings from the exact packaged native ABI.

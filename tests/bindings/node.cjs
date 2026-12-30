@@ -3,7 +3,6 @@ const api=new Binding();
 const fs=require("node:fs");
 let snapshot=false, closed=false;
 const take=e=>{if(!Object.hasOwn(e,"ok"))throw Error(JSON.stringify(e));return e.ok;};
-const result=e=>Object.hasOwn(e,"ok")?api.ok(e.ok):api.fail(e.error);
 async function start(s){
   for(const [name,op] of Object.entries({registry:"QueryHandlers",storage:"StorageQuery",logger:"QueryProgress",
       telemetry:"SubscribeTelemetry",notify:"SubscribeNotify",runtime:"QueryRuntime",observer:"SubscribeObserver",
@@ -12,12 +11,12 @@ async function start(s){
   }
 }
 async function exercise(s,msg){
-  if(msg.message_type==="Catalog")return result(await api.describeAsync(s));
-  if(msg.message_type==="Finish")return result(await api.shutdownAsync(s));
+  if(msg.message_type==="Catalog")return api.reply(await api.describeAsync(s));
+  if(msg.message_type==="Finish")return api.reply(await api.shutdownAsync(s));
   if(msg.message_type==="Large")return msg.data;
   if(msg.message_type==="Fault")throw Error("binding exception test");
   if(msg.message_type==="Ops"){
-    const work=async t=>result(await api.logAsync(t,"info","generated period",null));
+    const work=async t=>api.reply(await api.logAsync(t,"info","generated period",null));
     take(await api.periodAsync(s,"binding-period",work));
     let complete;
     let done=new Promise(resolve=>{complete=resolve;});
@@ -40,7 +39,7 @@ async function exercise(s,msg){
   }
   if(!snapshot)throw Error("missing snapshot");
   if(msg.result_mode==="stream")take(await api.emitAsync(s,7));
-  return result(await api.requestAsync(s,"order.echo","echo",null,null));
+  return api.reply(await api.requestAsync(s,"order.echo","echo",null,null));
 }
 (async()=>{
   for(const n of Object.keys(signatures))if(typeof api[n.slice(8)]!=="function")throw Error(n);

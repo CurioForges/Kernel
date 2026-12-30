@@ -13,7 +13,7 @@ fn await_signal(pred: impl Fn(&(bool, bool, Option<Value>)) -> bool) {
         .unwrap();
     assert!(pred(&state), "no progress");
 }
-a::callback!(work, |s, _| Ok(Some(marker(a::log(
+a::callback!(work, |s, _| Ok(Some(a::reply(a::log(
     s,
     "info",
     "generated period",
@@ -35,13 +35,6 @@ static SNAPSHOT: AtomicBool = AtomicBool::new(false);
 static CLOSED: AtomicBool = AtomicBool::new(false);
 fn take(e: Value) -> Result<Value, Error> {
     e.get("ok").cloned().ok_or_else(|| e.to_string().into())
-}
-fn marker(e: Value) -> Result<Owned, Error> {
-    if let Some(v) = e.get("ok") {
-        a::ok(v)
-    } else {
-        a::fail(&e["error"])
-    }
 }
 a::callback!(changed, |_, v: Value| {
     if v["kind"] == "snapshot_complete" {
@@ -71,10 +64,10 @@ a::callback!(start, |s, _| {
 });
 a::callback!(exercise, |s, v: Value| {
     if v["message_type"] == "Catalog" {
-        return Ok(Some(marker(a::describe(s)?)?));
+        return Ok(Some(a::reply(a::describe(s)?)?));
     }
     if v["message_type"] == "Finish" {
-        return Ok(Some(marker(a::shutdown(s)?)?));
+        return Ok(Some(a::reply(a::shutdown(s)?)?));
     }
     if v["message_type"] == "Large" {
         return Ok(Some(a::ok(&v["data"])?));
@@ -117,7 +110,7 @@ a::callback!(exercise, |s, v: Value| {
     if v["result_mode"] == "stream" {
         take(a::emit(s, &json!(7))?)?;
     }
-    Ok(Some(marker(a::request(
+    Ok(Some(a::reply(a::request(
         s,
         "order.echo",
         "echo",

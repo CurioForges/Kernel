@@ -17,6 +17,9 @@ class Owned {
 }
 class Binding {
   constructor(library) {
+    if(typeof JSON.rawJSON!=="function" ||
+       JSON.parse("9007199254740993", (_,v,c)=>c?.source)!=="9007199254740993")
+       throw Error("Node runtime must support JSON.rawJSON and reviver source (exact 64-bit integers)");
     const name = process.platform==="win32" ? "atelier_client.dll" : process.platform==="darwin" ? "libatelier_client.dylib" : "libatelier_client.so";
     const lib=ffi.load(library || process.env.ATELIER_CLIENT || path.resolve(__dirname,"../..",name));
     this.callbackType=ffi.pointer(ffi.proto("void *AtelierAction(uint64_t, const char *)"));
@@ -28,6 +31,11 @@ class Binding {
   _take(ptr) { if (!ptr) throw Error("NULL native output"); try { return parse(ffi.decode(ptr,"char",-1)); } finally { this.raw.atelier_free(ptr); } }
   _failure(e) { return this.raw.atelier_fail(encode({error:"handler_exception",reason:String(e)})); }
   _result(value) { return value instanceof Owned ? value.transfer(this) : value===undefined ? null : this.raw.atelier_ok(encode(value)); }
+  reply(envelope) {
+    if(Object.hasOwn(envelope,"ok")) return this.ok(envelope.ok);
+    if(Object.hasOwn(envelope,"error")) return this.fail(envelope.error);
+    throw TypeError("not a native result envelope");
+  }
   callback(fn) {
     if (typeof fn!=="function") throw TypeError("expected callback");
     if (this.pins.has(fn)) return this.pins.get(fn);

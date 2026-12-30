@@ -17,9 +17,6 @@ def take(e):
     assert "ok" in e, e
     return e["ok"]
 
-def result(e):
-    return api.ok(e["ok"]) if "ok" in e else api.fail(e["error"])
-
 async def start(s, _):
     for name, op in facilities.items():
         awaitable = getattr(api, name+"_async")
@@ -29,16 +26,16 @@ async def start(s, _):
 async def exercise(s, msg):
     kind = msg["message_type"]
     if kind=="Catalog":
-        return result(await api.describe_async(s))
+        return api.reply(await api.describe_async(s))
     if kind=="Finish":
-        return result(await api.shutdown_async(s))
+        return api.reply(await api.shutdown_async(s))
     if kind=="Large":
         return msg["data"]
     if kind=="Fault":
         raise RuntimeError("binding exception test")
     if kind=="Ops":
         async def work(t,_):
-            return result(await api.log_async(t,"info","generated period",None))
+            return api.reply(await api.log_async(t,"info","generated period",None))
         take(await api.period_async(s,"binding-period",work))
         event=asyncio.Event()
         outcomes=[]
@@ -67,7 +64,7 @@ async def exercise(s, msg):
     if msg.get("result_mode")=="stream":
         take(await api.emit_async(s,7))
     # Native request and actual callback scope, not a local mock.
-    return result(await api.request_async(s,"order.echo","echo",None,None))
+    return api.reply(await api.request_async(s,"order.echo","echo",None,None))
 
 def changed(s,msg):
     if msg["kind"]=="snapshot_complete":

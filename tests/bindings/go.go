@@ -40,15 +40,6 @@ func take(e a.Envelope, err error) any {
 	}
 	return v
 }
-func marker(e a.Envelope, err error) (*a.Owned, error) {
-	if err != nil {
-		return nil, err
-	}
-	if v, ok := e["ok"]; ok {
-		return a.Ok(v)
-	}
-	return a.Fail(e["error"])
-}
 func callback(fn a.Action) *a.Callback {
 	c, e := a.NewCallback(fn)
 	if e != nil {
@@ -75,9 +66,9 @@ func exercise(s uint64, data json.RawMessage) (*a.Owned, error) {
 	}
 	switch msg["message_type"] {
 	case "Catalog":
-		return marker(a.Describe(s))
+		return a.Reply(a.Describe(s))
 	case "Finish":
-		return marker(a.Shutdown(s))
+		return a.Reply(a.Shutdown(s))
 	}
 	switch msg["message_type"] {
 	case "Large":
@@ -91,7 +82,7 @@ func exercise(s uint64, data json.RawMessage) (*a.Owned, error) {
 		panic("binding panic test")
 	case "Ops":
 		work := pin(func(scope uint64, _ json.RawMessage) (*a.Owned, error) {
-			return marker(a.Log(scope, "info", "generated period", nil))
+			return a.Reply(a.Log(scope, "info", "generated period", nil))
 		})
 		take(a.Period(s, "binding-period", work))
 		outcomes := make(chan json.RawMessage, 2)
@@ -133,7 +124,7 @@ func exercise(s uint64, data json.RawMessage) (*a.Owned, error) {
 	if msg["result_mode"] == "stream" {
 		take(a.Emit(s, 7))
 	}
-	return marker(a.Request(s, "order.echo", "echo", nil, nil))
+	return a.Reply(a.Request(s, "order.echo", "echo", nil, nil))
 }
 func main() {
 	if a.Version()>>16 != 2 {

@@ -6,15 +6,27 @@ The domain is an independent OS process. Load the library from the matching runt
 
 The archive contains `include/atelier.h`, `atelier_client.dll` and its MSVC import library on Windows, `libatelier_client.dylib` on macOS or `libatelier_client.so` on Linux. Keep the library loaded through completion of all calls and frees. Use C calling convention. The high 16 bits of `atelier_version()` are the major, the low 16 the minor. Require major 2 before calling other exports. Minor versions may add optional fields and operations. Changing existing signatures, ownership or required semantics requires a new major. Pass `"abi":2` when opening.
 
+Use the official generated bindings in the runtime archive's `bindings/` directory.
+The generator reads `include/atelier-abi.json` from the same Rust exports as
+`include/atelier.h`. Language bindings expose every native export and the nine
+facility methods without duplicating IPC or business contracts.
+
 | Runtime | Local interface |
 |---|---|
-| Python | `ctypes.CDLL`, `c_uint64` handles, `c_char_p` inputs, `c_void_p` outputs. Copy with `string_at` and free the original pointer. Run blocking waits off the asyncio thread. See `domains/demo.py` and `domains/sample.py`. |
-| Node.js | Install the generic FFI dependency with `npm install --ignore-scripts koffi@2.16.4`. Use `void *` results, decode then free. Use Koffi `register` and invoke `atelier_run` with `.async` so JavaScript can receive callbacks. See `domains/demo.js`. |
-| C | Include the header, link against the library and make it visible to the loader. Use a JSON implementation that preserves integer IDs. |
-| Go | Enable cgo with a native C compiler. Include `atelier.h` in the cgo preamble. Free `C.CString` inputs with `C.free` and library outputs with `C.atelier_free`. |
-| Rust | Use `extern "C"` declarations or a general header generator. Keep `CString` inputs live, copy `CStr` outputs before freeing them. Execute blocking calls on ordinary host threads. |
+| Python | Import `Binding` from `bindings/python/atelier.py`. It loads the matching library, converts JSON, owns native results and supports asyncio callbacks and waits. |
+| Node.js | Use `bindings/node/index.cjs` with the declared Koffi dependency. Use the Async methods for waits requiring the JS event loop; preserve large integers with BigInt. |
+| C | Include `include/atelier.h`, link against the matching native library and keep it alive. Use a JSON implementation that preserves integer IDs. |
+| Go | Use the `bindings/go` module with cgo, a native compiler and libffi. Create direct callback closures with `NewCallback` and release them after handle close and all calls complete. |
+| Rust | Use `bindings/rust` as a path dependency and the matching library. Direct generated declarations, owned results, callback panic boundary and optional Tokio blocking adapter are included. |
 
-For source builds run `cargo build --locked --release` from the repository root. The demo variable `ATELIER_CLIENT` selects an absolute library path. `--init` writes that path into the sample spec. Update it when moving a runtime. For C, Go and Rust, `tests/ffi/build.py` shows native compile and link commands. The fixed input probes under `tests/ffi` are test programs only.
+For native builds run `cargo build --locked --release` from the repository root
+and generate the bindings with `python client/bindings/generate.py <output>`.
+Set `ATELIER_CLIENT` to the absolute matching library path where applicable;
+see the generated binding README and four minimal runnable domain examples.
+The C ABI below remains the authoritative low-level interface. The bindings
+only perform language conversion and lifetimes; use `atelier_describe` for
+current facility and operation contracts. Raw native acceptance consumers remain
+in `tests/ffi`; generated-consumer acceptance is in `tests/bindings`.
 
 ## Direct callbacks
 

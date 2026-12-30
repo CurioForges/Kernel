@@ -2,7 +2,6 @@
 import argparse
 import json
 from pathlib import Path
-import shutil
 
 ROOT = Path(__file__).resolve().parent
 T = ROOT / "templates"
@@ -85,8 +84,9 @@ def generate(out, metadata=META):
     write(out, "go/atelier.go", (T/"go.go").read_text(encoding="utf-8").replace("// @METHODS@", "\n\n".join(go)))
     for file in ("go.mod", "bridge.h", "bridge.c"):
         write(out, f"go/{file}", (T/file).read_text(encoding="utf-8"))
-    shutil.copyfile(Path(metadata).with_name("atelier.h"), out/"go/atelier.h")
-    shutil.copyfile(metadata, out/"atelier-abi.json")
+    # Canonical newlines keep the same commit reproducible across checkout platforms.
+    write(out,"go/atelier.h",Path(metadata).with_name("atelier.h").read_text(encoding="utf-8"))
+    write(out,"atelier-abi.json",Path(metadata).read_text(encoding="utf-8"))
     write(out,"README.md",(T/"README.md").read_text(encoding="utf-8"))
     for source, destination in {
         "contract.json":"example-contract.json", "python.py":"python/example.py",

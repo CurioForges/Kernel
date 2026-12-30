@@ -92,6 +92,14 @@ class Binding:
             return None
         return self.raw.atelier_ok(_json(value))
 
+    def reply(self, envelope):
+        """Convert a decoded native envelope back to an owned callback result."""
+        if "ok" in envelope:
+            return self.ok(envelope["ok"])
+        if "error" in envelope:
+            return self.fail(envelope["error"])
+        raise ValueError("not a native result envelope")
+
     def callback(self, fn):
         """Return a pinned native callback. Reuse it for repeated operations."""
         if fn is None:

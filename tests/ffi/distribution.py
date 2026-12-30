@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory(prefix="native-",dir="target") as tmp:
     lib = stage / {"linux":"libatelier_client.so", "darwin":"libatelier_client.dylib", "windows":"atelier_client.dll"}[host]
     binary = stage / ("atelier-kernel.exe" if host=="windows" else "atelier-kernel")
     assert not (stage / "sdk").exists()
-    assert (stage/"include/atelier.h").read_bytes() == Path("client/include/atelier.h").read_bytes()
+    assert (stage/"include/atelier.h").read_text() == Path("client/include/atelier.h").read_text()
     run(sys.executable, "tests/ffi/ownership.py", lib)
     run(sys.executable, "scripts/smoke_runtime.py", binary)
     compiler = {"CC":os.environ["ATELIER_FFI_CC"]} if os.environ.get("ATELIER_FFI_CC") else {}
