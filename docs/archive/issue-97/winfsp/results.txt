@@ -1,0 +1,250 @@
+[HUR / installed by Dot and verified locally]
+Packaged MSI: dist/kernel-runtime-windows-x86_64/winfsp-2.2.26323.msi
+SHA256: 36CE01F9EEDBBE6842B7FB4BEDC79D7D4F71983E8ACEB6877B46A07B331C7E19
+Authenticode: Valid
+Subject: CN=NAVIMATICS LLC, O=NAVIMATICS LLC, L=KIRKLAND, S=Washington, C=US, SERIALNUMBER=604 419 559, OID.2.5.4.15=Private Organization, OID.1.3.6.1.4.1.311.60.2.1.2=Washington, OID.1.3.6.1.4.1.311.60.2.1.3=US
+Thumbprint: 75C6C88B0B6C4556F13FCE3B081FC9051EAE457E
+Launcher: Running
+Runtime: 2.2.26323.ada6de1
+Remaining mount entries after --init: 0
+MSI (s) (30:60) [20:51:02:280]: Feature: F.Main; Installed: Absent;   Request: Local;   Action: Local
+MSI (s) (30:60) [20:51:02:280]: Feature: F.Developer; Installed: Absent;   Request: Local;   Action: Local
+MSI (s) (30:60) [20:51:04:352]: MainEngineThread is returning 0
+MSI (c) (D8:44) [20:51:04:366]: MainEngineThread is returning 0
+
+[Windows release package / --init twice]
+WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos  https://github.com/winfsp/winfsp
+C4 using installed WinFsp.
+C4 WinFsp mount, write, read and delete passed.
+Initialized Atelier Kernel variant skeleton at: tmp/fsp97/second
+  - Spec:    tmp/fsp97/second\sample_py.json
+  - Domain:  tmp/fsp97/second\domains\sample_domain.py
+Start a kernel with a control pipe, then use control attach --spec tmp/fsp97/second\sample_py.json
+WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos  https://github.com/winfsp/winfsp
+C4 using installed WinFsp.
+C4 WinFsp mount, write, read and delete passed.
+Initialized Atelier Kernel variant skeleton at: tmp/fsp97/second
+  - Spec:    tmp/fsp97/second\sample_py.json
+  - Domain:  tmp/fsp97/second\domains\sample_domain.py
+Start a kernel with a control pipe, then use control attach --spec tmp/fsp97/second\sample_py.json
+
+[Windows / --check]
+[ConstitutionCheck] Target: tmp/fsp97/second/sample_py.json (configs=1, files=1, tables=0)
+[ConstitutionCheck] PASSED — 0 violations found by the configured checks.
+
+[Windows / rejected ntfs]
+WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos  https://github.com/winfsp/winfsp
+C4 using installed WinFsp.
+Error: Custom { kind: Other, error: "expected C4 winfsp on Windows" }
+
+[Windows / workspace]
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+test services::objects::native::tests::collector_recovers_abandoned_tmp_by_last_use ... ok
+test services::objects::native::tests::winfsp_installer_missing_or_changed_is_rejected_before_elevation ... ok
+test result: ok. 116 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 20.71s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests\c4.rs
+test objects::cross_domain_delete_removes_the_physical_file ... ok
+test file_object::c4_file_object_round_trip ... ok
+test multi_process::c4_multi_process_object_round_trip ... ok
+test objects::failed_object_index_writes_report_actual_file_state_and_recover ... ok
+test objects::logical_path_is_the_only_address_and_ids_stay_inside_the_kernel ... ok
+test objects::failed_object_rename_preserves_existing_objects_and_reports_failed_index_rollback ... ok
+test objects::overwrite_reuses_the_same_object_path ... ok
+test objects::index_survives_restart ... ok
+test storage_file_object::c4_storage_file_object_round_trip ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.84s
+Running tests\lifecycle.rs
+test result: ok. 74 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 33.13s
+Running tests\logging.rs
+test result: ok. 12 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 11.43s
+Running tests\reliability.rs
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 51 filtered out; finished in 0.19s
+test result: ok. 45 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 25.60s
+Running tests\runtime_trust_help.rs
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+Running tests\rust_discipline.rs
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+Running tests\rust_sdk_e2e.rs
+test result: ok. 9 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 3.72s
+Running tests\sdk_e2e.rs
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 2.55s
+Running tests\transport.rs
+test result: ok. 6 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 1.80s
+Running tests\unit.rs
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.34s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[Windows / native & installer checks]
+test services::objects::native::tests::collector_recovers_abandoned_tmp_by_last_use ... ok
+WinFsp TMP read callbacks persisted 8 -> 9
+TMP read SystemTime { intervals: 134431096430512052 }, threshold SystemTime { intervals: 134431096441269352 } -> SystemTime { intervals: 134431096441519784 }
+WinFsp TMP read callbacks persisted 9 -> 10
+TMP read SystemTime { intervals: 134431096441519784 }, threshold SystemTime { intervals: 134431096452272986 } -> SystemTime { intervals: 134431096452523593 }
+WinFsp TMP write callbacks persisted 7 -> 9
+TMP write SystemTime { intervals: 134431096452523593 } -> SystemTime { intervals: 134431096463548227 }
+test services::objects::native::tests::mounted_tmp ... ok
+C4 create under foreign objects directory: Err(Os { code: 5, kind: PermissionDenied, message: "拒绝访问。" })
+test services::objects::native::tests::mounted_versions ... ok
+test services::objects::native::tests::winfsp_installer_missing_or_changed_is_rejected_before_elevation ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 6.55s
+
+[Windows / release first run]
+warm {'native': 0.02363599988166243, 'winfsp': 0.07573170005343854} {'native': 100.0, 'winfsp': 31.21}
+write {'native': 0.08113224990665913, 'winfsp': 0.10107884998433292} {'native': 100.0, 'winfsp': 80.27}
+seek {'native': 0.02452874998562038, 'winfsp': 0.11123500007670373} {'native': 100.0, 'winfsp': 22.05}
+stat {'native': 0.0038699000142514706, 'winfsp': 0.2911155001493171} {'native': 100.0, 'winfsp': 1.33}
+transcode {'native': 2.8039207998663187, 'winfsp': 2.7346850000321865} {'native': 0.0, 'winfsp': -2.47}
+TMP read SystemTime { intervals: 134431092058378175 }, threshold SystemTime { intervals: 134431092069134293 } -> SystemTime { intervals: 134431092069384733 }
+TMP read SystemTime { intervals: 134431092069384733 }, threshold SystemTime { intervals: 134431092080141972 } -> SystemTime { intervals: 134431092080392603 }
+TMP write SystemTime { intervals: 134431092080392603 } -> SystemTime { intervals: 134431092091429070 }
+test services::objects::native::tests::mounted_tmp ... ok
+C4 create under foreign objects directory: Err(Os { code: 5, kind: PermissionDenied, message: "拒绝访问。" })
+test services::objects::native::tests::mounted_versions ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 45.41s
+
+[Windows / release second run]
+warm {'native': 0.02242819988168776, 'winfsp': 0.06135264993645251} {'native': 100.0, 'winfsp': 36.56}
+write {'native': 0.07594579993747175, 'winfsp': 0.09269075002521276} {'native': 100.0, 'winfsp': 81.93}
+seek {'native': 0.022699400084093213, 'winfsp': 0.11330914997961372} {'native': 100.0, 'winfsp': 20.03}
+stat {'native': 0.004018050152808428, 'winfsp': 0.3627148000523448} {'native': 100.0, 'winfsp': 1.11}
+transcode {'native': 2.5398516501300037, 'winfsp': 2.5530580000486225} {'native': 0.0, 'winfsp': 0.52}
+WinFsp TMP read callbacks persisted 569 -> 570
+TMP read SystemTime { intervals: 134431094383358551 }, threshold SystemTime { intervals: 134431094394115213 } -> SystemTime { intervals: 134431094394365935 }
+WinFsp TMP read callbacks persisted 570 -> 571
+TMP read SystemTime { intervals: 134431094394365935 }, threshold SystemTime { intervals: 134431094405122997 } -> SystemTime { intervals: 134431094405374058 }
+WinFsp TMP write callbacks persisted 861 -> 863
+TMP write SystemTime { intervals: 134431094405374058 } -> SystemTime { intervals: 134431094416402274 }
+test services::objects::native::tests::mounted_tmp ... ok
+C4 create under foreign objects directory: Err(Os { code: 5, kind: PermissionDenied, message: "拒绝访问。" })
+test services::objects::native::tests::mounted_versions ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 42.78s
+
+[Windows / release third run]
+warm {'native': 0.023406550055369735, 'winfsp': 0.06513794988859445} {'native': 100.0, 'winfsp': 35.93}
+write {'native': 0.06953404983505607, 'winfsp': 0.08765839994885027} {'native': 100.0, 'winfsp': 79.32}
+seek {'native': 0.02177500003017485, 'winfsp': 0.08476290001999587} {'native': 100.0, 'winfsp': 25.69}
+stat {'native': 0.004500000039115548, 'winfsp': 0.3524535000324249} {'native': 100.0, 'winfsp': 1.28}
+transcode {'native': 2.3342727000126615, 'winfsp': 2.5136430001584813} {'native': 0.0, 'winfsp': 7.68}
+test services::objects::native::tests::mounted_media ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 120 filtered out; finished in 35.44s
+
+[Windows / packaged ABI]
+Windows-11-10.0.26300-SP0 AMD64 Atelier-Kernel-runtime-windows-x86_64-v0.0.10.zip f5888ff9c94680aeb4de63b63430c7fa5dd022df5e91ce7e1ee3bad21643fc27
+Windows-11-10.0.26300-SP0 AMD64 atelier_client.dll c626a5fc4144b2cc655739013088e1f3a3e43ec12b13002915b1ba87094733cf
+ABI 2.0: resolved 38 native functions
+ABI 2: invalid inputs, stale scopes, 32 lifetimes, 256 reads racing close and retained outputs passed
+Running tests\sdk_e2e.rs
+DIRECT python: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT c: 64 four-stage nested calls over four generations passed
+DIRECT c: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT go: 64 four-stage nested calls over four generations passed
+DIRECT go: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT rust: 64 four-stage nested calls over four generations passed
+DIRECT rust: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: cooperative shutdown, close hook and release passed
+DIRECT c: cooperative shutdown, close hook and release passed
+DIRECT go: cooperative shutdown, close hook and release passed
+DIRECT rust: cooperative shutdown, close hook and release passed
+DIRECT python: cooperative shutdown, close hook and release passed
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.93s
+Running tests\rust_sdk_e2e.rs
+
+[Debian / workspace]
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.59s
+test services::objects::native::tests::collector_recovers_abandoned_tmp_by_last_use ... ok
+test result: ok. 120 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 37.88s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/c4.rs
+test objects::cross_domain_delete_removes_the_physical_file ... ok
+test file_object::c4_file_object_round_trip ... ok
+test multi_process::c4_multi_process_object_round_trip ... ok
+test objects::failed_object_index_writes_report_actual_file_state_and_recover ... ok
+test objects::logical_path_is_the_only_address_and_ids_stay_inside_the_kernel ... ok
+test objects::overwrite_reuses_the_same_object_path ... ok
+test objects::failed_object_rename_preserves_existing_objects_and_reports_failed_index_rollback ... ok
+test objects::index_survives_restart ... ok
+test storage_file_object::c4_storage_file_object_round_trip ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.03s
+Running tests/lifecycle.rs
+test result: ok. 79 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 68.60s
+Running tests/logging.rs
+test result: ok. 12 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 178.77s
+Running tests/reliability.rs
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 0.71s
+test result: ok. 51 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 72.55s
+Running tests/runtime_trust_help.rs
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+Running tests/rust_discipline.rs
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/rust_sdk_e2e.rs
+test result: ok. 9 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 9.74s
+Running tests/sdk_e2e.rs
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 8.44s
+Running tests/transport.rs
+test result: ok. 8 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 20.72s
+Running tests/unit.rs
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 33.50s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[Debian / ordinary integration]
+Running tests/c4.rs
+test file_object::c4_file_object_round_trip ... ok
+test multi_process::c4_multi_process_object_round_trip ... ok
+test objects::cross_domain_delete_removes_the_physical_file ... ok
+test objects::failed_object_index_writes_report_actual_file_state_and_recover ... ok
+test objects::failed_object_rename_preserves_existing_objects_and_reports_failed_index_rollback ... ok
+test objects::index_survives_restart ... ok
+test objects::logical_path_is_the_only_address_and_ids_stay_inside_the_kernel ... ok
+test objects::overwrite_reuses_the_same_object_path ... ok
+test storage_file_object::c4_storage_file_object_round_trip ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.49s
+
+[Debian / ordinary mount]
+C4 INIT capable=InitFlags(FUSE_ASYNC_READ | FUSE_POSIX_LOCKS | FUSE_ATOMIC_O_TRUNC | FUSE_EXPORT_SUPPORT | FUSE_BIG_WRITES | FUSE_DONT_MASK | FUSE_SPLICE_WRITE | FUSE_SPLICE_MOVE | FUSE_SPLICE_READ | FUSE_FLOCK_LOCKS | FUSE_HAS_IOCTL_DIR | FUSE_AUTO_INVAL_DATA | FUSE_DO_READDIRPLUS | FUSE_READDIRPLUS_AUTO | FUSE_ASYNC_DIO | FUSE_WRITEBACK_CACHE | FUSE_NO_OPEN_SUPPORT | FUSE_PARALLEL_DIROPS | FUSE_HANDLE_KILLPRIV | FUSE_POSIX_ACL | FUSE_ABORT_ERROR | FUSE_MAX_PAGES | FUSE_CACHE_SYMLINKS | FUSE_NO_OPENDIR_SUPPORT | FUSE_EXPLICIT_INVAL_DATA | FUSE_HANDLE_KILLPRIV_V2 | FUSE_SETXATTR_EXT | FUSE_SECURITY_CTX | FUSE_HAS_INODE_DAX | FUSE_HAS_EXPIRE_ONLY) passthrough=false
+C4 destroy direct=false READ=0 WRITE=1
+C4 destroy direct=false READ=0 WRITE=2
+C4 destroy direct=false READ=11 WRITE=2
+TMP read SystemTime { tv_sec: 1798636035, tv_nsec: 546879877 }, threshold SystemTime { tv_sec: 1798636036, tv_nsec: 626096262 } -> SystemTime { tv_sec: 1798636036, tv_nsec: 646957628 }
+TMP read SystemTime { tv_sec: 1798636036, tv_nsec: 646957628 }, threshold SystemTime { tv_sec: 1798636037, tv_nsec: 726427563 } -> SystemTime { tv_sec: 1798636037, tv_nsec: 751622441 }
+TMP write SystemTime { tv_sec: 1798636037, tv_nsec: 751622441 } -> SystemTime { tv_sec: 1798636038, tv_nsec: 859113856 }
+C4 destroy direct=false READ=2 WRITE=4
+C4 create under foreign objects directory: Err(Os { code: 30, kind: ReadOnlyFilesystem, message: "Read-only file system" })
+C4 destroy direct=false READ=22 WRITE=0
+C4 destroy direct=false READ=18 WRITE=12
+C4 destroy direct=false READ=2 WRITE=0
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 10.49s
+
+[WSL / mounted passthrough]
+C4 INIT capable=InitFlags(FUSE_ASYNC_READ | FUSE_POSIX_LOCKS | FUSE_ATOMIC_O_TRUNC | FUSE_EXPORT_SUPPORT | FUSE_BIG_WRITES | FUSE_DONT_MASK | FUSE_SPLICE_WRITE | FUSE_SPLICE_MOVE | FUSE_SPLICE_READ | FUSE_FLOCK_LOCKS | FUSE_HAS_IOCTL_DIR | FUSE_AUTO_INVAL_DATA | FUSE_DO_READDIRPLUS | FUSE_READDIRPLUS_AUTO | FUSE_ASYNC_DIO | FUSE_WRITEBACK_CACHE | FUSE_NO_OPEN_SUPPORT | FUSE_PARALLEL_DIROPS | FUSE_HANDLE_KILLPRIV | FUSE_POSIX_ACL | FUSE_ABORT_ERROR | FUSE_MAX_PAGES | FUSE_CACHE_SYMLINKS | FUSE_NO_OPENDIR_SUPPORT | FUSE_EXPLICIT_INVAL_DATA | FUSE_HANDLE_KILLPRIV_V2 | FUSE_SETXATTR_EXT | FUSE_SECURITY_CTX | FUSE_HAS_INODE_DAX | FUSE_CREATE_SUPP_GROUP | FUSE_HAS_EXPIRE_ONLY | FUSE_DIRECT_IO_ALLOW_MMAP | FUSE_PASSTHROUGH | FUSE_NO_EXPORT_SUPPORT | FUSE_HAS_RESEND | FUSE_ALLOW_IDMAP | FUSE_REQUEST_TIMEOUT) passthrough=true
+C4 destroy direct=true READ=0 WRITE=0
+C4 destroy direct=true READ=0 WRITE=0
+C4 destroy direct=true READ=0 WRITE=0
+TMP read SystemTime { tv_sec: 1798635727, tv_nsec: 427746770 }, threshold SystemTime { tv_sec: 1798635728, tv_nsec: 503407596 } -> SystemTime { tv_sec: 1798635728, tv_nsec: 525305487 }
+TMP read SystemTime { tv_sec: 1798635728, tv_nsec: 525305487 }, threshold SystemTime { tv_sec: 1798635729, tv_nsec: 603827944 } -> SystemTime { tv_sec: 1798635729, tv_nsec: 628947468 }
+TMP write SystemTime { tv_sec: 1798635729, tv_nsec: 628947468 } -> SystemTime { tv_sec: 1798635730, tv_nsec: 739794719 }
+C4 destroy direct=true READ=0 WRITE=0
+C4 create under foreign objects directory: Err(Os { code: 30, kind: ReadOnlyFilesystem, message: "Read-only file system" })
+C4 destroy direct=true READ=0 WRITE=0
+C4 destroy direct=true READ=0 WRITE=0
+C4 destroy direct=true READ=0 WRITE=0
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 5.53s
+
+[WSL / strace mounted_versions]
+test services::objects::native::tests::mounted_versions ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 124 filtered out; finished in 0.18s
+
+[Debian / pre-final ordinary media completed before quota interruption]
+cold {'native': 0.2791875284165144, 'ordinary': 0.28219771292060614} {'native': 100.0, 'ordinary': 98.93}
+warm {'native': 0.014743506908416748, 'ordinary': 0.033945899456739426} {'native': 100.0, 'ordinary': 43.43}
+write {'native': 0.35179297532886267, 'ordinary': 0.36919997353106737} {'native': 100.0, 'ordinary': 95.29}
+seek {'native': 0.01426125131547451, 'ordinary': 0.04245033115148544} {'native': 100.0, 'ordinary': 33.6}
+stat {'native': 0.0014251600950956345, 'ordinary': 0.03169642575085163} {'native': 100.0, 'ordinary': 4.5}
+transcode {'native': 4.547449633479118, 'ordinary': 4.575877684168518} {'native': 0.0, 'ordinary': 0.63}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 124 filtered out; finished in 69.53s
+
+[Dot handoff: exact checked source identity]
+Final implementation bfc6954041574ff14cc40a861b363dece65d8114 tree 1e79287ebd1489b2bd263aff79b031a325458d90; Windows tracked source and tests 176/176 byte-equivalent after CRLF normalization. Native Debian original directory 169/176, seven files differ (build.rs, src/main.rs, native.rs, native/linux.rs, native/windows.rs, tests/cases/c4/media.py and native.rs); Linux code differences mainly formatting, Windows cfg and measurement wrapper. Full exact-source Debian rerun underway. No source modification by Dot.

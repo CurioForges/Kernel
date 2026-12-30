@@ -1,5 +1,7 @@
 # #97 C4 原生文件访问开发说明与修订实测
 
+> 20:47 的业主决定要求以真实 WinFsp 替换下文的 Windows NTFS 投影。后续结果见 [WinFsp 施工与双平台实测](../winfsp/README.md)。
+
 2026-12-30 · [工单和决定](https://github.com/CurioForges/Kernel/issues/97) · [草稿 PR #103](https://github.com/CurioForges/Kernel/pull/103) · [运行和迁移契约](../../../current/capabilities/native-c4.md) · [测试输出摘录](results.txt)
 
 **结论**　原生 Windows 和 Debian 已执行本地施工验收，工作区分别 328 和 346 项通过，均无失败。WSL 的真直通达到本次三项性能目标。Debian 6.1 不支持该直通，普通 FUSE 冷读未达标。Windows 未证明冷读、所有共享模式下的覆盖或完整命名空间等价性。保留草稿，不能据此关闭 #97。未合并、发布或部署。

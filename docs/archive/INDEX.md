@@ -18,7 +18,7 @@
 
 | 文档 | 内容 |
 | :--- | :--- |
-| [#97 原生 C4 修订验收](issue-97/revised/README.md) · [初版](issue-97/README.md) | Windows NTFS、Debian 普通 FUSE、WSL 真直通的实测和未解决项 |
+| [#97 WinFsp 验收](issue-97/winfsp/README.md) · [修订记录](issue-97/revised/README.md) · [初版](issue-97/README.md) | Windows WinFsp、Debian 普通 FUSE、WSL 真直通的实测和未解决项 |
 | [ADVERSARIAL_AUDIT.md](ADVERSARIAL_AUDIT.md) | 对抗审计发现与修复进展 |
 | [FINAL_RELIABILITY_REVIEW.md](FINAL_RELIABILITY_REVIEW.md) | 核心可靠性最终复审（R1–R6） |
 | [CORE_RELIABILITY_REIMPLEMENTATION.md](CORE_RELIABILITY_REIMPLEMENTATION.md) | 重实现目标与执行清单 |
