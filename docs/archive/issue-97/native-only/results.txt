@@ -1,0 +1,224 @@
+[Windows x64 / exact implementation / workspace]
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+test result: ok. 116 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 20.17s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests\c4.rs
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.74s
+Running tests\lifecycle.rs
+test result: ok. 74 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 33.97s
+Running tests\logging.rs
+test result: ok. 12 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 11.42s
+Running tests\reliability.rs
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 51 filtered out; finished in 0.19s
+test result: ok. 45 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 26.73s
+Running tests\runtime_trust_help.rs
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+Running tests\rust_discipline.rs
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+Running tests\rust_sdk_e2e.rs
+test result: ok. 9 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 3.64s
+Running tests\sdk_e2e.rs
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 2.74s
+Running tests\transport.rs
+test result: ok. 6 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 1.78s
+Running tests\unit.rs
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.50s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[Windows x64 / native and initialization fixture tests]
+WinFsp TMP read callbacks persisted 8 -> 9
+TMP read SystemTime { intervals: 134431246971620880 }, threshold SystemTime { intervals: 134431246982394857 } -> SystemTime { intervals: 134431246982646234 }
+WinFsp TMP read callbacks persisted 9 -> 10
+TMP read SystemTime { intervals: 134431246982646234 }, threshold SystemTime { intervals: 134431246993404604 } -> SystemTime { intervals: 134431246993655904 }
+WinFsp TMP write callbacks persisted 7 -> 9
+TMP write SystemTime { intervals: 134431246993655904 } -> SystemTime { intervals: 134431247004691443 }
+C4 create under foreign objects directory: Err(Os { code: 5, kind: PermissionDenied, message: "拒绝访问。" })
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 7.49s
+
+[Windows release CLI / initialize, attach, call, recover]
+C4 using installed WinFsp.
+C4 native mount, write, read and delete passed.
+Initialized Atelier Kernel variant skeleton at: C:\Users\Hurca\AppData\Local\Temp\atelier-smoke-5jspixpn
+[ConstitutionCheck] PASSED — 0 violations found by the configured checks.
+[SmokeTest] All configured domains Active! Registered routes: ["sample_py.ping"]
+[SmokeTest] Variant smoke test PASSED (registration + 4-stage messaging + hub_logs verified)!
+
+[Windows / removed link mode]
+C4 using installed WinFsp.
+Error: Custom { kind: Other, error: "expected C4 winfsp on Windows" }
+
+[Windows local runtime archive / package acceptance]
+Windows-11-10.0.26300-SP0 AMD64 Atelier-Kernel-runtime-windows-x86_64-v0.0.10.zip 8f14816de5b272ef1111ee2d2111e6808080a8de55b2549c6c694c9f16c80f22
+Windows-11-10.0.26300-SP0 AMD64 atelier_client.dll c626a5fc4144b2cc655739013088e1f3a3e43ec12b13002915b1ba87094733cf
+ABI 2.0: resolved 38 native functions
+ABI 2: invalid inputs, stale scopes, 32 lifetimes, 256 reads racing close and retained outputs passed
+C4 using installed WinFsp.
+C4 native mount, write, read and delete passed.
+Initialized Atelier Kernel variant skeleton at: C:\Users\Hurca\AppData\Local\Temp\atelier-smoke-htg_orfk
+[ConstitutionCheck] PASSED — 0 violations found by the configured checks.
+[SmokeTest] All configured domains Active! Registered routes: ["sample_py.ping"]
+[SmokeTest] Variant smoke test PASSED (registration + 4-stage messaging + hub_logs verified)!
+Running tests\sdk_e2e.rs
+DIRECT python: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT c: 64 four-stage nested calls over four generations passed
+DIRECT c: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT go: 64 four-stage nested calls over four generations passed
+DIRECT go: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT rust: 64 four-stage nested calls over four generations passed
+DIRECT rust: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: cooperative shutdown, close hook and release passed
+DIRECT c: cooperative shutdown, close hook and release passed
+DIRECT go: cooperative shutdown, close hook and release passed
+DIRECT rust: cooperative shutdown, close hook and release passed
+DIRECT python: cooperative shutdown, close hook and release passed
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.43s
+Running tests\rust_sdk_e2e.rs
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 113.79s
+
+[Debian x64 / exact implementation / workspace]
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+test services::objects::native::tests::mounted_retirement_detaches_a_pinned_mount ... ignored, requires a FUSE mount
+C4 destroy direct=false READ=0 WRITE=0
+C4 destroy direct=false READ=0 WRITE=0
+test result: ok. 120 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 32.19s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/c4.rs
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.52s
+Running tests/lifecycle.rs
+test result: ok. 79 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 82.22s
+Running tests/logging.rs
+test result: ok. 12 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 158.70s
+Running tests/reliability.rs
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 0.58s
+test result: ok. 51 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 64.54s
+Running tests/runtime_trust_help.rs
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+Running tests/rust_discipline.rs
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/rust_sdk_e2e.rs
+test result: ok. 9 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 8.12s
+Running tests/sdk_e2e.rs
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 7.14s
+Running tests/transport.rs
+test result: ok. 8 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 22.19s
+Running tests/unit.rs
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.65s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[Debian / failed shutdown cases rerun after fix]
+Running tests/lifecycle.rs
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 77 filtered out; finished in 18.11s
+
+[Debian / default FUSE / C4 integration]
+Running tests/c4.rs
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 23.97s
+
+[Debian / default FUSE / native tests including pinned mount]
+C4 destroy direct=false READ=0 WRITE=1
+C4 destroy direct=false READ=0 WRITE=2
+C4 destroy direct=false READ=11 WRITE=2
+C4 destroy direct=false READ=0 WRITE=0
+C4 destroy direct=false READ=0 WRITE=0
+test services::objects::native::tests::mounted_retirement_detaches_a_pinned_mount
+C4 destroy direct=false READ=0 WRITE=0
+TMP read SystemTime { tv_sec: 1798651295, tv_nsec: 833342855 }, threshold SystemTime { tv_sec: 1798651296, tv_nsec: 913672637 } -> SystemTime { tv_sec: 1798651296, tv_nsec: 937387303 }
+TMP read SystemTime { tv_sec: 1798651296, tv_nsec: 939062618 }, threshold SystemTime { tv_sec: 1798651298, tv_nsec: 14263710 } -> SystemTime { tv_sec: 1798651298, tv_nsec: 39408284 }
+TMP write SystemTime { tv_sec: 1798651298, tv_nsec: 39408284 } -> SystemTime { tv_sec: 1798651299, tv_nsec: 149476367 }
+C4 destroy direct=false READ=2 WRITE=4
+C4 create under foreign objects directory: Err(Os { code: 30, kind: ReadOnlyFilesystem, message: "Read-only file system" })
+C4 destroy direct=false READ=22 WRITE=0
+C4 destroy direct=false READ=18 WRITE=12
+C4 destroy direct=false READ=2 WRITE=0
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 13.26s
+
+[Debian CLI / initialize, attach, call, recover]
+C4 native mount, write, read and delete passed.
+Initialized Atelier Kernel variant skeleton at: <debian-test-root>/atelier-smoke-tcq38fr2
+[ConstitutionCheck] PASSED — 0 violations found by the configured checks.
+[SmokeTest] All configured domains Active! Registered routes: ["sample_py.ping"]
+[SmokeTest] Variant smoke test PASSED (registration + 4-stage messaging + hub_logs verified)!
+
+[Debian / strict passthrough unavailable]
+Error: Custom { kind: Unsupported, error: "C4 mount or file probe at <debian-test-root>/.tmpyIwqbP/.views/c4-S2MGlz: C4 FUSE_PASSTHROUGH unavailable. Linux requires /dev/fuse and FUSE mount permissions (fusermount3 for an unprivileged mount)." }
+
+[Debian / invalid mount root]
+Error: Custom { kind: AlreadyExists, error: "C4 mount or file probe at <debian-test-root>/not-a-mount-directory: File exists (os error 17). Linux requires /dev/fuse and FUSE mount permissions (fusermount3 for an unprivileged mount)." }
+
+[Debian / removed link mode]
+Error: Custom { kind: InvalidInput, error: "ATELIER_C4_MODE must be auto, ordinary or passthrough on Linux" }
+
+[Debian / unavailable FUSE in isolated mount namespace]
+Error: Custom { kind: Other, error: "C4 mount or file probe at <debian-test-root>/.tmp09v1OJ/.views/c4-qxP286: Error calling mount() at \"<debian-test-root>/.tmp09v1OJ/.views/c4-qxP286\" with \"fd=3,rootmode=40755,user_id=0,group_id=0\" and flags=MsFlags(MS_NOSUID | MS_NODEV | MS_NOEXEC): EINVAL: Invalid argument. Linux requires /dev/fuse and FUSE mount permissions (fusermount3 for an unprivileged mount)." }
+
+[Debian / default CLI init as nobody]
+C4 native mount, write, read and delete passed.
+Initialized Atelier Kernel variant skeleton at: demo
+
+[Debian / first workspace run, before the retirement fix]
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.56s
+C4 destroy direct=false READ=0 WRITE=0
+C4 destroy direct=false READ=0 WRITE=0
+test result: ok. 120 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 40.20s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/c4.rs
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.26s
+Running tests/lifecycle.rs
+test diagnostics::lifecycle_receipts_and_logger_correlate_faults_after_detach ... FAILED
+test environment::rolling_update_and_recovery_use_the_last_committed_spec ... FAILED
+C4 unmount "<debian-test-root>/.tmpAbeySk/objects/.views/c4-SaJsAW": Device or resource busy (os error 16)
+C4 unmount "<debian-test-root>/.tmpAbeySk/objects/.views/c4-k4YQRA": Device or resource busy (os error 16)
+C4 unmount "<debian-test-root>/.tmpAbeySk/objects/.views/c4-1Vphvx": Device or resource busy (os error 16)
+C4 unmount "<debian-test-root>/.tmpAbeySk/objects/.views/c4-lQg0pv": Device or resource busy (os error 16)
+C4 unmount "<debian-test-root>/.tmpAbeySk/objects/.views/c4-oZ40hH": Device or resource busy (os error 16)
+called `Result::unwrap()` on an `Err` value: Io(Custom { kind: WouldBlock, error: "cannot acquire exclusive kernel database owner for <debian-test-root>/.tmpAbeySk/kernel.db: lock acquisition failed because the operation would block" })
+C4 unmount "<debian-test-root>/tmp/domain-environment/f11b5574-e782-4819-a295-9be1f9f026e5/.views/c4-okp25F": Device or resource busy (os error 16)
+called `Result::unwrap()` on an `Err` value: Io(Custom { kind: WouldBlock, error: "cannot acquire exclusive kernel database owner for <debian-test-root>/tmp/domain-environment/f11b5574-e782-4819-a295-9be1f9f026e5/kernel.db: lock acquisition failed because the operation would block" })
+test result: FAILED. 77 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 85.51s
+Running tests/logging.rs
+test result: ok. 12 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 206.74s
+Running tests/reliability.rs
+test ledger::completed_durable_history_keeps_results_on_disk_without_live_identity_growth ... FAILED
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 1.01s
+test result: FAILED. 50 passed; 1 failed; 7 ignored; 0 measured; 0 filtered out; finished in 98.10s
+Running tests/runtime_trust_help.rs
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+Running tests/rust_discipline.rs
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/rust_sdk_e2e.rs
+test result: ok. 9 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 12.67s
+Running tests/sdk_e2e.rs
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 8.54s
+Running tests/transport.rs
+test result: ok. 8 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 29.29s
+Running tests/unit.rs
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 20.10s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[WSL / default auto / real passthrough native tests]
+C4 destroy direct=true READ=0 WRITE=0
+C4 destroy direct=true READ=0 WRITE=0
+C4 destroy direct=true READ=0 WRITE=0
+C4 destroy direct=true READ=0 WRITE=0
+C4 destroy direct=true READ=0 WRITE=0
+test services::objects::native::tests::mounted_retirement_detaches_a_pinned_mount
+C4 destroy direct=true READ=0 WRITE=0
+TMP read SystemTime { tv_sec: 1798651334, tv_nsec: 867857063 }, threshold SystemTime { tv_sec: 1798651335, tv_nsec: 943236665 } -> SystemTime { tv_sec: 1798651335, tv_nsec: 966792305 }
+TMP read SystemTime { tv_sec: 1798651335, tv_nsec: 966792305 }, threshold SystemTime { tv_sec: 1798651337, tv_nsec: 43588725 } -> SystemTime { tv_sec: 1798651337, tv_nsec: 68753962 }
+TMP write SystemTime { tv_sec: 1798651337, tv_nsec: 68753962 } -> SystemTime { tv_sec: 1798651338, tv_nsec: 179681919 }
+C4 destroy direct=true READ=0 WRITE=0
+C4 create under foreign objects directory: Err(Os { code: 30, kind: ReadOnlyFilesystem, message: "Read-only file system" })
+C4 destroy direct=true READ=0 WRITE=0
+C4 destroy direct=true READ=0 WRITE=0
+C4 destroy direct=true READ=0 WRITE=0
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 5.74s
+
+[WSL / version test under strace]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 125 filtered out; finished in 0.20s
+
+[WSL / CLI init under strace]
+C4 native mount, write, read and delete passed.
+Initialized Atelier Kernel variant skeleton at: demo-final

@@ -1,5 +1,7 @@
 # #97 WinFsp 原生挂载施工与验收记录
 
+> 后续已按业主 21:29 决定移除 Unix 链接兼容视图，见[真实挂载收尾与复验](../native-only/README.md)。下面保留本轮的历史实现和实测。
+
 2026-12-30 · [原工单](https://github.com/CurioForges/Kernel/issues/97) · [PR103](https://github.com/CurioForges/Kernel/pull/103) · [20:47 业主最新决策](https://github.com/CurioForges/Kernel/issues/97#issuecomment-8221339934) · [公开使用契约](../../../current/capabilities/native-c4.md)
 
 **当前状态（施工收尾，尚未完成正式验收）**：6.3 已完成真实 WinFsp 实现并本地提交 `bfc6954041574ff14cc40a861b363dece65d8114`（树 `1e79287ebd1489b2bd263aff79b031a325458d90`），父提交 `82adac4`，基线含双主干 `8879d036`。21:11 额度中断，Dot 接手续验与证据保全，不更改产品源码。按业主21:13决定，下一恢复窗口可用6.2收尾。21:27同头Debian复验完成，性能已按业主决定降为报告项。保留草稿，不合并、发布或部署。
