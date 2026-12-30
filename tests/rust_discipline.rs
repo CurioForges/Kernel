@@ -39,7 +39,7 @@ fn run(){
  let _=include_str!("../../other/config");
 }"#);
  let r=check_constitution(f.domain());for rule in ["M4","M5","C4"]{assert!(r.violations.iter().any(|v|v.rule==rule),"{rule}: {:?}",r.violations);}
- assert!(r.violations.iter().filter(|v|v.rule=="C4").count()>=3,"{:?}",r.violations);
+ assert!(r.violations.iter().filter(|v|v.rule=="C4").count()==1,"{:?}",r.violations);
  assert!(r.violations.iter().any(|v|v.detail.contains("escapes domain root")));
 }
 #[test]

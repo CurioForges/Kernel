@@ -438,8 +438,8 @@ impl<'ast> Visit<'ast> for Check<'_> {
             let paths = fs_arguments(&v);
             if !paths.is_empty() && !self.exempt(e.span()) {
                 for index in paths {
-                    if let Some(s) = e.args.get(index).and_then(literal) {
-                        self.issue("C4",s.span(),format!("native Rust file operation {} does not adopt VFS objects; use SDK or native-file exemption",v.join("::")));
+                    if let Some(s) = e.args.get(index).and_then(literal).filter(|s|s.value().starts_with("vfs://")) {
+                        self.issue("C4",s.span(),format!("{} uses a removed vfs:// hook. Open the relative access_path or write a relative TMP",v.join("::")));
                     }
                 }
             }
@@ -459,11 +459,11 @@ impl<'ast> Visit<'ast> for Check<'_> {
                         && matches!(&path[2..], [kind, method]
                         if matches!((kind.as_str(), method.as_str()), ("OpenOptions", "new") | ("File", "options")))
                     {
-                        if let Some(s) = e.args.first().and_then(literal) {
+                        if let Some(s) = e.args.first().and_then(literal).filter(|s|s.value().starts_with("vfs://")) {
                             self.issue(
                                 "C4",
                                 s.span(),
-                                "native OpenOptions path must use SDK or native-file exemption"
+                                "open a relative access_path or TMP instead of vfs://"
                                     .into(),
                             );
                         }

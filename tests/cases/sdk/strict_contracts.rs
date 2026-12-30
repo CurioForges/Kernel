@@ -2606,11 +2606,10 @@ fn sdk_payload_matrix() {
         let client = k.attach_domain("client");
         let sql = rusqlite::Connection::open(&db).unwrap();
         if matches!(sdk, Sdk::Python | Sdk::Node) {
-            let failed = call(&client, "fixture.scalar", "Durable",
-                json!({"__atelier_file__":{"virtual_path":"vfs://missing-file.bin"}}));
-            assert_eq!(failed.status, Status::ExecutionFailed);
-            let details = failed.data.unwrap();
-            assert_eq!(details["cause"]["error"], "object_not_found", "{sdk:?} {details}");
+            let payload=json!({"__atelier_file__":{"virtual_path":"vfs://missing-file.bin"}});
+            let echoed=call(&client,"fixture.scalar","Durable",payload.clone());
+            assert_eq!(echoed.status,Status::Completed);
+            assert_eq!(echoed.data,Some(payload));
         } else {
             let failed = call(&client, "fixture.convert", "Durable", json!({}));
             assert_eq!(failed.status, Status::ExecutionFailed);

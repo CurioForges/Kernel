@@ -330,18 +330,18 @@ fn storage() -> Vec<Value> {
         &[
             "owner",
             "virtual_path",
-            "physical_path",
+            "access_path",
             "size",
             "file_type",
             "created_at",
             "updated_at",
         ],
         json!({
-            "owner":string(),"virtual_path":string(),"physical_path":string(),"size":count(),
+            "owner":string(),"virtual_path":string(),"access_path":string(),"size":count(),
             "file_type":{"type":"string","description":"MIME type inferred from virtual_path."},"created_at":integer(),"updated_at":integer(),
         }),
     );
-    let file_example = json!({"owner":"worker","virtual_path":"out/clip.bin","physical_path":"/project/worker/object-id",
+    let file_example = json!({"owner":"worker","virtual_path":"out/clip.bin","access_path":"objects/worker/out/clip.bin",
         "size":3,"file_type":file_type_for("out/clip.bin"),"created_at":1700000000000_i64,"updated_at":1700000000000_i64});
     let id = json!({"type":"string","pattern":"\\S"});
     let owner_path = object(
@@ -433,13 +433,13 @@ fn storage() -> Vec<Value> {
         ),
         query(
             MSG_STORAGE_OBJECT_PUT,
-            "Publish a file staged below <project_root>/.staging/<caller>/ under the calling domain's virtual path. Creates or replaces the object.",
+            "Publish a closed TMP in the caller working directory. Creates in the caller namespace or replaces an existing object of any owner.",
             object(
                 &[],
-                json!({"virtual_path":{"description":"Required logical path."},"staging_path":{"description":"Required path in the caller's staging directory."}}),
+                json!({"owner": string(),"virtual_path":{"description":"Required logical path."},"staging_path":{"description":"Relative TMP path in the current generation."}}),
             ),
             file.clone(),
-            json!({"virtual_path":"out/clip.bin","staging_path":"/project/.staging/worker/clip.bin"}),
+            json!({"virtual_path":"out/clip.bin","staging_path":"clip.bin"}),
             file_example.clone(),
         ),
         query(
@@ -722,7 +722,7 @@ fn domain_selector() -> Value {
 fn runtime() -> Vec<Value> {
     let process = json!({"type":["object","null"],"properties":{
         "pid":{"type":["integer","null"]},"in_process":boolean(),"command":string(),"args":array(string()),
-        "working_dir":{"type":["string","null"]},"ports":{"type":"array"},"windows_job":boolean(),
+        "ports":{"type":"array"},"windows_job":boolean(),
         "active_managed_ports":array(object(&["name","service_listen","internal_bind"],json!({
             "name":string(),
             "service_listen":{"type":"string","description":"Kernel-managed service listener (socket address)."},

@@ -47,18 +47,15 @@ async def add(msg):
 
 @domain.handler("file", contract("File"))
 async def file_handler(msg):
-    domain.enable_file_interception()
     listed = await domain.list_objects()
-    with open("vfs://out/payload.bin", "wb") as f:
+    with open("payload.bin","wb") as f:
         f.write(b"v2-file-object")
-    meta = await domain.get_object("out/payload.bin")
-    with open("vfs://out/payload.bin", "rb") as f:
-        encoded = domain._encode_files({"f": f})
-        decoded = await domain._decode_files(encoded)
+    meta=(await domain.request("kernel.storage","StorageObjectPut",dict(virtual_path="out/payload.bin",staging_path="payload.bin")))["data"]
+    with open(meta["access_path"],"rb") as f: content=f.read().decode()
     return {
-        "content": decoded["f"].read().decode(),
-        "encoded": "__atelier_file__" in encoded["f"],
-        "tracked": isinstance(meta.get("physical_path"), str),
+        "content": content,
+        "encoded": "physical_path" not in meta,
+        "tracked": isinstance(meta.get("access_path"), str),
         "listed": isinstance(listed, dict),
     }
 
@@ -131,15 +128,15 @@ async def notify_handler(msg):
 async def c4_handler(msg):
     stage = "write"
     try:
-        domain.enable_file_interception()
-        with open("vfs://e2e/obj-1.bin", "wb") as f:
+        with open("pending.bin","wb") as f:
             f.write(b"c4-payload")
+        await domain.request("kernel.storage","StorageObjectPut",dict(virtual_path="e2e/obj-1.bin",staging_path="pending.bin"))
         stage = "get"
         got = await domain.get_object("e2e/obj-1.bin")
         stage = "delete"
         deleted = await domain.delete_object("e2e/obj-1.bin")
         stage = "verify"
-        removed = not os.path.exists(got["physical_path"])
+        removed = not os.path.exists(got["access_path"])
     except Exception as error:  # noqa: BLE001
         return {"failed_stage": stage, "error": str(error), "detail": getattr(error, "data", None)}
     return {"size": got.get("size"), "deleted": bool(deleted.get("deleted")),

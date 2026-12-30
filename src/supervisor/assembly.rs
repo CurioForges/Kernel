@@ -47,8 +47,13 @@ impl AssemblyStore {
         while let Some(row) = rows.next()? {
             let domain: String = row.get(0)?;
             let raw: String = row.get(1)?;
-            let spec = serde_json::from_str::<DomainProcessSpec>(&raw)
-                .ok()
+            // Older persisted specifications always serialized working_dir,
+            // including null. Ignore only that retired field on recovery.
+            let spec = serde_json::from_str::<serde_json::Value>(&raw).ok()
+                .and_then(|mut value| {
+                    value.as_object_mut()?.remove("working_dir");
+                    serde_json::from_value::<DomainProcessSpec>(value).ok()
+                })
                 .filter(|spec| spec.domain_id == domain && DomainProcessSpec::valid_id(&domain))
                 .ok_or(StorageError::CorruptAssemblyRecord)?;
             specs.push(spec);

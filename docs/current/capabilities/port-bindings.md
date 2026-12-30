@@ -3,7 +3,7 @@
 公开端口属于域与内核的绑定，不属于某个域进程代际。在域进程规格中声明端口。内核在应用就绪且装配提交后接通公开端口。
 
 ```json
-{"domain_id":"web","command":"node","args":["server.mjs"],"working_dir":"./domains/web",
+{"domain_id":"web","command":"node","args":["/srv/domains/web/server.mjs"],
  "ports":[{"name":"http","listen":"0.0.0.0:8790"}]}
 ```
 

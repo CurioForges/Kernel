@@ -673,7 +673,6 @@ while True:
             domain_id: "ext_sh".to_string(),
             command: python_cmd().to_string(),
             args: vec!["-c".to_string(), script],
-            working_dir: None,
             env: Default::default(),
             ports: Vec::new(),
             auto_restart: false,
@@ -1067,7 +1066,6 @@ while True:
             domain_id: "resilient_sh".to_string(),
             command: python_cmd().to_string(),
             args: vec!["-c".to_string(), script],
-            working_dir: None,
             env: Default::default(),
             ports: Vec::new(),
             windows_job: true,
@@ -1200,7 +1198,6 @@ while _read_frame(ipc_in):
             domain_id: "stop_test".to_string(),
             command: python_cmd().to_string(),
             args: vec!["-c".to_string(), script],
-            working_dir: None,
             env: Default::default(),
             ports: Vec::new(),
             windows_job: true,
@@ -1256,7 +1253,6 @@ fn test_auto_restart_respects_max_restarts_limit() {
         args: vec!["-c".into(),
             format!("{PY_IPC_HOLD}\nf=open(sys.argv[1],'a'); f.write('start\\n'); f.close(); time.sleep(0.12); sys.exit(1)"),
             starts.to_string_lossy().into_owned()],
-        working_dir: None,
         env: Default::default(),
         ports: Vec::new(),
         windows_job: true,
@@ -1878,7 +1874,7 @@ fn test_query_available_handlers_and_declared_contracts() {
     let mut order = DomainProcessSpec::new(
         "order",
         python_cmd(),
-        vec!["./domains/order_domain.py".to_string()],
+        vec![std::path::absolute("./domains/order_domain.py").unwrap().display().to_string()],
     );
     // This tests registration, not recovery. A failed generation must be visible as
     // a failure instead of being silently replaced by automatic restart.
@@ -1890,7 +1886,7 @@ fn test_query_available_handlers_and_declared_contracts() {
     let mut inventory = DomainProcessSpec::new(
         "inventory",
         "node",
-        vec!["./domains/inventory_domain.js".to_string()],
+        vec![std::path::absolute("./domains/inventory_domain.js").unwrap().display().to_string()],
     );
     inventory.auto_restart = false;
     kernel
@@ -2440,7 +2436,6 @@ while True:
         domain_id: "worker_roll".to_string(),
         command: python_cmd().to_string(),
         args: vec!["-c".to_string(), script_v1],
-        working_dir: None,
         env: Default::default(),
         ports: Vec::new(),
         windows_job: true,
@@ -2613,7 +2608,6 @@ while True:
         "domain_id": "worker_roll",
         "command": python_cmd(),
         "args": ["-c", script_v2],
-        "working_dir": null,
         "auto_restart": true,
         "max_restarts": 5,
         "restart_delay_ms": 100
@@ -2707,7 +2701,6 @@ while True:
         "domain_id": "worker_roll",
         "command": python_cmd(),
         "args": ["-c", bad_script],
-        "working_dir": null,
         "auto_restart": false,
         "max_restarts": 0,
         "restart_delay_ms": 100

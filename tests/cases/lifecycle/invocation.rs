@@ -46,19 +46,19 @@ if "stream" in sys.argv:
         name = msg.data.get("name")
         try:
             if name == "cli":
-                pathlib.Path("cli.started").touch()
+                pathlib.Path(__file__).with_name("cli.started").touch()
                 details = await msg.wait_cancelled()
-                pathlib.Path("cli.cancelled").write_text(details["cause"])
+                pathlib.Path(__file__).with_name("cli.cancelled").write_text(details["cause"])
                 raise DomainExecutionFailed(details)
             for value in (7, 9):
                 await domain.emit_stream(msg.message_id, value)
             return 2
         finally:
             if name:
-                pathlib.Path(name + ".released").touch()
+                pathlib.Path(__file__).with_name(name + ".released").touch()
 
 async def run_probe():
-    while not pathlib.Path("invoke.ready").exists():
+    while not pathlib.Path(__file__).with_name("invoke.ready").exists():
         await asyncio.sleep(0.01)
     receipts = asyncio.Queue()
     domain.on_receipt(receipts.put_nowait)
@@ -78,7 +78,7 @@ async def run_probe():
             if receipt["status"] not in ("sent", "received", "started"):
                 results.append(receipt)
                 break
-    result = pathlib.Path(sys.argv[1])
+    result = pathlib.Path(__file__).with_name(sys.argv[1])
     temporary = result.with_suffix(".tmp")
     temporary.write_text(json.dumps(results), encoding="utf-8")
     temporary.replace(result)
@@ -100,8 +100,8 @@ impl Host {
         let dir = std::env::temp_dir().join(format!("atelier-invoke-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("probe.py"), FIXTURE).unwrap();
-        let args = if streaming { vec!["-u", "probe.py", "ipc.json", "stream"] }
-            else { vec!["-u", "probe.py", "ipc.json"] };
+        let mut args=vec!["-u".to_owned(),dir.join("probe.py").display().to_string(),"ipc.json".to_owned()];
+        if streaming {args.push("stream".to_owned());}
         let spec = json!({
             "domain_id": "probe",
                 "command": if cfg!(windows) { "python" } else { "python3" },

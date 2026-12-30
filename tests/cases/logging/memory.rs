@@ -16,7 +16,6 @@ fn logger_memory_pressure_and_journal_fault_leave_business_running() {
         Arc::new(DomainStorageEngine::new_in_memory().unwrap()),
         Arc::clone(&logger),
         Arc::new(Mutex::new(ObjectHub::new(root.path().join("objects")))),
-        root.path().to_owned(),
         None,
     ).unwrap();
     let caller = host.attach_domain("logger_memory_probe");

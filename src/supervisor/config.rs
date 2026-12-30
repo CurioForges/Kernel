@@ -73,8 +73,6 @@ pub struct DomainProcessSpec {
     /// Public ingress bindings owned by the kernel, not by a domain generation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ports: Vec<PortBinding>,
-    #[serde(default)]
-    pub working_dir: Option<String>,
     /// On Windows, attach the process tree to a kernel-owned Job Object.
     #[serde(default = "default_windows_job")]
     pub windows_job: bool,
@@ -100,7 +98,6 @@ impl Default for DomainProcessSpec {
             args: Vec::new(),
             env: BTreeMap::new(),
             ports: Vec::new(),
-            working_dir: None,
             windows_job: default_windows_job(),
             auto_restart: default_auto_restart(),
             max_restarts: default_max_restarts(),
@@ -160,11 +157,6 @@ impl DomainProcessSpec {
                 return Err("[M6] environment keys must not differ only by ASCII case".into());
             }
         }
-        if let Some(dir) = &self.working_dir {
-            if dir.contains('\0') || !std::path::Path::new(dir).is_dir() {
-                return Err(format!("[M6] working_dir is not a directory: {dir:?}"));
-            }
-        }
         Ok(())
     }
     pub fn new(
@@ -178,7 +170,6 @@ impl DomainProcessSpec {
             args,
             env: BTreeMap::new(),
             ports: Vec::new(),
-            working_dir: None,
             windows_job: default_windows_job(),
             auto_restart: default_auto_restart(),
             max_restarts: default_max_restarts(),

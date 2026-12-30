@@ -17,7 +17,6 @@ atelier-kernel-runtime-<os>-<arch>/
 ├── README.md                             # 3. 内核介绍与最高准则
 ├── docs/                                 # 4. 宪法、架构、能力与 客户端文档（入口 docs/INDEX.md），含 kernel.svg 图标
 ├── include/                              # atelier.h
-├── c4/                                   # 过渡期文件拦截
 └── domains/                              # 示例
 ```
 
@@ -122,12 +121,13 @@ Atelier Kernel 内建了与 `atelier-core` 一脉相承的黑匣子日志基础�
 ```json
 {
   "domain_id": "engines",
-  "command": "./.venv/bin/python",
-  "args": ["-m", "domains.engines"],
-  "env": {"GCP_MODELS_DIR": "/home/Architecture/checkpoints/"},
-  "working_dir": "."
+  "command": "/srv/engines/.venv/bin/python",
+  "args": ["/srv/engines/main.py"],
+  "env": {"GCP_MODELS_DIR": "/home/Architecture/checkpoints/"}
 }
 ```
+
+内核固定启动目录为[域的 C4 根](../capabilities/native-c4.md)，规格不再接受 `working_dir`。请指定可独立解析的命令和绝对入口路径。
 
 未设置 `env` 或设置 `{}` 时保持继承环境的原行为；配置值覆盖继承值，空字符串是有效值。
 这些值按字面传入进程，不做 `$VAR`、`~`、shell 或相对路径展开；相对值由业务进程自行解释。

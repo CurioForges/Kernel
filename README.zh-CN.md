@@ -37,3 +37,5 @@
 以[最高宪法](docs/current/architecture/CONSTITUTION.md)为准：C1–C4 定义核心契约，M1–M7 由 `--check` 检查，B1–B6 规定行为边界。可从[架构图谱](docs/current/architecture/ARCHITECTURE.md)或[文档索引](docs/INDEX.md)开始。提交前请阅读[贡献指南](CONTRIBUTING.md)、[安全报告](SECURITY.md)、[社区行为规范](CODE_OF_CONDUCT.md)和[变更记录](CHANGELOG.md)。
 
 Atelier Kernel 和原生客户端 使用 [MIT 许可证](LICENSE)。第三方依赖保留其原授权，见[第三方说明](THIRD_PARTY_NOTICES.md)。
+
+Windows 开发版使用 [C4 原生挂载](docs/current/capabilities/native-c4.md)。 [WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos](https://github.com/winfsp/winfsp)

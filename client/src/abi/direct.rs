@@ -205,12 +205,9 @@ pub unsafe extern "C" fn atelier_file_reference(
     path: *const c_char,
     owner: *const c_char,
 ) -> *mut c_char {
-    boundary(|| {
+    perform(scope, |_, b| async move {
         let owner = (!owner.is_null()).then(|| text(owner)).transpose()?;
-        Ok(Scope::resolve(scope)?
-            .1
-            .domain
-            .file_reference(&text(path)?, owner.as_deref()))
+        b.domain.get_object(&text(path)?,owner.as_deref()).await
     })
 }
 
@@ -687,7 +684,7 @@ pub extern "C" fn atelier_describe(scope: u64) -> *mut c_char {
             "events":{"log":"logger","notify":"notify","telemetry":"telemetry","observation":"observer","domain_event":"events","receipt":"automatic","ready_result":"automatic"},
             "response":{"ok":"completed data for facilities, full receipt for requests","error":{"status":"string","message_id":"string or null","data":"original failure details"},"statuses":{"contract_invalid":"admission rejected","response_contract_invalid":"producer result rejected after execution","execution_failed":"original failure data","target_invalid":"unavailable target","invalid_request":"malformed ABI input","client_closed":"expired scope or released handle","local_backpressure":"local capacity exhausted","local_timeout":"local wait ended","transport_closed":"endpoint closed","invocation_abandoned":"local cancellation"},"local_failure":"outcome may be unknown; no automatic retry"},
             "context":{"atelier_capture":"retain causal association only, without extending handler authority","atelier_release":"release a captured scope","atelier_period":"run work under a named period","atelier_begin_period":"asynchronous period, cancel by operation ID"},
-            "local":{"atelier_stats":"local client counters","atelier_bindings":"assigned ports after connection","atelier_new_staging_file":"allocate a closed local staging file","atelier_put_object":"adopt closed staging file under logical path","atelier_file_reference":"make logical reference, owner defaults to this domain"},
+            "local":{"atelier_stats":"local client counters","atelier_bindings":"assigned ports after connection","atelier_new_staging_file":"allocate a closed TMP relative to the domain working directory","atelier_put_object":"publish closed relative TMP, returning metadata with access_path","atelier_file_reference":"get C4 object with relative access_path, owner defaults to this domain"},
             "callback":{"async":"return atelier_defer and complete via atelier_finish(scope, owned result or NULL) once; scope valid until finish or cancellation","scope":"borrowed client with automatic causal context, valid until return","input":"borrowed JSON","return":"NULL for success null, atelier_ok or atelier_fail transfers ownership","chunk":"return success after consumption to grant one credit","producer":"atelier_emit waits for credit, atelier_wait_cancelled returns stream cancellation details or null if unavailable"},
             "handler":{"required":["name","purpose","version","messages"],"messages":{
                 "required":["params_schema","data_schema","result_schema","example"],

@@ -162,19 +162,18 @@ async fn main() -> Result<(),Box<dyn std::error::Error>>{
         }
     });
     let d=domain.clone();
-    domain.handler("file_write", contract("C4 write and reference", &["IntegrationTest"], object(json!({"path": "out/rust.bin", "text": "hello"})), object(json!({"meta": {"size": 5}, "file": {"__atelier_file__": {"owner": "rust_sdk_test", "virtual_path": "out/rust.bin"}}}))),move|msg|{
+    domain.handler("file_write", contract("C4 write and reference", &["IntegrationTest"], object(json!({"path": "out/rust.bin", "text": "hello"})), object(json!({"meta": {"size": 5}, "file": {"owner":"rust_sdk_test","virtual_path":"out/rust.bin","access_path":"objects/rust_sdk_test/out/rust.bin"}}))),move|msg|{
         let d=d.clone();async move{
             let path=msg.data["path"].as_str().unwrap_or("out/rust.bin");
             let bytes=msg.data["text"].as_str().unwrap_or("").as_bytes();
             let meta=d.write_vfs(path,bytes).await?;
-            Ok(json!({"meta":meta,"file":d.file_reference(path,None)}))
+            Ok(json!({"meta":meta,"file":meta}))
         }
     });
-    let d=domain.clone();
-    domain.handler("file_read", contract("C4 explicit file resolution", &["IntegrationTest"], (json!({"type": "object", "required": ["file"], "properties": {"file": {"type": "object"}}}), json!({"file": {"__atelier_file__": {"owner": "rust_sdk_test", "virtual_path": "out/rust.bin"}}})), object(json!({"text": "hello"}))),move|msg|{
-        let d=d.clone();async move{
+    domain.handler("file_read", contract("C4 explicit file resolution", &["IntegrationTest"], (json!({"type": "object", "required": ["file"], "properties": {"file": {"x-atelier-c4":true}}}), json!({"file": {"owner":"rust_sdk_test","virtual_path":"out/rust.bin","access_path":"objects/rust_sdk_test/out/rust.bin"}})), object(json!({"text": "hello"}))),move|msg|{
+        async move{
             use tokio::io::AsyncReadExt;
-            let mut f=d.open_file_reference(&msg.data["file"]).await?;
+            let mut f=tokio::fs::File::open(msg.data["file"]["access_path"].as_str().unwrap()).await.map_err(|e|atelier_client::DomainExecutionFailed(json!({"error":e.to_string()})))?;
             let mut text=String::new();
             f.read_to_string(&mut text).await.map_err(|e|atelier_client::DomainExecutionFailed(json!({"error":e.to_string()})))?;
             Ok(json!({"text":text}))

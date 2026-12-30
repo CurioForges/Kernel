@@ -536,9 +536,7 @@ fn invalid_dynamic_candidate_is_rejected_before_touching_old_process() {
             .is_err()
     );
     assert_eq!(k.supervisor().get_pid("worker"), Some(pid));
-    let mut bad = spec("worker", "pass");
-    bad.working_dir = Some(dir().join("missing").to_string_lossy().to_string());
-    assert!(k.spawn_process_domain(bad).is_err());
+    assert!(serde_json::from_value::<atelier_kernel::DomainProcessSpec>(json!({"domain_id":"worker","command":"python3","working_dir":"."})).is_err());
     assert_eq!(k.supervisor().get_pid("worker"), Some(pid));
 }
 

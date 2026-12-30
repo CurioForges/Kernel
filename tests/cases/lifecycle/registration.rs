@@ -27,12 +27,12 @@ def contract(*kinds):
 
 @domain.handler("ordinary", contract("Ordinary"))
 def ordinary(msg):
-    Path("ordinary.called").touch()
+    Path(__file__).with_name("ordinary.called").touch()
     return {"ok": True}
 
 @domain.handler("probe", contract("First", "Selected", "NoLog"))
 def probe(msg):
-    Path(msg.data["kind"] + ".called").touch()
+    Path(__file__).with_name(msg.data["kind"] + ".called").touch()
     if msg.message_type == "Selected":
         domain.logger.info("selected smoke probe ran")
     return {"ok": True}
@@ -47,8 +47,7 @@ asyncio.run(domain.run_async(on_start=start))
     let db = dir.join("kernel.db");
     let root = dir.join("files");
     let fixture = AtelierKernel::open_with_db_and_root(&db, &root).unwrap();
-    let mut spec = atelier_kernel::DomainProcessSpec::new("fixture", "python3", vec!["domain.py".into()]);
-    spec.working_dir = Some(dir.to_string_lossy().into_owned());
+    let mut spec = atelier_kernel::DomainProcessSpec::new("fixture", "python3", vec![dir.join("domain.py").display().to_string()]);
     spec.auto_restart = false;
     spec.env.insert("PYTHONPATH".into(), format!("{}/tests/ffi/python", env!("CARGO_MANIFEST_DIR")));
     fixture.spawn_process_domain(spec).unwrap();

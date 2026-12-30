@@ -2,7 +2,32 @@
 const { AsyncLocalStorage } = require("node:async_hooks");
 const path = require("node:path");
 const koffi = require("koffi");
-const { Files, DomainExecutionFailed, DomainRequestError, handlerException } = require(process.env.ATELIER_CLIENT ? path.join(path.dirname(process.env.ATELIER_CLIENT), "c4/files.cjs") : "../../../client/c4/files.cjs");
+class DomainRequestError extends Error {
+  constructor(status, data = null, messageId = null) {
+    super(status);
+    this.status = status;
+    this.data = data;
+    this.message_id = messageId;
+  }
+}
+
+class DomainExecutionFailed extends Error {
+  constructor(payload) {
+    super(JSON.stringify(payload));
+    this.payload = payload;
+  }
+}
+
+function handlerException(error) {
+  let reason;
+  try {
+    reason = String(error?.message || error);
+  } catch {
+    reason = "could not format exception";
+  }
+  return { error: "handler_exception", reason };
+}
+
 const name = { win32: "atelier_client.dll", darwin: "libatelier_client.dylib" }[process.platform] || "libatelier_client.so";
 const lib = koffi.load(process.env.ATELIER_CLIENT || path.resolve(__dirname,"../../../target/debug",name));
 if (lib.func("uint32_t atelier_version()")() >>> 16 !== 2) throw Error("ABI mismatch");
@@ -40,9 +65,8 @@ function failed(error) {
   return api.fail(JSON.stringify(handlerException(error)));
 }
 
-class AtelierDomain extends Files {
+class AtelierDomain {
   constructor(domain) {
-    super();
     this.domain = domain;
     this.handle = take(api.open(JSON.stringify({abi:2,domain})));
     this.scope = new AsyncLocalStorage();
@@ -81,10 +105,16 @@ class AtelierDomain extends Files {
     });
   }
   handler(name,fn,contract) {
-    take(api.handler(this.handle,JSON.stringify({...contract,name}),this.callback(async msg => {
-      msg.data = await this._decodeFiles(msg.data);
-      return fn(msg);
-    })));
+    take(api.handler(this.handle,JSON.stringify({...contract,name}),this.callback(async msg => fn(msg))));
+  }
+  async getObject(virtual_path,owner) {
+    return (await this.request("kernel.storage","StorageObjectGet",{virtual_path,owner})).data;
+  }
+  async deleteObject(virtual_path,owner) {
+    return (await this.request("kernel.storage","StorageObjectDelete",{virtual_path,owner})).data;
+  }
+  async listObjects(owner) {
+    return (await this.request("kernel.storage","StorageObjectList",{owner})).data;
   }
   on(event,fn) { take(api.on(this.handle,event,this.callback(fn))); }
   run(opts) { return this.runAsync(opts); }
@@ -136,7 +166,7 @@ class AtelierDomain extends Files {
     const {signal,timeout,onChunk,session} = options;
     if (signal?.aborted) throw new DomainRequestError("invocation_abandoned",{submitted:false});
     const scope = this.current;
-    const body = JSON.stringify({params,data:this._encodeFiles(data),session,timeout_ms:timeout==null?undefined:Math.round(timeout*1000)});
+    const body = JSON.stringify({params,data:data,session,timeout_ms:timeout==null?undefined:Math.round(timeout*1000)});
     let id;
     const cancel = () => take(api.cancel(scope,id));
     try {
@@ -147,7 +177,7 @@ class AtelierDomain extends Files {
     } finally { signal?.removeEventListener("abort",cancel); }
   }
   async fanout(targets,kind,params,data,timeout) {
-    const items = await invoke(api.fanout,this.current,JSON.stringify(targets),kind,JSON.stringify({params,data:this._encodeFiles(data),timeout_ms:timeout?timeout*1000:undefined}));
+    const items = await invoke(api.fanout,this.current,JSON.stringify(targets),kind,JSON.stringify({params,data:data,timeout_ms:timeout?timeout*1000:undefined}));
     return items;
   }
   openSession(target,kind,params={},data={}) {return this.request(target,kind,params,data,{session:{operation:"open"}});}
@@ -163,10 +193,10 @@ class AtelierDomain extends Files {
   supervisorRestart(domain) {return this.facility("supervisor","RestartDomain",{domain});}
   supervisorUpdate(domain,spec) {return this.facility("supervisor","UpdateDomain",{domain,spec});}
   storageInsert(record_id,category,data,upsert=true,options={}) {
-    return this.facility("storage","StorageInsert",{record_id,category,upsert,...options},this._encodeFiles(data));
+    return this.facility("storage","StorageInsert",{record_id,category,upsert,...options},data);
   }
   storageUpdate(record_id,data,patch=true,options={}) {
-    return this.facility("storage","StorageUpdate",{record_id,patch,...options},this._encodeFiles(data));
+    return this.facility("storage","StorageUpdate",{record_id,patch,...options},data);
   }
   storageAssociationQuery(group_id) {return this.facility("storage","StorageAssociationQuery",{group_id});}
   storageDelete(record_id,category) {return this.facility("storage","StorageDelete",{record_id,category});}

@@ -361,12 +361,23 @@ sys.exit(31)
     fs::create_dir(&dir).unwrap();
     let mut restarting = spec(
         "restart_probe",
-        &format!("{IPC_OPEN}{READY}\nimport time,pathlib\nwhile not pathlib.Path('exit').exists(): time.sleep(.01)\nsys.exit(32)"),
+        &format!("{IPC_OPEN}{READY}\nimport time,pathlib\nwhile not (pathlib.Path(__import__('os').environ['PROBE_DIR'])/'exit').exists(): time.sleep(.01)\nsys.exit(32)"),
     );
     restarting["auto_restart"] = json!(true);
     restarting["restart_delay_ms"] = json!(2500);
     restarting["max_restarts"] = json!(1);
-    restarting["working_dir"] = json!(&dir);
+    restarting["env"]["PROBE_DIR"] = json!(&dir);
+    // Remove the interpreter alias to reproduce a spawn failure on restart.
+    let output=std::process::Command::new(restarting["command"].as_str().unwrap())
+        .args(["-c","import sys;print(sys.executable)"]).output().unwrap();
+    let python=String::from_utf8(output.stdout).unwrap();
+    let python=Path::new(python.trim());
+    let bin=dir.join("bin");
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(python.parent().unwrap(),&bin).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(python.parent().unwrap(),&bin).unwrap();
+    restarting["command"]=json!(bin.join(python.file_name().unwrap()));
     let started = attach(restarting);
     operation_row(&host, &started["data"]["operation_id"], "assembly_committed");
     fs::write(dir.join("exit"), "").unwrap();
@@ -377,6 +388,10 @@ sys.exit(31)
         thread::sleep(Duration::from_millis(20));
     }
     fs::remove_file(dir.join("exit")).unwrap();
+    #[cfg(windows)]
+    fs::remove_dir(bin).unwrap();
+    #[cfg(unix)]
+    fs::remove_file(bin).unwrap();
     fs::remove_dir(dir).unwrap();
     let is_restart_error = |row: &LogRecord| {
         row.lifecycle
@@ -432,8 +447,8 @@ sys.exit(31)
         json!({"domain":"restart_probe"}),
     );
     assert_eq!(status, ContractStatus::ExecutionFailed);
-    assert_eq!(data["diagnostics"]["stage"], "validation");
-    operation_row(&host, &data["diagnostics"]["operation_id"], "validation");
+    assert_eq!(data["diagnostics"]["stage"], "process_spawn");
+    operation_row(&host, &data["diagnostics"]["operation_id"], "process_spawn");
     let (status, page) = send(
         &operator,
         "kernel.logger",
