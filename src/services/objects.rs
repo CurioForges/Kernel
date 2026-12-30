@@ -19,6 +19,7 @@ use parking_lot::Mutex;
 use rusqlite::{Connection, params};
 
 use super::database::{DatabaseOwner, acquire_writer};
+pub(crate) mod native;
 use crate::services::storage::StorageError;
 
 const OBJECTS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS objects(
@@ -86,6 +87,7 @@ pub enum DeleteOutcome {
 }
 
 pub struct ObjectHub {
+    pub(crate) native: Option<native::Root>,
     objects: BTreeMap<String, Object>,
     by_path: BTreeMap<(String, String), String>,
     root: PathBuf,
@@ -158,6 +160,7 @@ impl ObjectHub {
     pub fn new(project_root: PathBuf) -> Self {
         let staging_root = project_root.join(".staging");
         ObjectHub {
+            native: None,
             objects: BTreeMap::new(),
             by_path: BTreeMap::new(),
             root: project_root,
@@ -228,6 +231,7 @@ impl ObjectHub {
             .collect::<Result<Vec<_>, _>>()?
         };
         let mut hub = ObjectHub {
+            native: None,
             objects: BTreeMap::new(),
             by_path: BTreeMap::new(),
             root: project_root,
@@ -255,7 +259,7 @@ impl ObjectHub {
     }
 
     /// 校验暂存文件：必须在 `<project_root>/.staging/<owner>/` 下且已存在。
-    fn checked_staging(&self, owner: &str, staging_path: &str) -> Result<PathBuf, String> {
+    fn checked_staging(expected_root: &Path, staging_path: &str, native: bool) -> Result<PathBuf, String> {
         let staging = Path::new(staging_path);
         if !staging.is_absolute() {
             return Err("object_invalid_staging: staging_path 必须是绝对路径".into());
@@ -265,10 +269,9 @@ impl ObjectHub {
         if !file.is_file() {
             return Err("object_source_missing: 暂存路径不是文件".into());
         }
-        let expected_root = self.staging_root.join(owner);
-        let expected = std::fs::canonicalize(&expected_root)
+        let expected = std::fs::canonicalize(expected_root)
             .map_err(|_| "object_invalid_staging: 暂存目录不存在".to_string())?;
-        if !file.starts_with(&expected) {
+        if !file.starts_with(&expected) || (native && file.starts_with(expected.join(".atelier-native"))) {
             return Err("object_invalid_staging: 暂存文件不在本域暂存目录".into());
         }
         Ok(file)
@@ -335,7 +338,11 @@ impl ObjectHub {
         virtual_path: &str,
         staging_path: &str,
     ) -> Result<FileObject, String> {
-        let staging = self.checked_staging(owner, staging_path)?;
+        let staging = Self::checked_staging(&self.staging_root.join(owner), staging_path, self.native.is_some())?;
+        self.put_checked(owner, virtual_path, staging)
+    }
+
+    fn put_checked(&mut self, owner: &str, virtual_path: &str, staging: PathBuf) -> Result<FileObject, String> {
         let key = (owner.to_string(), virtual_path.to_string());
         let existing = self.by_path.get(&key).cloned();
         let created = existing.is_none();
@@ -371,7 +378,7 @@ impl ObjectHub {
         }
         let moved = physical.parent().map_or(Ok(()), std::fs::create_dir_all)
             .map_err(|error| format!("create object directory: {error}"))
-            .and_then(|()| std::fs::rename(&staging, &physical)
+            .and_then(|()| self.publish_file(&staging, &physical, &key)
                 .map_err(|error| format!("object_rename_failed: {error}")));
         if let Err(error) = moved {
             let rollback = if created {
@@ -464,6 +471,10 @@ impl ObjectHub {
             Err(error) => return DeleteOutcome::UnlinkFailed(format!(
                 "unlink object for owner={owner:?}, virtual_path={virtual_path:?}, physical_path={physical:?}: {error}; index retained"
             )),
+        }
+        #[cfg(windows)]
+        if let Some(view) = &mut self.native {
+            view.windows.unlink(owner, virtual_path, &physical);
         }
         if let Err(error) = self.remove_index(&key, &object_id) {
             return DeleteOutcome::IndexDeleteFailed(format!(

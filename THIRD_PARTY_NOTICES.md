@@ -47,6 +47,7 @@ each crate's notices and separately bundled native code before the next release.
 | castaway | 0.2.4 | MIT | 936b4d7e9de4 |
 | cc | 1.6.0 | MIT OR Apache-2.0 | 954f335b8baf, 84e1bbfebd74 |
 | cfg-if | 1.0.5 | MIT OR Apache-2.0 | 954f335b8baf, 84e1bbfebd74 |
+| cfg_aliases | 0.2.2 | MIT | 48513346d335 |
 | char_str | 0.0.4 | MIT | c8aa62424461 |
 | chrono | 0.4.45 | MIT OR Apache-2.0 | ce4a94c006fa |
 | collection_literals | 1.0.3 | MIT | e0c0fbf3aa50 |
@@ -70,6 +71,7 @@ each crate's notices and separately bundled native code before the next release.
 | find-msvc-tools | 0.1.14 | MIT OR Apache-2.0 | 954f335b8baf, 84e1bbfebd74 |
 | fluent-uri | 0.4.1 | MIT | 9fa38f610a00 |
 | foldhash | 0.2.0 | Zlib | b1181a40b2a7 |
+| fuser | 0.18.0 | MIT | 5391d849e8b7 |
 | generic-array | 0.14.7 | MIT | ad4fcfaf8d5b |
 | get-size-derive2 | 0.11.1 | MIT OR Apache-2.0 | f009f34c5994 |
 | get-size2 | 0.11.1 | MIT OR Apache-2.0 | a237f970db51 |
@@ -105,12 +107,16 @@ each crate's notices and separately bundled native code before the next release.
 | manyhow | 0.14.1 | MIT OR Apache-2.0 | 1aafbb76ce1d, 8677855fa0b3 |
 | manyhow-macros | 0.14.1 | MIT OR Apache-2.0 | c3a6f1c4421d |
 | memchr | 2.8.3 | Unlicense OR MIT | 65314a6c9668, 154c1af2b38e, ca2abdf69588 |
+| memoffset | 0.9.1 | MIT | 3234ac558162 |
 | micromap | 0.3.0 | MIT | e55b8c89a9d9 |
+| nix | 0.31.4 | MIT | b9b039b5058c |
 | nonmax | 0.5.5 | MIT OR Apache-2.0 | 3807885510ca, a7a9cf0c9371 |
 | num-bigint | 0.4.8 | MIT OR Apache-2.0 | 954f335b8baf, 14435fbcd271 |
 | num-bigint | 0.5.1 | MIT OR Apache-2.0 | 954f335b8baf, 14435fbcd271 |
 | num-integer | 0.1.47 | MIT OR Apache-2.0 | 954f335b8baf, 14435fbcd271 |
 | num-traits | 0.2.19 | MIT OR Apache-2.0 | 954f335b8baf, 14435fbcd271 |
+| num_enum | 0.7.7 | BSD-3-Clause OR MIT OR Apache-2.0 | 30fefc3a7d6a |
+| num_enum_derive | 0.7.7 | BSD-3-Clause OR MIT OR Apache-2.0 | 30fefc3a7d6a |
 | object | 0.39.1 | Apache-2.0 OR MIT | 954f335b8baf, 3526044d67fd |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 | 954f335b8baf, 30fefc3a7d6a |
 | ordermap | 1.2.2 | Apache-2.0 OR MIT | 954f335b8baf, 4f2ac128e429 |
@@ -130,6 +136,7 @@ each crate's notices and separately bundled native code before the next release.
 | oxc_span | 0.152.0 | MIT | 5b0650b07830 |
 | oxc_str | 0.152.0 | MIT | 5b0650b07830 |
 | oxc_syntax | 0.152.0 | MIT | 5b0650b07830 |
+| page_size | 0.6.0 | MIT/Apache-2.0 | 14435fbcd271 |
 | parking_lot | 0.12.5 | MIT OR Apache-2.0 | 954f335b8baf, 8d1f81ea4e87 |
 | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 | 954f335b8baf, 8d1f81ea4e87 |
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 | 954f335b8baf, 7a8093fb4a93 |
@@ -144,6 +151,7 @@ each crate's notices and separately bundled native code before the next release.
 | pkg-config | 0.3.34 | MIT OR Apache-2.0 | 954f335b8baf, 84e1bbfebd74 |
 | potential_utf | 0.1.6 | Unicode-3.0 | cde87abe221f |
 | ppv-lite86 | 0.2.21 | MIT OR Apache-2.0 | f0a559a11420, b2a541f10560 |
+| proc-macro-crate | 3.5.0 | MIT OR Apache-2.0 | 30fefc3a7d6a |
 | proc-macro-utils | 0.10.0 | MIT OR Apache-2.0 | 1aafbb76ce1d, 8677855fa0b3 |
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a |
 | psm | 0.1.32 | MIT OR Apache-2.0 | 041f184d92c8, 5299390bd4b8 |
@@ -195,6 +203,9 @@ each crate's notices and separately bundled native code before the next release.
 | thiserror-impl | 2.0.21 | MIT OR Apache-2.0 | 85ad950cce87, 30fefc3a7d6a |
 | tinystr | 0.8.5 | Unicode-3.0 | cde87abe221f |
 | tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT | 283ea6cc2997, bccaa8b6c09f, 943f36fd309f |
+| toml_datetime | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | 4498464c2864 |
+| toml_edit | 0.25.22+spec-1.1.0 | MIT OR Apache-2.0 | 4498464c2864 |
+| toml_parser | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 | 4498464c2864 |
 | typenum | 1.20.1 | MIT OR Apache-2.0 | db11fec99467, 65dc2a869ff7, 87ebb37988ef |
 | unicode-general-category | 1.1.0 | Apache-2.0 | 6dc0e068dcf3 |
 | unicode-id-start | 1.5.0 | (MIT OR Apache-2.0) AND Unicode-3.0 | 85ad950cce87, 30fefc3a7d6a, 361d79129578 |
@@ -213,6 +224,7 @@ each crate's notices and separately bundled native code before the next release.
 | vsimd | 0.8.0 | MIT | 71674605ec4c |
 | windows-link | 0.2.1 | MIT OR Apache-2.0 | 783829b43aac, ff82c90f8494 |
 | windows-sys | 0.61.2 | MIT OR Apache-2.0 | 783829b43aac, ff82c90f8494 |
+| winnow | 1.0.5 | MIT | 8793aa4141de |
 | writeable | 0.6.4 | Unicode-3.0 | cde87abe221f |
 | yoke | 0.8.4 | Unicode-3.0 | cde87abe221f |
 | yoke-derive | 0.8.4 | Unicode-3.0 | cde87abe221f |

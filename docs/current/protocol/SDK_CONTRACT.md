@@ -281,7 +281,7 @@ The `observation` event listener also receives DomainStatusChanged and DomainSta
 
 The kernel storage hub indexes `(domain, virtual_path) → object_id → physical_path`. Physical files are flat unique-id files under `<project_root>/<domain>/<object_id>`; the domain directory tree is virtual and lives in the kernel index. Business domains only see the file object (`owner/virtual_path/size/file_type/physical_path/timestamps`) and the logical path — never `object_id`.
 
-See [C4 access](CLIENT_ABI.md#c4) for explicit staging and the temporary Python and Node hooks.
+See [C4 access](CLIENT_ABI.md#c4) for explicit staging and the temporary Python and Node hooks. Supervised processes can also use the experimental [native C4 view](../capabilities/native-c4.md). Only the temporary language hooks adopt on close. Native staging always requires explicit put.
 
 Rules:
 

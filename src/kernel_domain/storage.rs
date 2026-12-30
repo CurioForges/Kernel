@@ -40,10 +40,9 @@ impl KernelHandlers {
                         Some(json!({"error": "missing_staging_path"})),
                     );
                 };
-                let result = self
-                    .objects
-                    .lock()
-                    .put(source_domain, virtual_path, staging_path);
+                let result = crate::ObjectHub::put_for_generation(
+                    &self.objects, source_domain, invocation.generation, virtual_path, staging_path,
+                );
                 match result {
                     Ok(file) => return (ContractStatus::Completed, Some(file_object_json(&file))),
                     Err(error) => {

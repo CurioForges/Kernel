@@ -102,6 +102,7 @@ pub(crate) struct CutoverSessions<'a> {
 /// enforces three-level idempotency, intercepts invalid targets (`TargetInvalid`),
 /// routes 4-stage receipts, and dispatches storage messages.
 pub struct KernelRouter {
+    pub(crate) objects: Arc<Mutex<ObjectHub>>,
     /// Serialize delivery transitions and publication to caller/observer together.
     /// Dedicated pipe I/O runs outside this gate on supervisor pump threads.
     next_instance_id: AtomicU64,
@@ -145,7 +146,7 @@ impl KernelRouter {
         observer: Arc<KernelObserver>,
         storage: Arc<DomainStorageEngine>,
         logger: Arc<KernelLogHub>,
-        _object_hub: Arc<Mutex<ObjectHub>>,
+        objects: Arc<Mutex<ObjectHub>>,
     ) -> Self {
         logger.start_causal_worker();
         logger.handoff(ledger.take_recovery_facts());
@@ -166,6 +167,7 @@ impl KernelRouter {
             crate::services::outbox::start_system_delivery(Arc::clone(&stop_fanout));
 
         Self {
+            objects,
             next_instance_id: AtomicU64::new(1),
             domain_gates: RwLock::new(HashMap::new()),
             domains,

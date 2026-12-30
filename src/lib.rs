@@ -142,6 +142,12 @@ impl AtelierKernel {
     ) -> Result<Self, StorageError> {
         preflight::prerequisites(db_path, project_root.as_deref(), fixture_program)?;
         let kernel = Self::open_file_components(db_path, project_root.clone(), true)?;
+        if let Some(root) = std::env::var_os("ATELIER_C4_MOUNT_ROOT") {
+            kernel.object_hub.lock().enable_native(
+                Path::new(&root),
+                std::env::var("ATELIER_C4_MODE").ok().as_deref(),
+            )?;
+        }
         let db = kernel
             .ledger
             .database_path()

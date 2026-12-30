@@ -235,6 +235,7 @@ impl DomainSupervisorInner {
         domain_id: &str,
         spec: &DomainProcessSpec,
         diagnostics: &ProcessDiagnostics,
+        native: Option<&crate::services::objects::native::View>,
     ) -> Result<
         (
             Child,
@@ -259,6 +260,10 @@ impl DomainSupervisorInner {
                 .env_remove("ATELIER_PORT_BINDINGS")
                 .env_remove("ATELIER_MANAGED_READY")
                 .envs(&spec.env)
+                .env_remove("ATELIER_C4_MOUNT_ROOT")
+                .env_remove("ATELIER_C4_MODE")
+                .env_remove("ATELIER_C4_OBJECTS")
+                .env_remove("ATELIER_C4_STAGE")
                 .env_remove("ATELIER_IPC_READ_FD")
                 .env_remove("ATELIER_IPC_WRITE_FD")
                 .env_remove("ATELIER_IPC_HANDLE_MODE")
@@ -273,6 +278,10 @@ impl DomainSupervisorInner {
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+            if let Some(view) = native {
+                cmd.env("ATELIER_C4_OBJECTS", &view.objects)
+                    .env("ATELIER_C4_STAGE", &view.stage);
+            }
             if let Some(root) = self.files_root.as_ref() {
                 let domain_root = root.join(&spec.domain_id);
                 let _ = std::fs::create_dir_all(&domain_root);
@@ -388,8 +397,10 @@ impl DomainSupervisorInner {
                 .env
                 .insert("ATELIER_MANAGED_READY".into(), "1".into());
         }
+        let mut native = crate::services::objects::native::View::start(&self.router.objects, id)
+            .map_err(|source| SupervisorError::SpawnFailed { domain: id.into(), source })?;
         let (mut child, tree, in_listener, out_listener) =
-            self.spawn_child_endpoint(id, &child_spec, diagnostics)?;
+            self.spawn_child_endpoint(id, &child_spec, diagnostics, native.as_ref())?;
         let pid = child.id();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
@@ -403,6 +414,10 @@ impl DomainSupervisorInner {
         };
         diagnostics.bind(pid, generation);
         let mut process = ManagedProcess::new(generation, pid, child, tree, diagnostics.clone(), sender, bindings);
+        if let Some(view) = &mut native {
+            view.bind(generation);
+        }
+        process.native_files = native;
         let result = (|| -> std::io::Result<()> {
             #[cfg(unix)]
             {
