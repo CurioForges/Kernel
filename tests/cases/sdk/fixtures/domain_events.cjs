@@ -23,7 +23,8 @@ app.onDomainEvent(async (event) => {
 app.handler("fixture", async ({ data }) => {
   if (data.op === "subscribe") return app.subscribeDomainEvents();
   if (data.op === "unsubscribe") return app.unsubscribeDomainEvents();
-  if (data.op === "fault") process.exit(23);
+  // Simulate a crash without waiting for the running native call to drain.
+  if (data.op === "fault") process.kill(process.pid, "SIGKILL");
   return { mode };
 }, {
   purpose: "Exercise the SDK in an isolated managed process",

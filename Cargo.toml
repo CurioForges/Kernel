@@ -16,14 +16,9 @@ name = "atelier-kernel"
 path = "src/main.rs"
 
 [dependencies]
-atelier-sdk = { path = "sdk/rust" }
+atelier-client = { path = "client" }
 dunce = "1"
-flate2 = "1"
-semver = "1"
-tar = "0.4"
 tempfile = "3"
-toml = "0.9"
-zip = { version = "4", default-features = false, features = ["deflate"] }
 base64 = "0.22.1"
 hmac = "0.12.1"
 sha2 = "0.10.9"
@@ -58,3 +53,8 @@ shared_memory = "0.12.4"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Memory", "Win32_System_SystemInformation"] }
+
+
+[workspace]
+members = ["client"]
+default-members = [".", "client"]

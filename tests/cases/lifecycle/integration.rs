@@ -12,7 +12,7 @@ fn python_cmd() -> &'static str {
     if cfg!(windows) { "python" } else { "python3" }
 }
 
-const PY_IPC_PREAMBLE: &str = concat!(include_str!("../../../sdk/python/atelier_sdk/_ipc.py"), r#"
+const PY_IPC_PREAMBLE: &str = concat!(include_str!("../../../tests/ffi/raw_frames.py"), r#"
 import json, os, socket, sys, time
 
 def fixture_handler(name, *types):

@@ -4,5 +4,5 @@
 mod python;
 #[path = "cases/sdk/node.rs"]
 mod node;
-#[path = "cases/sdk/sdk_cli.rs"]
-mod sdk_cli;
+#[path = "cases/sdk/native.rs"]
+mod native;

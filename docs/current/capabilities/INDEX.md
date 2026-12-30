@@ -27,4 +27,4 @@
 
 ## 使用和边界
 
-[事实生产者权威](../architecture/CONSTITUTION.md#producer-authority) · [三语言 API 对照](../protocol/SDK_CONTRACT.md#api-semantics-and-naming-python-nodejs-and-rust) · [Python](../sdk/python.md) · [Node.js](../sdk/nodejs.md) · [Rust](../sdk/rust.md) · [控制面](../operations/control-plane.md) · [CLI](../operations/cli.md) · [回压](outbox-overflow.md) · [进程诊断](process-diagnostics.md)
+[事实生产者权威](../architecture/CONSTITUTION.md#producer-authority) · [客户端 ABI](../protocol/CLIENT_ABI.md) · [控制面](../operations/control-plane.md) · [CLI](../operations/cli.md) · [回压](outbox-overflow.md) · [进程诊断](process-diagnostics.md)

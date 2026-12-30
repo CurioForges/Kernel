@@ -1,7 +1,7 @@
 //! Encoded packets keep typed metadata separate from business values. A local
 //! consumer may take an already parsed request directly from the memory queue.
 use super::protocol::{DomainToKernelFrame, KernelToDomainFrame as Frame};
-use atelier_sdk::wire;
+use atelier_client::wire;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{io, sync::Arc};

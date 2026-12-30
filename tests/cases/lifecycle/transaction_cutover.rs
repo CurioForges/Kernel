@@ -62,7 +62,7 @@ fn specs(name: &str, tag: &str, ports: &[SocketAddr]) -> DomainProcessSpec {
         "domain_id":name,
         "command":if cfg!(windows) {"python"} else {"python3"},
         "args":["-c", SDK, name, tag],
-        "env":{"PYTHONPATH":root.join("sdk/python")},
+        "env":{"PYTHONPATH":root.join("tests/ffi/python")},
         "auto_restart":false,
         "ports":ports,
     }))

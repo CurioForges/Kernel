@@ -18,24 +18,11 @@ Omit `before_id` (or use null) for the newest page. It must otherwise be a posit
 
 `total` remains the number of records returned in this page, not the database total. If `has_more` is true, pass `next_before_id` unchanged to read older records. Records are ordered by decreasing database ID. A limit+1 lookahead identifies the last page without a COUNT scan or OFFSET. Concurrent appends cannot duplicate rows in older pages; after a host restart, the same database IDs remain usable.
 
-## SDK
+## 客户端
 
-```python
-page = await domain.query_logs(limit=200)
-while page['has_more']:
-    page = await domain.query_logs(limit=200, before_id=page['next_before_id'])
-```
+向 `atelier_logger` 传入 `QueryLogs` 和 `{"params":{"limit":200}}`。读取 `ok` 中的页。若 `has_more` 为真，把该页的 `next_before_id` 作为下一次查询的 `params.before_id`。
 
-```javascript
-let page = await domain.queryLogs({ limit: 200 });
-while (page.has_more) {
-  page = await domain.queryLogs({ before_id: page.next_before_id, limit: 200 });
-}
-```
-
-两个 SDK 都只有 `query_logs` / `queryLogs`，没有 `logger.query_logs_async` 这类门面，也没有 `queryLogsAsync`。
-
-**参数名必须用内核字段名（snake_case）**：`before_id`、`limit`、`since_ts`、`level`、`layer`、`component`、`phase`、`domain_id`、`operation_id`。SDK 把 params 原样转给内核，不做 camelCase 转换 —— 传 `beforeId` 会被内核当成未知字段**静默忽略**，返回的是最新一页而不是游标页。`queryObserver` 的 `message_id` / `source_domain` 同理。
+**参数名必须用内核字段名（snake_case）**：`before_id`、`limit`、`since_ts`、`level`、`layer`、`component`、`phase`、`domain_id`、`operation_id`。SDK 把 params 原样转给内核，不做 camelCase 转换 —— 传 `beforeId` 会被内核当成未知字段**静默忽略**，返回的是最新一页而不是游标页。`query_observer` 的 `message_id` / `source_domain` 同理。
 
 返回值就是内核响应的 `data`：`{logs, total, has_more, next_before_id}`。
 

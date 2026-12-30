@@ -11,7 +11,7 @@ on:
       - 'rust-toolchain*'
       - '.cargo/**'
       - 'src/**'
-      - 'sdk/**'
+      - 'client/**'
       - 'tests/**'
       - 'domains/**'
       - 'scripts/smoke_runtime.py'
@@ -44,4 +44,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-bin: 'false'
+      - run: npm install --no-save --ignore-scripts koffi@2.16.4
+      - run: cargo build --locked -p atelier-client
       - run: cargo test --locked

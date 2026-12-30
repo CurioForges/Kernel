@@ -50,7 +50,7 @@ asyncio.run(domain.run_async(on_start=start))
     let mut spec = atelier_kernel::DomainProcessSpec::new("fixture", "python3", vec!["domain.py".into()]);
     spec.working_dir = Some(dir.to_string_lossy().into_owned());
     spec.auto_restart = false;
-    spec.env.insert("PYTHONPATH".into(), format!("{}/sdk/python", env!("CARGO_MANIFEST_DIR")));
+    spec.env.insert("PYTHONPATH".into(), format!("{}/tests/ffi/python", env!("CARGO_MANIFEST_DIR")));
     fixture.spawn_process_domain(spec).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while !fixture.router().active_routes().iter().any(|route| route == "fixture.probe") {
@@ -65,7 +65,7 @@ asyncio.run(domain.run_async(on_start=start))
             .args(args)
             .env(
                 "PYTHONPATH",
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python"),
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ffi/python"),
             )
             .output()
             .unwrap();
@@ -139,7 +139,7 @@ fn legacy_process_receives_registration_error_and_cannot_publish_routes() {
     let dir = std::env::temp_dir().join(format!("legacy-registration-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let receipt_path = dir.join("receipt.json");
-    let script = concat!(include_str!("../../../sdk/python/atelier_sdk/_ipc.py"), r#"
+    let script = concat!(include_str!("../../../tests/ffi/raw_frames.py"), r#"
 import json, os, socket, sys
 from pathlib import Path
 

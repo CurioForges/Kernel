@@ -47,12 +47,12 @@ fn business_read_fault_endpoint_fixture() {
         std::env::var("ATELIER_IPC_IN").unwrap(),
     )
     .unwrap();
-    atelier_sdk::wire::Parts::encode(json!({"frame_type":"send","seq":1,"targets":["kernel.registry"],
+    atelier_client::wire::Parts::encode(json!({"frame_type":"send","seq":1,"targets":["kernel.registry"],
             "message_type":"RegisterHandlers","params":{
                 "handlers":[crate::handler_fixture::handler("run", &["Durable", "Volatile"])]
             },"data":{}})
     ).unwrap().write(&mut output).unwrap();
-    atelier_sdk::wire::Parts::encode(json!({"frame_type":"ready"})).unwrap().write(&mut output).unwrap();
+    atelier_client::wire::Parts::encode(json!({"frame_type":"ready"})).unwrap().write(&mut output).unwrap();
     output.flush().unwrap();
     std::thread::sleep(Duration::from_secs(60));
 }
@@ -143,7 +143,7 @@ fn business_read_fault_ends_only_the_affected_real_transport() {
     }));
     let mut input = input;
     loop {
-        match atelier_sdk::wire::read(&mut input) {
+        match atelier_client::wire::read(&mut input) {
             Ok(Some(parts)) => assert!(!matches!(
                 serde_json::from_value::<Frame>(parts.decode().unwrap()).unwrap(), Frame::Deliver(_)
             )),
@@ -170,7 +170,7 @@ fn slow_domain(k: &AtelierKernel, id: &str, message_type: &str, endpoint_file: O
         "message_type":"RegisterHandlers","params":{"handlers":[crate::handler_fixture::handler("run", &[message_type])]},"data":{}}),
     )
     .unwrap();
-    let script = concat!(include_str!("../../../sdk/python/atelier_sdk/_ipc.py"), r#"
+    let script = concat!(include_str!("../../../tests/ffi/raw_frames.py"), r#"
 import os,sys,socket,time
 from pathlib import Path
 s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ['ATELIER_IPC_OUT'])
@@ -518,7 +518,7 @@ fn actual_host_restart_preserves_failure_record_without_replaying_old_generation
         let fresh = sender.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));
         let mut receive = receive;
         let first = loop {
-            let parts = atelier_sdk::wire::read(&mut receive).unwrap().unwrap();
+            let parts = atelier_client::wire::read(&mut receive).unwrap().unwrap();
             if let Frame::Deliver(delivery) = serde_json::from_value(parts.decode().unwrap()).unwrap() {
                 break delivery.message_id;
             }

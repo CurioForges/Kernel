@@ -11,8 +11,8 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 #[path = "storage_association_recovery.rs"]
 mod storage_association_recovery;
 const FIXTURE: &str = r#"
-import asyncio, json, pathlib, sys
-from atelier_sdk import AtelierDomain, DomainExecutionFailed
+import asyncio, contextvars, json, pathlib, sys
+from atelier_sdk import AtelierDomain, DomainExecutionFailed, DomainRequestError
 
 domain = AtelierDomain("probe")
 
@@ -60,28 +60,33 @@ if "stream" in sys.argv:
 async def run_probe():
     while not pathlib.Path("invoke.ready").exists():
         await asyncio.sleep(0.01)
-    receipts = {}
-    domain.on_receipt(lambda frame: receipts.update({frame["message_id"]: frame}))
+    receipts = asyncio.Queue()
+    domain.on_receipt(receipts.put_nowait)
     results = []
     for target, data in (
         ("probe.echo", {"key": "值"}),
         ("probe.echo", {"fail": True}),
         ("probe.missing", {}),
     ):
-        message_id = await domain.send(target, "Probe", {"origin": 42}, data, timeout=5)
         try:
-            await domain.wait_result(message_id, timeout=5)
-        except Exception:
-            if message_id not in receipts:
-                raise
-        results.append(receipts[message_id])
+            message_id = (await domain.request(target, "Probe", {"origin": 42}, data, timeout=5))["message_id"]
+        except DomainRequestError as error:
+            message_id = error.message_id
+        async with asyncio.timeout(5):
+            while True:
+                receipt = await receipts.get()
+                assert receipt["message_id"] == message_id
+                if receipt["status"] not in ("sent", "received", "started"):
+                    results.append(receipt)
+                    break
     result = pathlib.Path(sys.argv[1])
     temporary = result.with_suffix(".tmp")
     temporary.write_text(json.dumps(results), encoding="utf-8")
     temporary.replace(result)
 
 async def ready():
-    asyncio.create_task(run_probe())
+    # This independent caller outlives the borrowed startup scope.
+    asyncio.create_task(run_probe(), context=contextvars.Context())
 
 asyncio.run(domain.run_async(on_start=ready))
 "#;
@@ -104,7 +109,7 @@ impl Host {
                 "args": args,
                 "auto_restart": false,
                 "env": {
-                    "PYTHONPATH": Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python")
+                    "PYTHONPATH": Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ffi/python")
                 }
         });
         let pipe = format!("invoke-{}", uuid::Uuid::new_v4().simple());

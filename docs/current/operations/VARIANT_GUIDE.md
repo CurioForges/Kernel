@@ -2,7 +2,7 @@
 
 Windows 无界面内核为宿主提供 `Local\\AtelierKernelShutdown-<PID>` 命名事件。启动器发送该事件后，内核退出主循环并执行已有的 Supervisor 关闭和进程回收；这会中断仍在执行的任务。停止完成以内核进程实际退出为准。该入口是宿主管理接口，不改变域消息或 SDK。
 
-本文档面向**变体组装者**与**业务域开发者**，说明如何直接使用 **Atelier Kernel 预编译运行包** 与 **多语言 Domain SDK 安装包** 构建新的产品变体，**使用 Python/Node.js 域无需安装 Rust 编译环境，也无需修改内核源码**；开发 Rust 域需要 Cargo，运行编译后的域不需要工具链。
+本文档面向**变体组装者**与**业务域开发者**，说明如何直接使用 **Atelier Kernel 预编译运行包** 与 [统一客户端](../protocol/CLIENT_ABI.md) 构建新的产品变体，**使用 Python/Node.js 域无需安装 Rust 编译环境，也无需修改内核源码**；开发 Rust 域需要 Cargo，运行编译后的域不需要工具链。
 
 ---
 
@@ -13,12 +13,12 @@ Windows 无界面内核为宿主提供 `Local\\AtelierKernelShutdown-<PID>` 命�
 ```text
 atelier-kernel-runtime-<os>-<arch>/
 ├── atelier-kernel                        # 1. 预编译 Rust 微内核可执行程序（Windows 下为 atelier-kernel.exe）
+├── atelier_client.dll                    # 2. Windows 客户端（另附 atelier_client.dll.lib），Linux 为 libatelier_client.so，macOS 为 libatelier_client.dylib
 ├── README.md                             # 3. 内核介绍与最高准则
-├── docs/                                 # 4. 宪法、架构、能力与 SDK 文档（入口 docs/INDEX.md），含 kernel.svg 图标
-└── sdk/
-    ├── atelier_sdk-<version>-py3-none-any.whl # 5. Python 域官方 SDK 安装包 (Wheel)
-    ├── atelier-sdk-<version>.tgz              # Node.js SDK (NPM Tarball)
-    └── atelier-sdk-<version>.crate            # Rust SDK (Cargo source)
+├── docs/                                 # 4. 宪法、架构、能力与 客户端文档（入口 docs/INDEX.md），含 kernel.svg 图标
+├── include/                              # atelier.h
+├── c4/                                   # 过渡期文件拦截
+└── domains/                              # 示例
 ```
 
 ---
@@ -38,22 +38,15 @@ atelier-kernel-runtime-<os>-<arch>/
 my-product-variant/
 ├── sample_py.json            # 可传给 control attach 的单域规格
 └── domains/
+    ├── demo.py               # 示例 ctypes 声明与 JSON 转换
     └── sample_domain.py      # 示例业务域脚本
 ```
 
 ---
 
-### 第 2 步：安装 Domain SDK 并编写业务域
+### 第 2 步：接入客户端
 
-#### 方式 A：开发 Python 业务域
-
-使用与内核同版本的 wheel。先按 [Python SDK](../sdk/python.md#安装) 安装，再用 [两域示例](../examples/README.md#run-a-two-domain-application) 运行真实处理器直调与跨域转发，示例已给出所需的两个域和所需的单域规格。
-
-#### 方式 B：开发 Node.js / TypeScript 业务域
-
-使用与内核同版本的 tgz。安装方式和带显式契约的最小处理器见 [Node.js SDK](../sdk/nodejs.md)。
-
-使用 Rust 时按 [Rust SDK](../sdk/rust.md) 安装同版本 crate，编译域并把可执行文件设为启动配置中的 `command`。三语言差异见 [API 对照](../protocol/SDK_CONTRACT.md#api-semantics-and-naming-python-nodejs-and-rust)。
+同目录动态库名为 `atelier_client.dll`、`libatelier_client.so` 或 `libatelier_client.dylib`。示例规格已指向生成它的内核旁的客户端。按 [C ABI](../protocol/CLIENT_ABI.md) 的 `atelier_handler` 注册契约和回调，再调用 `atelier_run`。Python、Node、C、Go 与 Rust 都使用同一套函数。
 
 ### 第 3 步：启动实例并装配域
 
@@ -109,12 +102,12 @@ CLI 等待内核的终态回执并将其以 JSON 写入标准输出。`completed
 
 内核为每个域自动创建独立的 SQLite 表 `store_<domain_id>`，遵循**“写严格隔离、读可跨表”**原则：
 
-| 操作 | `message_type` | SDK 方法（Python / Node.js） | 权限规则 |
+| 操作 | `message_type` | ABI 操作 | 权限规则 |
 | :--- | :--- | :--- | :--- |
-| **新增/覆盖** | `StorageInsert` | `storage_insert` / `storageInsert` | **仅限本域表**（传入其他 `domain` 参数将被拒绝并返回 `ExecutionFailed`） |
-| **局部/全量更新** | `StorageUpdate` | `storage_update` / `storageUpdate` | **仅限本域表**（默认 `patch: true` 递归合并内层 `data` JSON，支持业务结构无感演进） |
-| **删除** | `StorageDelete` | `storage_delete` / `storageDelete` | **仅限本域表**（按 `record_id` 或 `category` 删除） |
-| **查询** | `StorageQuery` | `storage_query` / `storageQuery` | **可查本域或跨域只读**：不传 `domain` 时查本域表；传 `domain="order"` 时只读查询 `store_order` 表 |
+| **新增/覆盖** | `StorageInsert` | `storage_insert` | **仅限本域表**（传入其他 `domain` 参数将被拒绝并返回 `ExecutionFailed`） |
+| **局部/全量更新** | `StorageUpdate` | `storage_update` | **仅限本域表**（默认 `patch: true` 递归合并内层 `data` JSON，支持业务结构无感演进） |
+| **删除** | `StorageDelete` | `storage_delete` | **仅限本域表**（按 `record_id` 或 `category` 删除） |
+| **查询** | `StorageQuery` | `storage_query` | **可查本域或跨域只读**：不传 `domain` 时查本域表；传 `domain="order"` 时只读查询 `store_order` 表 |
 
 ---
 
@@ -146,7 +139,7 @@ Atelier Kernel 内建了与 `atelier-core` 一脉相承的黑匣子日志基础�
 环境键不能是空字符串、不能含 `=` 或 NUL；值不能含 NUL；仅大小写不同的键同时出现会被拒绝。
 JSON 的 `env` 必须是字符串到字符串映射，不能用 null、数组或数值代替。
 运行态摘要显示真实 command/args，不返回 env 值；不要从该摘要重建完整 spec。
-监督接口参见 [三语言 SDK 对照](../protocol/SDK_CONTRACT.md#api-semantics-and-naming-python-nodejs-and-rust)，不要把 SDK 方法和控制面操作名混用。
+监督接口参见 [客户端操作](../protocol/SDK_CONTRACT.md#client-operations)，不要把 SDK 方法和控制面操作名混用。
 
 ### 1. 三大出口（Three Sinks）
 
@@ -167,67 +160,30 @@ Python/Node 的常用日志方法：`logger.debug` / `info` / `warn` / `error`�
 | **控制台刷屏过滤** | `logger.debug(msg, console_only=True)` | **仅终端控制台** | 引擎心跳与高频调试，既不入库也不推送。 |
 | **子进程裸输出兜底** | 域内第三方库裸 `print` 或未捕获 tracebacks | 控制台 + 实时订阅 + `hub_logs` | 内核 supervisor 异步文本泵自动截获 `stderr`，标记为 `layer: "SUBPROC"` 并统一接管。 |
 
-### 3. 多语言使用示例
+### 3. 结构化日志
 
-#### Python 域示例：
-```python
-# 1. 结构化起止配对
-domain.logger.info(f"开始生成订单 {order_id}", phase="start")
-
-# 2. 事实日志
-domain.logger.info("订单数据已落库", order_id=order_id)
-
-# 3. 临时进度条（高频更新，实时订阅可消费，不写入 hub_logs）
-domain.logger.info("正在下载模型分片 1/2", ephemeral=True, key=f"dl_{order_id}", frac=0.50)
-domain.logger.info("分片下载完成", ephemeral=True, key=f"dl_{order_id}", frac=1.00, done=True)
-
-# 4. 显式失败终态（让 UI 区分"没跑完"和"失败了"）
-domain.logger.info("模型加载失败", ephemeral=True, key=f"dl_{order_id}", state="failed")
-
-# 5. 起止完成配对
-domain.logger.info(f"订单 {order_id} 处理完成", phase="finish")
-```
-
-#### Node.js 域示例：
-```javascript
-// 1. 结构化起止配对
-domain.logger.info(`开始扣减库存 ${sku}`, { phase: "start" });
-
-// 2. 事实日志
-domain.logger.info(`扣减成功，剩余库存: ${remaining}`);
-
-// 3. 临时进度条
-domain.logger.info("任务计算中", { ephemeral: true, key: `calc_${sku}`, frac: 0.75 });
-domain.logger.info("计算完毕", { ephemeral: true, key: `calc_${sku}`, frac: 1.0, done: true });
-
-// 4. 起止完成配对
-domain.logger.info(`库存 ${sku} 扣减完毕`, { phase: "finish" });
-```
-
----
+处理器用当前回调的 `scope` 调用 `atelier_log(scope, "info", "处理中", fields)`。例如 `fields` 为 `{"ephemeral":true,"key":"import","frac":0.5}`。结束时在 `fields` 中设置 `done:true`，失败可写 `state:"failed"`。
 
 ## 六、如何触发自动化构建与发布
 
-在仓库根目录执行 `./scripts/build_dist.sh` 可本地构建发布包，输出至 `dist/sdk/` 和 `dist/kernel-runtime/`。正式版本的触发条件、产物和校验见 [GitHub 分发](GITHUB_DISTRIBUTION.md)。Gitea 是版本权威；GitHub 不递增版本或创建标签。
+在仓库根目录执行 `./scripts/build_dist.sh` 可本地构建发布包，输出至 `dist/packages/` 和平台暂存目录。正式版本的触发条件、产物和校验见 [GitHub 分发](GITHUB_DISTRIBUTION.md)。Gitea 是版本权威；GitHub 不递增版本或创建标签。
 
 # 异常退出与自动重启
 
 `auto_restart` 默认启用，`max_restarts` 默认 10（`null` 表示不限），`restart_delay_ms` 默认固定 500 ms。进程存活超过五秒后再退出会清零连续重启计数；自动拉起失败会记录故障并在预算允许时再次尝试。显式停止后不会被自动拉起，需显式启动。进程重新注册只是恢复可用，不重放旧业务消息；见[宪法的故障收敛](../architecture/CONSTITUTION.md#核心可靠性重实现的内部边界)。
 
-# Async SDK contract
+# 异步调用契约
 
-公开方法和语言差异以 [三语言 API 对照](../protocol/SDK_CONTRACT.md#api-semantics-and-naming-python-nodejs-and-rust) 为准。`request` 成功时返回一个目标的完整 `completed` 回执，直接使用其中的 `data`；受理、收到及开始执行均是非终态。
+公开方法和语言差异以 [客户端操作](../protocol/SDK_CONTRACT.md#client-operations) 为准。`request` 成功时返回一个目标的完整 `completed` 回执，直接使用其中的 `data`；受理、收到及开始执行均是非终态。
 
 `transport_closed` 只表示 SDK 观察到本地传输断开并结束等待。没有收到权威回执时，不能据此证明内核已记录终态，也不能证明远端未产生副作用。按 [本地等待与内核终态](../protocol/SDK_CONTRACT.md#local-transport-safeguards) 和 [消息身份与重启语义](../protocol/MESSAGE_IDENTITY.md) 判断，不盲目重发。
 
 # Waiting by ID
 
-需要在一次本地等待超时后继续读取同一个结果时，按 [SDK 的发送、等待与结果所有权](../protocol/SDK_CONTRACT.md#api-semantics-and-naming-python-nodejs-and-rust) 选用接口。不要因超时换一个操作身份重发。
+需要在一次本地等待超时后继续读取同一个结果时，按 [SDK 的发送、等待与结果所有权](../protocol/SDK_CONTRACT.md#client-operations) 选用接口。不要因超时换一个操作身份重发。
 
 ### 滚动更新复用已提交规格
 
 显式规格用于本次候选，省略规格则复用上次提交结果。普通候选失败保留旧规格和健康旧代际。
 
 域端口托管配置与SDK启动示例见 [端口绑定](../capabilities/port-bindings.md)。公开端口只在启动配置的ports绑定中声明，域使用SDK分配的内部端点。
-
-Rust 域：解压 .crate，用 Cargo path 依赖引用，编译业务域，并将可执行文件配置为 command。详见 [Rust SDK](../sdk/rust.md)。

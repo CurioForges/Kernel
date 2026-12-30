@@ -66,23 +66,17 @@ def src_text():
 SRC = src_text()
 CLI_SRC = "\n".join(
     read(os.path.join(ROOT, "src", file))
-    for file in ("main.rs", "discovery_cli.rs", "sdk_cli.rs")
+    for file in ("main.rs", "discovery_cli.rs")
 )
-SDK_PY = read(os.path.join(ROOT, "sdk", "python", "atelier_sdk", "__init__.py"))
-SDK_JS = read(os.path.join(ROOT, "sdk", "nodejs", "index.js"))
-
-sdk_members = set(re.findall(r"^\s*(?:async )?def ([A-Za-z_]\w*)", SDK_PY, re.M))
-sdk_members |= set(re.findall(r"^\s*@property\s*\n\s*def ([A-Za-z_]\w*)", SDK_PY, re.M))
-sdk_members |= set(re.findall(r"self\.([a-z_]\w*) =", SDK_PY))
-sdk_members |= set(re.findall(r"^\s+(?:async\s+)?(?:get\s+)?([A-Za-z_]\w*)\s*\(", SDK_JS, re.M))
-sdk_members |= set(re.findall(r"this\.([A-Za-z_]\w*) =", SDK_JS))
-for module in ("lib.rs", "facilities.rs"):
-    rust = read(os.path.join(ROOT, "sdk", "rust", "src", module))
-    sdk_members |= set(re.findall(r"^\s*pub (?:async )?fn ([A-Za-z_]\w*)", rust, re.M))
-sdk_members |= {"mjs", "js", "py", "json", "rs"}
-
+ABI = read(os.path.join(ROOT, "client", "src", "abi.rs"))
+DIRECT = read(os.path.join(ROOT, "client", "src", "abi", "direct.rs"))
+HEADER = read(os.path.join(ROOT, "client", "include", "atelier.h"))
+ABI_GUIDE = read(os.path.join(CURRENT_DOCS, "protocol", "CLIENT_ABI.md"))
+sdk_members = set(re.findall(r'^\s+"([a-z_]+)" (?:=>|\|)', ABI, re.M))
+sdk_members.update(re.findall(r'\| "([a-z_]+)" =>', ABI))
+sdk_members |= {"mjs", "js", "py", "json", "rs", "handler"}
 kernel_targets = set(re.findall(r'"(kernel\.[a-z_.]+)"', SRC))
-env_names = set(re.findall(r'"(ATELIER_[A-Z0-9_]+)"', SRC))
+env_names = set(re.findall(r'"(ATELIER_[A-Z0-9_]+)"', SRC + read(os.path.join(ROOT, "client", "build.rs"))))
 cli_flags = set(re.findall(r'"(--[a-z][a-z-]*)"', CLI_SRC))
 
 NEGATIVE = ("没有", "已移除", "旧版", "不再", "does not", "已删除", "不是", "无 ")
@@ -91,7 +85,7 @@ NEGATIVE = ("没有", "已移除", "旧版", "不再", "does not", "已删除", 
 LINK = re.compile(r"\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 SUSPECT = re.compile(r"\]\(\(")
 
-# ── 规则 2：文档里的 domain.<member> 必须在某个 SDK 里存在 ───────────────────
+# ── 规则 2：文档里的 domain.<member> 必须在原生客户端 里存在 ───────────────────
 MENTION = re.compile(r"\bdomain\.([A-Za-z_]\w*)")
 
 # ── 规则 3：kernel.<target> 必须是协议里定义的内置目标 ───────────────────────
@@ -162,68 +156,30 @@ for path in walk_md():
             if name not in env_names:
                 fail("env-var", where, name)
 
-# ── 规则 7：两语言 SDK 能力表必须逐项对应 ────────────────────────────────────
-def capability_rows(path):
-    rows = []
-    for line in read(path).splitlines():
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if len(cells) >= 3 and cells[0].isdigit():
-            rows.append(cells[1])
-    return rows
+# Check all exported entry points and commands against the public reference.
+exports = set(re.findall(r"fn (atelier_\w+)\(", ABI + DIRECT))
+declared = set(re.findall(r"(atelier_\w+)\(", HEADER))
+if not exports or exports != declared:
+    fail("abi", "client/include/atelier.h", str(exports ^ declared))
+for name in sorted(exports | (sdk_members - {"mjs", "js", "py", "json", "rs", "handler"})):
+    count("abi")
+    if "`" + name + "`" not in ABI_GUIDE and "`" + name + "(" not in ABI_GUIDE:
+        fail("abi", "protocol/CLIENT_ABI.md", name)
 
-
-PY_DOC = os.path.join(CURRENT_DOCS, "sdk", "python.md")
-JS_DOC = os.path.join(CURRENT_DOCS, "sdk", "nodejs.md")
-if not (os.path.isfile(PY_DOC) and os.path.isfile(JS_DOC)):
-    fail("sdk-table", rel(CURRENT_DOCS), "missing Python or Node.js SDK guide")
-else:
-    py_rows, js_rows = capability_rows(PY_DOC), capability_rows(JS_DOC)
-    count("sdk-table", len(py_rows))
-    if py_rows != js_rows:
-        fail("sdk-table", "docs/sdk/{python,nodejs}.md",
-             "%s vs %s" % (py_rows, js_rows))
-
-# ── 规则 8：发布包目录树必须与本地打包脚本一致 ──────────────────────────────
-GUIDE = os.path.join(CURRENT_DOCS, "operations", "VARIANT_GUIDE.md")
-SCRIPT = os.path.join(ROOT, "scripts", "build_dist.sh")
-if not (os.path.isfile(GUIDE) and os.path.isfile(SCRIPT)):
-    fail("release-layout", rel(GUIDE), "missing guide or packaging script")
-else:
-    blocks, current, in_block = [], [], False
-    for line in read(GUIDE).splitlines():
-        if line.strip().startswith("```"):
-            if in_block:
-                blocks.append(current)
-                current = []
-            in_block = not in_block
-            continue
-        if in_block:
-            current.append(line)
-    bundle = next((b for b in blocks if any("atelier-kernel-runtime" in l for l in b)), None)
-    script_text = read(SCRIPT)
-    produced = set(re.findall(r'\$\{RUNTIME_OUT\}/([A-Za-z0-9_.*-]+)', script_text))
-    produced |= {"atelier-kernel", "README.md"}
-    if bundle:
-        for line in bundle:
-            # 行尾可能没有注释、直接换行（如 `└── sdk/`），所以不能用 `\s` 收尾。
-            m = re.search(r"^(\s*)[├└]──\s+([A-Za-z0-9_.<>-]+/?)(?=\s|$)", line)
-            if not m:
-                continue
-            indent = len(m.group(1))
-            entry = m.group(2).rstrip("/")
-            count("release-layout")
-            if indent > 0:
-                # 嵌套项（sdk/ 下的 whl / tgz）只要求父级是 sdk，名字不参与比对
-                continue
-            if entry == "sdk" or entry.endswith((".whl", ".tgz")):
-                if not any(p.startswith("sdk") for p in produced):
-                    fail("release-layout", rel(GUIDE), "sdk/ 未由打包脚本产出")
-            elif entry not in produced:
-                fail("release-layout", rel(GUIDE), entry)
+# The archive builder is shared by local, GitHub and Gitea builds.
+builder = read(os.path.join(ROOT, "ci", "github_distribution.py"))
+layout = read(os.path.join(CURRENT_DOCS, "operations", "VARIANT_GUIDE.md")).split("```text", 1)[-1].split("```", 1)[0]
+for entry in ("atelier-kernel", "include", "domains", "c4", "docs", "atelier_client.dll",
+              "libatelier_client.dylib", "libatelier_client.so"):
+    count("release-layout")
+    if '"' + entry + '"' not in builder:
+        fail("release-layout", "ci/github_distribution.py", entry)
+    if entry not in layout:
+        fail("release-layout", "operations/VARIANT_GUIDE.md", entry)
 
 # ── 输出 ────────────────────────────────────────────────────────────────────
 ORDER = ("link", "link-syntax", "sdk-member", "kernel-target", "env-var", "src-path",
-         "cli-flag", "sdk-table", "release-layout", "skipped-negative-lines")
+         "cli-flag", "abi", "release-layout", "skipped-negative-lines")
 
 if problems:
     print("文档漂移 %d 处：" % len(problems))

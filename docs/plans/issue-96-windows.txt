@@ -1,0 +1,461 @@
+=== build-last.log ===
+SHA256 9518ba1da2f232a52c17627e1c739ee49eee01e0601886b381c69a62b44502b0
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 52.56s
+
+=== release-final.log ===
+SHA256 1340ab068bacbefd9135d31daf7c76a21ffaa0f69163647740a4471cac6298c0
+    Finished `release` profile [optimized] target(s) in 1m 01s
+
+=== windows-last.log ===
+SHA256 8c6586d7db1043f88bed8665c88edd9dbd4339134776c4487cad0143860b089b
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.39s
+test abi::distributed_header_matches_exports ... ok
+test tests::eof_fails_pending_and_rejects_new_send ... ok
+test tests::closing_after_initial_receipt_preserves_the_confirmed_identity ... ok
+test tests::malformed_unknown_and_duplicate_terminal_do_not_corrupt_result ... ok
+test tests::canceled_wait_does_not_consume_or_resubmit ... ok
+test tests::multi_target_terminal_errors_and_dedup ... ok
+test tests::blocked_writer_has_bounded_queue_and_shutdown_wakes_all ... ok
+test tests::events_have_no_receipts ... ok
+test tests::partial_payload_at_eof_never_dispatches ... ok
+test tests::request_and_nested_handler ... ok
+test tests::orphan_and_late_receipt ... ok
+test tests::storage_association_query_omits_an_unspecified_group ... ok
+test tests::unexpected_version_closes_pending_transport ... ok
+test wire::tests::segmented_unicode_control_and_back_to_back ... ok
+test wire::tests::wrong_version_impossible_or_incomplete_lengths ... ok
+test tests::many_concurrent_large_frames_keep_correlation ... ok
+test tests::request_timeout_releases_result_but_wait_timeout_does_not ... ok
+test tests::orphans_survive_old_limit_and_release_on_receipts_and_shutdown ... ok
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+test core::nucleus::tests::i1_terminal_removes_the_active_row ... ok
+test core::nucleus::tests::i2_monotonic_terminal_once ... ok
+test core::nucleus::tests::unknown_sequence_below_high_water_is_stale ... ok
+test frontend::control::tests::detach_response_reports_cleanup_incomplete_as_failure ... ok
+test diag::process_diagnostics::tests::first_fault_is_retained_and_repeated_stage_is_bounded ... ok
+test core::nucleus::tests::i3_ephemeral_identity_is_resident_until_terminal ... ok
+test handler_discovery::builtin::tests::catalog_examples_are_valid_descriptions_without_executing_messages ... ok
+test handler_discovery::builtin::tests::native_handler_contracts_compile_with_the_ordinary_compiler ... ok
+test diag::process_diagnostics::tests::child_exit_code_is_preserved ... ok
+test kernel_domain::tests::failed_kernel_receiver_faults_the_generation_and_settles_inflight_work ... ok
+test handler_discovery::tests::discovery_budget_applies_to_the_selected_projection ... ok
+test payload_tests::shared_payload_measurements ... ignored, large measured in-process round trips
+test preflight::sqlite::sqlite_without_wal_is_reported_without_inferring_the_cause ... ok
+test preflight::tests::scratch_permission_or_read_only_errors_block_but_uncertain_errors_warn ... ok
+test preflight::tests::timed_out_probe_is_unverified_and_can_finish_its_own_cleanup ... ok
+test payload_tests::recovery_rejects_mismatched_pending_rows_before_cleanup ... ok
+test kernel_domain::tests::a_child_message_submitted_by_the_native_endpoint_inherits_its_parent ... ok
+test router::association_publication_tests::association_discovery_sees_one_committed_binding_view_during_replacement ... ok
+test router::association_publication_tests::concurrent_valid_declarations_choose_the_first_committed_value ... ok
+test payload_tests::shared_payload ... ok
+test router::association_publication_tests::draining_association_writes_use_the_confirmed_replacement_group_until_retirement ... ok
+test router::association_publication_tests::deferred_commit_failure_has_no_fact_and_expiry_hands_off_a_real_destruction ... ok
+test router::generation_acceptance_tests::candidate_eof_removes_candidate_readiness_without_revoking_active_routes ... ok
+test router::generation_acceptance_tests::candidate_sequence_registration_and_receipts_are_isolated_from_old_generation ... ok
+test router::generation_acceptance_tests::ready_declarations_stage_while_the_frame_gate_is_held ... ok
+test router::receipt_publication_failure_tests::failed_unpersisted_terminal_send_retains_live_failure_identity ... ok
+test router::association_publication_tests::ready_result_stays_on_the_original_pipe_after_a_committed_handoff_race ... ok
+test services::ledger::tests::domain_receipt_cannot_claim_internal_delivery_without_channel ... ok
+test services::ledger::tests::durable_replay_survives_terminal_and_reads_audit ... ok
+test services::ledger::tests::ephemeral_submission_retires_dedup_after_all_terminal ... ok
+test router::association_publication_tests::association_snapshot_and_commit_take_both_orders_without_global_locks ... ok
+test services::ledger::tests::issue69_history_open_and_initialization_failures_keep_identity ... ok
+test services::ledger::tests::issue69_durable_failures_at_ingress_record_and_advance_settle_identity ... ok
+test services::ledger::tests::issue69_read_failure_is_rejected_without_allocating_or_dispatching ... ok
+test services::ledger::tests::issue69_registration_and_mixed_terminal_order ... ok
+test services::ledger::tests::issue69_registered_but_undispatched_children_do_not_get_expired_receipts ... ok
+test services::ledger::tests::issue69_temporary_identity_does_not_reopen_with_durable_audit ... ok
+test services::ledger::tests::issue69_transfer_lookup_and_retirement_are_serialized ... ok
+test services::ledger::tests::issue69_retired_candidate_and_draining_source_drop_only_their_history ... ok
+test services::ledger::tests::issue69_write_failure_keeps_identity_and_reports_without_replacing_audit ... ok
+test services::ledger::tests::terminal_ingress_durable_lands_in_audit_only ... ok
+test services::logs::log_spool::tests::committed_batch_replayed_after_cleanup_failure_is_not_duplicated ... ok
+test services::logs::log_spool::tests::failed_append_is_explicit_and_never_acknowledged_as_accepted ... ok
+test services::logs::log_spool::tests::failed_batch_rolls_back_and_keeps_all_records_for_retry ... ok
+test services::ledger::receipt_generation::receipt_generation_during_rolling_drain_and_retirement ... ok
+test services::logs::logging::persistence_independence_test::queued_live_records_do_not_delay_persisted_history ... ok
+test services::logs::logging::progress_state_tests::instance_cleanup_removes_only_the_restarted_generation ... ok
+test services::logs::logging::progress_state_tests::legacy_done_and_explicit_running_precedence ... ok
+test services::logs::logging::progress_state_tests::progress_keeps_live_keys_past_the_old_count_and_size_limits ... ok
+test services::logs::logging::progress_state_tests::terminal_states_clear_before_broadcast_and_preserve_fraction ... ok
+test services::logs::logging::subscriber_tests::log_fanout_keeps_slow_and_additional_subscribers ... ok
+test services::logs::memory::native_logger_memory_probe_reports_headroom ... ok
+test services::objects::tests::delete_removes_file_and_row_idempotently ... ok
+test services::objects::tests::get_refreshes_size_after_external_write ... ok
+test services::objects::tests::index_survives_restart ... ok
+test services::objects::tests::missing_file_reports_without_dropping_the_row ... ok
+test services::objects::tests::overwrite_reuses_the_same_object_path ... ok
+test services::objects::tests::put_allocates_flat_id_and_records_metadata ... ok
+test services::objects::tests::staging_must_live_in_the_owners_staging_dir ... ok
+test services::observer::domain_state_tests::live_subscribers_keep_events_outside_the_history_window ... ok
+test services::observer::domain_state_tests::state_notifications_coalesce_to_current_snapshot_and_deduplicate_repeated_state ... ok
+test services::ledger::tests::live_ledger_crosses_the_old_admission_limit_and_reclaims_terminal_rows ... ok
+test services::outbox::control_and_schema_tests::outbox_schema_drift_is_rejected_before_startup_cleanup ... ok
+test router::association_publication_tests::a_successful_transient_binding_resets_the_completed_empty_cycle_count ... ok
+test services::outbox::domain_state_reservation_tests::pending_and_inflight_snapshot_reserve_space_before_live_events_arrive ... ok
+test services::outbox::first_failure_diagnostics_test::cleanup_failure_does_not_replace_original_outbox_error ... ok
+test services::outbox::domain_state_slot_tests::latest_domain_state_does_not_evict_observations ... ok
+test services::outbox::tests::business_fifo_merges_memory_temporary_and_persistent_candidates ... ok
+test services::outbox::tests::cross_policy_business_fifo_is_preserved ... ok
+test services::outbox::tests::business_candidate_fault_disconnects_without_selecting_or_acknowledging ... ok
+test services::outbox::control_and_schema_tests::receipts_spill_after_reserved_window_and_preserve_order ... ok
+test services::outbox::tests::event_item_window_spills_and_generation_close_discards_its_temporary_rows ... ok
+test services::outbox::tests::outbox_insert_failure_is_explicit_and_does_not_accept_payload ... ok
+test services::outbox::tests::durable_backlog_is_in_sqlite_and_no_payload_is_removed_before_write_ack ... ok
+test services::outbox::tests::persistent_dequeue_rejects_mismatched_delivery_id ... ok
+test services::outbox::tests::replacing_generation_fails_pending_work_and_never_replays_it ... ok
+test services::outbox::tests::event_window_spills_in_order_and_resumes_in_memory ... ok
+test services::outbox::tests::sustained_durable_backlog_does_not_starve_live_events ... ok
+test services::outbox::tests::transport_schema_initialization_does_not_mutate_ledger_facts ... ok
+test services::ports::executable_tests::relay_location_does_not_depend_on_cargo_internal_depth ... ok
+test supervisor::diagnostic_pipe_tests::broken_pipe_preserves_operating_system_error ... ok
+test supervisor::domain_resource_acceptance::dynamic_domain_metadata_has_explicit_limit_without_breaking_existing_control ... ok
+test supervisor::exit_drain_regression::exited_child_must_not_cancel_its_buffered_receipts ... ok
+test supervisor::exit_drain_regression::failure_drain_delivers_a_complete_large_receipt ... ok
+test services::outbox::tests::startup_accepts_persisted_durable_receipt ... ok
+test supervisor::log_decode_tests::log_pump_keeps_lines_with_invalid_utf8_but_ipc_pump_rejects_them ... ok
+test supervisor::process_reaping_tests::automatic_restart_waits_for_cleanup ... ok
+test supervisor::log_decode_tests::log_pump_keeps_its_existing_line_limit ... ok
+test services::outbox::tests::transient_backlog_spills_without_disconnect ... ok
+test supervisor::process_reaping_tests::cleanup_wait_failure_returns_correlated_detach_receipt ... ok
+test supervisor::process_reaping_tests::detached_control_stays_registered_until_cleanup_completes ... ok
+test supervisor::process_reaping_tests::domain_operation_requires_current_registry_ownership ... ok
+test supervisor::process_reaping_tests::endpoint_bind_failure_is_queryable_before_process_creation ... ok
+test supervisor::process_reaping_tests::faulted_pid_remains_visible_until_cleanup_completes ... ok
+test supervisor::process_reaping_tests::lifecycle_workers_cross_old_admission_limit_and_wait_on_the_domain_lock ... ok
+test supervisor::process_reaping_tests::registry_accepts_more_than_1024_managed_specs_without_spawning ... ok
+test supervisor::transaction_cutover::issue72_crash_fixture ... ok
+test supervisor::process_reaping_tests::stopped_pid_remains_visible_until_cleanup_completes ... ok
+test supervisor::process_reaping_tests::restarted_pid_remains_visible_until_cleanup_completes ... ok
+test supervisor::transaction_cutover::tx06_delayed_observation_cannot_overwrite_a_committed_process_exit ... ok
+test services::logs::logging::memory_tests::logger_memory_pressure_and_journal_fault_leave_business_running ... ok
+test supervisor::transaction_cutover::issue72_crash_restores_only_the_durable_decision ... ok
+test supervisor::transaction_cutover::issue72_uncertain_commit_and_unpublished_commit_stop_only_the_affected_domain ... ok
+test supervisor::transaction_cutover::tx06_fault_matrix_restores_only_the_published_generation ... ok
+test transactions::tests::concurrent_readers_and_child_pin_across_commit ... ok
+test transactions::tests::epoch_exhaustion_does_not_wrap_or_run_prepare ... ok
+test transactions::tests::abrupt_owner_exit_requires_a_new_session_even_when_an_old_view_survives ... ok
+test transactions::tests::failed_prepare_cleans_partial_and_prior_steps_in_reverse_order ... ok
+test transactions::tests::fixture_process ... ok
+test transactions::tests::failed_participant_leaves_old_publication_and_replacement_can_join ... ok
+test transactions::tests::ordered_prepare_keeps_old_data_visible_until_one_publication ... ok
+test transactions::tests::unwinding_a_step_releases_its_candidate ... ok
+test transactions::tests::normal_owner_exit_closes_the_session_for_new_and_existing_readers ... ok
+test supervisor::transaction_cutover::tx06_final_publish_does_not_wait_for_sqlite_or_observer_history ... ok
+test supervisor::transaction_cutover::tx06_prepared_ingress_does_not_serialize_other_domain_operations ... ok
+test result: ok. 114 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 20.77s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test objects::cross_domain_delete_removes_the_physical_file ... ok
+test multi_process::c4_multi_process_object_round_trip ... ok
+test file_object::c4_file_object_round_trip ... ok
+test objects::failed_object_index_writes_report_actual_file_state_and_recover ... ok
+test objects::logical_path_is_the_only_address_and_ids_stay_inside_the_kernel ... ok
+test objects::failed_object_rename_preserves_existing_objects_and_reports_failed_index_rollback ... ok
+test objects::overwrite_reuses_the_same_object_path ... ok
+test objects::index_survives_restart ... ok
+test storage_file_object::c4_storage_file_object_round_trip ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.92s
+test constitution::source_check_reports_parse_errors_even_in_declared_native_files ... ok
+test constitution::source_check_reports_rules_and_literal_lines_in_all_three_languages ... ok
+test constitution::source_check_resolves_rust_pattern_bindings_only_where_visible ... ok
+test constitution::source_check_accepts_normal_business_and_honors_scan_scope ... ok
+test constitution::source_check_uses_python_lexical_bindings ... ok
+test constitution::source_check_uses_javascript_and_rust_bindings ... ok
+test control_detach::control_cli_help_prints_valid_process_spec_and_current_defaults ... ok
+test control_detach::control_accepts_a_large_valid_hello_through_the_local_client ... ok
+test control_detach::control_detach_unloads_domain_from_supervisor_router_and_observer ... ok
+test control_detach::control_serves_more_than_sixteen_concurrent_sessions_and_closes_them ... ok
+test control_detach::control_cli_help_requires_no_runtime_or_token ... ok
+test control_detach::discovery_cli_projects_the_same_contracts_offline_and_through_control ... ok
+test control_detach::control_host_stop_closes_sessions_and_reaps_attached_domain ... ok
+test control_detach::raw_discovery_is_read_only_and_builtin_write_contracts_match_the_dispatchers ... ok
+test diagnostics::lifecycle_logger_write_failure_does_not_reject_attach_or_detach ... ok
+test diagnostics::natural_child_exit_has_original_code ... ok
+test environment::auto_restart_uses_same_environment ... ok
+test environment::boot_manual_restart_and_saved_spec_preserve_environment_without_parent_mutation ... ok
+test environment::defaults_and_invalid_environment_are_checked_before_spawn ... ok
+test control_detach::control_cli_translates_authenticated_domain_lifecycle ... ok
+test environment::rolling_update_and_recovery_use_the_last_committed_spec ... ok
+test diagnostics::lifecycle_receipts_and_logger_correlate_faults_after_detach ... ok
+test integration::host_shutdown_drains_admitted_native_work_after_closing_admission ... ok
+test integration::hosted_kernel_serves_all_nine_facilities_and_rejects_domain_management ... ok
+test integration::obsolete_log_structure_is_rejected_without_migration ... ok
+test integration::blocked_storage_writer_leaves_existing_reads_and_same_source_routes_available ... ok
+test integration::slow_native_handler_does_not_hold_the_callers_ingress_or_block_fanout ... ok
+test environment::successful_update_and_failed_candidate_keep_correct_environment ... ok
+test integration::registry_mutations_preserve_caller_order_while_runtime_queries_continue ... ok
+test integration::test_auto_restart_respects_max_restarts_limit ... ok
+test integration::test_domain_auto_restart_on_unexpected_exit ... ok
+test integration::test_explicit_stop_does_not_auto_restart ... ok
+test integration::test_four_stage_receipts_and_kernel_idempotency ... ok
+test integration::test_kernel_built_in_processors_logger_telemetry_notify ... ok
+test integration::test_kernel_processor_event_subscriptions_and_auto_cleanup ... ok
+test integration::test_concurrent_multidomain_stress ... ok
+test integration::test_machine_constitution_checker_m1_to_m7 ... ok
+test integration::test_delivery_persistence_message_types_durable_volatile_ephemeral ... ok
+test integration::test_os_process_stdio_supervision_and_observer ... ok
+test integration::test_registration_routing_and_target_invalid_interception ... ok
+test integration::test_query_available_handlers_and_declared_contracts ... ok
+test integration::test_stale_instance_fault_does_not_revoke_new_domain_instance ... ok
+test integration::test_storage_as_messaging_and_domain_isolation ... ok
+test integration::unregister_handlers_withdraws_the_same_routes_from_discovery_and_delivery ... ok
+test invocation::builtin_handler_catalog_is_available_offline ... ok
+test integration::test_kernel_runtime_observer_supervisor_smooth_update_and_rollback ... ok
+test integration::test_unified_multi_state_logging_and_hub_logs_persistence ... ok
+test invocation::cli_and_domain_ipc_return_the_same_kernel_receipt_fields ... ok
+test control_detach::persistent_assembly_waits_for_ready_and_preserves_the_last_commit_on_errors ... ok
+test invocation::concurrent_cli_calls_keep_receipts_associated_with_each_request ... ok
+test invocation::documented_envelope_example_and_defaults_match_the_running_kernel ... ok
+test invocation::removed_config_is_rejected_by_host_and_invocation ... ok
+test invocation::removed_http_option_is_rejected_before_either_host_opens_its_database ... ok
+test invocation::explicit_call_and_legacy_cli_return_equivalent_receipts ... ok
+test invocation::local_call_routes_builtins_and_rejects_unregistered_targets ... ok
+test invocation::native_cli_flushes_stream_results_and_cancels_disconnected_calls ... ok
+test ports::node_ports_survive_updates_and_failed_startup ... ok
+test invocation::storage_association_recovery::incompatible_association_schema_rejects_before_recovery_or_ddl ... ok
+test preflight::invalid_root_gates_boot_and_a_corrected_path_allows_restart ... ok
+test ports::python_ports_survive_updates_and_failed_startup ... ok
+test invocation::storage_association_recovery::boot_associations_recover_across_native_process_exit ... ok
+test preflight::static_and_offline_cli_do_not_run_boot_preflight ... ok
+test process_tree::stopping_a_domain_takes_the_whole_tree_and_does_not_hang ... ok
+test preflight::persistent_zero_domain_boot_checks_paths_and_services_before_readiness ... ok
+test process_tree::windows_job_is_enabled_unless_the_domain_opts_out ... ok
+test registration::legacy_process_receives_registration_error_and_cannot_publish_routes ... ok
+test process_tree::stopping_a_domain_without_a_job_reclaims_its_child_by_snapshot ... ok
+test preflight::live_sqlite_contention_reports_pending_initialization_and_recovers ... ok
+test invocation::storage_association_recovery::five_completed_empty_host_cycles_destroy_only_association_metadata ... ok
+test registration::runtime_queries_finish_while_handler_registration_writes_the_domain_table ... ok
+test shutdown::headless_stop_signal_reclaims_domain_before_host_exits ... ok
+test state_observation::node_domain_states_survive_loss_and_resubscription ... ok
+test state_observation::python_domain_states_survive_loss_and_resubscription ... ok
+test registration::smoke_only_invokes_the_explicit_probe_and_checks_its_receipts_and_log ... ok
+test result: ok. 74 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 35.19s
+test backlog::committed_before_cleanup_exit_fixture ... ignored, subprocess crash-window fixture, invoked by recovery test
+test backlog::flush_confirms_commit_and_transient_records_remain_unpersisted ... ok
+test backlog::actual_process_exit_between_commit_and_cleanup_replays_without_duplicates ... ok
+test causal::relation_displays_a_recorded_ingress_rejection_as_a_known_node ... ok
+test causal::sidecar_structure_rejection_precedes_ledger_initialization ... ok
+test pagination::backlog_never_mixes_unstable_ids_or_deduplicates_distinct_persisted_logs ... ok
+test pagination::byte_budget_ends_pages_without_skipping_and_oversize_is_explicit ... ok
+test pagination::cursor_validation_empty_and_exact_end_metadata ... ok
+test pagination::query_logs_wire_preserves_shape_and_rejects_invalid_cursor ... ok
+test causal::verified_parent_edges_survive_parent_terminal_and_page_past_the_row_limit ... ok
+test pagination::traverse_history_over_old_cap_with_append_restart_and_filters ... ok
+test causal::verified_log_sidecar_startup_io_failure_leaves_business_available ... ok
+test backlog::more_than_old_capacity_survives_locked_database_and_store_restart ... ok
+test result: ok. 12 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 11.39s
+test adversarial::idle_observer_consumer_receives_events_that_age_out_of_history ... ok
+test adversarial::corrupt_rows_are_rejected_at_the_authority_that_owns_them ... ok
+test adversarial::observation_larger_than_history_budget_reaches_the_live_subscriber ... ok
+test adversarial::slow_observer_spills_while_business_deliveries_continue ... ok
+test ledger::corrupt_persisted_transport_is_rejected_before_startup_cleanup ... ok
+test ledger::crash_after_physical_write_fixture ... ignored, isolated child crash fixture invoked by recovery test
+test ledger::dropping_host_releases_monitor_and_router_instead_of_self_retaining ... ok
+test ledger::late_target_result_is_not_delivered_to_replacement_source_process ... ok
+test ledger::completed_durable_history_keeps_results_on_disk_without_live_identity_growth ... ok
+test ledger::locked_durable_writer_does_not_hold_unrelated_runtime_query_or_routes ... ok
+test ledger::outbox_and_ledger_admission_are_one_transaction_and_failure_replay_does_not_execute ... ok
+test regressions::corrupt_storage_fails_without_patch_overwrite_but_explicit_replace_remains_valid ... ok
+test ledger::process_recovery_closes_every_old_nonterminal_and_clears_old_terminal_rows ... ok
+test regressions::database_owner_remains_exclusive_until_log_writer_finishes ... ok
+test regressions::database_owner_remains_exclusive_while_object_hub_is_retained ... ok
+test regressions::dropped_host_cancels_long_update_and_closes_retained_supervisor ... ok
+test regressions::database_owner_remains_exclusive_while_storage_is_retained ... ok
+test adversarial::durable_ingress_must_not_claim_success_after_sqlite_write_failure ... ok
+test regressions::invalid_dynamic_candidate_is_rejected_before_touching_old_process ... ok
+test regressions::owner_process_fixture ... ignored, isolated owner process, invoked by exclusive_database_owner
+test regressions::owner_process_fixture ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 51 filtered out; finished in 0.18s
+test regressions::revoke_serializes_with_existing_source_frame_without_resurrecting_binding ... ok
+test regressions::revoked_source_cannot_submit_register_or_mutate_storage ... ok
+test regressions::hard_linked_database_is_rejected_before_recovery_even_without_live_owner ... ok
+test regressions::storage_outer_conditions_preserve_filter_order_limit_and_domain ... ok
+test regressions::storage_outer_conditions_decode_only_candidates_after_reopen ... ok
+test regressions::exclusive_database_owner_releases_after_exit_and_clears_old_terminal_rows ... ok
+test regressions::user_failure_shaped_payloads_do_not_control_terminal_retention ... ok
+test storage_indexes::storage_aggregates_reject_invalid_modes_and_incompatible_selectors ... ok
+test storage_indexes::storage_cursor_is_scoped_and_continues_after_restart_and_record_changes ... ok
+test storage_indexes::storage_aggregates_exceed_page_rows_and_bytes_in_one_query ... ok
+test storage_indexes::storage_index_candidates_prefer_the_selective_key_in_a_multi_key_filter ... ok
+test adversarial::durable_storage_faults_are_standard_failures_without_delivering_or_replaying_success ... ok
+test storage_indexes::storage_index_candidates_match_unindexed_queries_and_use_both_partial_indexes ... ok
+test storage_indexes::storage_index_discovery_and_record_changes_roll_back_together ... ok
+test storage_indexes::storage_missing_order_diagnostic_child ... ignored, child process of storage_order_index_loss_warns_once_and_offline_rebuild_restores_it
+test storage_indexes::storage_index_maintenance_resumes_after_failed_backfill_and_repairs_dropped_index ... ok
+test storage_indexes::storage_index_candidates_fall_back_when_a_column_is_pending_or_an_index_is_missing ... ok
+test storage_indexes::storage_page_benchmark ... ignored, manual StorageQuery benchmark; run this test in release mode
+test storage_indexes::storage_index_discovery_tracks_normal_writes_and_maintenance_respects_owner ... ok
+test storage_indexes::storage_page_budget_keeps_the_unreturned_record_at_the_next_boundary ... ok
+test storage_indexes::storage_page_index_paths ... ignored, release-mode comparison of ordered and equality index paths
+test storage_indexes::storage_page_continuation_and_new_queries_can_run_with_writes ... ok
+test storage_indexes::storage_order_registry_tracks_only_discovered_fields_and_sort_shapes ... ok
+test storage_indexes::storage_page_scope_with_extra_index_hits ... ignored, release comparison of category, cursor and duplicate index hits
+test storage_indexes::storage_order_index_loss_warns_once_and_offline_rebuild_restores_it ... ok
+test storage_indexes::storage_unindexed_concurrency_probe ... ignored, manual release-mode stress probe on an isolated multi-domain kernel
+test wal_checkpoint::extended_local_wal_releases_overlapping_snapshots ... ok
+test storage_indexes::storage_pages_keep_exact_json_matches_and_ties_before_and_after_maintenance ... ok
+test wal_checkpoint::kernel_storage_and_ledger_wal_checkpoint_while_running ... ok
+test wal_checkpoint::kernel_storage_checkpoint_preserves_windows_long_path ... ok
+test storage_indexes::storage_page_scope_keeps_order_and_cursor_with_extra_index_hits ... ok
+test storage_indexes::storage_page_scope_supports_existing_without_rowid_table ... ok
+test result: ok. 45 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 26.23s
+test help_states_producer_authority_and_keeps_unknown_outcomes_distinct ... ok
+test opt_in_help_renders_all_and_only_the_structured_content ... ok
+test ordinary_discovery_json_is_unchanged_and_conflicting_modes_are_rejected ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+test rejects_explicit_violations ... ok
+test external_database_client_is_not_confused_with_sqlite_and_crate_root_resolves ... ok
+test invalid_syntax_is_reported ... ok
+test native_exemption_does_not_bypass_m4_m5 ... ok
+test valid_sdk_and_native_calls ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test causal::all_sdk_handlers_emit_verified_periods_and_direct_edges ... ignored, requires all three native SDK runtimes and the built Rust example
+test domain_events::domain_events_reach_the_owning_generation_in_all_sdks ... ignored, requires the Rust SDK example and real Python and Node runtimes
+test rust_managed_ports_ready_and_failed_update ... ignored, requires built SDK example; invoked by Rust SDK CI
+test rust_python_node_roundtrip ... ignored, requires built Rust SDK example and Python/Node runtimes; invoked by Rust SDK CI
+test strict_contracts::a_session_bound_to_an_application_route_keeps_its_actual_receipt_owner ... ok
+test strict_contracts::former_web_ui_addresses_use_registered_business_handlers ... ok
+test strict_contracts::caller_defined_types_use_the_published_input_and_result_contract ... ok
+test strict_contracts::sdk_handler_terminal_receipts ... ignored, requires built Rust SDK example and Python/Node runtimes; invoked by Rust SDK CI
+test strict_contracts::sdk_ipc_disconnect_still_fails_pending_call_and_restarts_domain ... ignored, requires native Python SDK; invoked by Rust SDK CI
+test strict_contracts::sdk_ipc_large_responses_keep_original_status_and_content ... ignored, requires built Rust SDK example and Python/Node runtimes; invoked by Rust SDK CI
+test strict_contracts::sdk_payload_matrix ... ignored, requires built Rust SDK example and Python/Node runtimes
+test strict_contracts::sdk_sessions_cancel_running_stream_and_release_resources ... ignored, requires built Rust SDK example and Python/Node runtimes
+test strict_contracts::sdk_stream_consumption_and_terminal_results ... ignored, requires built Rust SDK example and Python/Node runtimes; invoked by Rust SDK CI
+test strict_contracts::native_sessions_require_both_subscriptions_and_cancel_only_the_closed_session ... ok
+test strict_contracts::registration_byte_budget_is_inclusive_and_atomic ... ok
+test strict_contracts::stream_increments_are_consumed_before_the_durable_terminal_receipt ... ok
+test strict_contracts::strict_contracts_across_three_sdk_processes ... ignored, requires built Rust SDK example and Python/Node runtimes; invoked by Rust SDK CI
+test strict_contracts::system_event_names_also_work_as_business_messages_in_all_sdks ... ignored, requires built Rust SDK example and Python/Node runtimes; invoked by Rust SDK CI
+test strict_contracts::session_caller_process_exit_fails_stream_and_releases_remote_resource ... ok
+test strict_contracts::near_limit_contracts_roll_over_through_hosted_ipc ... ok
+test strict_contracts::session_cutover_seals_old_work_and_preserves_ordinary_drain ... ok
+test result: ok. 9 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 3.51s
+test native::native_clients ... ignored, build the three standalone programs with tests/ffi/build.py
+test node::sdk_v2_node_round_trip ... ok
+test python::sdk_v2_round_trip ... ok
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 2.73s
+test outbox::abrupt_exit_fixture ... ignored, subprocess fixture invoked explicitly by restart test
+test outbox::business_read_fault_endpoint_fixture ... ignored, subprocess fixture invoked explicitly by the business read fault test
+test endpoint::endpoint_round_trip ... ok
+test outbox::invalid_target_is_terminal_and_never_becomes_pending_work ... ok
+test pipe_client::python_opens_named_pipe ... ok
+test outbox::transient_backlog_preserves_delivery_without_persistent_ledger_upgrade ... ok
+test outbox::business_read_fault_ends_only_the_affected_real_transport ... ok
+test outbox::actual_host_restart_preserves_failure_record_without_replaying_old_generation ... ok
+test result: ok. 6 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 1.77s
+test discipline::edge_layer_is_a_service_free_leaf ... ok
+test discipline::core_layer_does_not_depend_on_services ... ok
+test identity::fanout_has_distinct_ids_shared_logical_identity_and_ordered_replay ... ok
+test identity::child_receipts_cannot_cross_targets_or_overwrite_terminal_results ... ok
+test identity::issue69_completed_ephemeral_resubmission_allocates_a_fresh_identity ... ok
+test identity::issue69_mixed_submission_keeps_ids_in_either_target_order ... ok
+test identity::fanout_passes_the_old_target_bound_and_preserves_first_seen_order ... ok
+test identity::malformed_submission_has_two_ids_and_replays_without_new_identity ... ok
+test invariants::i1_durable_result_unique_and_queryable ... ok
+test identity::issue69_same_sequence_is_session_scoped_and_ids_survive_instance_collision_risk ... ok
+test invariants::i2_stage_monotonic_single_terminal ... ok
+test invariants::i1_live_and_historical_rows_never_coexist_on_disk ... ok
+test identity::issue69_active_and_completed_identities_outlive_the_old_boundary ... ok
+test observer_memory::observer_queries_do_not_recursively_capture_previous_snapshots ... ok
+test observer_memory::read_only_runtime_and_observer_queries_are_transient_without_changing_business_delivery ... ok
+test invariants::sdk_declared_policy_overrides_string_inference ... ok
+test observer_memory::storage_read_results_are_returned_without_accumulating_query_payloads ... ok
+test ordering::duplicate_submission_replay_cannot_regress_live_receipts ... ok
+test ordering::fast_concurrent_replies_preserve_caller_and_observer_order ... ok
+test invariants::historical_results_stay_on_disk_and_are_read_by_id ... ok
+test ordering::immediate_target_fault_cannot_publish_failure_before_sent ... ok
+test retention::issue69_ephemeral_completion_does_not_wipe_volatile_history ... ok
+test ordering::replay_after_terminal_returns_definite_receipt_instead_of_silence ... ok
+test retention::eviction_reclaims_identity_rows ... ok
+test retention::terminal_at_ingress_volatile_does_not_leak ... ok
+test retention::mixed_policies_do_not_block_durable ... ok
+test retention::terminal_results_identities_indexes_are_reclaimed ... ok
+test invariants::i3_nondurable_terminal_leaves_no_resident_state ... ok
+test retention::null_data_messages_do_not_leak_capacity ... ok
+test retention::volatile_history_does_not_grow_ledger ... ok
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.52s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== check-domains.log ===
+SHA256 b6daf08d6c7e91c443492820281672989695e0363a2521ac2d8c34d4c200e871
+[ConstitutionCheck] Target: domains (configs=0, files=7, tables=0)
+[ConstitutionCheck] PASSED — 0 violations found by the configured checks.
+
+=== example.log ===
+SHA256 04c74e3a338e0d5fa5f75a44490543ea3995fe69a7eb33114c124f59534ac7a9
+worker.echo completed {'echo': {'text': 'hello'}}
+client.forward completed {'echo': {'text': 'hello'}}
+
+=== ci-tests.log ===
+SHA256 61898bd3f31ad2c59011c1e307b2877e3a56e8bc1d34feef9db82a94888debb3
+test_does_not_fall_back_to_token_in_query (test_gitea_release_download.DownloadAssetTest.test_does_not_fall_back_to_token_in_query) ... ok
+test_signed_storage_redirect_does_not_forward_authorization (test_gitea_release_download.DownloadAssetTest.test_signed_storage_redirect_does_not_forward_authorization) ... ok
+test_stream_stall_is_bounded_and_preserves_previous_file (test_gitea_release_download.DownloadAssetTest.test_stream_stall_is_bounded_and_preserves_previous_file) ... ok
+test_success_logs_and_returns_only_path (test_gitea_release_download.DownloadAssetTest.test_success_logs_and_returns_only_path) ... ok
+test_wrong_length_is_not_published (test_gitea_release_download.DownloadAssetTest.test_wrong_length_is_not_published) ... ok
+Ran 5 tests in 9.606s
+OK
+
+=== package-final.log ===
+SHA256 dd25200d130ffbff0627abc2f8ab73245ba8e80e58bd3d3010f59869a41ad3f3
+Windows-10-10.0.26300-SP0 AMD64 Atelier-Kernel-runtime-windows-x86_64-v0.0.10.zip 0eaf5bc53043ff00a00599da7c4554c0038f3798afb350b28f76d46965598b21
+Windows-10-10.0.26300-SP0 AMD64 atelier_client.dll 7753b0564566113a99353477cbc5ed9310b1d555502b55204c9f3fe85db4f485
+ABI 1: invalid inputs, async results, 32 lifetimes, 256 racing waits and retained outputs passed
+[ConstitutionCheck] PASSED — 0 violations found by the configured checks.
+[SmokeTest] 'sample_py.ping' completed all 4 receipt stages
+[SmokeTest] Verified hub_logs persistence for 'sample_py'
+[SmokeTest] Variant smoke test PASSED (registration + 4-stage messaging + hub_logs verified)!
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.53s
+c -> order.echo: 16/16 four-stage receipts, nested assertion passed
+c -> inventory.stock_info: 16/16 four-stage receipts, nested assertion passed
+c -> risk.audit: 16/16 four-stage receipts, nested assertion passed
+c -> sensor_hub.read: 16/16 four-stage receipts, nested assertion passed
+c -> query_handlers: 1/1 four-stage receipts, nested assertion passed
+c -> storage_insert: 1/1 four-stage receipts, nested assertion passed
+c -> storage_query: 1/1 four-stage receipts, nested assertion passed
+c -> subscribe_domain_events: 1/1 four-stage receipts, nested assertion passed
+c -> peer.values: 1/1 four-stage receipts, nested assertion passed
+c -> list_objects: 1/1 four-stage receipts, nested assertion passed
+c -> log: 1/1 four-stage receipts, nested assertion passed
+c -> wait_result: 1/1 four-stage receipts, nested assertion passed
+go -> order.echo: 16/16 four-stage receipts, nested assertion passed
+go -> inventory.stock_info: 16/16 four-stage receipts, nested assertion passed
+go -> risk.audit: 16/16 four-stage receipts, nested assertion passed
+go -> sensor_hub.read: 16/16 four-stage receipts, nested assertion passed
+go -> query_handlers: 1/1 four-stage receipts, nested assertion passed
+go -> storage_insert: 1/1 four-stage receipts, nested assertion passed
+go -> storage_query: 1/1 four-stage receipts, nested assertion passed
+go -> subscribe_domain_events: 1/1 four-stage receipts, nested assertion passed
+go -> peer.values: 1/1 four-stage receipts, nested assertion passed
+go -> list_objects: 1/1 four-stage receipts, nested assertion passed
+go -> log: 1/1 four-stage receipts, nested assertion passed
+go -> wait_result: 1/1 four-stage receipts, nested assertion passed
+rust -> order.echo: 16/16 four-stage receipts, nested assertion passed
+rust -> inventory.stock_info: 16/16 four-stage receipts, nested assertion passed
+rust -> risk.audit: 16/16 four-stage receipts, nested assertion passed
+rust -> sensor_hub.read: 16/16 four-stage receipts, nested assertion passed
+rust -> query_handlers: 1/1 four-stage receipts, nested assertion passed
+rust -> storage_insert: 1/1 four-stage receipts, nested assertion passed
+rust -> storage_query: 1/1 four-stage receipts, nested assertion passed
+rust -> subscribe_domain_events: 1/1 four-stage receipts, nested assertion passed
+rust -> peer.values: 1/1 four-stage receipts, nested assertion passed
+rust -> list_objects: 1/1 four-stage receipts, nested assertion passed
+rust -> log: 1/1 four-stage receipts, nested assertion passed
+rust -> wait_result: 1/1 four-stage receipts, nested assertion passed
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 35.34s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.48s
+test causal::all_sdk_handlers_emit_verified_periods_and_direct_edges ... ok
+test domain_events::domain_events_reach_the_owning_generation_in_all_sdks ... ok
+test rust_managed_ports_ready_and_failed_update ... ok
+test rust_python_node_roundtrip ... ok
+test strict_contracts::sdk_handler_terminal_receipts ... ok
+test strict_contracts::sdk_ipc_disconnect_still_fails_pending_call_and_restarts_domain ... ok
+test strict_contracts::sdk_ipc_large_responses_keep_original_status_and_content ... ok
+test strict_contracts::sdk_payload_matrix ... ok
+test strict_contracts::sdk_sessions_cancel_running_stream_and_release_resources ... ok
+test strict_contracts::sdk_stream_consumption_and_terminal_results ... ok
+test strict_contracts::strict_contracts_across_three_sdk_processes ... ok
+test strict_contracts::system_event_names_also_work_as_business_messages_in_all_sdks ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 113.15s

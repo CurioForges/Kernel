@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-const { AtelierDomain } = require("./atelier_sdk");
-
-const domain = new AtelierDomain("inventory");
+const { open, handler, run, take, close, storage, fanout } = require("./demo");
+const client = take(open(JSON.stringify({abi:2, domain:"inventory"})));
 
 const empty = { const: {} };
 const stockChange = {
@@ -19,15 +18,22 @@ function stockContract(purpose, messages) {
     })),
   };
 }
-domain.handler("deduct", async () => ({ ok: true }), stockContract("确认示例库存扣减请求", [
+handler(client, "deduct", () => ({ ok: true }), stockContract("确认示例库存扣减请求", [
   ["DeductStock", { type: "object" }, stockChange, { sku: "sample", qty: 1 }],
 ]));
-domain.handler("restock", async () => ({ ok: true }), stockContract("确认示例补货请求", [
+handler(client, "restock", () => ({ ok: true }), stockContract("确认示例补货请求", [
   ["Restock", empty, stockChange, { sku: "sample", qty: 1 }],
 ]));
-domain.handler("stock_info", async () => ({ ok: true }), stockContract("确认示例库存查询请求", [
+handler(client, "stock_info", () => ({ ok: true }), stockContract("确认示例库存查询请求", [
   ["CheckRecoveredStock", empty, empty, {}],
   ["MultiTargetInspect", { type: "object" }, { type: "object" }, { query: "status_check" }],
 ]));
 
-domain.run();
+run.async(client, null, null, null, (error, result) => {
+  close.async(client, (closeError, released) => {
+    if (closeError) throw closeError;
+    take(released);
+    if (error) throw error;
+    take(result);
+  });
+});

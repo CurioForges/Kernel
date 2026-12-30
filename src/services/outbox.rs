@@ -89,7 +89,7 @@ pub(crate) fn check_persistent_frame(
             Ok(())
         }
         KernelToDomainFrame::Receipt(_) if priority == 0 && delivery_id.is_none() => Ok(()),
-        _ => Err(atelier_sdk::wire::invalid(
+        _ => Err(atelier_client::wire::invalid(
             "outbox frame does not match stored delivery ID or priority",
         )),
     }

@@ -321,7 +321,15 @@ fn observation_larger_than_history_budget_reaches_the_live_subscriber() {
     let sender = kernel.attach_domain("sender");
     let worker = kernel.attach_domain("worker");
     let observer = kernel.attach_domain("observer");
-    observer.send(vec!["kernel.observer".into()], "SubscribeObserver", json!({}), json!({}));
+    // Worker registration does not order the observer's independent subscription.
+    let subscription = observer.send_one(
+        vec!["kernel.observer".into()],
+        "SubscribeObserver",
+        json!({}),
+        json!({}),
+    );
+    let receipt = crate::receipt_fixture::terminal(&observer, Some(&subscription));
+    assert_eq!(receipt.status, ContractStatus::Completed, "{receipt:?}");
     crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]));
     let ids = sender.send(vec!["worker.run".into()], "Ephemeral", json!({}), json!({}));
     worker.drain_frames();
@@ -333,7 +341,9 @@ fn observation_larger_than_history_budget_reaches_the_live_subscriber() {
         ContractStatus::Completed,
         Some(payload.clone()),
     );
-    assert!(sender.drain_frames().iter().any(|f|matches!(f,Frame::Receipt(r) if r.status==ContractStatus::Completed && r.data.as_ref()==Some(&payload))));
+    assert!(sender.drain_frames().iter().any(|f| matches!(f, Frame::Receipt(r)
+        if r.message_id == ids[0] && r.status == ContractStatus::Completed
+            && r.data.as_ref() == Some(&payload))));
     let deadline = Instant::now() + std::time::Duration::from_secs(5);
     loop {
         let frame = observer.recv_frame_timeout(deadline.saturating_duration_since(Instant::now())).unwrap();
@@ -363,7 +373,7 @@ fn real_process_not_reading_observer_pipe_does_not_block_other_domains() {
     let frame = serde_json::to_string(&json!({"frame_type":"send","seq":1,
         "targets":["kernel.observer"],"message_type":"SubscribeObserver","params":{},"data":{}}))
     .unwrap();
-    let script = concat!(include_str!("../../../sdk/python/atelier_sdk/_ipc.py"), r#"
+    let script = concat!(include_str!("../../../tests/ffi/raw_frames.py"), r#"
 import os,sys,socket,time
 s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ['ATELIER_IPC_OUT'])
 s.sendall(b''.join(_encode_frame(json.loads(sys.argv[1]))))

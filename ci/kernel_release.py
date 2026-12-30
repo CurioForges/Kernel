@@ -73,7 +73,6 @@ def prepare():
         })
     if not release["draft"]:
         raise SystemExit(f"{tag} is already published")
-    upload(release, sorted(Path("dist/sdk").iterdir()))
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         output.write(f"release_id={release['id']}\n")
 
@@ -81,12 +80,8 @@ def prepare():
 def publish():
     release_id = os.environ["RELEASE_ID"]
     tag = os.environ["TAG"]
-    version = tag[1:]
     # Gitea builds Windows and Linux. macOS is built and published on GitHub.
     expected = {
-        f"atelier_sdk-{version}-py3-none-any.whl",
-        f"atelier-sdk-{version}.tgz",
-        f"atelier-sdk-{version}.crate",
         f"Atelier-Kernel-runtime-linux-x86_64-{tag}.tar.gz",
         f"Atelier-Kernel-runtime-linux-aarch64-{tag}.tar.gz",
         f"Atelier-Kernel-runtime-windows-x86_64-{tag}.zip",

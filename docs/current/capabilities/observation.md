@@ -2,20 +2,11 @@
 
 按检测范围与职能分四组：**消息生命周期**（`kernel.observer`）、**执行进度**（`kernel.logger`）、**运行指标**（`kernel.telemetry`）、**通知告警**（`kernel.notify`）。
 
-优先使用官方 SDK；订阅、回调、查询和通知方法见 [三语言 API 对照](../protocol/SDK_CONTRACT.md#api-semantics-and-naming-python-nodejs-and-rust)。
+使用[统一客户端](../protocol/CLIENT_ABI.md)；订阅、回调、查询和通知方法见 [ABI 操作](../protocol/SDK_CONTRACT.md#client-operations)。
 
 ## 共同前提：先登记回调，再订阅
 
-`on_observation` / `on_log` / `on_telemetry` / `on_notify` **只登记一个本地回调**，不会向内核订阅；只调 `subscribe_*` 而没有回调，事件会被直接丢弃（SDK **不缓存**）。
-
-所以顺序固定是：**先登记回调 → 再 `await subscribe_*()`**。
-
-```python
-domain.on_notify(lambda alert: print(alert))   # 1) 先登记回调
-await domain.subscribe_notify()                # 2) 再订阅，才有事件
-# ...
-await domain.unsubscribe_notify()
-```
+使用 `atelier_on` 注册 `observation`、`log`、`telemetry` 或 `notify` 对应的回调。启动钩子调用设施的订阅操作，例如 `atelier_notify(scope, "SubscribeNotify", NULL)`。回调接收事件数据，使用 `UnsubscribeNotify` 结束订阅。
 
 对 `kernel.observer` 尤其关键：内核一收到订阅就**立刻推一条 `DomainStateSnapshot`**，回调没就位就会丢掉这条初始镜像。详见 [域状态观察](domain-state-observation.md)。
 
@@ -41,7 +32,7 @@ await domain.unsubscribe_notify()
 
 ## 三、运行指标：`kernel.telemetry`
 
-三套 SDK 有遥测订阅与回调，但没有专用上报便捷方法。域仍可经官方 SDK 的通用 `send` 或 `request`，以调用者定义的指标消息类型向 `kernel.telemetry` 上报；避免使用其保留的订阅控制消息类型。类型、参数和结果查询见[内置契约发现](../protocol/SDK_CONTRACT.md#handler-discovery)。内核绑定的是事件源域身份；载荷内容不能代替源身份。
+域可经客户端 的通用 `send` 或 `request`，以调用者定义的指标消息类型向 `kernel.telemetry` 上报；避免使用其保留的订阅控制消息类型。类型、参数和结果查询见[内置契约发现](../protocol/SDK_CONTRACT.md#handler-discovery)。内核绑定的是事件源域身份；载荷内容不能代替源身份。
 
 内核不提供 GPU/CPU/吞吐量采集或阈值判定，也没有专用历史指标查询、聚合或趋势存储。观察副本允许丢失，消费方如需趋势要自行保留有限展示窗口。
 

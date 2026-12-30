@@ -8,9 +8,9 @@ use std::{
 #[test]
 #[ignore = "requires all three native SDK runtimes and the built Rust example"]
 fn all_sdk_handlers_emit_verified_periods_and_direct_edges() {
-    let sdk = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("sdk");
+    let sdk = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/ffi");
     let rust = sdk
-        .join("rust/target/debug/examples")
+        .join("../../target/debug/examples")
         .join(if cfg!(windows) {
             "domain.exe"
         } else {
@@ -32,7 +32,7 @@ async def echo(msg):
     return msg.data
 @d.handler("causal", contract("IntegrationTest"))
 async def causal(msg):
-    with d.period("nested"):
+    async with d.period("nested"):
         d.logger.info("python causal period")
         child = await d.request(msg.data["target"], "Echo", {}, {})
         return {"child":child["message_id"]}
@@ -45,21 +45,21 @@ async def causal_boundaries(msg):
         saved = d.capture_context()
         return {}
     if op == "late":
-        with saved:
+        async with saved:
             try:
-                with d.period("expired"):
+                async with d.period("expired"):
                     raise AssertionError("expired period started")
             except RuntimeError:
                 pass
             receipt = await d.request(msg.data["target"], "Echo", {}, {})
             return {"child":receipt["message_id"]}
     if op == "fail":
-        with d.period("failure"):
+        async with d.period("failure"):
             raise ValueError("intentional_scope_failure")
     if op == "cancel":
         entered = asyncio.Event()
         async def pending_period():
-            with d.period("cancelled"):
+            async with d.period("cancelled"):
                 entered.set()
                 await asyncio.Event().wait()
         task = asyncio.create_task(pending_period())
@@ -71,9 +71,9 @@ async def causal_boundaries(msg):
             return {}
     if op == "concurrent":
         async def child(context, branch):
-            with context, d.period("same"):
+            async with context, d.period("same"):
                 try:
-                    with d.period("illegal_nested"):
+                    async with d.period("illegal_nested"):
                         raise AssertionError("nested period started")
                 except RuntimeError:
                     pass

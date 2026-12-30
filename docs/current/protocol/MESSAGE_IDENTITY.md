@@ -66,9 +66,7 @@ the sender process generation. Business side effects still need domain-owned ide
 
 Current reliability and compatibility evidence is recorded in
 [核心可靠性验收记录](../../archive/CORE_RELIABILITY_ACCEPTANCE.md).
-The Python, Node.js and Rust SDKs expose async send returning kernel child IDs
-and result waits by those IDs. They learn identities from kernel receipts and
-retain results according to [SDK result ownership](SDK_CONTRACT.md#result-ownership).
+The client exposes `send` returning kernel child IDs and result waits by those IDs. It learns identities from kernel receipts and retains results according to [SDK result ownership](SDK_CONTRACT.md#result-ownership).
 
 ## Causal observations
 

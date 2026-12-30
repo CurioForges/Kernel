@@ -80,7 +80,7 @@ def terminal_encoding(msg):
 
 async def sized_response(msg):
     if msg.data.get("disconnect"):
-        domain._write_pipe.close()
+        domain.shutdown()
         await asyncio.sleep(60)
     failure = msg.data.get("failure", False)
     size = msg.data["wire_bytes"]
@@ -288,7 +288,8 @@ async function discover(msg) {
 }
 function terminalEncoding(msg) {
     const { kind, failure } = msg.data;
-    if (kind === "exit") process.exit(17);
+    // A crash interrupts the active FFI call without running JS shutdown hooks.
+    if (kind === "exit") process.kill(process.pid, "SIGKILL");
     if (kind === "legal") {
         throw new DomainExecutionFailed({ code: "expected", details: [null, false, 4] });
     }
@@ -412,7 +413,7 @@ async function streamBridge(msg) {
 async function sessionWork(msg) {
     if (msg.session.opening) sessionResources.add(msg.session.session_id);
     if (!sessionResources.has(msg.session.session_id)) throw new DomainExecutionFailed({ error: "fixture_resource_missing" });
-    if (msg.data?.exit) process.exit(17);
+    if (msg.data?.exit) process.kill(process.pid, "SIGKILL");
     if (msg.message_type === "SessionValues") {
         try {
             for (const value of [7, 9]) await domain.emitStream(msg.message_id, value);
@@ -552,9 +553,9 @@ fn spec(sdk: Sdk, dir: &Path, tag: &str, handlers: Value, gate_start: bool) -> D
         json!({"handlers": handlers, "gate_start": gate_start}).to_string(),
     )
     .unwrap();
-    let sdk_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk");
+    let sdk_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ffi");
     let executable = sdk_path
-        .join("rust/target/debug/examples")
+        .join("../../target/debug/examples")
         .join(if cfg!(windows) {
             "domain.exe"
         } else {
@@ -635,7 +636,7 @@ fn relay_wire_fixture() -> bool {
     fn relay(input: impl Read, mut output: impl Write, file: PathBuf) -> std::io::Result<()> {
         let mut trace = std::fs::File::create(file)?;
         let mut reader = input;
-        while let Some(parts) = atelier_sdk::wire::read(&mut reader)? {
+        while let Some(parts) = atelier_client::wire::read(&mut reader)? {
             parts.write(&mut trace)?;
             parts.write(&mut output)?;
         }
@@ -659,7 +660,7 @@ fn assert_business_wire(dir: &Path, expected: &[(&str, Option<&str>, bool)]) {
     let read = |name| {
         let mut file = std::fs::File::open(dir.join(name)).unwrap();
         let mut frames = Vec::new();
-        while let Some(parts) = atelier_sdk::wire::read(&mut file).unwrap() {
+        while let Some(parts) = atelier_client::wire::read(&mut file).unwrap() {
             frames.push(parts.decode().unwrap());
         }
         frames
@@ -2597,7 +2598,7 @@ fn sdk_payload_matrix() {
         let target = k.spawn_process_domain(spec(sdk, dir.path(), "matrix", json!(handlers), false)).unwrap();
         let mut driver = DomainProcessSpec::new("source", if cfg!(windows) {"python"} else {"python3"},
             vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases/sdk/fixtures/payload_probe.py").to_string_lossy().into_owned()]);
-        driver.env.insert("PYTHONPATH".into(), Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python").to_string_lossy().into_owned());
+        driver.env.insert("PYTHONPATH".into(), Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ffi/python").to_string_lossy().into_owned());
         driver.auto_restart = false;
         let source = k.spawn_process_domain(driver).unwrap();
         wait(|| ["source.probe","fixture.scalar","fixture.collision"].iter()
