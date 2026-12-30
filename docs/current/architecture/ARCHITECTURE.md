@@ -43,6 +43,7 @@
 | **核心协议与两层契约** | `src/core/protocol.rs` | 定义帧、消息、回执、观察事件与内置目标。 |
 | **消息状态机（核）** | `src/core/nucleus.rs` | 持有活跃消息状态和登记中、在途的提交；四阶段单调推进，消息终态结算所属提交。 |
 | **账本门面与历史权威** | `src/services/ledger.rs` | 生成带内核实例 UUID 的唯一 ID；按来源代际维护提交去重与高水位，含非瞬态子消息的终态提交身份转入代际临时 SQLite。Durable 的业务终态结果按需从正式 `audit` 表读取。 |
+| **回执持久化** | `src/services/ledger/persistence.rs` | 用一条写入路径合并回执事务。Durable 接纳和终态在外层事务提交后才能发布。Received 和 Started 先由内存账本承接，每秒合并更新在途行。 |
 | **出口持久化与有界队列** | `src/services/outbox.rs` | `kernel_outbox` 持久 spool、三通道优先级、内存上界与临时磁盘溢出、「实际写完才清除」。 |
 | **全局消息观察组件** | `src/services/observer.rs` | 独立旁路观察器 `KernelObserver`，多订阅者实时流式观测与历史快照检索，不阻塞主投递链路。 |
 | **定向域事件** | `src/services/events.rs` | 绑定订阅与接收代际，排序快照和已提交事实，经公共 Outbox 发送。 |

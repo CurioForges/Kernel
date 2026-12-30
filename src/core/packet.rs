@@ -54,7 +54,7 @@ pub(crate) fn inbound(parts: wire::Parts) -> io::Result<(DomainToKernelFrame, Op
     Ok((frame, Some(Arc::new(body))))
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Packet {
     pub frame: Frame,
     pub envelope: String,
