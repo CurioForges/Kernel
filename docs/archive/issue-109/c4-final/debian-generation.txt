@@ -32,4 +32,3 @@ test abi::distributed_header_matches_exports ... ok
 test abi::distributed_metadata_matches_exports ... ok
 
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.00s
-
