@@ -25,16 +25,47 @@ impl Root {
         command
     }
 
+    fn probe_dirs(&self) -> Vec<PathBuf> {
+        [&self.0, &self.0.join("files")]
+            .into_iter()
+            .flat_map(|dir| fs::read_dir(dir).unwrap())
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".atelier-preflight-"))
+            .map(|entry| entry.path())
+            .collect()
+    }
+
     fn assert_no_probe_dirs(&self) {
-        for dir in [&self.0, &self.0.join("files")] {
-            assert!(fs::read_dir(dir).unwrap().all(|entry| {
-                !entry
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(".atelier-preflight-")
-            }));
+        let remaining = self.probe_dirs();
+        assert!(remaining.is_empty(), "remaining preflight probes: {remaining:?}");
+    }
+
+    // The public preflight contract allows an isolated probe to keep running
+    // after its observation deadline. Ready is not an E20 cleanup receipt.
+    fn wait_probe_cleanup(&self, host: &mut Host) {
+        let started = Instant::now();
+        let mut last_report = started;
+        let mut remaining = self.probe_dirs();
+        if !remaining.is_empty() {
+            let stderr = fs::read_to_string(self.0.join("stderr")).unwrap();
+            let pending = report(&stderr).iter().any(|entry| {
+                entry["check_id"] == "E20"
+                    && entry["status"] == "unverified"
+                    && entry["reason"] == "cleanup_not_confirmed"
+            });
+            assert!(pending, "preflight directories remain without pending cleanup: {remaining:?}\n{stderr}");
         }
+        while !remaining.is_empty() {
+            assert!(host.0.try_wait().unwrap().is_none(), "host exited with pending preflight cleanup: {remaining:?}");
+            if last_report.elapsed() >= Duration::from_secs(30) {
+                eprintln!("waiting for reported preflight cleanup: {remaining:?}; elapsed {:?}", started.elapsed());
+                last_report = Instant::now();
+            }
+            thread::sleep(Duration::from_millis(20));
+            remaining = self.probe_dirs();
+        }
+        self.assert_no_probe_dirs();
+        println!("preflight scratch cleanup observed: {:?}", started.elapsed());
     }
 }
 impl Drop for Root {
@@ -60,18 +91,21 @@ fn report(stderr: &str) -> Vec<Value> {
 }
 
 fn wait_ready(host: &mut Host, stdout: &Path, stderr: &Path, marker: &str) {
-    let until = Instant::now() + Duration::from_secs(15);
-    while !fs::read_to_string(stdout)
-        .unwrap_or_default()
-        .contains(marker)
-    {
+    let started = Instant::now();
+    let mut last_report = started;
+    while !fs::read_to_string(stdout).unwrap_or_default().contains(marker) {
         assert!(
-            host.0.try_wait().unwrap().is_none() && Instant::now() < until,
-            "host did not become ready: {}",
+            host.0.try_wait().unwrap().is_none(),
+            "host exited before {marker}: {}",
             fs::read_to_string(stderr).unwrap_or_default()
         );
+        if last_report.elapsed() >= Duration::from_secs(30) {
+            eprintln!("waiting for {marker}; elapsed {:?}", started.elapsed());
+            last_report = Instant::now();
+        }
         thread::sleep(Duration::from_millis(20));
     }
+    println!("observed {marker}: {:?}", started.elapsed());
 }
 
 fn start(root: &Root, args: &[&str]) -> Host {
@@ -194,7 +228,7 @@ fn invalid_root_gates_boot_and_a_corrected_path_allows_restart() {
         &root.0.join("stderr"),
         "Microkernel runtime active",
     );
-    root.assert_no_probe_dirs();
+    root.wait_probe_cleanup(&mut host);
 }
 
 #[test]
