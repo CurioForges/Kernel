@@ -3,7 +3,9 @@
 //! database owns settled submission identities without storing their outcomes.
 
 mod causal;
-use super::database::{DatabaseOwner, acquire_database_owner, acquire_writer};
+mod persistence;
+use super::database::{DatabaseOwner, acquire_database_owner};
+use persistence::{Persistence, Write};
 use crate::services::logs::causal::{Node, Parent};
 
 use std::collections::{HashMap, HashSet, hash_map::Entry};
@@ -205,6 +207,7 @@ pub struct KernelLedger {
     bindings: Mutex<HashMap<String, Binding>>,
     scopes: Mutex<HashMap<String, causal::HandlerScope>>,
     recovery_facts: Mutex<Vec<crate::core::protocol::LogRecord>>,
+    persistence: Persistence,
     pub(crate) db_conn: Option<Arc<Mutex<Connection>>>,
     gates: Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
     evicted: AtomicU64,
@@ -364,6 +367,9 @@ impl KernelLedger {
             record.ts = observed_at;
         }
 
+        let db_conn = Arc::new(Mutex::new(db));
+        let owner = prepared.map(|(_, owner)| Arc::new(owner));
+        let persistence = Persistence::start(db_conn.clone(), owner.clone())?;
         Ok(Self {
             next_id_seq: AtomicU64::new(1),
             instance_id: kernel_instance,
@@ -372,13 +378,18 @@ impl KernelLedger {
             bindings: Mutex::new(HashMap::new()),
             scopes: Mutex::new(HashMap::new()),
             recovery_facts: Mutex::new(recovery_facts),
-            db_conn: Some(Arc::new(Mutex::new(db))),
+            persistence,
+            db_conn: Some(db_conn),
             gates: Mutex::new(HashMap::new()),
             evicted: AtomicU64::new(0),
             sent_total: AtomicU64::new(0),
             terminal_total: AtomicU64::new(0),
-            owner: prepared.map(|(_, owner)| Arc::new(owner)),
+            owner,
         })
+    }
+
+    pub(crate) fn finish_persistence(&self) {
+        self.persistence.finish();
     }
 
     pub(crate) fn take_recovery_facts(&self) -> Vec<crate::core::protocol::LogRecord> {
@@ -832,7 +843,7 @@ impl KernelLedger {
         if r.status.is_terminal() {
             // 入口即终态（TargetInvalid / ContractInvalid）：不建活跃行，只在盘上留历史。
             if r.policy == DeliveryPolicy::Durable {
-                if let Err(e) = self.append_audit_disk(&r) {
+                if let Err(e) = self.persistence.commit(Write::Rejected(r.clone())) {
                     self.set_persistence_failed(id);
                     let failed = Self::failure(&r, e);
                     self.finish_submission_child(&failed);
@@ -858,7 +869,7 @@ impl KernelLedger {
             data.as_ref().map(live_data),
         );
         if r.policy == DeliveryPolicy::Durable {
-            if let Err(e) = self.persist_live(&r) {
+            if let Err(e) = self.persistence.commit(Write::Live(r.clone())) {
                 return (self.mark_unpersisted_failure(&r, e), false);
             }
         }
@@ -926,20 +937,9 @@ impl KernelLedger {
             #[cfg(test)]
             let _persist = crate::payload_tests::sample("admit");
             // 持久化成功先于投递（C3）：账本行与完整信封同一事务落盘。
-            let result = (|| -> Result<(), StorageError> {
-                let mut db = self.db_conn.as_ref().unwrap().lock();
-                let _writer = acquire_writer(self.owner.as_deref());
-                let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                write_messages_tx(&tx, &r)?;
-                crate::services::outbox::insert_frame(
-                    &tx,
-                    channel,
-                    channel_seq,
-                    frame,
-                )?;
-                tx.commit()?;
-                Ok(())
-            })();
+            let result = self.persistence.commit(Write::Admit(
+                r.clone(), channel.to_owned(), channel_seq, frame.clone(),
+            ));
             if let Err(e) = result {
                 return (self.mark_unpersisted_failure(&r, e), false);
             }
@@ -1065,7 +1065,12 @@ impl KernelLedger {
         if old.policy == DeliveryPolicy::Durable {
             #[cfg(test)]
             let _persist = crate::payload_tests::sample("advance");
-            if let Err(e) = self.persist_advance(&r, raw.as_ref()) {
+            let result = if status.is_terminal() {
+                self.persistence.commit(Write::Terminal(r.clone(), raw.clone()))
+            } else {
+                self.persistence.project(&r, raw.as_ref())
+            };
+            if let Err(e) = result {
                 *raw = None;
                 return self.mark_unpersisted_failure(&r, e);
             }
@@ -1327,41 +1332,6 @@ impl KernelLedger {
         .map(|a| record_from_audit(&a))
     }
 
-    fn persist_live(&self, r: &DeliveryRecord) -> Result<(), StorageError> {
-        let db = self.db_conn.as_ref().unwrap().lock();
-        let _writer = acquire_writer(self.owner.as_deref());
-        write_messages_tx(&db, r)
-    }
-
-    fn persist_advance(&self, r: &DeliveryRecord, raw: Option<&Payload>) -> Result<(), StorageError> {
-        let mut db = self.db_conn.as_ref().unwrap().lock();
-        let _writer = acquire_writer(self.owner.as_deref());
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if r.status.is_terminal() {
-            tx.execute("DELETE FROM messages WHERE message_id=?1", [&r.message_id])?;
-            tx.execute("DELETE FROM kernel_outbox WHERE delivery_id=?1", [&r.message_id])?;
-            insert_audit_tx(&tx, r, raw)?;
-        } else {
-            tx.execute(
-                "UPDATE messages SET status=?1,data=?2,updated_at=?3 WHERE message_id=?4",
-                params![
-                    status_str(r.status),
-                    encoded_data(r, raw)?,
-                    r.updated_at,
-                    r.message_id
-                ],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    fn append_audit_disk(&self, r: &DeliveryRecord) -> Result<(), StorageError> {
-        let db = self.db_conn.as_ref().unwrap().lock();
-        let _writer = acquire_writer(self.owner.as_deref());
-        insert_audit_tx(&db, r, None)
-    }
-
     fn set_persistence_failed(&self, id: &str) {
         if let Some(b) = self.bindings.lock().get_mut(id) {
             b.persistence_failed = true;
@@ -1536,7 +1506,7 @@ fn to_sql_json_error(e: serde_json::Error) -> rusqlite::Error {
 fn write_messages_tx(db: &Connection, r: &DeliveryRecord) -> Result<(), StorageError> {
     // 只用于**首次**落盘。同一 message_id 重复写入必须显式失败（主键冲突），
     // 不允许用 upsert 静默覆盖一条已经存在的账本行：那会掩盖重复投递。
-    // 后续状态推进走 `persist_advance` 的 UPDATE。
+    // 后续在途状态由回执写入线程批量 UPDATE。
     db.execute(
         "INSERT INTO messages(message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at,updated_at) \
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",

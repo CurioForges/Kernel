@@ -75,6 +75,32 @@ fn crash_after_physical_write_fixture() {
         retained, 3,
         "physical acknowledgement must not delete unconfirmed business envelopes"
     );
+    // Block only SQLite writes so this exit deterministically cuts off the
+    // intermediate projection, even if the periodic writer wakes before exit.
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let id = &ids[0];
+    worker.report_receipt(id, "worker.run", ContractStatus::Received, None);
+    worker.report_receipt(id, "worker.run", ContractStatus::Started, None);
+    let stages: Vec<_> = sender
+        .drain_frames()
+        .into_iter()
+        .filter_map(|frame| match frame {
+            Frame::Receipt(receipt) if receipt.message_id == *id => Some(receipt.status),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        stages,
+        [ContractStatus::Sent, ContractStatus::Received, ContractStatus::Started]
+    );
+    assert_eq!(
+        k.ledger().receipts_for_message(id)[0].status,
+        ContractStatus::Started
+    );
+    let disk: String = db
+        .query_row("SELECT status FROM messages WHERE message_id=?1", [id], |r| r.get(0))
+        .unwrap();
+    assert_eq!(disk, "sent");
     std::fs::write(format!("{path}.ids"), serde_json::to_vec(&ids).unwrap()).unwrap();
     std::process::exit(0);
 }
