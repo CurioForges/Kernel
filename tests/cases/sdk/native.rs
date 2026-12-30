@@ -9,6 +9,16 @@ use std::{
 #[test]
 #[ignore = "build the three standalone programs with tests/ffi/build.py"]
 fn native_clients() {
+    native_clients_impl(false);
+}
+
+#[test]
+#[ignore = "build the generated clients with tests/bindings/build.py"]
+fn generated_clients() {
+    native_clients_impl(true);
+}
+
+fn native_clients_impl(generated: bool) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let lib =
         std::path::absolute(env::var_os("PROBE_LIB").expect("directory containing native client"))
@@ -104,8 +114,13 @@ fn native_clients() {
         "result_schema":{"const":{"verified":true}},
         "example":{"params":{},"data":{"target":"direct_python.exercise"},"result":{"verified":true}}
     }]});
-    for lang in ["python", "node", "c", "go", "rust"] {
-        let name = format!("direct_{lang}");
+    let peers = if generated {
+        vec![("python", false), ("python", true), ("node", true), ("go", true), ("rust", true)]
+    } else {
+        vec![("python", false), ("node", false), ("c", false), ("go", false), ("rust", false)]
+    };
+    for &(lang, binding) in &peers {
+        let name = format!("{}_{lang}", if binding { "binding" } else { "direct" });
         let mut spec = match lang {
             "python" | "node" => DomainProcessSpec::new(
                 &name,
@@ -117,7 +132,11 @@ fn native_clients() {
                     "python3"
                 },
                 vec![
-                    root.join(if lang == "node" {
+                    root.join(if binding && lang == "node" {
+                        "tests/bindings/node.cjs"
+                    } else if binding {
+                        "tests/bindings/python.py"
+                    } else if lang == "node" {
                         "tests/ffi/direct.js"
                     } else {
                         "tests/ffi/direct.py"
@@ -157,7 +176,7 @@ fn native_clients() {
         spec.env.insert("DIRECT_CHECK".into(), check.to_string());
         spec.env.insert(
             "DIRECT_FINISHED".into(),
-            dir.path().join(lang).display().to_string(),
+            dir.path().join(&name).display().to_string(),
         );
         k.spawn_process_domain(spec.clone()).unwrap();
         let route = format!("{name}.exercise");
@@ -224,27 +243,28 @@ fn native_clients() {
                     }
                 }
             }
-            eprintln!("DIRECT {lang}: 64 four-stage nested calls over four generations passed");
+            eprintln!("DIRECT {name}: 64 four-stage nested calls over four generations passed");
         }
         eprintln!(
-            "DIRECT {lang}: nine methods, live catalog equality, event, four modes, nested causality passed"
+            "DIRECT {name}: nine methods, live catalog equality, event, four modes, nested causality passed"
         );
     }
     // The shutdown request can lose its receipt when the endpoint closes.
     // Observe the foreign process after run, its close hook and handle release.
     let finisher = k.attach_domain("finisher");
-    for lang in ["node", "c", "go", "rust", "python"] {
+    for &(lang, binding) in peers.iter().rev() {
+        let name = format!("{}_{lang}", if binding { "binding" } else { "direct" });
         finisher.send_one(
-            vec![format!("direct_{lang}.exercise")],
+            vec![format!("{name}.exercise")],
             "Finish",
             json!({}),
             json!({}),
         );
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !dir.path().join(lang).exists() {
+        while !dir.path().join(&name).exists() {
             assert!(Instant::now() < deadline, "{lang} did not finish");
             std::thread::sleep(Duration::from_millis(10));
         }
-        eprintln!("DIRECT {lang}: cooperative shutdown, close hook and release passed");
+        eprintln!("DIRECT {name}: cooperative shutdown, close hook and release passed");
     }
 }

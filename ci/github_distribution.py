@@ -4,6 +4,8 @@ import hashlib
 from pathlib import Path
 import re
 import shutil
+import subprocess
+import sys
 import tarfile
 import tomllib
 import zipfile
@@ -30,6 +32,8 @@ def stage_client(stage, platform):
     shutil.copytree("client/include", stage / "include")
     shutil.copytree("client/c4", stage / "c4", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree("domains", stage / "domains", ignore=shutil.ignore_patterns("__pycache__"))
+    # Generate language bindings from the exact packaged native ABI.
+    subprocess.run([sys.executable, "client/bindings/generate.py", str(stage / "bindings")], check=True)
     return lib
 
 

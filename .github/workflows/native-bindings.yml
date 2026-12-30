@@ -1,0 +1,43 @@
+name: Native language bindings
+
+on:
+  workflow_run:
+    workflows: ["Kernel PR tests"]
+    types: [completed]
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify native exports and generate deterministic bindings
+        env:
+          EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          cargo test --locked -p atelier-client distributed_
+          python client/bindings/generate.py dist/bindings
+          python client/bindings/generate.py dist/repro
+          diff -r dist/bindings dist/repro
+          printf '%s\n' "$EXPECTED_SHA" > dist/bindings/COMMIT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-bindings-${{ github.event.workflow_run.head_sha }}
+          path: dist/bindings
+          if-no-files-found: error

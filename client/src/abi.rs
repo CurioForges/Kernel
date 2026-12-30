@@ -162,3 +162,12 @@ fn distributed_header_matches_exports() {
         include_str!("../include/atelier.h").replace("\r\n", "\n")
     );
 }
+
+#[cfg(test)]
+#[test]
+fn distributed_metadata_matches_exports() {
+    assert_eq!(
+        include_str!(concat!(env!("OUT_DIR"), "/atelier-abi.json")),
+        include_str!("../include/atelier-abi.json").replace("\r\n", "\n")
+    );
+}
