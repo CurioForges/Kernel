@@ -248,3 +248,58 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 124 filtered out; fi
 
 [Dot handoff: exact checked source identity]
 Final implementation bfc6954041574ff14cc40a861b363dece65d8114 tree 1e79287ebd1489b2bd263aff79b031a325458d90; Windows tracked source and tests 176/176 byte-equivalent after CRLF normalization. Native Debian original directory 169/176, seven files differ (build.rs, src/main.rs, native.rs, native/linux.rs, native/windows.rs, tests/cases/c4/media.py and native.rs); Linux code differences mainly formatting, Windows cfg and measurement wrapper. Full exact-source Debian rerun underway. No source modification by Dot.
+
+[Debian final bfc6954 / exact source workspace]
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.56s
+test result: ok. 120 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 47.96s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.04s
+test result: ok. 79 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 85.73s
+test result: ok. 12 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 173.88s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 0.53s
+test result: ok. 51 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 82.39s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 9 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 8.77s
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 7.30s
+test result: ok. 8 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 23.39s
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.71s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[Debian final bfc6954 / explicit ATELIER_C4_MODE=ordinary integration]
+test file_object::c4_file_object_round_trip ... ok
+test multi_process::c4_multi_process_object_round_trip ... ok
+test objects::cross_domain_delete_removes_the_physical_file ... ok
+test objects::failed_object_index_writes_report_actual_file_state_and_recover ... ok
+test objects::failed_object_rename_preserves_existing_objects_and_reports_failed_index_rollback ... ok
+test objects::index_survives_restart ... ok
+test objects::logical_path_is_the_only_address_and_ids_stay_inside_the_kernel ... ok
+test objects::overwrite_reuses_the_same_object_path ... ok
+test storage_file_object::c4_storage_file_object_round_trip ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.27s
+
+[Debian final bfc6954 / explicit C4_TEST_MODE=ordinary mount]
+C4 destroy direct=false READ=0 WRITE=1
+C4 destroy direct=false READ=0 WRITE=2
+C4 destroy direct=false READ=11 WRITE=2
+TMP read SystemTime { tv_sec: 1798637313, tv_nsec: 811962063 }, threshold SystemTime { tv_sec: 1798637314, tv_nsec: 890739620 } -> SystemTime { tv_sec: 1798637314, tv_nsec: 912061921 }
+TMP read SystemTime { tv_sec: 1798637314, tv_nsec: 916111571 }, threshold SystemTime { tv_sec: 1798637315, tv_nsec: 991336902 } -> SystemTime { tv_sec: 1798637316, tv_nsec: 16700298 }
+TMP write SystemTime { tv_sec: 1798637316, tv_nsec: 16700298 } -> SystemTime { tv_sec: 1798637317, tv_nsec: 124262528 }
+C4 destroy direct=false READ=2 WRITE=4
+C4 create under foreign objects directory: Err(Os { code: 30, kind: ReadOnlyFilesystem, message: "Read-only file system" })
+C4 destroy direct=false READ=22 WRITE=0
+C4 destroy direct=false READ=18 WRITE=12
+C4 destroy direct=false READ=2 WRITE=0
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 8.78s
+
+[Debian final bfc6954 / explicit ordinary release media]
+cold {'native': 0.27433511428534985, 'ordinary': 0.2729915613308549} {'native': 100.0, 'ordinary': 100.49}
+warm {'native': 0.013740678317844868, 'ordinary': 0.03580682259052992} {'native': 100.0, 'ordinary': 38.37}
+write {'native': 0.37089016661047935, 'ordinary': 0.3832013066858053} {'native': 100.0, 'ordinary': 96.79}
+seek {'native': 0.014100291766226292, 'ordinary': 0.042135629802942276} {'native': 100.0, 'ordinary': 33.46}
+stat {'native': 0.0014701718464493752, 'ordinary': 0.03197595104575157} {'native': 100.0, 'ordinary': 4.6}
+transcode {'native': 4.598483202047646, 'ordinary': 4.590655023232102} {'native': 0.0, 'ordinary': -0.17}
+C4 destroy direct=false READ=23412 WRITE=1526
+test services::objects::native::tests::mounted_media ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 124 filtered out; finished in 66.24s
