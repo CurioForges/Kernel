@@ -1,0 +1,19 @@
+DIRECT direct_python: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT binding_python: exact u64, exception boundary, period/begin/cancel, continued operation passed
+DIRECT binding_python: 64 four-stage nested calls over four generations passed
+DIRECT binding_python: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT binding_node: exact u64, exception boundary, period/begin/cancel, continued operation passed
+DIRECT binding_node: 64 four-stage nested calls over four generations passed
+DIRECT binding_node: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT binding_go: exact u64, exception boundary, period/begin/cancel, continued operation passed
+DIRECT binding_go: 64 four-stage nested calls over four generations passed
+DIRECT binding_go: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT binding_rust: exact u64, exception boundary, period/begin/cancel, continued operation passed
+DIRECT binding_rust: 64 four-stage nested calls over four generations passed
+DIRECT binding_rust: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT binding_rust: cooperative shutdown, close hook and release passed
+DIRECT binding_go: cooperative shutdown, close hook and release passed
+DIRECT binding_node: cooperative shutdown, close hook and release passed
+DIRECT binding_python: cooperative shutdown, close hook and release passed
+DIRECT direct_python: cooperative shutdown, close hook and release passed
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 56.19s
