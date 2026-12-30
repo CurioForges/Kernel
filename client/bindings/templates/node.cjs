@@ -61,7 +61,7 @@ class Binding {
     switch(p.encoding) {
       case "json": return encode(v);
       case "text": if(typeof v!=="string" || v.includes("\0")) throw TypeError("expected NUL-free text"); return v;
-      case "integer": { if(typeof v==="number"&&!Number.isSafeInteger(v)) throw RangeError("use BigInt for uint64"); const n=BigInt(v); if(n<0n||n>=1n<<64n) throw RangeError("uint64"); return n; }
+      case "integer": { if(typeof v==="number"&&!Number.isSafeInteger(v)) throw RangeError("use BigInt for uint64"); const n=BigInt(v); if(n<0n||n>=(1n<<BigInt(p.type==='uint32_t'?32:64))) throw RangeError("uint64"); return n; }
       case "callback": return this.callback(v);
       case "owned": if(!(v instanceof Owned)) throw TypeError("expected owned native output"); return v.transfer(this);
       default: throw Error("unknown ABI type");

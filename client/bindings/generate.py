@@ -34,11 +34,15 @@ def generate(out, metadata=META):
         ps = f["params"]
         args = [p["name"] for p in ps]
         decl = ", ".join(args)
+        trailing = len(ps)
+        while trailing and ps[trailing-1]["nullable"]:
+            trailing -= 1
+        py_decl = ", ".join(a + ("=None" if i >= trailing else "") for i,a in enumerate(args))
         values = ", ".join(args) + ("," if len(args)==1 else "")
-        py.append(f"    def {n}(self{', ' if args else ''}{decl}):\n        return self._call({name!r}, ({values}))\n")
+        py.append(f"    def {n}(self{', ' if args else ''}{py_decl}):\n        return self._call({name!r}, ({values}))\n")
         js.append(f"  {n}({decl}) {{ return this._call({name!r}, [{decl}]); }}")
         if f["ownership"] == "owned_envelope":
-            py.append(f"    async def {n}_async(self{', ' if args else ''}{decl}):\n        return await self._async({name!r}, ({values}))\n")
+            py.append(f"    async def {n}_async(self{', ' if args else ''}{py_decl}):\n        return await self._async({name!r}, ({values}))\n")
             js.append(f"  {n}Async({decl}) {{ return this._call({name!r}, [{decl}], true); }}")
         raw.append(f"    pub fn {name}({', '.join(p['name']+': '+rust_type[p['type']] for p in ps)}) -> {rust_type[f['return']]};")
         # The generated wrappers convert only FFI values, never business contracts.
@@ -48,7 +52,7 @@ def generate(out, metadata=META):
             a, enc, nullable = p["name"], p["encoding"], p["nullable"]
             if enc == "integer":
                 rparams.append(a+': '+rust_type[p["type"]]); rargs.append(a)
-                gparams.append(a+' uint64'); gargs.append('C.uint64_t('+a+')')
+                gparams.append(a+' '+rust_type[p['type']].replace('u','uint',1)); gargs.append('C.'+p['type']+'('+a+')')
             elif enc == "callback":
                 rparams.append(a+": Option<Callback>"); rargs.append(a)
                 gparams.append(a+" *Callback"); gargs.append("callbackPtr("+a+")")
@@ -71,7 +75,11 @@ def generate(out, metadata=META):
         own=f["ownership"]
         if own=="value":
             rs.append(f"pub fn {n}({', '.join(rparams)}) -> {rust_type[f['return']]} {{ {rcall} }}")
-            go.append(f"func {camel(n)}({', '.join(gparams)})"+(" uint32 { return uint32("+gcall+") }" if f["return"]=="uint32_t" else " { "+gcall+" }"))
+            if f["return"] == "void":
+                go.append(f"func {camel(n)}({', '.join(gparams)}) {{ {gcall} }}")
+            else:
+                go_type = {"uint32_t":"uint32", "uint64_t":"uint64"}[f["return"]]
+                go.append(f"func {camel(n)}({', '.join(gparams)}) {go_type} {{ return {go_type}({gcall}) }}")
         else:
             rs.append(f"pub fn {n}({', '.join(rparams)}) -> Result<{('Owned' if own=='callback_result' else 'Value')}, Error> {{\n"+ "\n".join(rprep)+f"\n    {('Owned::new' if own=='callback_result' else 'take')}({rcall})\n}}")
             go.append(f"func {camel(n)}({', '.join(gparams)}) ({('*Owned' if own=='callback_result' else 'Envelope')}, error) {{\n"+ "\n".join(gprep)+f"\n    return {('newOwned' if own=='callback_result' else 'take')}({gcall})\n}}")
