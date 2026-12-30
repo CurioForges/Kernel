@@ -11,7 +11,7 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 #[path = "storage_association_recovery.rs"]
 mod storage_association_recovery;
 const FIXTURE: &str = r#"
-import asyncio, json, pathlib, sys
+import asyncio, contextvars, json, pathlib, sys
 from atelier_sdk import AtelierDomain, DomainExecutionFailed, DomainRequestError
 
 domain = AtelierDomain("probe")
@@ -60,8 +60,8 @@ if "stream" in sys.argv:
 async def run_probe():
     while not pathlib.Path("invoke.ready").exists():
         await asyncio.sleep(0.01)
-    receipts = {}
-    domain.on_receipt(lambda frame: receipts.update({frame["message_id"]: frame}))
+    receipts = asyncio.Queue()
+    domain.on_receipt(receipts.put_nowait)
     results = []
     for target, data in (
         ("probe.echo", {"key": "值"}),
@@ -73,16 +73,20 @@ async def run_probe():
         except DomainRequestError as error:
             message_id = error.message_id
         async with asyncio.timeout(5):
-            while receipts.get(message_id, {}).get("status") in (None, "sent", "received", "started"):
-                await asyncio.sleep(0.01)
-        results.append(receipts[message_id])
+            while True:
+                receipt = await receipts.get()
+                assert receipt["message_id"] == message_id
+                if receipt["status"] not in ("sent", "received", "started"):
+                    results.append(receipt)
+                    break
     result = pathlib.Path(sys.argv[1])
     temporary = result.with_suffix(".tmp")
     temporary.write_text(json.dumps(results), encoding="utf-8")
     temporary.replace(result)
 
 async def ready():
-    asyncio.create_task(run_probe())
+    # This independent caller outlives the borrowed startup scope.
+    asyncio.create_task(run_probe(), context=contextvars.Context())
 
 asyncio.run(domain.run_async(on_start=ready))
 "#;
