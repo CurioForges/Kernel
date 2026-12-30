@@ -1,4 +1,7 @@
-# #96 verification record
+# #96 historical verification at `59ae376` (ABI 1.0)
+
+> See the [ABI 2.0 implementation and acceptance record](issue-96-abi2.md) for the current public interface and platform results. The [final scope correction](https://github.com/CurioForges/Kernel/issues/96#issuecomment-8194626093) excludes product domain migration from both implementation and acceptance.
+
 
 [Capability and migration inventory](issue-96-migration.md) · [Raw output excerpts](issue-96-windows.txt) · [Workflow](../../.github/workflows/native-client.yml)
 

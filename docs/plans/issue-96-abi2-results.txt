@@ -1,0 +1,346 @@
+Windows AMD64 — ABI 2.0, selected raw lines (preflight JSON and path details omitted).
+full2 is an intermediate development run. sdk3/full3 use the ABI at aec7d2f.
+full4/default4 use eee9a0a. life5/default5 use c5d1ba1. The DLL is unchanged.
+
+==== owned4.log
+Windows-10-10.0.26300-SP0 AMD64 atelier_client.dll 039b94df0056d422591284b241483c572b075de2dee750cf23efff93d38f8ab0
+ABI 2.0: resolved 38 native functions
+ABI 2: invalid inputs, stale scopes, 32 lifetimes, 256 reads racing close and retained outputs passed
+
+==== sdk3.log
+     Running tests\sdk_e2e.rs (target\debug\deps\sdk_e2e-f8b9289eb109eb33.exe)
+test native::native_clients ... 00:51:44 [36mINFO    [0m [SUPERVISOR/order] {}
+DIRECT python: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT c: 64 four-stage nested calls over four generations passed
+DIRECT c: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT go: 64 four-stage nested calls over four generations passed
+DIRECT go: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT rust: 64 four-stage nested calls over four generations passed
+DIRECT rust: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: cooperative shutdown, close hook and release passed
+DIRECT c: cooperative shutdown, close hook and release passed
+DIRECT go: cooperative shutdown, close hook and release passed
+DIRECT rust: cooperative shutdown, close hook and release passed
+DIRECT python: cooperative shutdown, close hook and release passed
+test node::sdk_v2_node_round_trip ... 00:52:00 [36mINFO    [0m [SUPERVISOR/v2node] {}
+test python::sdk_v2_round_trip ... 00:52:02 [36mINFO    [0m [SUPERVISOR/v2test] {}
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 21.74s
+
+==== full2.log
+     Running tests\rust_sdk_e2e.rs (target\debug\deps\rust_sdk_e2e-29de3503999677dd.exe)
+test domain_events::domain_events_reach_the_owning_generation_in_all_sdks ... FAILED
+test rust_python_node_roundtrip ... FAILED
+test strict_contracts::sdk_handler_terminal_receipts ... FAILED
+thread 'domain_events::domain_events_reach_the_owning_generation_in_all_sdks' (165136) panicked at tests\cases\sdk\domain_events.rs:80:9:
+timed out: receive expected frames
+thread 'rust_python_node_roundtrip' (99576) panicked at tests\rust_sdk_e2e.rs:254:9:
+thread 'strict_contracts::sdk_handler_terminal_receipts' (275296) panicked at tests\cases\sdk\strict_contracts.rs:726:14:
+test result: FAILED. 9 passed; 3 failed; 0 ignored; 0 measured; 9 filtered out; finished in 116.69s
+error: test failed, to rerun pass `-p atelier_kernel --test rust_sdk_e2e`
+
+==== full3.log
+     Running tests\rust_sdk_e2e.rs (target\debug\deps\rust_sdk_e2e-29de3503999677dd.exe)
+test domain_events::domain_events_reach_the_owning_generation_in_all_sdks ... FAILED
+test strict_contracts::sdk_handler_terminal_receipts ... FAILED
+thread 'domain_events::domain_events_reach_the_owning_generation_in_all_sdks' (139404) panicked at tests\cases\sdk\domain_events.rs:80:9:
+timed out: supervisor records a real child exit
+thread 'strict_contracts::sdk_handler_terminal_receipts' (162152) panicked at tests\cases\sdk\strict_contracts.rs:726:14:
+test result: FAILED. 10 passed; 2 failed; 0 ignored; 0 measured; 9 filtered out; finished in 184.81s
+error: test failed, to rerun pass `-p atelier_kernel --test rust_sdk_e2e`
+
+==== full4.log
+     Running tests\rust_sdk_e2e.rs (target\debug\deps\rust_sdk_e2e-29de3503999677dd.exe)
+test causal::all_sdk_handlers_emit_verified_periods_and_direct_edges ... ok
+test domain_events::domain_events_reach_the_owning_generation_in_all_sdks ... ok
+test rust_managed_ports_ready_and_failed_update ... ok
+test rust_python_node_roundtrip ... ok
+test strict_contracts::sdk_handler_terminal_receipts ... ok
+test strict_contracts::sdk_ipc_disconnect_still_fails_pending_call_and_restarts_domain ... ok
+test strict_contracts::sdk_ipc_large_responses_keep_original_status_and_content ... ok
+test strict_contracts::sdk_payload_matrix ... ok
+test strict_contracts::sdk_sessions_cancel_running_stream_and_release_resources ... ok
+test strict_contracts::sdk_stream_consumption_and_terminal_results ... ok
+test strict_contracts::strict_contracts_across_three_sdk_processes ... ok
+test strict_contracts::system_event_names_also_work_as_business_messages_in_all_sdks ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 163.92s
+
+==== docs_example2.log
+worker.echo completed {'echo': {'text': 'hello'}}
+client.forward completed {'echo': {'text': 'hello'}}
+
+==== default4.log
+     Running unittests src\lib.rs (target\debug\deps\atelier_client-2c65259b0c5060ef.exe)
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.70s
+     Running unittests src\lib.rs (target\debug\deps\atelier_kernel-410d6bdf4cc2bf5b.exe)
+test result: ok. 114 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 24.40s
+     Running unittests src\main.rs (target\debug\deps\atelier_kernel-93a155242fdacbb0.exe)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests\c4.rs (target\debug\deps\c4-871ba281955c4dd0.exe)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.46s
+     Running tests\lifecycle.rs (target\debug\deps\lifecycle-034b11fb4ae521a3.exe)
+test diagnostics::lifecycle_receipts_and_logger_correlate_faults_after_detach ... ok
+test invocation::concurrent_cli_calls_keep_receipts_associated_with_each_request ... FAILED
+test invocation::cli_and_domain_ipc_return_the_same_kernel_receipt_fields ... FAILED
+test invocation::documented_envelope_example_and_defaults_match_the_running_kernel ... FAILED
+test invocation::explicit_call_and_legacy_cli_return_equivalent_receipts ... FAILED
+test invocation::local_call_routes_builtins_and_rejects_unregistered_targets ... FAILED
+test invocation::native_cli_flushes_stream_results_and_cancels_disconnected_calls ... FAILED
+test registration::runtime_queries_finish_while_handler_registration_writes_the_domain_table ... FAILED
+thread 'invocation::concurrent_cli_calls_keep_receipts_associated_with_each_request' (219528) panicked at tests\cases\lifecycle\invocation.rs:136:13:
+IPC fixture failed to start
+thread 'invocation::cli_and_domain_ipc_return_the_same_kernel_receipt_fields' (72896) panicked at tests\cases\lifecycle\invocation.rs:136:13:
+IPC fixture failed to start
+thread 'invocation::documented_envelope_example_and_defaults_match_the_running_kernel' (289504) panicked at tests\cases\lifecycle\invocation.rs:136:13:
+IPC fixture failed to start
+thread 'invocation::explicit_call_and_legacy_cli_return_equivalent_receipts' (261148) panicked at tests\cases\lifecycle\invocation.rs:136:13:
+IPC fixture failed to start
+thread 'invocation::local_call_routes_builtins_and_rejects_unregistered_targets' (330652) panicked at tests\cases\lifecycle\invocation.rs:136:13:
+IPC fixture failed to start
+thread 'invocation::native_cli_flushes_stream_results_and_cancels_disconnected_calls' (175896) panicked at tests\cases\lifecycle\invocation.rs:136:13:
+IPC fixture failed to start
+thread 'registration::runtime_queries_finish_while_handler_registration_writes_the_domain_table' (224344) panicked at tests\cases\lifecycle\registration.rs:240:14:
+test result: FAILED. 67 passed; 7 failed; 0 ignored; 0 measured; 0 filtered out; finished in 77.36s
+error: test failed, to rerun pass `-p atelier_kernel --test lifecycle`
+     Running tests\logging.rs (target\debug\deps\logging-a605fdae480c95d1.exe)
+test result: ok. 12 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 13.38s
+     Running tests\reliability.rs (target\debug\deps\reliability-2631aee5d8bd1ed2.exe)
+test ledger::completed_durable_history_keeps_results_on_disk_without_live_identity_growth ... FAILED
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 51 filtered out; finished in 0.49s
+thread 'ledger::completed_durable_history_keeps_results_on_disk_without_live_identity_growth' (344632) panicked at tests\cases\reliability\ledger.rs:226:5:
+test result: FAILED. 44 passed; 1 failed; 7 ignored; 0 measured; 0 filtered out; finished in 64.24s
+error: test failed, to rerun pass `-p atelier_kernel --test reliability`
+     Running tests\runtime_trust_help.rs (target\debug\deps\runtime_trust_help-03470625aa405d22.exe)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+     Running tests\rust_discipline.rs (target\debug\deps\rust_discipline-88cf9f82005c1124.exe)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+     Running tests\rust_sdk_e2e.rs (target\debug\deps\rust_sdk_e2e-29de3503999677dd.exe)
+test result: ok. 9 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 4.69s
+     Running tests\sdk_e2e.rs (target\debug\deps\sdk_e2e-f8b9289eb109eb33.exe)
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 4.70s
+     Running tests\transport.rs (target\debug\deps\transport-70086d2a7b4f6262.exe)
+test result: ok. 6 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 2.91s
+     Running tests\unit.rs (target\debug\deps\unit-a4e17acc6a00d81f.exe)
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 30.95s
+   Doc-tests atelier_client
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+   Doc-tests atelier_kernel
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+==== ledger5.log
+     Running tests\reliability.rs (target\debug\deps\reliability-2631aee5d8bd1ed2.exe)
+test ledger::completed_durable_history_keeps_results_on_disk_without_live_identity_growth ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 51 filtered out; finished in 4.50s
+
+==== life5.log
+     Running tests\lifecycle.rs (target\debug\deps\lifecycle-034b11fb4ae521a3.exe)
+test invocation::builtin_handler_catalog_is_available_offline ... ok
+test invocation::cli_and_domain_ipc_return_the_same_kernel_receipt_fields ... ok
+test invocation::concurrent_cli_calls_keep_receipts_associated_with_each_request ... ok
+test invocation::documented_envelope_example_and_defaults_match_the_running_kernel ... ok
+test invocation::explicit_call_and_legacy_cli_return_equivalent_receipts ... ok
+test invocation::local_call_routes_builtins_and_rejects_unregistered_targets ... ok
+test invocation::native_cli_flushes_stream_results_and_cancels_disconnected_calls ... ok
+test invocation::removed_config_is_rejected_by_host_and_invocation ... ok
+test invocation::removed_http_option_is_rejected_before_either_host_opens_its_database ... ok
+test invocation::storage_association_recovery::boot_associations_recover_across_native_process_exit ... ok
+test invocation::storage_association_recovery::five_completed_empty_host_cycles_destroy_only_association_metadata ... ok
+test invocation::storage_association_recovery::incompatible_association_schema_rejects_before_recovery_or_ddl ... ok
+test registration::runtime_queries_finish_while_handler_registration_writes_the_domain_table ... ok
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 61 filtered out; finished in 55.65s
+
+==== default5.log
+     Running unittests src\lib.rs (target\debug\deps\atelier_client-2c65259b0c5060ef.exe)
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.71s
+     Running unittests src\lib.rs (target\debug\deps\atelier_kernel-410d6bdf4cc2bf5b.exe)
+test result: ok. 114 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 56.92s
+     Running unittests src\main.rs (target\debug\deps\atelier_kernel-93a155242fdacbb0.exe)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests\c4.rs (target\debug\deps\c4-871ba281955c4dd0.exe)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.65s
+     Running tests\lifecycle.rs (target\debug\deps\lifecycle-034b11fb4ae521a3.exe)
+test diagnostics::lifecycle_receipts_and_logger_correlate_faults_after_detach ... FAILED
+test registration::runtime_queries_finish_while_handler_registration_writes_the_domain_table ... ok
+thread 'diagnostics::lifecycle_receipts_and_logger_correlate_faults_after_detach' (173752) panicked at tests\cases\lifecycle\diagnostics.rs:45:9:
+test result: FAILED. 73 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 102.91s
+error: test failed, to rerun pass `-p atelier_kernel --test lifecycle`
+     Running tests\logging.rs (target\debug\deps\logging-a605fdae480c95d1.exe)
+test result: ok. 12 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 13.73s
+     Running tests\reliability.rs (target\debug\deps\reliability-2631aee5d8bd1ed2.exe)
+test ledger::completed_durable_history_keeps_results_on_disk_without_live_identity_growth ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 51 filtered out; finished in 0.20s
+test result: ok. 45 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 53.54s
+     Running tests\runtime_trust_help.rs (target\debug\deps\runtime_trust_help-03470625aa405d22.exe)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+     Running tests\rust_discipline.rs (target\debug\deps\rust_discipline-88cf9f82005c1124.exe)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+     Running tests\rust_sdk_e2e.rs (target\debug\deps\rust_sdk_e2e-29de3503999677dd.exe)
+test result: ok. 9 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 6.52s
+     Running tests\sdk_e2e.rs (target\debug\deps\sdk_e2e-f8b9289eb109eb33.exe)
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 3.04s
+     Running tests\transport.rs (target\debug\deps\transport-70086d2a7b4f6262.exe)
+test result: ok. 6 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 2.38s
+     Running tests\unit.rs (target\debug\deps\unit-a4e17acc6a00d81f.exe)
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 23.19s
+   Doc-tests atelier_client
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+   Doc-tests atelier_kernel
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+==== diag5.log
+     Running tests\lifecycle.rs (target\debug\deps\lifecycle-034b11fb4ae521a3.exe)
+test diagnostics::lifecycle_receipts_and_logger_correlate_faults_after_detach ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 73 filtered out; finished in 6.41s
+
+Debian amd64 — ABI 2.0, selected raw lines (preflight JSON omitted).
+sdk/full/default: aec7d2f. affected: eee9a0a. life/cli/lifecycle: c5d1ba1.
+Linux-6.1.0-28-amd64-x86_64-with-glibc2.36 x86_64 libatelier_client.so ae3156938d1c6e0b6468d4ef1778fad8a7213c2973756b03d2a708a3954e0da2
+ABI 2.0: resolved 38 native functions
+ABI 2: invalid inputs, stale scopes, 32 lifetimes, 256 reads racing close and retained outputs passed
+==== sdk.log
+     Running tests/sdk_e2e.rs (target/debug/deps/sdk_e2e-43b234087d8c5687)
+DIRECT python: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT c: 64 four-stage nested calls over four generations passed
+DIRECT c: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT go: 64 four-stage nested calls over four generations passed
+DIRECT go: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT rust: 64 four-stage nested calls over four generations passed
+DIRECT rust: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: cooperative shutdown, close hook and release passed
+DIRECT c: cooperative shutdown, close hook and release passed
+DIRECT go: cooperative shutdown, close hook and release passed
+DIRECT rust: cooperative shutdown, close hook and release passed
+DIRECT python: cooperative shutdown, close hook and release passed
+test node::sdk_v2_node_round_trip ...
+test python::sdk_v2_round_trip ...
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 53.52s
+==== full.log
+     Running tests/rust_sdk_e2e.rs (target/debug/deps/rust_sdk_e2e-f5f4c47b7ff3e2a0)
+test causal::all_sdk_handlers_emit_verified_periods_and_direct_edges ...
+test domain_events::domain_events_reach_the_owning_generation_in_all_sdks ... FAILED
+test rust_managed_ports_ready_and_failed_update ... ok
+test rust_python_node_roundtrip ...
+test strict_contracts::sdk_handler_terminal_receipts ...
+test strict_contracts::sdk_ipc_disconnect_still_fails_pending_call_and_restarts_domain ... ok
+test strict_contracts::sdk_ipc_large_responses_keep_original_status_and_content ... ok
+test strict_contracts::sdk_payload_matrix ...
+test strict_contracts::sdk_sessions_cancel_running_stream_and_release_resources ...
+test strict_contracts::sdk_stream_consumption_and_terminal_results ...
+test strict_contracts::strict_contracts_across_three_sdk_processes ...
+thread 'domain_events::domain_events_reach_the_owning_generation_in_all_sdks' (409655) panicked at tests/cases/sdk/domain_events.rs:80:9:
+timed out: supervisor records a real child exit
+thread 'strict_contracts::sdk_handler_terminal_receipts' (415708) panicked at tests/cases/sdk/strict_contracts.rs:726:14:
+called `Result::unwrap()` on an `Err` value: Timeout
+    domain_events::domain_events_reach_the_owning_generation_in_all_sdks
+    strict_contracts::sdk_handler_terminal_receipts
+test result: FAILED. 10 passed; 2 failed; 0 ignored; 0 measured; 9 filtered out; finished in 234.03s
+error: test failed, to rerun pass `-p atelier_kernel --test rust_sdk_e2e`
+==== ../rev3/affected.log
+     Running tests/rust_sdk_e2e.rs (target/debug/deps/rust_sdk_e2e-f5f4c47b7ff3e2a0)
+test domain_events::domain_events_reach_the_owning_generation_in_all_sdks ... ok
+test strict_contracts::sdk_handler_terminal_receipts ...
+test strict_contracts::sdk_sessions_cancel_running_stream_and_release_resources ...
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 35.03s
+==== default.log
+     Running unittests src/lib.rs (target/debug/deps/atelier_client-96d6ec9c3ea6a3ba)
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+     Running unittests src/lib.rs (target/debug/deps/atelier_kernel-957c6e03adf3123e)
+test result: ok. 119 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 30.64s
+     Running unittests src/main.rs (target/debug/deps/atelier_kernel-f9f77b7d164c0b54)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c4.rs (target/debug/deps/c4-027de33a2a16cb2c)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.74s
+     Running tests/lifecycle.rs (target/debug/deps/lifecycle-8b61d1660f1156c0)
+test invocation::builtin_handler_catalog_is_available_offline ... ok
+test invocation::cli_and_domain_ipc_return_the_same_kernel_receipt_fields ... FAILED
+test invocation::documented_envelope_example_and_defaults_match_the_running_kernel ... FAILED
+test invocation::concurrent_cli_calls_keep_receipts_associated_with_each_request ... FAILED
+test invocation::removed_config_is_rejected_by_host_and_invocation ... ok
+test invocation::removed_http_option_is_rejected_before_either_host_opens_its_database ... ok
+test invocation::explicit_call_and_legacy_cli_return_equivalent_receipts ... FAILED
+test invocation::storage_association_recovery::boot_associations_recover_across_native_process_exit ... ok
+test invocation::local_call_routes_builtins_and_rejects_unregistered_targets ... FAILED
+test invocation::storage_association_recovery::incompatible_association_schema_rejects_before_recovery_or_ddl ... ok
+test invocation::native_cli_flushes_stream_results_and_cancels_disconnected_calls ... FAILED
+test invocation::storage_association_recovery::five_completed_empty_host_cycles_destroy_only_association_metadata ... ok
+thread 'invocation::cli_and_domain_ipc_return_the_same_kernel_receipt_fields' (427219) panicked at tests/cases/lifecycle/invocation.rs:136:13:
+thread 'invocation::documented_envelope_example_and_defaults_match_the_running_kernel' (427341) panicked at tests/cases/lifecycle/invocation.rs:136:13:
+thread 'invocation::concurrent_cli_calls_keep_receipts_associated_with_each_request' (427338) panicked at tests/cases/lifecycle/invocation.rs:136:13:
+thread 'invocation::explicit_call_and_legacy_cli_return_equivalent_receipts' (427586) panicked at tests/cases/lifecycle/invocation.rs:136:13:
+thread 'invocation::local_call_routes_builtins_and_rejects_unregistered_targets' (427837) panicked at tests/cases/lifecycle/invocation.rs:136:13:
+thread 'invocation::native_cli_flushes_stream_results_and_cancels_disconnected_calls' (427928) panicked at tests/cases/lifecycle/invocation.rs:136:13:
+test result: FAILED. 72 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 85.27s
+error: test failed, to rerun pass `-p atelier_kernel --test lifecycle`
+     Running tests/logging.rs (target/debug/deps/logging-034743caa8b2d5de)
+test result: ok. 12 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 173.81s
+     Running tests/reliability.rs (target/debug/deps/reliability-885421be7057ea91)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 0.76s
+test result: ok. 51 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 79.02s
+     Running tests/runtime_trust_help.rs (target/debug/deps/runtime_trust_help-ec18f9cc727735d9)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/rust_discipline.rs (target/debug/deps/rust_discipline-a91e793f49cf62c8)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/rust_sdk_e2e.rs (target/debug/deps/rust_sdk_e2e-f5f4c47b7ff3e2a0)
+test causal::all_sdk_handlers_emit_verified_periods_and_direct_edges ... ignored, requires all three native SDK runtimes and the built Rust example
+test domain_events::domain_events_reach_the_owning_generation_in_all_sdks ... ignored, requires the Rust SDK example and real Python and Node runtimes
+test rust_managed_ports_ready_and_failed_update ... ignored, requires built SDK example; invoked by Rust SDK CI
+test rust_python_node_roundtrip ... ignored, requires built Rust SDK example and Python/Node runtimes; invoked by Rust SDK CI
+test strict_contracts::sdk_handler_terminal_receipts ... ignored, requires built Rust SDK example and Python/Node runtimes; invoked by Rust SDK CI
+test strict_contracts::sdk_ipc_disconnect_still_fails_pending_call_and_restarts_domain ... ignored, requires native Python SDK; invoked by Rust SDK CI
+test strict_contracts::sdk_ipc_large_responses_keep_original_status_and_content ... ignored, requires built Rust SDK example and Python/Node runtimes; invok
+test strict_contracts::sdk_payload_matrix ... ignored, requires built Rust SDK example and Python/Node runtimes
+test strict_contracts::sdk_sessions_cancel_running_stream_and_release_resources ... ignored, requires built Rust SDK example and Python/Node runtimes
+test strict_contracts::sdk_stream_consumption_and_terminal_results ... ignored, requires built Rust SDK example and Python/Node runtimes; invoked by Rust SD
+test strict_contracts::strict_contracts_across_three_sdk_processes ... ignored, requires built Rust SDK example and Python/Node runtimes; invoked by Rust SD
+test result: ok. 9 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 9.55s
+     Running tests/sdk_e2e.rs (target/debug/deps/sdk_e2e-43b234087d8c5687)
+test node::sdk_v2_node_round_trip ... ok
+test python::sdk_v2_round_trip ... ok
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 7.92s
+     Running tests/transport.rs (target/debug/deps/transport-93b9ea78e99e622d)
+test result: ok. 8 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 20.93s
+     Running tests/unit.rs (target/debug/deps/unit-f066370b651f3c15)
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.69s
+   Doc-tests atelier_client
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+   Doc-tests atelier_kernel
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+error: 1 target failed:
+==== ../rev4/life.log
+     Running tests/lifecycle.rs (target/debug/deps/lifecycle-8b61d1660f1156c0)
+test invocation::builtin_handler_catalog_is_available_offline ... ok
+test invocation::cli_and_domain_ipc_return_the_same_kernel_receipt_fields ... FAILED
+test invocation::concurrent_cli_calls_keep_receipts_associated_with_each_request ... ok
+test invocation::documented_envelope_example_and_defaults_match_the_running_kernel ... ok
+test invocation::explicit_call_and_legacy_cli_return_equivalent_receipts ... ok
+test invocation::local_call_routes_builtins_and_rejects_unregistered_targets ... ok
+test invocation::native_cli_flushes_stream_results_and_cancels_disconnected_calls ... ok
+test invocation::removed_config_is_rejected_by_host_and_invocation ... ok
+test invocation::removed_http_option_is_rejected_before_either_host_opens_its_database ... ok
+test invocation::storage_association_recovery::boot_associations_recover_across_native_process_exit ... ok
+test invocation::storage_association_recovery::five_completed_empty_host_cycles_destroy_only_association_metadata ...
+test invocation::storage_association_recovery::incompatible_association_schema_rejects_before_recovery_or_ddl ...
+thread 'invocation::cli_and_domain_ipc_return_the_same_kernel_receipt_fields' (441245) panicked at tests/cases/lifecycle/control_detach.rs:58:29:
+failed to connect control pipe /tmp/invoke-795470b5dd234f97a81c1ef91bbdba1a.sock: No such file or directory (os error 2)
+test result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 66 filtered out; finished in 54.29s
+error: test failed, to rerun pass `-p atelier_kernel --test lifecycle`
+==== ../rev4/cli.log
+     Running tests/lifecycle.rs (target/debug/deps/lifecycle-8b61d1660f1156c0)
+test invocation::cli_and_domain_ipc_return_the_same_kernel_receipt_fields ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 77 filtered out; finished in 1.93s
+==== ../rev4/lifecycle.log
+     Running tests/lifecycle.rs (target/debug/deps/lifecycle-8b61d1660f1156c0)
+test invocation::builtin_handler_catalog_is_available_offline ... ok
+test invocation::cli_and_domain_ipc_return_the_same_kernel_receipt_fields ... ok
+test invocation::documented_envelope_example_and_defaults_match_the_running_kernel ... ok
+test invocation::concurrent_cli_calls_keep_receipts_associated_with_each_request ... ok
+test invocation::explicit_call_and_legacy_cli_return_equivalent_receipts ... ok
+test invocation::local_call_routes_builtins_and_rejects_unregistered_targets ... ok
+test invocation::removed_config_is_rejected_by_host_and_invocation ... ok
+test invocation::removed_http_option_is_rejected_before_either_host_opens_its_database ... ok
+test invocation::native_cli_flushes_stream_results_and_cancels_disconnected_calls ... ok
+test invocation::storage_association_recovery::boot_associations_recover_across_native_process_exit ... ok
+test invocation::storage_association_recovery::incompatible_association_schema_rejects_before_recovery_or_ddl ... ok
+test invocation::storage_association_recovery::five_completed_empty_host_cycles_destroy_only_association_metadata ... ok
+test result: ok. 78 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 90.46s

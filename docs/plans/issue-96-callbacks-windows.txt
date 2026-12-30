@@ -1,0 +1,411 @@
+# Windows AMD64, 2026-12-30 UTC+8. Selected original lines (LF). Hashes cover complete local logs.
+
+## client11f.log sha256=7df221c9603399980f36579ff22ab4019b93e804d7049c5ef191d0cf01b1e663
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.90s
+test abi::distributed_header_matches_exports ... ok
+test wire::tests::wrong_version_impossible_or_incomplete_lengths ... ok
+test wire::tests::segmented_unicode_control_and_back_to_back ... ok
+test tests::eof_fails_pending_and_rejects_new_send ... ok
+test tests::closing_after_initial_receipt_preserves_the_confirmed_identity ... ok
+test tests::malformed_unknown_and_duplicate_terminal_do_not_corrupt_result ... ok
+test tests::multi_target_terminal_errors_and_dedup ... ok
+test tests::storage_association_query_omits_an_unspecified_group ... ok
+test tests::request_and_nested_handler ... ok
+test tests::unexpected_version_closes_pending_transport ... ok
+test tests::partial_payload_at_eof_never_dispatches ... ok
+test tests::canceled_wait_does_not_consume_or_resubmit ... ok
+test tests::events_have_no_receipts ... ok
+test tests::blocked_writer_has_bounded_queue_and_shutdown_wakes_all ... ok
+test tests::orphan_and_late_receipt ... ok
+test tests::many_concurrent_large_frames_keep_correlation ... ok
+test tests::request_timeout_releases_result_but_wait_timeout_does_not ... ok
+test tests::orphans_survive_old_limit_and_release_on_receipts_and_shutdown ... ok
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+## t11f.log sha256=b5aba6fc3f507f5f7fbd05d07f9cf637466b3bceb569292376330b247fd2be1d
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 21.84s
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+test result: ok. 114 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 20.52s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.87s
+test result: ok. 74 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 34.37s
+test result: ok. 12 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 11.45s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 51 filtered out; finished in 0.20s
+test result: ok. 45 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 26.13s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 9 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 3.56s
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 2.70s
+test result: ok. 6 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 1.82s
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.48s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+## release11c.log sha256=7c56a3d99087a51a303ccdf309433423e5ddb5a0d52a6c281ec6c9d5abef1a80
+    Finished `release` profile [optimized] target(s) in 43.04s
+
+## pack11f.log sha256=d7f5d01513aa86b7610940913548fb74cd29dd36d175f38f4d39aaec7e4d0077
+Windows-10-10.0.26300-SP0 AMD64 Atelier-Kernel-runtime-windows-x86_64-v0.0.10.zip c91145e8553e920d4ef4d96e5ec9e1365f10389e5d4146a17cd0954ba00688af
+Windows-10-10.0.26300-SP0 AMD64 atelier_client.dll 5587679213d08e2967e2bad1ab7545bd3a46a39ef4b9e76f4982472e37bb62b5
+ABI 1.1: resolved 31 declarations from the unpacked header
+ABI 1: invalid inputs, async results, 32 lifetimes, 256 racing waits and retained outputs passed
+[ConstitutionCheck] PASSED — 0 violations found by the configured checks.
+[SmokeTest] Variant smoke test PASSED (registration + 4-stage messaging + hub_logs verified)!
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 23.59s
+DIRECT python: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT c: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT go: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT rust: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: cooperative shutdown, close hook and release passed
+DIRECT c: cooperative shutdown, close hook and release passed
+DIRECT go: cooperative shutdown, close hook and release passed
+DIRECT rust: cooperative shutdown, close hook and release passed
+DIRECT python: cooperative shutdown, close hook and release passed
+c -> order.echo: 16/16 four-stage receipts, nested assertion passed
+c -> inventory.stock_info: 16/16 four-stage receipts, nested assertion passed
+c -> risk.audit: 16/16 four-stage receipts, nested assertion passed
+c -> sensor_hub.read: 16/16 four-stage receipts, nested assertion passed
+c -> query_handlers: 1/1 four-stage receipts, nested assertion passed
+c -> storage_insert: 1/1 four-stage receipts, nested assertion passed
+c -> storage_query: 1/1 four-stage receipts, nested assertion passed
+c -> subscribe_domain_events: 1/1 four-stage receipts, nested assertion passed
+c -> peer.values: 1/1 four-stage receipts, nested assertion passed
+c -> list_objects: 1/1 four-stage receipts, nested assertion passed
+c -> log: 1/1 four-stage receipts, nested assertion passed
+c -> wait_result: 1/1 four-stage receipts, nested assertion passed
+go -> order.echo: 16/16 four-stage receipts, nested assertion passed
+go -> inventory.stock_info: 16/16 four-stage receipts, nested assertion passed
+go -> risk.audit: 16/16 four-stage receipts, nested assertion passed
+go -> sensor_hub.read: 16/16 four-stage receipts, nested assertion passed
+go -> query_handlers: 1/1 four-stage receipts, nested assertion passed
+go -> storage_insert: 1/1 four-stage receipts, nested assertion passed
+go -> storage_query: 1/1 four-stage receipts, nested assertion passed
+go -> subscribe_domain_events: 1/1 four-stage receipts, nested assertion passed
+go -> peer.values: 1/1 four-stage receipts, nested assertion passed
+go -> list_objects: 1/1 four-stage receipts, nested assertion passed
+go -> log: 1/1 four-stage receipts, nested assertion passed
+go -> wait_result: 1/1 four-stage receipts, nested assertion passed
+rust -> order.echo: 16/16 four-stage receipts, nested assertion passed
+rust -> inventory.stock_info: 16/16 four-stage receipts, nested assertion passed
+rust -> risk.audit: 16/16 four-stage receipts, nested assertion passed
+rust -> sensor_hub.read: 16/16 four-stage receipts, nested assertion passed
+rust -> query_handlers: 1/1 four-stage receipts, nested assertion passed
+rust -> storage_insert: 1/1 four-stage receipts, nested assertion passed
+rust -> storage_query: 1/1 four-stage receipts, nested assertion passed
+rust -> subscribe_domain_events: 1/1 four-stage receipts, nested assertion passed
+rust -> peer.values: 1/1 four-stage receipts, nested assertion passed
+rust -> list_objects: 1/1 four-stage receipts, nested assertion passed
+rust -> log: 1/1 four-stage receipts, nested assertion passed
+rust -> wait_result: 1/1 four-stage receipts, nested assertion passed
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 46.39s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.60s
+test causal::all_sdk_handlers_emit_verified_periods_and_direct_edges ... ok
+test domain_events::domain_events_reach_the_owning_generation_in_all_sdks ... ok
+test rust_managed_ports_ready_and_failed_update ... ok
+test rust_python_node_roundtrip ... ok
+test strict_contracts::sdk_handler_terminal_receipts ... ok
+test strict_contracts::sdk_ipc_disconnect_still_fails_pending_call_and_restarts_domain ... ok
+test strict_contracts::sdk_ipc_large_responses_keep_original_status_and_content ... ok
+test strict_contracts::sdk_payload_matrix ... ok
+test strict_contracts::sdk_sessions_cancel_running_stream_and_release_resources ... ok
+test strict_contracts::sdk_stream_consumption_and_terminal_results ... ok
+test strict_contracts::strict_contracts_across_three_sdk_processes ... ok
+test strict_contracts::system_event_names_also_work_as_business_messages_in_all_sdks ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 115.57s
+Standalone go ABI vectors
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.48s
+test python::sdk_v2_round_trip ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 2.55s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.47s
+test causal::all_sdk_handlers_emit_verified_periods_and_direct_edges ... ok
+test domain_events::domain_events_reach_the_owning_generation_in_all_sdks ... ok
+test rust_python_node_roundtrip ... ok
+test strict_contracts::sdk_handler_terminal_receipts ... ok
+test strict_contracts::sdk_ipc_disconnect_still_fails_pending_call_and_restarts_domain ... ok
+test strict_contracts::sdk_ipc_large_responses_keep_original_status_and_content ... ok
+test strict_contracts::sdk_payload_matrix ... ok
+test strict_contracts::sdk_sessions_cancel_running_stream_and_release_resources ... ok
+test strict_contracts::sdk_stream_consumption_and_terminal_results ... ok
+test strict_contracts::strict_contracts_across_three_sdk_processes ... ok
+test strict_contracts::system_event_names_also_work_as_business_messages_in_all_sdks ... ok
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 114.12s
+go operations with ABI responses (43): bindings cancel capture_context close_session emit_stream forget_result log notify open open_session period query_handlers query_logs query_observer query_progress query_runtime release_context reply report_receipt request run send shutdown stats storage_association_query storage_delete storage_insert storage_query storage_update subscribe_domain_events subscribe_logs subscribe_notify subscribe_observer subscribe_telemetry supervisor_restart supervisor_stop unsubscribe_domain_events unsubscribe_logs unsubscribe_notify unsubscribe_observer unsubscribe_telemetry wait_result wait_results
+Standalone c ABI vectors
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.48s
+test python::sdk_v2_round_trip ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 2.50s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.45s
+test causal::all_sdk_handlers_emit_verified_periods_and_direct_edges ... ok
+test domain_events::domain_events_reach_the_owning_generation_in_all_sdks ... ok
+test rust_python_node_roundtrip ... ok
+test strict_contracts::sdk_handler_terminal_receipts ... ok
+test strict_contracts::sdk_ipc_disconnect_still_fails_pending_call_and_restarts_domain ... ok
+test strict_contracts::sdk_ipc_large_responses_keep_original_status_and_content ... ok
+test strict_contracts::sdk_payload_matrix ... ok
+test strict_contracts::sdk_sessions_cancel_running_stream_and_release_resources ... ok
+test strict_contracts::sdk_stream_consumption_and_terminal_results ... ok
+test strict_contracts::strict_contracts_across_three_sdk_processes ... ok
+test strict_contracts::system_event_names_also_work_as_business_messages_in_all_sdks ... ok
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 116.63s
+c operations with ABI responses (43): bindings cancel capture_context close_session emit_stream forget_result log notify open open_session period query_handlers query_logs query_observer query_progress query_runtime release_context reply report_receipt request run send shutdown stats storage_association_query storage_delete storage_insert storage_query storage_update subscribe_domain_events subscribe_logs subscribe_notify subscribe_observer subscribe_telemetry supervisor_restart supervisor_stop unsubscribe_domain_events unsubscribe_logs unsubscribe_notify unsubscribe_observer unsubscribe_telemetry wait_result wait_results
+Standalone rust ABI vectors
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.50s
+test python::sdk_v2_round_trip ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 2.51s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.54s
+test causal::all_sdk_handlers_emit_verified_periods_and_direct_edges ... ok
+test domain_events::domain_events_reach_the_owning_generation_in_all_sdks ... ok
+test rust_python_node_roundtrip ... ok
+test strict_contracts::sdk_handler_terminal_receipts ... ok
+test strict_contracts::sdk_ipc_disconnect_still_fails_pending_call_and_restarts_domain ... ok
+test strict_contracts::sdk_ipc_large_responses_keep_original_status_and_content ... ok
+test strict_contracts::sdk_payload_matrix ... ok
+test strict_contracts::sdk_sessions_cancel_running_stream_and_release_resources ... ok
+test strict_contracts::sdk_stream_consumption_and_terminal_results ... ok
+test strict_contracts::strict_contracts_across_three_sdk_processes ... ok
+test strict_contracts::system_event_names_also_work_as_business_messages_in_all_sdks ... ok
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 121.91s
+rust operations with ABI responses (43): bindings cancel capture_context close_session emit_stream forget_result log notify open open_session period query_handlers query_logs query_observer query_progress query_runtime release_context reply report_receipt request run send shutdown stats storage_association_query storage_delete storage_insert storage_query storage_update subscribe_domain_events subscribe_logs subscribe_notify subscribe_observer subscribe_telemetry supervisor_restart supervisor_stop unsubscribe_domain_events unsubscribe_logs unsubscribe_notify unsubscribe_observer unsubscribe_telemetry wait_result wait_results
+
+## dom11f.log sha256=b6daf08d6c7e91c443492820281672989695e0363a2521ac2d8c34d4c200e871
+[ConstitutionCheck] Target: domains (configs=0, files=7, tables=0)
+[ConstitutionCheck] PASSED — 0 violations found by the configured checks.
+
+## example11f.log sha256=8363f3ad42f86b977f30de22436a8c9fe562d5bba8c7326d243116ecd9829b10
+worker.echo completed {'echo': {'text': 'hello'}}
+client.forward completed {'echo': {'text': 'hello'}}
+
+## ci11f.log sha256=b59a87280f8df9ecf5138e27f1af8ab8c55139ca2d5b1cd98ebf77834254dc1c
+Ran 5 tests in 9.231s
+OK
+
+## docs11snapshot.log sha256=eb0ea2b9019ea37ca5c780e802f004ca47ebd10451be6691f8395a62e96e3cb4
+Ran 3 tests in 6.897s
+OK
+
+## b1618debug.log sha256=e5f20ee190b2106ca7af9f7f978f9fac2cbcd432ab53529a01cfc1b7bc2daa34
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.66s
+
+## b1618release.log sha256=77adb13e70e9f6ed8c88764926b08bf5dcaf8d29b508d545332a260a24b21138
+    Finished `release` profile [optimized] target(s) in 43.76s
+
+## b1618test.log sha256=80438563aece5ee4260521516b69e56f92e4eab4a3e8ecaf1af0d40e46c9fb38
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 15.51s
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.33s
+test result: ok. 114 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 20.41s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.74s
+test result: ok. 74 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 34.40s
+test result: ok. 12 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 11.41s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 51 filtered out; finished in 0.18s
+test result: ok. 45 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 25.80s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 9 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 3.38s
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 2.61s
+test result: ok. 6 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 1.89s
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.03s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+## b1618pack.log sha256=0987942873ca98c0061b256985804a402ac082d4add73c3888ce10817d29646e
+Windows-10-10.0.26300-SP0 AMD64 Atelier-Kernel-runtime-windows-x86_64-v0.0.10.zip 7837c0082ea7372b59da4aefa807c5a9a55693afc01461c1be4e49f100281efb
+Windows-10-10.0.26300-SP0 AMD64 atelier_client.dll c02964d88e405ded4a725ca43efeabbab93d2d817864d54652124b94d17582cc
+ABI 1.1: resolved 31 declarations from the unpacked header
+ABI 1: invalid inputs, async results, 32 lifetimes, 256 racing waits and retained outputs passed
+[ConstitutionCheck] PASSED — 0 violations found by the configured checks.
+[SmokeTest] Variant smoke test PASSED (registration + 4-stage messaging + hub_logs verified)!
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.54s
+DIRECT python: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT c: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT go: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT rust: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: cooperative shutdown, close hook and release passed
+DIRECT c: cooperative shutdown, close hook and release passed
+DIRECT go: cooperative shutdown, close hook and release passed
+DIRECT rust: cooperative shutdown, close hook and release passed
+DIRECT python: cooperative shutdown, close hook and release passed
+c -> order.echo: 16/16 four-stage receipts, nested assertion passed
+c -> inventory.stock_info: 16/16 four-stage receipts, nested assertion passed
+c -> risk.audit: 16/16 four-stage receipts, nested assertion passed
+c -> sensor_hub.read: 16/16 four-stage receipts, nested assertion passed
+c -> query_handlers: 1/1 four-stage receipts, nested assertion passed
+c -> storage_insert: 1/1 four-stage receipts, nested assertion passed
+c -> storage_query: 1/1 four-stage receipts, nested assertion passed
+c -> subscribe_domain_events: 1/1 four-stage receipts, nested assertion passed
+c -> peer.values: 1/1 four-stage receipts, nested assertion passed
+c -> list_objects: 1/1 four-stage receipts, nested assertion passed
+c -> log: 1/1 four-stage receipts, nested assertion passed
+c -> wait_result: 1/1 four-stage receipts, nested assertion passed
+go -> order.echo: 16/16 four-stage receipts, nested assertion passed
+go -> inventory.stock_info: 16/16 four-stage receipts, nested assertion passed
+go -> risk.audit: 16/16 four-stage receipts, nested assertion passed
+go -> sensor_hub.read: 16/16 four-stage receipts, nested assertion passed
+go -> query_handlers: 1/1 four-stage receipts, nested assertion passed
+go -> storage_insert: 1/1 four-stage receipts, nested assertion passed
+go -> storage_query: 1/1 four-stage receipts, nested assertion passed
+go -> subscribe_domain_events: 1/1 four-stage receipts, nested assertion passed
+go -> peer.values: 1/1 four-stage receipts, nested assertion passed
+go -> list_objects: 1/1 four-stage receipts, nested assertion passed
+go -> log: 1/1 four-stage receipts, nested assertion passed
+go -> wait_result: 1/1 four-stage receipts, nested assertion passed
+rust -> order.echo: 16/16 four-stage receipts, nested assertion passed
+rust -> inventory.stock_info: 16/16 four-stage receipts, nested assertion passed
+rust -> risk.audit: 16/16 four-stage receipts, nested assertion passed
+rust -> sensor_hub.read: 16/16 four-stage receipts, nested assertion passed
+rust -> query_handlers: 1/1 four-stage receipts, nested assertion passed
+rust -> storage_insert: 1/1 four-stage receipts, nested assertion passed
+rust -> storage_query: 1/1 four-stage receipts, nested assertion passed
+rust -> subscribe_domain_events: 1/1 four-stage receipts, nested assertion passed
+rust -> peer.values: 1/1 four-stage receipts, nested assertion passed
+rust -> list_objects: 1/1 four-stage receipts, nested assertion passed
+rust -> log: 1/1 four-stage receipts, nested assertion passed
+rust -> wait_result: 1/1 four-stage receipts, nested assertion passed
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 38.00s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.58s
+test causal::all_sdk_handlers_emit_verified_periods_and_direct_edges ... ok
+test domain_events::domain_events_reach_the_owning_generation_in_all_sdks ... ok
+test rust_managed_ports_ready_and_failed_update ... ok
+test rust_python_node_roundtrip ... ok
+test strict_contracts::sdk_handler_terminal_receipts ... ok
+test strict_contracts::sdk_ipc_disconnect_still_fails_pending_call_and_restarts_domain ... ok
+test strict_contracts::sdk_ipc_large_responses_keep_original_status_and_content ... ok
+test strict_contracts::sdk_payload_matrix ... ok
+test strict_contracts::sdk_sessions_cancel_running_stream_and_release_resources ... ok
+test strict_contracts::sdk_stream_consumption_and_terminal_results ... ok
+test strict_contracts::strict_contracts_across_three_sdk_processes ... ok
+test strict_contracts::system_event_names_also_work_as_business_messages_in_all_sdks ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 112.33s
+Standalone go ABI vectors
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.92s
+test python::sdk_v2_round_trip ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 2.48s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.57s
+test causal::all_sdk_handlers_emit_verified_periods_and_direct_edges ... ok
+test domain_events::domain_events_reach_the_owning_generation_in_all_sdks ... ok
+test rust_python_node_roundtrip ... ok
+test strict_contracts::sdk_handler_terminal_receipts ... ok
+test strict_contracts::sdk_ipc_disconnect_still_fails_pending_call_and_restarts_domain ... ok
+test strict_contracts::sdk_ipc_large_responses_keep_original_status_and_content ... ok
+test strict_contracts::sdk_payload_matrix ... ok
+test strict_contracts::sdk_sessions_cancel_running_stream_and_release_resources ... ok
+test strict_contracts::sdk_stream_consumption_and_terminal_results ... ok
+test strict_contracts::strict_contracts_across_three_sdk_processes ... ok
+test strict_contracts::system_event_names_also_work_as_business_messages_in_all_sdks ... ok
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 116.08s
+go operations with ABI responses (43): bindings cancel capture_context close_session emit_stream forget_result log notify open open_session period query_handlers query_logs query_observer query_progress query_runtime release_context reply report_receipt request run send shutdown stats storage_association_query storage_delete storage_insert storage_query storage_update subscribe_domain_events subscribe_logs subscribe_notify subscribe_observer subscribe_telemetry supervisor_restart supervisor_stop unsubscribe_domain_events unsubscribe_logs unsubscribe_notify unsubscribe_observer unsubscribe_telemetry wait_result wait_results
+Standalone c ABI vectors
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.63s
+test python::sdk_v2_round_trip ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 2.55s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.40s
+test causal::all_sdk_handlers_emit_verified_periods_and_direct_edges ... ok
+test domain_events::domain_events_reach_the_owning_generation_in_all_sdks ... ok
+test rust_python_node_roundtrip ... ok
+test strict_contracts::sdk_handler_terminal_receipts ... ok
+test strict_contracts::sdk_ipc_disconnect_still_fails_pending_call_and_restarts_domain ... ok
+test strict_contracts::sdk_ipc_large_responses_keep_original_status_and_content ... ok
+test strict_contracts::sdk_payload_matrix ... ok
+test strict_contracts::sdk_sessions_cancel_running_stream_and_release_resources ... ok
+test strict_contracts::sdk_stream_consumption_and_terminal_results ... ok
+test strict_contracts::strict_contracts_across_three_sdk_processes ... ok
+test strict_contracts::system_event_names_also_work_as_business_messages_in_all_sdks ... ok
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 115.31s
+c operations with ABI responses (43): bindings cancel capture_context close_session emit_stream forget_result log notify open open_session period query_handlers query_logs query_observer query_progress query_runtime release_context reply report_receipt request run send shutdown stats storage_association_query storage_delete storage_insert storage_query storage_update subscribe_domain_events subscribe_logs subscribe_notify subscribe_observer subscribe_telemetry supervisor_restart supervisor_stop unsubscribe_domain_events unsubscribe_logs unsubscribe_notify unsubscribe_observer unsubscribe_telemetry wait_result wait_results
+Standalone rust ABI vectors
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.52s
+test python::sdk_v2_round_trip ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 2.51s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.37s
+test causal::all_sdk_handlers_emit_verified_periods_and_direct_edges ... ok
+test domain_events::domain_events_reach_the_owning_generation_in_all_sdks ... ok
+test rust_python_node_roundtrip ... ok
+test strict_contracts::sdk_handler_terminal_receipts ... ok
+test strict_contracts::sdk_ipc_disconnect_still_fails_pending_call_and_restarts_domain ... ok
+test strict_contracts::sdk_ipc_large_responses_keep_original_status_and_content ... ok
+test strict_contracts::sdk_payload_matrix ... ok
+test strict_contracts::sdk_sessions_cancel_running_stream_and_release_resources ... ok
+test strict_contracts::sdk_stream_consumption_and_terminal_results ... ok
+test strict_contracts::strict_contracts_across_three_sdk_processes ... ok
+test strict_contracts::system_event_names_also_work_as_business_messages_in_all_sdks ... ok
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 112.74s
+rust operations with ABI responses (43): bindings cancel capture_context close_session emit_stream forget_result log notify open open_session period query_handlers query_logs query_observer query_progress query_runtime release_context reply report_receipt request run send shutdown stats storage_association_query storage_delete storage_insert storage_query storage_update subscribe_domain_events subscribe_logs subscribe_notify subscribe_observer subscribe_telemetry supervisor_restart supervisor_stop unsubscribe_domain_events unsubscribe_logs unsubscribe_notify unsubscribe_observer unsubscribe_telemetry wait_result wait_results
+
+## risk11.log sha256=f07902d15a2cdea97d0d2786169087d20b62639ecf0cb2fe48fe1fce45b7e679
+order.echo completed {'echo_from': 'order.echo'}
+risk.set_auto_traffic completed {'auto_traffic_enabled': False, 'domain': 'risk'}
+risk.audit completed {'audited': True, 'total_evaluated': 0}
+risk.audit completed {'audited': True, 'total_evaluated': 0}
+risk.set_auto_traffic completed {'auto_traffic_enabled': True, 'domain': 'risk'}
+risk.audit completed {'audited': True, 'total_evaluated': 2}
+
+## finalrelease.log sha256=d730d2cdcbb5f158f34357ea4bf4d72463f90a6159c48aaff25f80722be66ab6
+    Finished `release` profile [optimized] target(s) in 6.17s
+
+## sample11f.log sha256=fa78d701f8060558ea28aa4589e3ed47de8b8c7da6ade98354a8ed91882fb085
+Hash : 19CC964B481A87188433268C6BE91DFE4D9377CFEBC90DCFCE7D37003A7A5D23
+Windows-10-10.0.26300-SP0 AMD64 atelier_client.dll c02964d88e405ded4a725ca43efeabbab93d2d817864d54652124b94d17582cc
+ABI 1.1: resolved 31 declarations from the unpacked header
+ABI 1: invalid inputs, async results, 32 lifetimes, 256 racing waits and retained outputs passed
+[ConstitutionCheck] PASSED — 0 violations found by the configured checks.
+[SmokeTest] Variant smoke test PASSED (registration + 4-stage messaging + hub_logs verified)!
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.67s
+DIRECT python: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT c: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT go: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT rust: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: cooperative shutdown, close hook and release passed
+DIRECT c: cooperative shutdown, close hook and release passed
+DIRECT go: cooperative shutdown, close hook and release passed
+DIRECT rust: cooperative shutdown, close hook and release passed
+DIRECT python: cooperative shutdown, close hook and release passed
+c -> order.echo: 16/16 four-stage receipts, nested assertion passed
+c -> inventory.stock_info: 16/16 four-stage receipts, nested assertion passed
+c -> risk.audit: 16/16 four-stage receipts, nested assertion passed
+c -> sensor_hub.read: 16/16 four-stage receipts, nested assertion passed
+c -> query_handlers: 1/1 four-stage receipts, nested assertion passed
+c -> storage_insert: 1/1 four-stage receipts, nested assertion passed
+c -> storage_query: 1/1 four-stage receipts, nested assertion passed
+c -> subscribe_domain_events: 1/1 four-stage receipts, nested assertion passed
+c -> peer.values: 1/1 four-stage receipts, nested assertion passed
+c -> list_objects: 1/1 four-stage receipts, nested assertion passed
+c -> log: 1/1 four-stage receipts, nested assertion passed
+c -> wait_result: 1/1 four-stage receipts, nested assertion passed
+go -> order.echo: 16/16 four-stage receipts, nested assertion passed
+go -> inventory.stock_info: 16/16 four-stage receipts, nested assertion passed
+go -> risk.audit: 16/16 four-stage receipts, nested assertion passed
+go -> sensor_hub.read: 16/16 four-stage receipts, nested assertion passed
+go -> query_handlers: 1/1 four-stage receipts, nested assertion passed
+go -> storage_insert: 1/1 four-stage receipts, nested assertion passed
+go -> storage_query: 1/1 four-stage receipts, nested assertion passed
+go -> subscribe_domain_events: 1/1 four-stage receipts, nested assertion passed
+go -> peer.values: 1/1 four-stage receipts, nested assertion passed
+go -> list_objects: 1/1 four-stage receipts, nested assertion passed
+go -> log: 1/1 four-stage receipts, nested assertion passed
+go -> wait_result: 1/1 four-stage receipts, nested assertion passed
+rust -> order.echo: 16/16 four-stage receipts, nested assertion passed
+rust -> inventory.stock_info: 16/16 four-stage receipts, nested assertion passed
+rust -> risk.audit: 16/16 four-stage receipts, nested assertion passed
+rust -> sensor_hub.read: 16/16 four-stage receipts, nested assertion passed
+rust -> query_handlers: 1/1 four-stage receipts, nested assertion passed
+rust -> storage_insert: 1/1 four-stage receipts, nested assertion passed
+rust -> storage_query: 1/1 four-stage receipts, nested assertion passed
+rust -> subscribe_domain_events: 1/1 four-stage receipts, nested assertion passed
+rust -> peer.values: 1/1 four-stage receipts, nested assertion passed
+rust -> list_objects: 1/1 four-stage receipts, nested assertion passed
+rust -> log: 1/1 four-stage receipts, nested assertion passed
+rust -> wait_result: 1/1 four-stage receipts, nested assertion passed
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 35.87s
+
+## cli11.log sha256=f801d66032967b64c03e582bfadf138423116b3f314966ec3e4074361514628b
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.06s
+test control_detach::discovery_cli_projects_the_same_contracts_offline_and_through_control ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 73 filtered out; finished in 1.72s
+
+## negative11.log sha256=adc57c077549ff89a465d687a8b80837bdac4ff59b7747a4616c91dc8dc40d48
+fail execution_failed {'code': 42, 'error': 'native_fixture'}
+read completed {'error': {'data': None, 'message_id': None, 'status': 'client_closed'}}
