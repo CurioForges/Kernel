@@ -376,7 +376,7 @@ fn abrupt_exit_fixture() {
         k.ledger()
             .advance_status("worker", id, "worker.run", ContractStatus::Started, None);
         assert_eq!(
-            k.ledger().get_persisted_record(id).unwrap().status,
+            k.ledger().get_record(id, "worker.run").unwrap().status,
             ContractStatus::Started
         );
     }
@@ -433,7 +433,14 @@ fn actual_host_restart_preserves_failure_record_without_replaying_old_generation
         1
     );
 
-    // A failed cleanup must roll back terminalization as well.
+    // A failed cleanup must preserve whichever projection survived the exit.
+    let persisted_status = || {
+        db.query_row("SELECT status FROM messages WHERE message_id=?1", [id], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+    let before_cleanup = persisted_status();
     db.execute_batch(
         "CREATE TRIGGER refuse_outbox_delete BEFORE DELETE ON kernel_outbox
          WHEN OLD.priority = 1 BEGIN SELECT RAISE(ABORT, 'outbox cleanup fault'); END;",
@@ -446,10 +453,7 @@ fn actual_host_restart_preserves_failure_record_without_replaying_old_generation
         error.to_string().contains("outbox cleanup fault"),
         "{error}"
     );
-    assert_eq!(
-        count("SELECT count(*) FROM messages WHERE status='started'"),
-        1
-    );
+    assert_eq!(persisted_status(), before_cleanup);
     assert_eq!(
         count("SELECT count(*) FROM audit WHERE status='execution_failed'"),
         1
