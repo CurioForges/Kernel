@@ -1,110 +1,90 @@
-//! Causal observations share the Logger's journal and history.
-use std::{
-    cell::RefCell,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-        mpsc,
-    },
-};
-
+//! Causal metadata belongs to accepted logs. Runtime periods point only upstream.
+use parking_lot::Mutex;
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
-use crate::core::protocol::{LogRecord, now_secs_f64};
-
-use super::logging::KernelLogHub;
-
-pub(super) enum Work {
-    Records(Vec<LogRecord>, usize),
-    MemoryPressure,
-    Barrier(mpsc::Sender<()>),
-    Stop,
+/// Group adjacent outputs of one period while the selected parent group is unchanged.
+/// Sequence numbers are local to the kernel instance.
+#[derive(Clone, Copy)]
+pub(super) struct Group {
+    first: u64,
+    parent: Option<u64>,
 }
 
-pub(super) fn allocated_bytes(record: &LogRecord) -> usize {
-    fn value_bytes(value: &Value) -> usize {
-        std::mem::size_of::<Value>()
-            + match value {
-                Value::String(text) => text.capacity(),
-                Value::Object(fields) => fields
-                    .iter()
-                    .map(|(key, value)| key.capacity() + value_bytes(value))
-                    .sum::<usize>(),
-                Value::Array(items) => items.iter().map(value_bytes).sum(),
-                _ => 0,
-            }
+pub(crate) struct Period {
+    pub(crate) id: String,
+    parent: Option<Arc<Period>>,
+    accepted: Mutex<Option<Group>>,
+}
+
+impl Period {
+    pub(crate) fn child_id(message: &str, instance: u64) -> String {
+        format!("{message}/{instance}")
     }
-    std::mem::size_of::<LogRecord>()
-        + record.message.capacity()
-        + record.level.capacity()
-        + record.component.capacity()
-        + record.layer.capacity()
-        + record.phase.capacity()
-        + record.source_domain.as_ref().map_or(0, String::capacity)
-        + record.key.as_ref().map_or(0, String::capacity)
-        + record.causal.as_ref().map_or(0, value_bytes)
-}
 
-thread_local! {
-    static FACTS: RefCell<Option<Vec<LogRecord>>> = const { RefCell::new(None) };
-}
+    pub(crate) fn new(id: String, parent: Option<Arc<Self>>) -> Arc<Self> {
+        Arc::new(Self {
+            id,
+            parent,
+            accepted: Mutex::new(None),
+        })
+    }
 
-/// Declare before taking any business lock. Nested synchronous operations add
-/// to the owning caller's batch. No Logger access occurs when forming a fact.
-pub(crate) struct Capture<'a> {
-    hub: Option<&'a KernelLogHub>,
-}
-
-impl<'a> Capture<'a> {
-    pub(crate) fn start(hub: &'a KernelLogHub) -> Self {
-        let owns = FACTS.with(|facts| {
-            let mut facts = facts.borrow_mut();
-            if facts.is_some() {
-                false
-            } else {
-                *facts = Some(Vec::new());
-                true
+    // Called under the journal append lock, including the subsequent commit and publish.
+    pub(super) fn prepare(&self, meta: &mut Value) -> Group {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+        let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let mut ancestor = self.parent.as_deref();
+        let mut parent = None;
+        while let Some(period) = ancestor {
+            if let Some(group) = *period.accepted.lock() {
+                parent = Some(group.first);
+                break;
             }
-        });
-        Self {
-            hub: owns.then_some(hub),
+            ancestor = period.parent.as_deref();
         }
+        let group = self
+            .accepted
+            .lock()
+            .filter(|g| g.parent == parent)
+            .unwrap_or(Group {
+                first: sequence,
+                parent,
+            });
+        let kernel = meta["kernel_instance"].as_str().unwrap();
+        let event_id = format!("{kernel}:{sequence}");
+        let group_id = format!("{kernel}:{}", group.first);
+        let parent_group = parent.map(|n| format!("{kernel}:{n}"));
+        meta["sequence"] = json!(sequence);
+        meta["event_id"] = json!(event_id);
+        meta["group_id"] = json!(group_id);
+        meta["parent_group_id"] = json!(parent_group);
+        meta["parent_period_id"] = json!(ancestor.map(|p| &p.id));
+        group
+    }
+
+    pub(super) fn publish(&self, group: Group) {
+        *self.accepted.lock() = Some(group);
     }
 }
 
-impl Drop for Capture<'_> {
+// A final descendant may hold the last references to an arbitrarily deep chain.
+impl Drop for Period {
     fn drop(&mut self) {
-        if let Some(hub) = self.hub {
-            let records = FACTS
-                .with(|facts| facts.borrow_mut().take())
-                .unwrap_or_default();
-            let (observations, ordinary): (Vec<_>, Vec<_>) =
-                records.into_iter().partition(|record| {
-                    record
-                        .causal
-                        .as_ref()
-                        .is_some_and(|meta| meta["event"] != "log")
-                });
-            for record in ordinary {
-                let instance = record.source_instance;
-                hub.reinject_from(record, instance);
-            }
-            hub.handoff(observations);
+        let mut next = self.parent.take();
+        while let Some(mut parent) = next.and_then(Arc::into_inner) {
+            next = parent.parent.take();
         }
     }
-}
-
-pub(crate) fn record(record: LogRecord) {
-    FACTS.with(|facts| {
-        if let Some(facts) = facts.borrow_mut().as_mut() {
-            facts.push(record);
-        }
-    });
 }
 
 #[derive(Clone, Default)]
 pub(crate) struct Parent {
+    pub(crate) context: Option<Arc<Period>>,
     pub(crate) attribution: &'static str,
     pub(crate) message: Option<String>,
     pub(crate) route: Option<String>,
@@ -136,30 +116,18 @@ pub(crate) struct Node {
 }
 
 impl Node {
-    pub(crate) fn fact(&self, event: &str, producer: &str, generation: Option<u64>) -> LogRecord {
-        static SEQUENCE: AtomicU64 = AtomicU64::new(1);
-        let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        LogRecord {
-            ts: now_secs_f64(),
-            layer: "KERNEL".into(),
-            component: "message".into(),
-            message: event.into(),
-            source_domain: Some(producer.into()),
-            causal: Some(json!({
-                "event": event, "event_id": format!("{}:{sequence}", self.kernel), "sequence": sequence,
+    pub(crate) fn log_context(&self, producer: &str, generation: u64) -> Value {
+        json!({
+                "event": "log",
                 "message_id": self.id, "logical_id": self.logical, "kernel_instance": self.kernel,
                 "attribution": self.parent.attribution, "source_message_id": self.parent.message,
                 "source_route": self.parent.route, "source_period_instance": self.parent.period,
                 "source_domain": self.source, "source_generation": self.source_generation,
                 "target": self.target, "producer_domain": producer,
                 "producer_generation": generation,
-                "producer_route": if producer == "kernel" && !self.target.starts_with("kernel.") {
-                    None
-                } else { Some(self.target.as_str()) },
-                "attempt": generation.map(|generation| format!("{}:{generation}", self.id)),
-            })),
-            ..LogRecord::default()
-        }
+                "producer_route": self.target,
+                "attempt": format!("{}:{generation}", self.id),
+        })
     }
 }
 
@@ -180,12 +148,17 @@ pub(super) fn create_indexes(db: &Connection) -> rusqlite::Result<()> {
              ON hub_logs(json_extract(causal,'$.{field}'),id) WHERE causal IS NOT NULL;"
         ))?;
     }
+    for field in ["period_id", "group_id", "parent_group_id"] {
+        db.execute_batch(&format!(
+            "CREATE INDEX IF NOT EXISTS idx_hub_logs_causal_{field}
+             ON hub_logs(json_extract(causal,'$.{field}'),id)
+             WHERE causal IS NOT NULL AND json_extract(causal,'$.group_id') IS NOT NULL;"
+        ))?;
+    }
     db.execute_batch(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_hub_logs_causal_event
          ON hub_logs(json_extract(causal,'$.event_id')) WHERE causal IS NOT NULL;
-         CREATE INDEX IF NOT EXISTS idx_hub_logs_causal_children
-         ON hub_logs(json_extract(causal,'$.source_message_id'),id)
-         WHERE json_extract(causal,'$.event')='submission';",
+         DROP INDEX IF EXISTS idx_hub_logs_causal_children;",
     )
 }
 
@@ -194,6 +167,8 @@ struct RelationCursor {
     anchor: String,
     relation: String,
     snapshot: i64,
+    root: Option<String>,
+    root_row: i64,
     next: Option<String>,
     after: i64,
     descend: bool,
@@ -210,18 +185,29 @@ struct RelationRead<'a> {
 }
 
 impl RelationRead<'_> {
-    fn node(&self, message: &str) -> Result<Option<RelationNode>, crate::StorageError> {
+    // The earliest retained row represents its group. Never infer a parent
+    // from source_message_id or from the latest state of another period.
+    fn first(
+        &self,
+        field: &str,
+        key: &str,
+        after: i64,
+    ) -> Result<Option<RelationNode>, crate::StorageError> {
         use rusqlite::OptionalExtension;
-        let row = self
-            .db
-            .query_row(
-                "SELECT id,causal FROM hub_logs
-             WHERE causal IS NOT NULL AND json_extract(causal,'$.message_id')=?1
-             AND json_extract(causal,'$.event') IN ('submission','submission_rejected')
-             AND id<=?2 ORDER BY id LIMIT 1",
-                rusqlite::params![message, self.snapshot],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-            )
+        let mut stmt = self.db.prepare_cached(&format!(
+            "SELECT h.id,h.causal FROM hub_logs h
+             WHERE h.causal IS NOT NULL AND json_extract(h.causal,'$.group_id') IS NOT NULL
+             AND json_extract(h.causal,'$.{field}')=?1
+             AND h.id>?2 AND h.id<=?3 AND json_extract(h.causal,'$.event')='log'
+             AND h.id=(SELECT min(g.id) FROM hub_logs g WHERE g.causal IS NOT NULL
+                 AND json_extract(g.causal,'$.group_id') IS NOT NULL
+                 AND json_extract(g.causal,'$.group_id')=json_extract(h.causal,'$.group_id'))
+             ORDER BY h.id LIMIT 1"
+        ))?;
+        let row = stmt
+            .query_row(rusqlite::params![key, after, self.snapshot], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })
             .optional()?;
         row.map(|(row_id, raw)| {
             Ok(RelationNode {
@@ -232,70 +218,45 @@ impl RelationRead<'_> {
         .transpose()
     }
 
-    fn child(&self, parent: &str, after: i64) -> Result<Option<RelationNode>, crate::StorageError> {
-        use rusqlite::OptionalExtension;
-        let row = self
-            .db
-            .query_row(
-                "SELECT id,causal FROM hub_logs
-             WHERE json_extract(causal,'$.event')='submission'
-             AND json_extract(causal,'$.source_message_id')=?1 AND id>?2 AND id<=?3
-             ORDER BY id LIMIT 1",
-                rusqlite::params![parent, after, self.snapshot],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()?;
-        row.map(|(row_id, raw)| {
-            Ok(RelationNode {
-                row_id,
-                fact: serde_json::from_str(&raw)?,
-            })
-        })
-        .transpose()
+    fn node(&self, group: &str) -> Result<Option<RelationNode>, crate::StorageError> {
+        self.first("group_id", group, 0)
     }
 
     fn view(&self, mut node: RelationNode) -> Result<Value, crate::StorageError> {
-        use rusqlite::OptionalExtension;
-        if node.fact["event"] == "submission_rejected" {
-            // The rejection is itself the conclusion. No delivery lifecycle
-            // or relationship was established for this correlation ID.
-            node.fact["missing_parent"] = json!(false);
-            node.fact["evidence_incomplete"] = json!(false);
-            return Ok(node.fact);
-        }
-        let id = node.fact["message_id"].as_str().unwrap_or_default();
-        let status = self
-            .db
-            .query_row(
-                "SELECT causal FROM hub_logs WHERE causal IS NOT NULL
-             AND json_extract(causal,'$.message_id')=?1 AND id<=?2
-             AND json_extract(causal,'$.event')='message_status'
-             ORDER BY CASE json_extract(causal,'$.status')
-                 WHEN 'sent' THEN 1 WHEN 'received' THEN 2 WHEN 'started' THEN 3 ELSE 4 END DESC,
-                 id DESC LIMIT 1",
-                rusqlite::params![id, self.snapshot],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
-        let missing = match node.fact["source_message_id"].as_str() {
+        let missing = match node.fact["parent_group_id"].as_str() {
             Some(parent) => self.node(parent)?.is_none(),
             None => false,
         };
         node.fact["missing_parent"] = json!(missing);
         node.fact["evidence_incomplete"] =
-            json!(missing || status.is_none() || node.fact["attribution"] == "unverified");
-        if let Some(raw) = status {
-            node.fact["lifecycle"] = serde_json::from_str(&raw)?;
-        }
+            json!(missing || node.fact["attribution"] == "unverified");
         Ok(node.fact)
+    }
+
+    fn next_root(&self, cursor: &mut RelationCursor) -> Result<(), crate::StorageError> {
+        let root = self.first("period_id", &cursor.anchor, cursor.root_row)?;
+        cursor.root = root
+            .as_ref()
+            .and_then(|r| r.fact["group_id"].as_str().map(str::to_owned));
+        if let Some(root) = root {
+            cursor.root_row = root.row_id;
+            cursor.after = 0;
+            cursor.descend = true;
+            cursor.next = match cursor.relation.as_str() {
+                "parent" | "ancestors" => root.fact["parent_group_id"].as_str().map(str::to_owned),
+                _ => cursor.root.clone(),
+            };
+        }
+        Ok(())
     }
 
     fn step(&self, cursor: &mut RelationCursor) -> Result<Option<Value>, crate::StorageError> {
         let Some(current) = cursor.next.clone() else {
+            self.next_root(cursor)?;
             return Ok(None);
         };
         match cursor.relation.as_str() {
-            "children" => match self.child(&current, cursor.after)? {
+            "children" => match self.first("parent_group_id", &current, cursor.after)? {
                 Some(node) => {
                     cursor.after = node.row_id;
                     self.view(node).map(Some)
@@ -310,12 +271,12 @@ impl RelationRead<'_> {
                 let node = self.node(&current)?;
                 if let Some(node) = node {
                     if cursor.relation == "ancestors" {
-                        cursor.next = node.fact["source_message_id"].as_str().map(str::to_owned);
+                        cursor.next = node.fact["parent_group_id"].as_str().map(str::to_owned);
                     }
                     return self.view(node).map(Some);
                 }
                 Ok(Some(
-                    json!({"message_id":current,"missing":true,"evidence_incomplete":true}),
+                    json!({"group_id":current,"missing":true,"evidence_incomplete":true}),
                 ))
             }
             _ if cursor.descend => {
@@ -323,32 +284,30 @@ impl RelationRead<'_> {
                 if let Some(node) = self.node(&current)? {
                     return self.view(node).map(Some);
                 }
-                if current != cursor.anchor {
-                    cursor.next = None;
-                }
+                cursor.next = None;
                 Ok(Some(
-                    json!({"message_id":current,"missing":true,"evidence_incomplete":true}),
+                    json!({"group_id":current,"missing":true,"evidence_incomplete":true}),
                 ))
             }
             _ => {
-                if let Some(child) = self.child(&current, cursor.after)? {
-                    cursor.next = child.fact["message_id"].as_str().map(str::to_owned);
+                if let Some(child) = self.first("parent_group_id", &current, cursor.after)? {
+                    cursor.next = child.fact["group_id"].as_str().map(str::to_owned);
                     cursor.after = 0;
                     cursor.descend = true;
                     return Ok(None);
                 }
-                if current == cursor.anchor {
+                if Some(&current) == cursor.root.as_ref() {
                     cursor.next = None;
                     return Ok(None);
                 }
                 if let Some(node) = self.node(&current)? {
                     cursor.after = node.row_id;
-                    cursor.next = node.fact["source_message_id"].as_str().map(str::to_owned);
+                    cursor.next = node.fact["parent_group_id"].as_str().map(str::to_owned);
                     return Ok(None);
                 }
                 cursor.next = None;
                 Ok(Some(
-                    json!({"message_id":current,"missing":true,"evidence_incomplete":true}),
+                    json!({"group_id":current,"missing":true,"evidence_incomplete":true}),
                 ))
             }
         }
@@ -364,9 +323,13 @@ pub(super) fn query_relations(
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     let invalid = |error: &str| crate::StorageError::InvalidLogQuery(error.into());
     let query = LogQuery::from_params(params)?;
-    let anchor = query
+    let message = query
         .message_id
         .ok_or_else(|| invalid("relation requires message_id"))?;
+    let anchor = query.period_instance.map_or_else(
+        || message.to_owned(),
+        |n| Period::child_id(message, n as u64),
+    );
     let relation = params["relation"]
         .as_str()
         .filter(|name| matches!(*name, "parent" | "children" | "ancestors" | "subtree",))
@@ -390,6 +353,8 @@ pub(super) fn query_relations(
             || cursor.relation != relation
             || cursor.snapshot < 0
             || cursor.snapshot > current_head
+            || cursor.root_row < 0
+            || cursor.root_row > cursor.snapshot
             || cursor.after < 0
             || cursor.after > cursor.snapshot
         {
@@ -397,44 +362,39 @@ pub(super) fn query_relations(
         }
         cursor
     } else {
-        let read = RelationRead {
-            db,
-            snapshot: current_head,
-        };
-        let next = match relation {
-            "parent" | "ancestors" => match read.node(anchor)? {
-                Some(node) => node.fact["source_message_id"].as_str().map(str::to_owned),
-                None => {
-                    return Ok(json!({
-                        "nodes": [], "total": 0, "has_more": false, "next_relation_cursor": null,
-                        "anchor_missing": true, "evidence_incomplete": true, "coverage": "observed",
-                    }));
-                }
-            },
-            _ => Some(anchor.to_owned()),
-        };
-        RelationCursor {
-            anchor: anchor.into(),
+        let mut cursor = RelationCursor {
+            anchor: anchor.clone(),
             relation: relation.into(),
             snapshot: current_head,
-            next,
+            root: None,
+            root_row: 0,
+            next: None,
             after: 0,
             descend: true,
+        };
+        RelationRead {
+            db,
+            snapshot: current_head,
         }
+        .next_root(&mut cursor)?;
+        cursor
     };
     let read = RelationRead {
         db,
         snapshot: cursor.snapshot,
     };
-    let anchor_node = read.node(anchor)?;
+    let anchor_node = read.first("period_id", &anchor, 0)?;
     let mut incomplete = missed != 0
-        || anchor_node.as_ref().is_none_or(|node| {
-            node.fact["event"] != "submission_rejected" && node.fact["attribution"] == "unverified"
-        });
+        || anchor_node
+            .as_ref()
+            .is_none_or(|n| n.fact["attribution"] == "unverified");
     let mut nodes = Vec::new();
+    if anchor_node.is_none() && relation == "subtree" {
+        nodes.push(json!({"message_id":message,"period_id":anchor,"missing":true,"evidence_incomplete":true}));
+    }
     let mut bytes = 512;
     for _ in 0..LOG_PAGE_MAX_ROWS {
-        if cursor.next.is_none() {
+        if cursor.root.is_none() {
             break;
         }
         let mut advanced = cursor.clone();
@@ -455,7 +415,7 @@ pub(super) fn query_relations(
         cursor = advanced;
     }
     let next = cursor
-        .next
+        .root
         .is_some()
         .then(|| serde_json::to_vec(&cursor).map(|bytes| URL_SAFE_NO_PAD.encode(bytes)))
         .transpose()?;

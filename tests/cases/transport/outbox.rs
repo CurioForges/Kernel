@@ -477,26 +477,12 @@ fn actual_host_restart_preserves_failure_record_without_replaying_old_generation
     let data = record.data.unwrap();
     assert_eq!(data["error"], "kernel_restarted_with_inflight_delivery");
     assert_eq!(data["execution_outcome"], "unknown");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
+    for recovered in [id, orphan] {
         let page = k.logger().query_logs_page(&atelier_kernel::LogQuery {
-            message_id: Some(id), ..Default::default()
+            message_id: Some(recovered), ..Default::default()
         }).unwrap();
-        if page.logs.iter().any(|log| log.causal.as_ref().is_some_and(|fact| {
-            fact["status"] == "execution_failed"
-                && fact["cause"] == "kernel_restarted_with_inflight_delivery"
-        })) {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "committed recovery was not recorded");
-        std::thread::sleep(std::time::Duration::from_millis(15));
+        assert!(page.logs.is_empty(), "recovery must not manufacture log entries");
     }
-    let orphan_logs = k.logger().query_logs_page(&atelier_kernel::LogQuery {
-        message_id: Some(orphan), ..Default::default()
-    }).unwrap();
-    assert!(!orphan_logs.logs.iter().any(|log| log.causal.as_ref().is_some_and(|fact| {
-        fact["cause"] == "kernel_restarted_with_inflight_delivery"
-    })), "orphan cleanup does not transition an already terminal message");
     let count_old = || db.query_row(
         "SELECT count(*) FROM kernel_outbox WHERE delivery_id IN (?1, ?2)",
         rusqlite::params![id, orphan],

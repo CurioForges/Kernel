@@ -515,7 +515,7 @@ fn logger() -> Vec<Value> {
         "key":{"type":["string","null"]},"frac":{"type":["number","null"]},
         "waiting":boolean(),"done":boolean(),
                 "state":{"enum":["running","completed","failed","cancelled",null]},
-        "causal":{"type":"object","description":"Kernel-verified message, handler or period observation"},
+        "causal":{"type":"object","description":"Log context with attribution, period_id and nullable parent_period_id at journal acceptance"},
         "lifecycle":object(&["operation_id","operation","generation","pid","stage"],json!({
             "operation_id":string(),"operation":string(),"generation":{"type":["integer","null"]},
             "pid":{"type":["integer","null"]},"stage":string()
@@ -546,7 +546,7 @@ fn logger() -> Vec<Value> {
     vec![
         query(
             MSG_QUERY_LOGS,
-            "Read persisted logs newest-first. Select message_id for message and period observations. A relation page distinguishes recorded rejections from missing evidence. Follow the continuation when has_more is true.",
+            "Read persisted logs newest-first. Relations group actual logs by effective parent at output. Anchor a handler with message_id or its direct period with message_id and period_instance. Continue while has_more is true.",
             object(
                 &[],
                 json!({"limit":{"type":"integer","minimum":1,"default":200,

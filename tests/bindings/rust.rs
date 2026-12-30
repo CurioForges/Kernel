@@ -127,6 +127,9 @@ a::callback!(exercise, |s, v: Value| {
     if v["result_mode"] == "stream" {
         take(a::emit(s, &json!(7))?)?;
     }
+    if v["message_type"] == "Plain" {
+        take(a::log(s, "info", "plain", None)?)?;
+    }
     Ok(Some(a::reply(a::request(
         s,
         "order.echo",

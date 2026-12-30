@@ -42,6 +42,7 @@ static char *exercise(uint64_t s, const char *msg) {
     if (strstr(msg,"\"message_type\":\"Finish\"")) return atelier_shutdown(s);
     if (!snapshot) return atelier_fail("\"missing snapshot\"");
     if (strstr(msg,"\"result_mode\":\"stream\"")) check(atelier_emit(s,"7"));
+    if (strstr(msg,"\"message_type\":\"Plain\"")) check(atelier_log(s,"info","plain",NULL));
     return atelier_request(s,"order.echo","echo",NULL,NULL);
 }
 int main(void) {

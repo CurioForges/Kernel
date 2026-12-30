@@ -83,6 +83,12 @@ func exercise(s C.uint64_t, data *C.char) *C.char {
 		defer C.free(unsafe.Pointer(value))
 		check(C.atelier_emit(s, value))
 	}
+	if strings.Contains(msg, "\"message_type\":\"Plain\"") {
+		level, text := C.CString("info"), C.CString("plain")
+		defer C.free(unsafe.Pointer(level))
+		defer C.free(unsafe.Pointer(text))
+		check(C.atelier_log(s, level, text, nil))
+	}
 	target, kind := C.CString("order.echo"), C.CString("echo")
 	defer C.free(unsafe.Pointer(target))
 	defer C.free(unsafe.Pointer(kind))

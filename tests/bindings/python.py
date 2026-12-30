@@ -73,6 +73,8 @@ async def exercise(s, msg):
     assert snapshot.is_set()
     if msg.get("result_mode")=="stream":
         take(await api.emit_async(s,7))
+    if kind=="Plain":
+        take(await api.log_async(s,"info","plain",None))
     # Native request and actual callback scope, not a local mock.
     return api.reply(await api.request_async(s,"order.echo","echo",None,None))
 

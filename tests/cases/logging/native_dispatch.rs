@@ -1,7 +1,7 @@
 use super::*;
 use crate::receipt_fixture;
 use crate::{AtelierKernel, DomainStorageEngine, KernelLedger, KernelLogHub, KernelObserver};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[test]
 fn a_child_message_submitted_by_the_native_endpoint_inherits_its_parent() {
@@ -46,8 +46,16 @@ fn a_child_message_submitted_by_the_native_endpoint_inherits_its_parent() {
     for status in [ContractStatus::Received, ContractStatus::Started] {
         assert!(native.report_execution(&parent, &message.target, status, None));
     }
+    let log = |client: &DomainPipeClient, id: &str| {
+        client.submit_frame(
+            serde_json::from_value(json!({"frame_type":"log","context":{"message_id":id},
+            "record":{"message":"native test"}}))
+            .unwrap(),
+        );
+    };
     let mut child = String::new();
     let (status, data) = native.execute_handler(&parent, || {
+        log(&native, &parent);
         child = native.send_one(
             vec!["test_receiver.work".into()],
             "Work",
@@ -68,31 +76,25 @@ fn a_child_message_submitted_by_the_native_endpoint_inherits_its_parent() {
     };
     assert_eq!(delivered.message_id, child);
     assert_eq!(delivered.source_domain, KERNEL_DOMAIN_ID);
+    for status in [ContractStatus::Received, ContractStatus::Started] {
+        assert!(receiver.report_execution(&child, &delivered.target, status, None));
+    }
+    receiver.execute_handler(&child, || {
+        log(&receiver, &child);
+        (ContractStatus::Completed, Some(json!({})))
+    });
     receiver.report_receipt(
         &child,
         &delivered.target,
         ContractStatus::Completed,
         Some(json!({})),
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let result = logger
-            .query_relations(&json!({"message_id":child, "relation":"parent"}))
-            .unwrap();
-        if result["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|node| node["message_id"] == parent)
-        {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "child never acquired its authoritative parent: {result}"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    logger.flush(Duration::from_secs(10)).unwrap();
+    let result = logger
+        .query_relations(&json!({"message_id":child,"relation":"parent"}))
+        .unwrap();
+    assert_eq!(result["total"], 1);
+    assert_eq!(result["nodes"][0]["message_id"], parent);
 }
 
 #[test]

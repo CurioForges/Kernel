@@ -266,7 +266,6 @@ impl Drop for AtelierKernel {
         self.router.finish_shutdown();
         self.kernel_domain.finish();
         self.ledger.finish_persistence();
-        self.logger.finish_acceptance();
     }
 }
 
