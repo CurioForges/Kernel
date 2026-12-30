@@ -1,12 +1,13 @@
 {
   "abi_major": 2,
   "callback": {
-    "async": "return defer then finish exactly once; keep callback live until native teardown",
+    "async": "return defer then finish exactly once",
     "ownership": "borrowed scope/UTF-8 until return; transfer owned result or null",
     "params": [
       "uint64_t",
       "const char *"
     ],
+    "retention": "retain until atelier_close returns and all calls finish",
     "return": "char *"
   },
   "exports": [
@@ -890,5 +891,6 @@
       ],
       "return": "char *"
     }
-  ]
+  ],
+  "package_version": "0.0.10"
 }

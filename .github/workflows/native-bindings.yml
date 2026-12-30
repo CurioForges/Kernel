@@ -32,6 +32,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
           cargo test --locked -p atelier-client distributed_
+          python tests/bindings/generation.py
           python client/bindings/generate.py dist/bindings
           python client/bindings/generate.py dist/repro
           diff -r dist/bindings dist/repro

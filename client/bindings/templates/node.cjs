@@ -5,7 +5,11 @@ const path = require("node:path");
 const parse = text => JSON.parse(text, (_, value, context) =>
   typeof value === "number" && Number.isInteger(value) && !Number.isSafeInteger(value) &&
   /^-?\d+$/.test(context?.source || "") ? BigInt(context.source) : value);
-const encode = value => JSON.stringify(value, (_, v) => typeof v === "bigint" ? JSON.rawJSON(v.toString()) : v);
+const encode = value => JSON.stringify(value, (_, v) => {
+  if (typeof v==="bigint") return JSON.rawJSON(v.toString());
+  if (typeof v==="number" && (!Number.isFinite(v) || (Number.isInteger(v) && !Number.isSafeInteger(v)))) throw RangeError("use BigInt for exact large integers");
+  return v;
+});
 class Owned {
   constructor(api, ptr) { if (!ptr) throw Error("NULL native output"); this.api=api; this.ptr=ptr; }
   transfer(api) { if (this.api!==api || !this.ptr) throw Error("invalid or consumed result"); const p=this.ptr; this.ptr=null; return p; }
@@ -16,7 +20,7 @@ class Binding {
     const name = process.platform==="win32" ? "atelier_client.dll" : process.platform==="darwin" ? "libatelier_client.dylib" : "libatelier_client.so";
     const lib=ffi.load(library || process.env.ATELIER_CLIENT || path.resolve(__dirname,"../..",name));
     this.callbackType=ffi.pointer(ffi.proto("void *AtelierAction(uint64_t, const char *)"));
-    this.raw={}; this.pins=new Map(); this.handles=new Set();
+    this.raw={}; this.pins=new Map(); this.handles=new Set(); this.active=0; this.pending=0; this.closedHandle=false;
     const type = t => t==="char *" ? "void *" : t==="atelier_callback" ? this.callbackType : t;
     for (const [n,s] of Object.entries(signatures)) this.raw[n]=lib.func(n,type(s.return),s.params.map(p=>type(p.type)));
     if (this.raw.atelier_version() >>> 16 !== ABI_MAJOR) throw Error("Atelier ABI major version mismatch");
@@ -31,9 +35,11 @@ class Binding {
       try {
         const value=fn(BigInt(scope),parse(data));
         if (value && typeof value.then==="function") {
-          Promise.resolve(value).then(v=>this._result(v),e=>this._failure(e))
+          this.pending++;
+          Promise.resolve(value).then(v=>this._result(v)).catch(e=>this._failure(e))
             .then(ptr=>this._take(this.raw.atelier_finish(scope,ptr)))
-            .catch(e=>process.emitWarning(String(e)));
+            .catch(e=>process.emitWarning(String(e)))
+            .finally(()=>{this.pending--;this._releaseIfQuiescent();});
           return this.raw.atelier_defer();
         }
         return this._result(value);
@@ -54,6 +60,21 @@ class Binding {
     }
   }
   _call(n,values,async=false) {
+    this.active++;
+    const ended=()=>{this.active--;this._releaseIfQuiescent();};
+    try {
+      const result=this._invoke(n,values,async);
+      if(async) return result.finally(ended);
+      ended(); return result;
+    } catch(e) { ended(); throw e; }
+  }
+  _releaseIfQuiescent() {
+    if(this.closedHandle && !this.active && !this.pending && !this.handles.size) {
+      for(const cb of this.pins.values()) ffi.unregister(cb);
+      this.pins.clear(); this.closedHandle=false;
+    }
+  }
+  _invoke(n,values,async=false) {
     const s=signatures[n], args=s.params.map((p,i)=>this._arg(p,values[i]));
     const finish = result => {
       if(s.ownership==="callback_result") return new Owned(this,result);
@@ -63,7 +84,7 @@ class Binding {
         if(n==="atelier_open") this.handles.add(BigInt(envelope.ok));
         if(n==="atelier_close") {
           this.handles.delete(BigInt(values[0]));
-          if(!this.handles.size){ for(const cb of this.pins.values()) ffi.unregister(cb); this.pins.clear(); }
+          this.closedHandle=true;
         }
       }
       return envelope;

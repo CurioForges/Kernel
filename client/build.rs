@@ -105,7 +105,7 @@ fn generate_header(out: &std::path::Path) {
     }
     header.push_str("#ifdef __cplusplus\n}\n#endif\n#endif\n");
     fs::write(out.join("atelier.h"), &header).unwrap();
-    let metadata = json!({"abi_major": 2, "callback": {"return": callback_return, "params": args, "ownership": "borrowed scope/UTF-8 until return; transfer owned result or null", "async": "return defer then finish exactly once; keep callback live until native teardown"}, "exports": functions});
+    let metadata = json!({"abi_major": 2, "package_version": env!("CARGO_PKG_VERSION"), "callback": {"return": callback_return, "params": args, "ownership": "borrowed scope/UTF-8 until return; transfer owned result or null", "async": "return defer then finish exactly once", "retention": "retain until atelier_close returns and all calls finish"}, "exports": functions});
     let description = serde_json::to_string_pretty(&metadata).unwrap() + "\n";
     fs::write(out.join("atelier-abi.json"), &description).unwrap();
     if env::var_os("ATELIER_GENERATE_HEADER").is_some() {

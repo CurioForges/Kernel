@@ -5,6 +5,7 @@ import inspect
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 
 # @GENERATED_SIGNATURES@
@@ -28,9 +29,9 @@ def _text(value):
 class Owned:
     """One native allocation; explicit transfer or free exactly once."""
     def __init__(self, api, ptr):
+        self.api, self.ptr = api, ptr
         if not ptr:
             raise RuntimeError("Atelier ABI returned NULL")
-        self.api, self.ptr = api, ptr
 
     def transfer(self, api):
         if self.api is not api or not self.ptr:
@@ -63,7 +64,10 @@ class Binding:
             fn = getattr(self.raw, name)
             fn.argtypes = [_TYPES[p["type"]] for p in spec["params"]]
             fn.restype = _TYPES[spec["return"]]
-        self._pins, self._handles, self._tasks = [], set(), set()
+        self._pins, self._handles, self._tasks = {}, set(), set()
+        self._state_lock = threading.RLock()
+        self._active_calls = 0
+        self._closed_handle = False
         self._loop = None
 
     def _take(self, ptr):
@@ -92,8 +96,14 @@ class Binding:
         """Return a pinned native callback. Reuse it for repeated operations."""
         if fn is None:
             return None
-        if isinstance(fn, Callback):
-            return fn
+        with self._state_lock:
+            # Key by identity, including unhashable callable objects.
+            entry = self._pins.get(id(fn))
+            if entry is not None:
+                return entry[1]
+            if isinstance(fn, Callback):
+                self._pins[id(fn)] = (fn, fn)
+                return fn
         def enter(scope, data):
             try:
                 payload = json.loads(data)
@@ -110,8 +120,13 @@ class Binding:
                         self._take(self.raw.atelier_finish(scope, out))
                     def schedule():
                         task = self._loop.create_task(run())
-                        self._tasks.add(task)
-                        task.add_done_callback(self._tasks.discard)
+                        with self._state_lock:
+                            self._tasks.add(task)
+                        def finished(task):
+                            with self._state_lock:
+                                self._tasks.discard(task)
+                                self._release_if_quiescent()
+                        task.add_done_callback(finished)
                     marker = self.raw.atelier_defer()
                     try:
                         self._loop.call_soon_threadsafe(schedule)
@@ -128,8 +143,8 @@ class Binding:
             except BaseException as error:
                 return self._failure(error)
         cb = Callback(enter)
-        self._pins.append(cb)
-        return cb
+        with self._state_lock:
+            return self._pins.setdefault(id(fn), (fn, cb))[1]
 
     def _arg(self, spec, value):
         if value is None and spec["nullable"]:
@@ -153,6 +168,23 @@ class Binding:
         raise TypeError("expected owned native output")
 
     def _call(self, name, values):
+        with self._state_lock:
+            self._active_calls += 1
+        try:
+            return self._invoke(name, values)
+        finally:
+            with self._state_lock:
+                self._active_calls -= 1
+                self._release_if_quiescent()
+
+    def _release_if_quiescent(self):
+        # Called under the state lock; no native call is made while locked.
+        if self._closed_handle and not self._active_calls and not self._handles and not self._tasks:
+            self._pins.clear()
+            self._loop = None
+            self._closed_handle = False
+
+    def _invoke(self, name, values):
         spec = SIGNATURES[name]
         if len(values) != len(spec["params"]):
             raise TypeError(name)
@@ -164,13 +196,12 @@ class Binding:
             return result
         envelope = self._take(result)
         if "ok" in envelope:
-            if name == "atelier_open":
-                self._handles.add(envelope["ok"])
-            elif name == "atelier_close":
-                self._handles.discard(values[0])
-                # Contract requires all calls and callbacks to have ended before close.
-                if not self._handles and not self._tasks:
-                    self._pins.clear()
+            with self._state_lock:
+                if name == "atelier_open":
+                    self._handles.add(envelope["ok"])
+                elif name == "atelier_close":
+                    self._handles.discard(values[0])
+                    self._closed_handle = True
         return envelope
 
     async def _async(self, name, values):

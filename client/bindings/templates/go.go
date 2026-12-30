@@ -42,7 +42,7 @@ func textArg(v any, nullable bool) (*C.char,error) {
     s,ok:=v.(string); if !ok || strings.ContainsRune(s,0) {return nil,errors.New("expected NUL-free string")}; return C.CString(s),nil
 }
 // Callback owns one generic FFI closure. The caller keeps it live until the
-// applicable native call/operation completes, or its registered handle closes.
+// registered native handle closes and all associated calls have completed.
 // No fixed handler slots and no separate business dispatch.
 type Callback struct { closure *C.atelier_go_closure; key cgo.Handle }
 type Action func(scope uint64,payload json.RawMessage) (*Owned,error)

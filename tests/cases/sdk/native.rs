@@ -108,6 +108,13 @@ fn native_clients_impl(generated: bool) {
         }
         messages.push(message);
     }
+    if generated {
+        for kind in ["Large", "Fault", "Ops"] {
+            messages.push(json!({"message_type":kind,"interaction_mode":"ordinary","result_mode":"single",
+                "params_schema":{"const":{}},"data_schema":{"type":"object"},"result_schema":{"type":"object"},
+                "example":{"params":{},"data":{},"result":{}}}));
+        }
+    }
     let contract = json!({"name":"exercise","purpose":"Test callback dispatch","version":1,"messages":messages});
     let check = json!({"name":"check","purpose":"Assert discovery and callbacks","version":1,"messages":[{
         "message_type":"Check","params_schema":{"const":{}},"data_schema":{"type":"object"},
@@ -115,9 +122,21 @@ fn native_clients_impl(generated: bool) {
         "example":{"params":{},"data":{"target":"direct_python.exercise"},"result":{"verified":true}}
     }]});
     let peers = if generated {
-        vec![("python", false), ("python", true), ("node", true), ("go", true), ("rust", true)]
+        vec![
+            ("python", false),
+            ("python", true),
+            ("node", true),
+            ("go", true),
+            ("rust", true),
+        ]
     } else {
-        vec![("python", false), ("node", false), ("c", false), ("go", false), ("rust", false)]
+        vec![
+            ("python", false),
+            ("node", false),
+            ("c", false),
+            ("go", false),
+            ("rust", false),
+        ]
     };
     for &(lang, binding) in &peers {
         let name = format!("{}_{lang}", if binding { "binding" } else { "direct" });
@@ -131,8 +150,8 @@ fn native_clients_impl(generated: bool) {
                 } else {
                     "python3"
                 },
-                vec![
-                    root.join(if binding && lang == "node" {
+                vec![root
+                    .join(if binding && lang == "node" {
                         "tests/bindings/node.cjs"
                     } else if binding {
                         "tests/bindings/python.py"
@@ -142,8 +161,7 @@ fn native_clients_impl(generated: bool) {
                         "tests/ffi/direct.py"
                     })
                     .display()
-                    .to_string(),
-                ],
+                    .to_string()],
             ),
             _ => DomainProcessSpec::new(
                 &name,
@@ -199,7 +217,47 @@ fn native_clients_impl(generated: bool) {
                 }
             }
         }
-        if matches!(lang, "c" | "go" | "rust") {
+        if binding {
+            for (kind, data, expected, expected_data) in [
+                (
+                    "Large",
+                    json!({"id":u64::MAX,"other":9007199254740993u64}),
+                    ContractStatus::Completed,
+                    Some(json!({"id":u64::MAX,"other":9007199254740993u64})),
+                ),
+                ("Fault", json!({}), ContractStatus::ExecutionFailed, None),
+                (
+                    "Ops",
+                    json!({}),
+                    ContractStatus::Completed,
+                    Some(json!({"verified":true})),
+                ),
+                (
+                    "Large",
+                    json!({"id":u64::MAX}),
+                    ContractStatus::Completed,
+                    Some(json!({"id":u64::MAX})),
+                ),
+            ] {
+                let id = caller.send_one(vec![route.clone()], kind, json!({}), data);
+                loop {
+                    if let KernelToDomainFrame::Receipt(r) =
+                        caller.recv_frame_timeout(Duration::from_secs(25)).unwrap()
+                    {
+                        assert_eq!(r.message_id, id);
+                        if r.status.is_terminal() {
+                            assert_eq!(r.status, expected, "{name} {kind}: {r:?}");
+                            if let Some(v) = expected_data {
+                                assert_eq!(r.data, Some(v), "{name} {kind}");
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            eprintln!("DIRECT {name}: exact u64, exception boundary, period/begin/cancel, continued operation passed");
+        }
+        if binding || matches!(lang, "c" | "go" | "rust") {
             for round in 0..4 {
                 if round != 0 {
                     k.supervisor()

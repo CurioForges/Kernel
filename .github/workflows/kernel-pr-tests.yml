@@ -6,6 +6,8 @@ on:
     types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
     paths:
       - '.github/workflows/kernel-pr-tests.yml'
+      - '.github/workflows/native-bindings.yml'
+      - 'ci/github_distribution.py'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain*'
@@ -21,6 +23,8 @@ on:
     branches: [master]
     paths:
       - '.github/workflows/kernel-pr-tests.yml'
+      - '.github/workflows/native-bindings.yml'
+      - 'ci/github_distribution.py'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain*'
@@ -36,7 +40,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: kernel-pr-tests-${{ github.event.pull_request.number || github.ref }}
+  group: kernel-pr-tests-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:

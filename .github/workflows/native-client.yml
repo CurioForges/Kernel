@@ -34,6 +34,37 @@ jobs:
         with:
           go-version: stable
           cache: false
+      - name: Linux libffi development dependency
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y libffi-dev
+      - name: macOS libffi development dependency
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          brew install libffi
+          prefix="$(brew --prefix libffi)"
+          echo "CGO_CFLAGS=-I$prefix/include" >> "$GITHUB_ENV"
+          echo "CGO_LDFLAGS=-L$prefix/lib" >> "$GITHUB_ENV"
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        id: ffi
+        with:
+          msystem: ${{ matrix.platform == 'windows-aarch64' && 'CLANGARM64' || 'UCRT64' }}
+          install: ${{ matrix.platform == 'windows-aarch64' && 'mingw-w64-clang-aarch64-libffi mingw-w64-clang-aarch64-clang' || 'mingw-w64-ucrt-x86_64-libffi mingw-w64-ucrt-x86_64-gcc' }}
+      - name: Windows libffi paths for standalone foreign clients
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.ffi.outputs.msys2-location }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          $folder = if ($env:PLATFORM -eq 'windows-aarch64') {'clangarm64'} else {'ucrt64'}
+          $compiler = if ($env:PLATFORM -eq 'windows-aarch64') {'clang.exe'} else {'gcc.exe'}
+          $prefix = (Join-Path $env:MSYS_ROOT $folder).Replace('\','/')
+          "CGO_CFLAGS=-I$prefix/include" >> $env:GITHUB_ENV
+          "CGO_LDFLAGS=-L$prefix/lib" >> $env:GITHUB_ENV
+          "ATELIER_FFI_CC=$prefix/bin/$compiler" >> $env:GITHUB_ENV
+          "$prefix/bin" >> $env:GITHUB_PATH
       - name: Test packaged ABI on the host architecture
         shell: bash
         env:

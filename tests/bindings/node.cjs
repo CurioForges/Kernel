@@ -14,12 +14,43 @@ async function start(s){
 async function exercise(s,msg){
   if(msg.message_type==="Catalog")return result(await api.describeAsync(s));
   if(msg.message_type==="Finish")return result(await api.shutdownAsync(s));
+  if(msg.message_type==="Large")return msg.data;
+  if(msg.message_type==="Fault")throw Error("binding exception test");
+  if(msg.message_type==="Ops"){
+    const work=async t=>result(await api.logAsync(t,"info","generated period",null));
+    take(await api.periodAsync(s,"binding-period",work));
+    let complete;
+    let done=new Promise(resolve=>{complete=resolve;});
+    take(await api.begin_periodAsync(s,"binding-async-period",work,(_,v)=>{complete(v);}));
+    take(await done);
+    let arrived, release;
+    const first=new Promise(resolve=>{arrived=resolve;});
+    const wait=new Promise(resolve=>{release=resolve;});
+    done=new Promise(resolve=>{complete=resolve;});
+    const op=take(await api.beginAsync(s,"direct_python.exercise","Flow",null,async (_,v)=>{
+      if(v!==7)throw Error("chunk");arrived();await wait;
+    },(_,v)=>{complete(v);}));
+    try {
+      await first;
+      if(!take(await api.cancelAsync(s,op)))throw Error("cancel");
+      const terminal=await done;
+      if(terminal.error?.status!=="invocation_abandoned")throw Error("missing cancelled terminal");
+    }finally{release();}
+    return {verified:true};
+  }
   if(!snapshot)throw Error("missing snapshot");
   if(msg.result_mode==="stream")take(await api.emitAsync(s,7));
   return result(await api.requestAsync(s,"order.echo","echo",null,null));
 }
 (async()=>{
   for(const n of Object.keys(signatures))if(typeof api[n.slice(8)]!=="function")throw Error(n);
+  for(let i=0;i<16;i++){
+    api.ok({id:18446744073709551615n}).free();
+    const h0=take(api.open({abi:2,domain:"binding_close_test"}));
+    take(api.handler(h0,JSON.parse(process.env.DIRECT_HANDLER),exercise));
+    const answers=await Promise.all([api.closeAsync(h0),api.closeAsync(h0)]);
+    if(answers.filter(e=>Object.hasOwn(e,"ok")).length!==1 || api.pins.size || api.handles.size)throw Error("close/ownership");
+  }
   const h=take(api.open(JSON.parse(process.env.DIRECT_OPEN)));
   take(api.handler(h,JSON.parse(process.env.DIRECT_HANDLER),exercise));
   take(api.on(h,"domain_event",(_,msg)=>{if(msg.kind==="snapshot_complete")snapshot=true;}));

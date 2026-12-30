@@ -7,10 +7,6 @@ import shutil
 ROOT = Path(__file__).resolve().parent
 T = ROOT / "templates"
 META = ROOT.parent / "include" / "atelier-abi.json"
-BLOCKING = {"close", "run", "request", "period", "wait_cancelled", "registry", "storage",
-            "logger", "telemetry", "notify", "runtime", "observer", "events", "supervisor",
-            "describe", "fanout", "capture", "bindings", "stats", "emit", "log",
-            "new_staging_file", "put_object", "shutdown"}
 
 def write(out, name, content):
     p = out / name
@@ -26,6 +22,10 @@ def generate(out, metadata=META):
     fs = spec["exports"]
     by_name = {f["name"]: f for f in fs}
     assert len(by_name) == len(fs)
+    assert spec["callback"]["params"] == ["uint64_t", "const char *"]
+    assert spec["callback"]["return"] == "char *"
+    assert spec["abi_major"] == 2, "review ABI adapter compatibility"
+    # Every function is generated; refuse an unsupported ABI change rather than silently omit it.
     py, js, rs, go, raw = [], [], [], [], []
     rust_type = {"uint64_t":"u64", "uint32_t":"u32", "char *":"*mut c_char",
                  "const char *":"*const c_char", "atelier_callback":"Option<Callback>", "void":"()"}
@@ -38,7 +38,7 @@ def generate(out, metadata=META):
         values = ", ".join(args) + ("," if len(args)==1 else "")
         py.append(f"    def {n}(self{', ' if args else ''}{decl}):\n        return self._call({name!r}, ({values}))\n")
         js.append(f"  {n}({decl}) {{ return this._call({name!r}, [{decl}]); }}")
-        if n in BLOCKING:
+        if f["ownership"] == "owned_envelope":
             py.append(f"    async def {n}_async(self{', ' if args else ''}{decl}):\n        return await self._async({name!r}, ({values}))\n")
             js.append(f"  {n}Async({decl}) {{ return this._call({name!r}, [{decl}], true); }}")
         raw.append(f"    pub fn {name}({', '.join(p['name']+': '+rust_type[p['type']] for p in ps)}) -> {rust_type[f['return']]};")
@@ -63,7 +63,7 @@ def generate(out, metadata=META):
                 rargs.append(a+".as_ref().map_or(std::ptr::null(), |s| s.as_ptr())")
                 gparams.append(a+(" any" if enc=="json" else " *string" if nullable else " string"))
                 if enc=="json":
-                    gprep.append(f"    c_{a}, err := jsonArg({a}, {str(nullable).lower()}); if err != nil {{ return {('nil' if f['ownership']=='callback_result' else 'nil')}, err }}; defer C.free(unsafe.Pointer(c_{a}))")
+                    gprep.append(f"    c_{a}, err := jsonArg({a}, {str(nullable).lower()}); if err != nil {{ return nil, err }}; defer C.free(unsafe.Pointer(c_{a}))")
                 else:
                     gprep.append(f"    c_{a}, err := textArg({a}, {str(nullable).lower()}); if err != nil {{ return nil, err }}; defer C.free(unsafe.Pointer(c_{a}))")
                 gargs.append("c_"+a)
@@ -78,16 +78,22 @@ def generate(out, metadata=META):
             go.append(f"func {camel(n)}({', '.join(gparams)}) ({('*Owned' if own=='callback_result' else 'Envelope')}, error) {{\n"+ "\n".join(gprep)+f"\n    return {('newOwned' if own=='callback_result' else 'take')}({gcall})\n}}")
     write(out, "python/atelier.py", (T/"python.py").read_text(encoding="utf-8").replace("# @GENERATED_SIGNATURES@", f"ABI_MAJOR = {spec['abi_major']}\nSIGNATURES = {by_name!r}").replace("# @GENERATED_METHODS@", "\n".join(py)))
     write(out, "node/index.cjs", (T/"node.cjs").read_text(encoding="utf-8").replace("// @GENERATED_SIGNATURES@", f"const ABI_MAJOR = {spec['abi_major']};\nconst signatures = {json.dumps(by_name,ensure_ascii=False)};").replace("// @GENERATED_METHODS@", "\n".join(js)))
-    write(out, "node/package.json", json.dumps({"name":"@atelier/native","version":"0.1.0","private":True,"main":"index.cjs","dependencies":{"koffi":"2.16.4"}},indent=2)+"\n")
+    write(out, "node/package.json", json.dumps({"name":"@atelier/native","version":spec["package_version"],"private":True,"main":"index.cjs","dependencies":{"koffi":"2.16.4"}},indent=2)+"\n")
     write(out, "rust/src/lib.rs", (T/"rust.rs").read_text(encoding="utf-8").replace("// @RAW@", "\n".join(raw)).replace("// @METHODS@", "\n\n".join(rs)))
     for file in ("Cargo.toml","build.rs"):
-        write(out, f"rust/{file}", (T/f"rust-{file}").read_text(encoding="utf-8"))
+        write(out, f"rust/{file}", (T/f"rust-{file}").read_text(encoding="utf-8").replace("@VERSION@",spec["package_version"]))
     write(out, "go/atelier.go", (T/"go.go").read_text(encoding="utf-8").replace("// @METHODS@", "\n\n".join(go)))
     for file in ("go.mod", "bridge.h", "bridge.c"):
         write(out, f"go/{file}", (T/file).read_text(encoding="utf-8"))
     shutil.copyfile(Path(metadata).with_name("atelier.h"), out/"go/atelier.h")
     shutil.copyfile(metadata, out/"atelier-abi.json")
     write(out,"README.md",(T/"README.md").read_text(encoding="utf-8"))
+    for source, destination in {
+        "contract.json":"example-contract.json", "python.py":"python/example.py",
+        "node.cjs":"node/example.cjs", "rust.rs":"rust/examples/echo.rs",
+        "go.go":"go/cmd/echo/main.go",
+    }.items():
+        write(out,destination,(ROOT/"examples"/source).read_text(encoding="utf-8"))
     return out
 
 if __name__ == "__main__":

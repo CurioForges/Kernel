@@ -43,4 +43,11 @@ macro_rules! callback {
         }
     }
 }
+/// Optional Tokio adapter for the same blocking native calls. No second runtime,
+/// event pump or dispatcher is constructed by the binding.
+#[cfg(feature = "tokio")]
+pub async fn blocking<T, F>(f: F) -> Result<T, Error>
+where T: Send + 'static, F: FnOnce() -> Result<T, Error> + Send + 'static {
+    tokio::task::spawn_blocking(f).await?
+}
 // @METHODS@
