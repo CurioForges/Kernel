@@ -86,11 +86,8 @@ async def api_handler(msg):
             await domain.unsubscribe_observer(),
         )
     )
-    try:
-        domain.report_receipt("no-such-message", "v2test.api", "completed", {"probe": 1})
-        receipt_ok = True
-    except Exception:  # noqa: BLE001
-        receipt_ok = False
+    receipt = await domain.request("v2test.echo", "Echo", {}, {"value": 9})
+    receipt_ok = receipt["status"] == "completed" and bool(receipt["message_id"]) and receipt["data"]["echo"] == 9
     stop = await domain.supervisor_stop("no-such-domain")
     return {
         "updated": bool(updated_rows) and updated_rows[0].get("data", {}).get("value") == 2,
@@ -150,18 +147,12 @@ async def c4_handler(msg):
 
 @domain.handler("wait", contract("Wait"))
 async def wait_handler(msg):
-    mid = await domain.send("v2test.echo", "Echo", {}, {"value": 7})
-    receipt = await domain.wait_result(mid)
-    domain.forget_result(mid)
-    # 能力 5：批量等待（wait_results 只消费已存在的 id，不重新发送）
-    batch_ids = await domain.send(["v2test.echo", "v2test.query"], "Echo", {}, {"value": 3})
-    batch = await domain.wait_results(batch_ids)
-    for one in batch_ids:
-        domain.forget_result(one)
+    receipt = await domain.request("v2test.echo", "Echo", {}, {"value": 7})
+    batch = await domain.fanout(["v2test.echo", "v2test.query"], "Echo", {}, {"value": 3})
     return {
         "echo": receipt["data"]["echo"],
         "batch": len(batch),
-        "batch_ok": all(isinstance(one, dict) and one["status"] == "completed" for one in batch),
+        "batch_ok": all(isinstance(one, dict) and one["ok"]["status"] == "completed" for one in batch),
     }
 
 @domain.handler("log", contract("Log"))
@@ -277,7 +268,7 @@ fn sdk_v2_round_trip() {
     assert_eq!(api_data["progress_ok"], true, "query_progress: {api_data}");
     assert_eq!(api_data["unsubscribed"], true, "unsubscribe_*: {api_data}");
     assert_eq!(api_data["callback_ok"], true, "on_notify callback: {api_data}");
-    assert_eq!(api_data["receipt_ok"], true, "report_receipt: {api_data}");
+    assert_eq!(api_data["receipt_ok"], true, "async receipt: {api_data}");
     assert_eq!(api_data["stop_ok"], true, "supervisor_stop: {api_data}");
 
     verifier.send(vec!["v2test.query".into()], "Query", json!({}), json!({}));
@@ -307,7 +298,7 @@ fn sdk_v2_round_trip() {
     assert_eq!(waited.status, atelier_kernel::ContractStatus::Completed, "{:?}", waited.data);
     let waited_data = waited.data.unwrap();
     assert_eq!(waited_data["echo"], 7);
-    assert_eq!(waited_data["batch"], 2, "wait_results 应返回两条回执: {waited_data}");
+    assert_eq!(waited_data["batch"], 2, "fanout 应返回两条回执: {waited_data}");
     assert_eq!(waited_data["batch_ok"], true, "{waited_data}");
 
     verifier.send(vec!["v2test.log".into()], "Log", json!({}), json!({}));

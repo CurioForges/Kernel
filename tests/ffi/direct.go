@@ -90,7 +90,7 @@ func exercise(s C.uint64_t, data *C.char) *C.char {
 }
 
 func main() {
-	if C.atelier_version() < 0x10001 {
+	if C.atelier_version() < 0x20000 {
 		panic("ABI mismatch")
 	}
 	config := C.CString(os.Getenv("DIRECT_OPEN"))
@@ -106,7 +106,13 @@ func main() {
 	h := C.uint64_t(id)
 	check(C.atelier_handler(h, contract, C.atelier_callback(C.exercise)))
 	check(C.atelier_on(h, event, C.atelier_callback(C.changed)))
-	check(C.atelier_run(h, nil, C.atelier_callback(C.start), C.atelier_callback(C.finish)))
+	result := C.atelier_run(h, nil, C.atelier_callback(C.start), C.atelier_callback(C.finish))
+	if result != nil && strings.Contains(C.GoString(result), `"status":"transport_closed"`) {
+		C.atelier_free(result)
+		check(C.atelier_close(h))
+		return // retired generation, no finish marker
+	}
+	check(result)
 	check(C.atelier_close(h))
 	if !closed.Load() || os.WriteFile(os.Getenv("DIRECT_FINISHED"), nil, 0600) != nil {
 		panic("missing shutdown")

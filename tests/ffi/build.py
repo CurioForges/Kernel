@@ -18,11 +18,10 @@ def build(*args, **env):
     subprocess.run(args, check=True, env=dict(os.environ, **env))
 
 
-for name in ("probe", "direct"):
-    build(cc, *([] if os.name == "nt" else ["-pthread"]), "-Wall", "-Werror", "-I", include, f"tests/ffi/{name}.c", "-L", lib, "-latelier_client",
-          "-o", out / (f"{name}_c" + ext))
-    build("go", "build", "-o", out / (f"{name}_go" + ext), f"tests/ffi/{name}.go",
-          CC=cc, CGO_ENABLED="1", CGO_CFLAGS=f'"-I{include.as_posix()}"', CGO_LDFLAGS=f'"-L{lib.as_posix()}" -latelier_client')
-    build("rustc", "--edition=2021", f"tests/ffi/{name}.rs", "-L", lib, "-l",
-          "dylib=atelier_client.dll" if os.name == "nt" else "dylib=atelier_client",
-          "-o", out / (f"{name}_rust" + ext))
+build(cc, *([] if os.name == "nt" else ["-pthread"]), "-Wall", "-Werror", "-I", include, "tests/ffi/direct.c", "-L", lib, "-latelier_client",
+      "-o", out / ("direct_c" + ext))
+build("go", "build", "-o", out / ("direct_go" + ext), "tests/ffi/direct.go",
+      CC=cc, CGO_ENABLED="1", CGO_CFLAGS=f'"-I{include.as_posix()}"', CGO_LDFLAGS=f'"-L{lib.as_posix()}" -latelier_client')
+build("rustc", "--edition=2021", "tests/ffi/direct.rs", "-L", lib, "-l",
+      "dylib=atelier_client.dll" if os.name == "nt" else "dylib=atelier_client",
+      "-o", out / ("direct_rust" + ext))

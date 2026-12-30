@@ -9,7 +9,7 @@ Copy `domains/demo.py` from the runtime into your example directory. Set `ATELIE
 ```python
 from demo import abi, handler, take, encode
 
-h = take(abi.atelier_open(encode(dict(abi=1, domain="worker"))))
+h = take(abi.atelier_open(encode(dict(abi=2, domain="worker"))))
 
 @handler(h, "echo", {
     "purpose": "Echo the request data",
@@ -36,7 +36,7 @@ finally:
 ```python
 from demo import abi, handler, take, encode
 
-h = take(abi.atelier_open(encode(dict(abi=1, domain="client"))))
+h = take(abi.atelier_open(encode(dict(abi=2, domain="client"))))
 
 @handler(h, "forward", {
     "purpose": "Forward the request to worker.echo",

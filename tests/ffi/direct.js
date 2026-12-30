@@ -1,7 +1,7 @@
 // Independent Node consumer. Koffi dispatches native callbacks to the JS thread.
 const ffi = require("koffi");
 const lib = ffi.load(process.env.ATELIER_CLIENT);
-if (lib.func("uint32_t atelier_version()")() < 0x10001) throw Error("ABI");
+if (lib.func("uint32_t atelier_version()")() < 0x20000) throw Error("ABI");
 const cb = ffi.pointer(ffi.proto("void *Action(uint64_t, const char *)"));
 const retain = fn => ffi.register(fn, cb);
 const free = lib.func("void atelier_free(void *)");

@@ -1,9 +1,6 @@
 name: Native client acceptance
 on:
   workflow_dispatch:
-  push:
-    branches: [feat/issue-96-unified-c-abi]
-    paths: ['client/**', 'tests/ffi/**', 'tests/cases/sdk/native.rs', '.github/workflows/native-client.yml']
 permissions:
   contents: read
 
@@ -37,18 +34,6 @@ jobs:
         with:
           go-version: stable
           cache: false
-      - name: Install native ARM64 compiler for C and cgo
-        if: matrix.platform == 'windows-aarch64'
-        shell: pwsh
-        run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'llvm-mingw.zip'
-          $name = 'llvm-mingw-20261215-ucrt-aarch64'
-          Invoke-WebRequest "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/$name.zip" -OutFile $archive
-          if ((Get-FileHash $archive).Hash -ne '229e7ee3a76c1a8a1814691508bbd1671976262f7b63b9c260aeac3bad047bc6') {
-            throw 'Unexpected LLVM-MinGW archive'
-          }
-          tar -xf $archive -C $env:RUNNER_TEMP
-          Join-Path $env:RUNNER_TEMP "$name/bin" >> $env:GITHUB_PATH
       - name: Test packaged ABI on the host architecture
         shell: bash
         env:
@@ -69,13 +54,6 @@ jobs:
           cargo build --locked -p atelier-client --example domain
           cargo build --locked --release
           python ci/github_distribution.py bundle "$PLATFORM"
-          if [[ "$PLATFORM" == windows-aarch64 ]]; then
-            export CC=aarch64-w64-mingw32-clang
-          fi
-          if [[ "$PLATFORM" == windows-x86_64 ]]; then
-            export CC=gcc
-          fi
-          "${CC:-cc}" --version
           python tests/ffi/distribution.py "$PLATFORM"
           exit "$workspace"
       - uses: actions/upload-artifact@v4

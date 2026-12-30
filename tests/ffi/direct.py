@@ -12,6 +12,7 @@ facilities = dict(registry="QueryHandlers", storage="StorageQuery", logger="Quer
                   telemetry="SubscribeTelemetry", notify="SubscribeNotify", runtime="QueryRuntime",
                   observer="SubscribeObserver", events="SubscribeDomainEvents", supervisor="StopDomain")
 for name, args in {
+    "new_staging_file":[U], "put_object":[U,S,S], "file_reference":[U,S,S],
     "bindings":[U], "shutdown":[U], "wait_cancelled":[U], "fanout":[U,S,S,S], "log":[U,S,S,S], "open":[S], "run":[U,S,P,P], "close":[U], "handler":[U,S,P], "on":[U,S,P],
     "ok":[S], "fail":[S], "request":[U,S,S,S,P], "emit":[U,S], "describe":[U],
     "begin":[U,S,S,S,P,P], "cancel":[U,U], "period":[U,S,P],
@@ -20,7 +21,7 @@ for name, args in {
     fn = getattr(lib, "atelier_" + name)
     fn.argtypes, fn.restype = args, P
 lib.atelier_free.argtypes, lib.atelier_free.restype = [P], None
-assert lib.atelier_version() >= 0x10001
+assert lib.atelier_version() >= 0x20000
 
 
 def encode(value):
@@ -121,7 +122,7 @@ def check(scope, data):
             return take(lib.atelier_request(scope, target, kind, body, chunk))
 
         description = request(b"Catalog")["data"]
-        assert description["abi"] == {"major":1, "minor":1}
+        assert description["abi"] == {"major":2, "minor":0}
         modes = description["handler"]["messages"]
         assert modes["result_mode"]["default"] == "single"
         assert modes["interaction_mode"]["default"] == "ordinary"
@@ -153,9 +154,30 @@ def check(scope, data):
         assert chunks == [7,7], chunks
         assert request(b"SessionClose", {"operation":"close","session_id":sid})["data"]["closed"]
         if target == b"direct_python.exercise":
+            staging = take(lib.atelier_new_staging_file(scope))
+            with open(staging, "wb") as handle:
+                handle.write(b"direct")
+            logical = b"vfs://direct.txt"
+            take(lib.atelier_put_object(scope, logical, staging.encode()))
+            ref = take(lib.atelier_file_reference(scope, logical, None))["__atelier_file__"]
+            assert ref == {"owner":"direct_python","virtual_path":"direct.txt"}, ref
+            params = encode({"params":{"virtual_path":ref["virtual_path"]}})
+            stored = take(lib.atelier_storage(scope, b"StorageObjectGet", params))
+            with open(stored["physical_path"], "rb") as handle:
+                assert handle.read() == b"direct"
+            take(lib.atelier_storage(scope, b"StorageObjectDelete", params))
             take(lib.atelier_period(scope, b"direct", work))
             batch = take(lib.atelier_fanout(scope, b'["order.echo"]', b"echo", None))
             assert batch[0]["ok"]["data"]["echo_from"] == "order.echo", batch
+            for address in (target, b"invalid"):
+                take(lib.atelier_begin(scope, address, b"Plain", None, None, done))
+                assert completed.wait(5) and len(outcome) == 1, outcome
+                result = outcome.pop()
+                if address == target:
+                    assert result["ok"]["data"]["data"]["echo_from"] == "order.echo", result
+                else:
+                    assert result["error"]["status"] == "target_invalid", result
+                completed.clear()
             job = take(lib.atelier_begin(scope, target, b"Flow", None, pause, done))
             try:
                 assert arrived.wait(5)

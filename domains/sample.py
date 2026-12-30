@@ -1,6 +1,6 @@
 from demo import abi, handler, take, encode
 
-client = take(abi.atelier_open(encode(dict(abi=1, domain="sample_py"))))
+client = take(abi.atelier_open(encode(dict(abi=2, domain="sample_py"))))
 
 @handler(client, "ping", {
     "purpose": "Record a health probe and echo its payload",

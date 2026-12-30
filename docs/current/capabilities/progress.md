@@ -2,12 +2,12 @@
 
 进度是**瞬态日志的一种形态**，不是独立 API：用 `logger` 的多状态字段表达。
 
-调用 `atelier_log(scope, level, message, fields)`，把进度字段放在 `fields`。下列对象展示同一日志的轮询接口输入。以下依次是进度更新、完成和失败示例，后两种终态按实际结果选其一。
+调用 `atelier_log(scope, level, message, fields)`，把进度字段放在 `fields`。下列对象展示调用时的三个实参值。以下依次是进度更新、完成和失败示例，后两种终态按实际结果选其一。
 
 ```json
-{"op":"log","level":"info","message":"正在下载分片 1/2","fields":{"ephemeral":true,"key":"dl_42","frac":0.5}}
-{"op":"log","level":"info","message":"分片下载完成","fields":{"ephemeral":true,"key":"dl_42","frac":1.0,"done":true}}
-{"op":"log","level":"info","message":"下载失败","fields":{"ephemeral":true,"key":"dl_42","state":"failed"}}
+{"level":"info","message":"正在下载分片 1/2","fields":{"ephemeral":true,"key":"dl_42","frac":0.5}}
+{"level":"info","message":"分片下载完成","fields":{"ephemeral":true,"key":"dl_42","frac":1.0,"done":true}}
+{"level":"info","message":"下载失败","fields":{"ephemeral":true,"key":"dl_42","state":"failed"}}
 ```
 
 ## 语义

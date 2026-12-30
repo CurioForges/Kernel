@@ -86,13 +86,8 @@ domain.handler("api", async (msg) => {{
     await domain.unsubscribeNotify(),
     await domain.unsubscribeObserver(),
   ].every((r) => !!r && typeof r === "object");
-  let receiptOk = false;
-  try {{
-    domain.reportReceipt("no-such-message", "v2node.api", "completed", {{ probe: 1 }});
-    receiptOk = true;
-  }} catch (error) {{
-    receiptOk = false;
-  }}
+  const receipt = await domain.request("v2node.echo", "Echo", {{}}, {{ value: 9 }});
+  const receiptOk = receipt.status === "completed" && !!receipt.message_id && receipt.data.echo === 9;
   const stop = await domain.supervisorStop("no-such-domain");
   return {{
     updated: updatedRows.length > 0 && !!updatedRows[0].data && updatedRows[0].data.value === 2,
@@ -129,17 +124,12 @@ domain.handler("c4", async () => {{
   return {{ size: got.size, deleted: !!deleted.deleted, physical_removed: !fs.existsSync(got.physical_path) }};
 }}, contract("C4"));
 domain.handler("wait", async () => {{
-  const mid = await domain.send("v2node.echo", "Echo", {{}}, {{ value: 7 }});
-  const receipt = await domain.waitResult(mid);
-  domain.forgetResult(mid);
-  // 能力 5：批量等待（waitResults 只消费已存在的 id，不重新发送）
-  const batchIds = await domain.send(["v2node.echo", "v2node.query"], "Echo", {{}}, {{ value: 3 }});
-  const batch = await domain.waitResults(batchIds);
-  for (const one of batchIds) domain.forgetResult(one);
+  const receipt = await domain.request("v2node.echo", "Echo", {{}}, {{ value: 7 }});
+  const batch = await domain.fanout(["v2node.echo", "v2node.query"], "Echo", {{}}, {{ value: 3 }});
   return {{
     echo: receipt.data.echo,
     batch: batch.length,
-    batch_ok: batch.every((one) => one.status === "fulfilled" && one.value.status === "completed"),
+    batch_ok: batch.every((one) => one.ok.status === "completed"),
   }};
 }}, contract("Wait"));
 domain.handler("log", async () => {{
@@ -233,7 +223,7 @@ domain.run();
     assert_eq!(api_data["progress_ok"], true, "queryProgress: {api_data}");
     assert_eq!(api_data["unsubscribed"], true, "unsubscribe*: {api_data}");
     assert_eq!(api_data["callback_ok"], true, "onNotify callback: {api_data}");
-    assert_eq!(api_data["receipt_ok"], true, "reportReceipt: {api_data}");
+    assert_eq!(api_data["receipt_ok"], true, "async receipt: {api_data}");
     assert_eq!(api_data["stop_ok"], true, "supervisorStop: {api_data}");
 
     verifier.send(vec!["v2node.query".into()], "Query", json!({}), json!({}));
@@ -263,7 +253,7 @@ domain.run();
     assert_eq!(waited.status, atelier_kernel::ContractStatus::Completed, "{:?}", waited.data);
     let waited_data = waited.data.unwrap();
     assert_eq!(waited_data["echo"], 7);
-    assert_eq!(waited_data["batch"], 2, "waitResults 应返回两条回执: {waited_data}");
+    assert_eq!(waited_data["batch"], 2, "fanout 应返回两条回执: {waited_data}");
     assert_eq!(waited_data["batch_ok"], true, "{waited_data}");
 
     verifier.send(vec!["v2node.log".into()], "Log", json!({}), json!({}));

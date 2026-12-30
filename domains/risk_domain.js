@@ -3,7 +3,7 @@
  * Node.js Domain (`risk`) for Atelier Kernel.
  */
 const { open, handler, run, take, close, storage, fanout, log, retain } = require("./demo");
-const client = take(open(JSON.stringify({abi:1, domain:"risk"})));
+const client = take(open(JSON.stringify({abi:2, domain:"risk"})));
 let autoTrafficEnabled = true;
 let evaluatedCount = 0;
 

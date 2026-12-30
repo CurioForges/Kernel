@@ -9,8 +9,8 @@ from types import SimpleNamespace
 name = {"win32": "atelier_client.dll", "darwin": "libatelier_client.dylib"}.get(sys.platform, "libatelier_client.so")
 library = os.environ.get("ATELIER_CLIENT") or str(Path(__file__).resolve().parents[1] / "target/debug" / name)
 abi = c.CDLL(library)
-if abi.atelier_version() >> 16 != 1:
-    raise RuntimeError("Expected Atelier ABI 1")
+if abi.atelier_version() >> 16 != 2:
+    raise RuntimeError("Expected Atelier ABI 2")
 U, S, P = c.c_uint64, c.c_char_p, c.c_void_p
 Callback = c.CFUNCTYPE(P, U, S)
 for symbol, args in {

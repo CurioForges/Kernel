@@ -57,7 +57,6 @@ def finish():
     peaks = [max(column) for column in zip(*active)]
     idle = [statistics.median(column) for column in zip(*settled)]
     print("MEASURE88", label, wall, len(active), *(round(m, 2) for m in peaks + idle),
-          ",".join(str(round(r["admit_ms"], 1)) for r in results),
           ",".join(str(round(r["total_ms"], 1)) for r in results), flush=True)
 
 

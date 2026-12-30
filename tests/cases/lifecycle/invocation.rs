@@ -12,7 +12,7 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 mod storage_association_recovery;
 const FIXTURE: &str = r#"
 import asyncio, json, pathlib, sys
-from atelier_sdk import AtelierDomain, DomainExecutionFailed
+from atelier_sdk import AtelierDomain, DomainExecutionFailed, DomainRequestError
 
 domain = AtelierDomain("probe")
 
@@ -68,12 +68,13 @@ async def run_probe():
         ("probe.echo", {"fail": True}),
         ("probe.missing", {}),
     ):
-        message_id = await domain.send(target, "Probe", {"origin": 42}, data, timeout=5)
         try:
-            await domain.wait_result(message_id, timeout=5)
-        except Exception:
-            if message_id not in receipts:
-                raise
+            message_id = (await domain.request(target, "Probe", {"origin": 42}, data, timeout=5))["message_id"]
+        except DomainRequestError as error:
+            message_id = error.message_id
+        async with asyncio.timeout(5):
+            while receipts.get(message_id, {}).get("status") in (None, "sent", "received", "started"):
+                await asyncio.sleep(0.01)
         results.append(receipts[message_id])
     result = pathlib.Path(sys.argv[1])
     temporary = result.with_suffix(".tmp")

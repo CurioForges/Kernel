@@ -47,7 +47,7 @@ consumption of successful results.
 
 ## Business handler contracts
 
-Supply each complete contract including `name` to [`atelier_handler`](CLIENT_ABI.md#direct-callbacks) before `atelier_run`. A polling host can alternatively pass `atelier_open.handlers`. The client sends the batch as
+Supply each complete contract including `name` to [`atelier_handler`](CLIENT_ABI.md#direct-callbacks) before `atelier_run`. The client sends the batch as
 `params.handlers` on `kernel.registry` / `RegisterHandlers`. The SDK waits for the terminal
 registration receipt before running the application startup hook. A rejected batch fails startup.
 
@@ -229,7 +229,7 @@ SDK 负责命名端点传输、独立信封与载荷编解码、handler 分发�
 - 内核接受并持久化 Durable 消息的终态，再向调用方发布。SDK 的编码兜底发生在写入 IPC 之前。IPC 写入失败沿用传输故障路径，未完成消息由内核按 [C3 故障收敛规则](../architecture/CONSTITUTION.md#c3--四阶段回执与零盲发契约)处理。
 - 回执状态若既不在四阶段（`sent`/`received`/`started`）也不在终态集合内，计入 `stats().unknown_statuses` 并丢弃，绝不静默当作"非终态"永久等待；找不到归属的回执计入 `unmatched_receipts`，无法解析的帧计入 `malformed_frames`。
 
-本地状态与内核状态用词分离：`local_backpressure`（端到端已关闭，帧从未写入）、`transport_closed`（读端点 EOF/错误）、`result_in_use`（`forget_result` 时该结果仍有等待者）、`unknown_message`（此 SDK 实例当前没有该 ID 的可等待结果；不区分从未持有或已释放）——**这四个都不是内核终态**，不会被内核发出，也不代表内核对这些消息的任何判断。
+`local_backpressure` 表示提交前本地不可写，`transport_closed` 表示传输连接关闭。它们都是客户端状态，不能据此推断内核终态。
 
 > `local_backpressure` 现在只有一个来源：端到端已关闭（`shutdown()` 或传输断开）。它表示帧**从未交给内核**，与 `completed` / `execution_failed` / `target_invalid` / `contract_invalid` 这些内核状态严格区分，调用方可以据此安全重试。
 
@@ -296,15 +296,11 @@ Rules:
 
 ## Client operations
 
-[Native operation reference](CLIENT_ABI.md#operation-reference) covers all languages. `send` accepts an array. `request` returns a completed receipt. Facility commands unwrap the receipt data. The kernel applies the declared schema, including boolean `upsert` with default true.
+[Native operation reference](CLIENT_ABI.md#operation-reference) covers all languages. `atelier_request` returns the completed receipt. `atelier_begin` delivers the outcome by callback and supplies an operation ID for cancellation. `atelier_fanout` returns one envelope per target in order. Facility methods return completed data. The kernel applies the declared schema, including boolean `upsert` with default true.
 
 ### Result ownership
 
-- **本地时限**：不传超时不会设置 SDK 默认时限（省略 `timeout_ms` 或传 null）。普通单次调用和独立结果等待的本地超时只停止等待。会话开启、执行及流式消费通过 `request` 超时时，SDK 会请求内核终止对应在途消息。超时本身不证明业务执行完成或停止，也不授权重发。
-- **尚未取得 ID**：已提交的调用停止等待后，SDK 按连接、序号和预期目标保留关联，直到所有目标都取得各自的首个权威回执，或连接关闭。迟到的在途结果可由已知该 ID 的等待者接收。终态到达后释放无等待者的孤立结果槽。已结束的原调用不会收到补交 ID。`dropped_orphan_receipts` 保留用于统计兼容，本实现不按数量淘汰关联。
-- **`request` 已取得 ID**：`request` 自己拥有结果槽，调用结束时负责释放，包括超时及支持的本地取消。错误即使带 ID，也不保证该 ID 还能再等。
-- **调用方持有 ID**：需要等待迟到结果时，用 `send`取得 ID，再用独立的 `wait_result`。仅本地超时不会释放该已知 ID 的未消费结果。观察到终态（含失败）后，待现有等待者退出即消费结果；也可在无等待者时显式 `forget_result`。这不提供跨连接或跨代际保留；连接失效参见[本地传输边界](#local-transport-safeguards)。
-- **批量等待**：并发等待传入的消息 ID，按输入顺序返回每项结果。`wait_results` 每项为含完整回执的 `ok` 或含原等待错误的 `error`。批量中的单项失败或超时保留在该位置，超时后可以用同一 ID 再等。单条等待失败时返回 `error`。
+客户端负责请求关联、等待、回执分发与结果释放。省略 `timeout_ms` 或传 null 时无本地超时。普通调用的本地超时只结束等待。会话开启、执行和流式消费超时会请求内核终止对应在途消息。操作 ID 仅用于取消，回执中的消息 ID 可用于追踪。已提交但未取得 ID 时，客户端仍按连接、序号和预期目标保留关联，直到各目标收到首个权威回执或连接关闭。孤立结果在终态释放。单个目标失败保持在扇出结果的原位置。超时、取消和断连均不授权自动重发。
 
 ## Domain endpoints
 

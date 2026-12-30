@@ -71,17 +71,13 @@ class _VfsTextWriter(io.TextIOWrapper):
 
 
 class Files:
-    def __init__(self, *, call=None, request=None):
-        if call is not None:
-            self._call = call
+    def __init__(self, *, sync_request=None, request=None):
+        if sync_request is not None:
+            self._sync_request = sync_request
         if request is not None:
             self.request = request
         self._vfs_files = {}
         self._staging_files = {}
-
-    def _sync_request(self, target, message_type, params):
-        return self._call("request", target=target, message_type=message_type,
-                          params=params, timeout_ms=15000)["data"]
 
     def _staging_dir(self):
         files_root = os.environ.get("ATELIER_FILES_ROOT")

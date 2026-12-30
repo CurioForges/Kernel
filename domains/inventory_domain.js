@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 const { open, handler, run, take, close, storage, fanout } = require("./demo");
-const client = take(open(JSON.stringify({abi:1, domain:"inventory"})));
+const client = take(open(JSON.stringify({abi:2, domain:"inventory"})));
 
 const empty = { const: {} };
 const stockChange = {

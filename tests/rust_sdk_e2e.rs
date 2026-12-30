@@ -61,18 +61,15 @@ async def call_rust(msg):
 @d.handler("batch_wait", contract("IntegrationTest"))
 async def batch_wait(msg):
     targets = ["rust_sdk_test.fail", "rust_sdk_test.echo", "rust_sdk_test.batch_blocked"]
-    ids = await d.send(targets, "IntegrationTest")
-    failure, success, late = await d.wait_results(ids, timeout=1)
-    assert isinstance(failure, DomainRequestError) and failure.message_id == ids[0]
-    assert failure.status == "execution_failed" and failure.data == {"error":{"code":"demo","retryable":False}}
-    assert success["message_id"] == ids[1] and success["target"] == targets[1]
-    assert success["status"] == "completed" and success["data"] == {}
-    assert isinstance(late, asyncio.TimeoutError)
-    assert d.stats()["results"] == 1 and all(not d.forget_result(mid) for mid in ids[:2])
-    await d.request("rust_sdk_test.batch_release", "IntegrationTest")
-    assert (await d.wait_result(ids[2]))["message_id"] == ids[2]
+    failure, success, late = await d.fanout(targets, "IntegrationTest", {}, {}, timeout=1)
+    assert failure["error"]["status"] == "execution_failed"
+    assert failure["error"]["data"] == {"error":{"code":"demo","retryable":False}}
+    assert success["ok"]["target"] == targets[1] and success["ok"]["data"] == {}
+    assert success["ok"]["status"] == "completed"
+    assert late["error"]["status"] == "local_timeout"
     assert d.stats()["results"] == 0
-    return ids
+    await d.request("rust_sdk_test.batch_release", "IntegrationTest")
+    return [failure["error"]["message_id"], success["ok"]["message_id"], late["error"]["message_id"]]
 @d.handler("storage_page", contract("IntegrationTest"))
 async def storage_page(msg):
     try:
@@ -134,25 +131,16 @@ function contract(...types) {{
 d.handler("echo", msg => msg.data, contract("IntegrationTest", "Echo", "Volatile"));
 d.handler("batch_wait", async () => {{
   const targets = ["rust_sdk_test.fail", "rust_sdk_test.echo", "rust_sdk_test.batch_blocked"];
-  const ids = await d.send(targets, "IntegrationTest");
-  const [failure, success, late] = await d.waitResults(ids, {{ timeout: 1 }});
-  assert.equal(failure.status, "rejected");
-  assert.equal(failure.reason.message_id, ids[0]);
-  assert.equal(failure.reason.status, "execution_failed");
-  assert.deepEqual(failure.reason.data, {{ error: {{ code: "demo", retryable: false }} }});
-  assert.equal(success.status, "fulfilled");
-  assert.equal(success.value.message_id, ids[1]);
-  assert.equal(success.value.target, targets[1]);
-  assert.equal(success.value.status, "completed");
-  assert.deepEqual(success.value.data, {{}});
-  assert.equal(late.status, "rejected");
-  assert.equal(late.reason.status, "timeout");
-  assert.equal(d.stats().results, 1);
-  for (const id of ids.slice(0, 2)) assert.equal(d.forgetResult(id), false);
-  await d.request("rust_sdk_test.batch_release", "IntegrationTest");
-  assert.equal((await d.waitResult(ids[2])).message_id, ids[2]);
+  const [failure, success, late] = await d.fanout(targets, "IntegrationTest", {{}}, {{}}, 1);
+  assert.equal(failure.error.status, "execution_failed");
+  assert.deepEqual(failure.error.data, {{ error: {{ code: "demo", retryable: false }} }});
+  assert.equal(success.ok.target, targets[1]);
+  assert.equal(success.ok.status, "completed");
+  assert.deepEqual(success.ok.data, {{}});
+  assert.equal(late.error.status, "local_timeout");
   assert.equal(d.stats().results, 0);
-  return ids;
+  await d.request("rust_sdk_test.batch_release", "IntegrationTest");
+  return [failure.error.message_id, success.ok.message_id, late.error.message_id];
 }}, contract("IntegrationTest"));
 d.handler("storage_page", async msg => {{
     try {{
@@ -256,9 +244,18 @@ d.run({{
         let ids = batch.as_array().unwrap();
         assert_eq!(ids.len(), 3);
         for (id, status) in ids.iter().zip(["execution_failed", "completed", "completed"]) {
-            let recorded: String = audit.query_row(
-                "SELECT status FROM audit WHERE message_id=?1", [id.as_str().unwrap()], |row| row.get(0),
-            ).unwrap();
+            // The local fanout deadline does not cancel the durable child.
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let recorded = loop {
+                let observed: rusqlite::Result<String> = audit.query_row(
+                    "SELECT status FROM audit WHERE message_id=?1", [id.as_str().unwrap()], |row| row.get(0),
+                );
+                match observed {
+                    Ok(value) if value == status || std::time::Instant::now() >= deadline => break value,
+                    Ok(_) | Err(rusqlite::Error::QueryReturnedNoRows) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                    other => break other.unwrap(),
+                }
+            };
             assert_eq!(recorded, status, "{peer}: {id}");
         }
 

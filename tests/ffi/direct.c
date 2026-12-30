@@ -45,14 +45,20 @@ static char *exercise(uint64_t s, const char *msg) {
     return atelier_request(s,"order.echo","echo",NULL,NULL);
 }
 int main(void) {
-    if (atelier_version() < 0x10001) return 1;
+    if (atelier_version() < 0x20000) return 1;
     char *opened = atelier_open(getenv("DIRECT_OPEN"));
     unsigned long long id;
     if (!opened || sscanf(opened,"{\"ok\":%llu}",&id)!=1) return 1;
     atelier_free(opened);
     check(atelier_handler(id,getenv("DIRECT_HANDLER"),exercise));
     check(atelier_on(id,"domain_event",changed));
-    check(atelier_run(id,NULL,start,finish));
+    char *result = atelier_run(id,NULL,start,finish);
+    if (result && strstr(result, "\"status\":\"transport_closed\"")) {
+        atelier_free(result);
+        check(atelier_close(id));
+        return 0; /* retired generation, no finish marker */
+    }
+    check(result);
     check(atelier_close(id));
     if (!closed) return 2;
     FILE *marker = fopen(getenv("DIRECT_FINISHED"),"w");

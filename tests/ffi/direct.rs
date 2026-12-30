@@ -90,14 +90,24 @@ unsafe extern "C" fn exercise(s: u64, input: Input) -> Output {
 }
 fn main() {
     unsafe {
-        assert!(atelier_version() >= 0x10001);
+        assert!(atelier_version() >= 0x20000);
         let config = CString::new(std::env::var("DIRECT_OPEN").unwrap()).unwrap();
         let contract = CString::new(std::env::var("DIRECT_HANDLER").unwrap()).unwrap();
         let opened = check(atelier_open(config.as_ptr()));
         let h = opened[6..opened.len() - 1].parse().unwrap();
         check(atelier_handler(h, contract.as_ptr(), exercise));
         check(atelier_on(h, c"domain_event".as_ptr(), changed));
-        check(atelier_run(h, null(), start, Some(finish)));
+        let result = atelier_run(h, null(), start, Some(finish));
+        if !result.is_null()
+            && CStr::from_ptr(result)
+                .to_string_lossy()
+                .contains(r#""status":"transport_closed""#)
+        {
+            atelier_free(result);
+            check(atelier_close(h));
+            return; // retired generation, no finish marker
+        }
+        check(result);
         check(atelier_close(h));
         assert!(CLOSED.load(Ordering::Acquire));
         std::fs::write(std::env::var("DIRECT_FINISHED").unwrap(), b"").unwrap();

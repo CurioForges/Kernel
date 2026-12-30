@@ -13,7 +13,20 @@ struct Scope {
     cancellation: Option<watch::Receiver<Option<Value>>>,
 }
 
-static SCOPES: LazyLock<Mutex<HashMap<u64, Scope>>> = LazyLock::new(Default::default);
+struct CallbackScope {
+    scope: Scope,
+    completion: Option<oneshot::Sender<HandlerResult>>,
+    captured: bool,
+}
+
+static SCOPES: LazyLock<Mutex<HashMap<u64, CallbackScope>>> = LazyLock::new(Default::default);
+
+pub(super) fn release_captures(handle: u64) {
+    SCOPES
+        .lock()
+        .unwrap()
+        .retain(|_, entry| !entry.captured || entry.scope.owner != handle);
+}
 
 struct Lease(u64);
 impl Drop for Lease {
@@ -22,14 +35,36 @@ impl Drop for Lease {
     }
 }
 
+fn returned(value: Value) -> HandlerResult {
+    match value {
+        Value::Object(mut envelope) if envelope.contains_key("ok") => {
+            Ok(envelope.remove("ok").unwrap())
+        }
+        mut failure => Err(DomainExecutionFailed(failure["error"].take())),
+    }
+}
+
+unsafe fn consume(pointer: *mut c_char) -> Result<Value> {
+    if pointer.is_null() {
+        return Ok(json!({"ok":null}));
+    }
+    let output = unsafe { CString::from_raw(pointer) };
+    serde_json::from_slice(output.as_bytes()).map_err(invalid)
+}
+
 impl Scope {
     fn resolve(id: u64) -> Result<(Self, Arc<Bridge>, Handle)> {
-        let scope = SCOPES.lock().unwrap().get(&id).cloned().unwrap_or(Self {
-            owner: id,
-            context: None,
-            producer: None,
-            cancellation: None,
-        });
+        let scope = SCOPES
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map(|entry| entry.scope.clone())
+            .unwrap_or(Self {
+                owner: id,
+                context: None,
+                producer: None,
+                cancellation: None,
+            });
         let client = lookup(scope.owner)?;
         Ok((
             scope,
@@ -47,24 +82,136 @@ impl Scope {
 
     // Never enter another language on the transport reader or a Tokio worker.
     async fn invoke(self, function: Foreign, data: Value) -> HandlerResult {
-        tokio::task::spawn_blocking(move || {
+        self.launch(function, data).await?.await
+    }
+
+    // Enter listeners in delivery order. A deferred listener must not hold
+    // later events behind its promise (e.g. changes during a snapshot).
+    async fn launch(
+        self,
+        function: Foreign,
+        data: Value,
+    ) -> Result<impl Future<Output = HandlerResult>> {
+        let (tx, rx) = oneshot::channel();
+        let (lease, result) = tokio::task::spawn_blocking(move || {
             let input = CString::new(data.to_string()).unwrap();
             let lease = Lease(ticket());
-            SCOPES.lock().unwrap().insert(lease.0, self);
+            SCOPES.lock().unwrap().insert(
+                lease.0,
+                CallbackScope {
+                    scope: self,
+                    completion: Some(tx),
+                    captured: false,
+                },
+            );
             let pointer = unsafe { function(lease.0, input.as_ptr()) };
-            if pointer.is_null() {
-                return Ok(Value::Null);
-            }
-            let output = unsafe { CString::from_raw(pointer) };
-            let mut reply: Value = serde_json::from_slice(output.as_bytes()).map_err(invalid)?;
-            if let Some(value) = reply.get_mut("ok") {
-                return Ok(value.take());
-            }
-            Err(DomainExecutionFailed(reply["error"].take()))
+            (lease, unsafe { consume(pointer) })
         })
         .await
-        .map_err(invalid)?
+        .map_err(invalid)?;
+        let output = result?;
+        Ok(async move {
+            let answer = if output.get("deferred") == Some(&Value::Bool(true)) {
+                rx.await.map_err(invalid)?
+            } else {
+                returned(output)
+            };
+            drop(lease);
+            answer
+        })
     }
+}
+
+// Promise-based hosts return this marker and complete the same scope once.
+#[no_mangle]
+pub extern "C" fn atelier_defer() -> *mut c_char {
+    CString::new(r#"{"deferred":true}"#).unwrap().into_raw()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn atelier_finish(scope: u64, output: *mut c_char) -> *mut c_char {
+    boundary(|| {
+        let value = unsafe { consume(output)? };
+        let sender = SCOPES
+            .lock()
+            .unwrap()
+            .get_mut(&scope)
+            .and_then(|s| s.completion.take());
+        Ok(json!(
+            sender.is_some_and(|tx| tx.send(returned(value)).is_ok())
+        ))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn atelier_capture(scope: u64) -> *mut c_char {
+    boundary(|| {
+        let (mut saved, _, _) = Scope::resolve(scope)?;
+        saved.producer = None;
+        saved.cancellation = None;
+        let id = ticket();
+        SCOPES.lock().unwrap().insert(
+            id,
+            CallbackScope {
+                scope: saved,
+                completion: None,
+                captured: true,
+            },
+        );
+        Ok(json!(id))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn atelier_release(capture: u64) -> *mut c_char {
+    boundary(|| {
+        let mut scopes = SCOPES.lock().unwrap();
+        let active = scopes.get(&capture).is_some_and(|s| s.captured);
+        if active {
+            scopes.remove(&capture);
+        }
+        Ok(json!(active))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn atelier_stats(scope: u64) -> *mut c_char {
+    boundary(|| Ok(json!(Scope::resolve(scope)?.1.domain.stats())))
+}
+
+#[no_mangle]
+pub extern "C" fn atelier_new_staging_file(scope: u64) -> *mut c_char {
+    perform(scope, |_, b| async move {
+        Ok(json!(b.domain.new_staging_file().await?.0))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn atelier_put_object(
+    scope: u64,
+    path: *const c_char,
+    staging: *const c_char,
+) -> *mut c_char {
+    perform(scope, |_, b| async move {
+        b.domain
+            .put_object(&text(path)?, text(staging)?.as_ref())
+            .await
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn atelier_file_reference(
+    scope: u64,
+    path: *const c_char,
+    owner: *const c_char,
+) -> *mut c_char {
+    boundary(|| {
+        let owner = (!owner.is_null()).then(|| text(owner)).transpose()?;
+        Ok(Scope::resolve(scope)?
+            .1
+            .domain
+            .file_reference(&text(path)?, owner.as_deref()))
+    })
 }
 
 fn text(p: *const c_char) -> Result<String> {
@@ -169,14 +316,15 @@ pub unsafe extern "C" fn atelier_on(
         });
         client.runtime.spawn(async move {
             while let Some(data) = rx.recv().await {
-                let _ = Scope {
+                let scope = Scope {
                     owner: handle,
                     context: None,
                     producer: None,
                     cancellation: None,
+                };
+                if let Ok(completion) = scope.launch(cb, data).await {
+                    tokio::spawn(completion);
                 }
-                .invoke(cb, data)
-                .await;
             }
         });
         Ok(Value::Null)
@@ -254,15 +402,32 @@ pub unsafe extern "C" fn atelier_period(
     name: *const c_char,
     work: Option<Foreign>,
 ) -> *mut c_char {
-    perform(scope, |mut s, b| async move {
-        let cb = work.ok_or_else(|| invalid("work"))?;
-        b.domain
-            .period(&text(name)?, async {
-                s.context = b.domain.capture_context();
-                s.invoke(cb, Value::Null).await
-            })
-            .await
-            .map_err(failed)
+    perform(scope, |s, b| async move {
+        period(s, b, text(name)?, work.ok_or_else(|| invalid("work"))?).await
+    })
+}
+
+async fn period(mut s: Scope, b: Arc<Bridge>, name: String, cb: Foreign) -> Result<Value> {
+    b.domain
+        .period(&name, async {
+            s.context = b.domain.capture_context();
+            s.invoke(cb, Value::Null).await
+        })
+        .await
+        .map_err(failed)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn atelier_begin_period(
+    scope: u64,
+    name: *const c_char,
+    work: Option<Foreign>,
+    done: Option<Foreign>,
+) -> *mut c_char {
+    boundary(|| {
+        let name = text(name)?;
+        let work = work.ok_or_else(|| invalid("work"))?;
+        begin(scope, done, move |s, b| period(s, b, name, work))
     })
 }
 
@@ -362,18 +527,25 @@ pub unsafe extern "C" fn atelier_begin(
     done: Option<Foreign>,
 ) -> *mut c_char {
     boundary(|| {
-        let (s, b, runtime) = Scope::resolve(scope)?;
-        let cb = done.ok_or_else(|| invalid("done"))?;
         let request = Request::new(target, message_type, body, chunk)?;
-        let (id, rx) = b.operation();
-        runtime.spawn(async move {
-            let data = b
-                .complete(id, rx, s.enter(request.submit(s.clone(), b.clone())))
-                .await;
-            let _ = s.invoke(cb, data).await;
-        });
-        Ok(json!(id))
+        begin(scope, done, move |s, b| request.submit(s, b))
     })
+}
+
+fn begin<F: Future<Output = Result<Value>> + Send + 'static>(
+    scope: u64,
+    done: Option<Foreign>,
+    action: impl FnOnce(Scope, Arc<Bridge>) -> F,
+) -> Result<Value> {
+    let (s, b, runtime) = Scope::resolve(scope)?;
+    let cb = done.ok_or_else(|| invalid("done"))?;
+    let future = action(s.clone(), b.clone());
+    let (id, rx) = b.operation();
+    runtime.spawn(async move {
+        let data = b.complete(id, rx, s.enter(future)).await;
+        let _ = s.invoke(cb, data).await;
+    });
+    Ok(json!(id))
 }
 
 #[no_mangle]
@@ -514,7 +686,9 @@ pub extern "C" fn atelier_describe(scope: u64) -> *mut c_char {
             },
             "events":{"log":"logger","notify":"notify","telemetry":"telemetry","observation":"observer","domain_event":"events","receipt":"automatic","ready_result":"automatic"},
             "response":{"ok":"completed data for facilities, full receipt for requests","error":{"status":"string","message_id":"string or null","data":"original failure details"},"statuses":{"contract_invalid":"admission rejected","response_contract_invalid":"producer result rejected after execution","execution_failed":"original failure data","target_invalid":"unavailable target","invalid_request":"malformed ABI input","client_closed":"expired scope or released handle","local_backpressure":"local capacity exhausted","local_timeout":"local wait ended","transport_closed":"endpoint closed","invocation_abandoned":"local cancellation"},"local_failure":"outcome may be unknown; no automatic retry"},
-            "callback":{"scope":"borrowed client with automatic causal context, valid until return","input":"borrowed JSON","return":"NULL for success null, atelier_ok or atelier_fail transfers ownership","chunk":"return success after consumption to grant one credit","producer":"atelier_emit waits for credit, atelier_wait_cancelled returns stream cancellation details or null if unavailable"},
+            "context":{"atelier_capture":"retain causal association only, without extending handler authority","atelier_release":"release a captured scope","atelier_period":"run work under a named period","atelier_begin_period":"asynchronous period, cancel by operation ID"},
+            "local":{"atelier_stats":"local client counters","atelier_bindings":"assigned ports after connection","atelier_new_staging_file":"allocate a closed local staging file","atelier_put_object":"adopt closed staging file under logical path","atelier_file_reference":"make logical reference, owner defaults to this domain"},
+            "callback":{"async":"return atelier_defer and complete via atelier_finish(scope, owned result or NULL) once; scope valid until finish or cancellation","scope":"borrowed client with automatic causal context, valid until return","input":"borrowed JSON","return":"NULL for success null, atelier_ok or atelier_fail transfers ownership","chunk":"return success after consumption to grant one credit","producer":"atelier_emit waits for credit, atelier_wait_cancelled returns stream cancellation details or null if unavailable"},
             "handler":{"required":["name","purpose","version","messages"],"messages":{
                 "required":["params_schema","data_schema","result_schema","example"],
                 "oneOf":[{"required":["message_type"]},{"required":["message_type_mode"],"properties":{"message_type_mode":{"const":"caller_defined"}}}],
@@ -556,7 +730,16 @@ pub unsafe extern "C" fn atelier_fanout(
                 .wait_results(&ids, timeout)
                 .await
                 .into_iter()
-                .map(result)
+                .zip(ids)
+                .map(|(mut outcome, id)| {
+                    if let Err(error) = &mut outcome {
+                        if error.status == "local_timeout" {
+                            let _ = b.domain.forget_result(&id);
+                        }
+                        error.message_id.get_or_insert(id);
+                    }
+                    result(outcome)
+                })
                 .collect(),
         ))
     })

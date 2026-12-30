@@ -2,7 +2,7 @@ import random
 import threading
 from demo import abi, handler, take, encode, Callback
 
-client = take(abi.atelier_open(encode(dict(abi=1, domain="sensor_hub"))))
+client = take(abi.atelier_open(encode(dict(abi=2, domain="sensor_hub"))))
 auto_traffic_enabled = True
 
 def sensor_contract(purpose, message_type, data_schema, data, result_schema, result):

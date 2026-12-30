@@ -1,6 +1,6 @@
 from demo import abi, handler, take, encode
 
-client = take(abi.atelier_open(encode(dict(abi=1, domain="order"))))
+client = take(abi.atelier_open(encode(dict(abi=2, domain="order"))))
 
 
 @handler(client, "create", {
