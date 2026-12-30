@@ -1,5 +1,9 @@
 # GitHub distribution
 
+## Windows C4 runtime
+
+Windows development packages include the original signed installer for [WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos](https://github.com/winfsp/winfsp). Both distribution workflows use the URL and SHA-256 pinned in [ci/winfsp.json](../../../ci/winfsp.json) and check the signature before packaging. See [one-time initialization](../capabilities/native-c4.md). Earlier releases are unchanged.
+
 ## Release entry points
 
 Gitea is the version authority. Merging a PR or pushing a branch does not
@@ -31,7 +35,7 @@ start a formal release.
   same generated bindings with its matching native library; this workflow does
   not publish or deploy a runtime.
 
-GitHub builds Linux x86_64 and AArch64, Windows x86_64, and macOS ARM64.
+GitHub builds Linux x86_64 and AArch64, Windows x86_64, and macOS ARM64. Current development builds on macOS verify that initialization refuses to run without a C4 backend. Managed domains and native C4 acceptance require a supported backend.
 The runtime archive names and root layout match Gitea. Each runtime archive
 contains the executable, the [native library and generated header](../protocol/CLIENT_ABI.md), generated Rust/Python/Node.js/Go bindings under `bindings/`, demos and docs. Each file has a SHA-256 sidecar, plus a combined
 `SHA256SUMS.txt`.

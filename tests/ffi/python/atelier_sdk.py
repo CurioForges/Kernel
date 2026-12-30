@@ -11,9 +11,19 @@ from pathlib import Path
 from types import SimpleNamespace
 
 root = Path(__file__).resolve().parents[3]
-runtime = Path(os.environ["ATELIER_CLIENT"]).parent if "ATELIER_CLIENT" in os.environ else root / "client"
-sys.path.insert(0, str(runtime / "c4"))
-from files import Files, DomainExecutionFailed, DomainRequestError
+class DomainRequestError(Exception):
+    def __init__(self, status, data=None, message_id=None):
+        super().__init__(status)
+        self.status = status
+        self.data = data
+        self.message_id = message_id
+
+
+class DomainExecutionFailed(Exception):
+    def __init__(self, payload):
+        super().__init__(str(payload))
+        self.payload = payload
+
 
 name = {"win32":"atelier_client.dll","darwin":"libatelier_client.dylib"}.get(sys.platform,"libatelier_client.so")
 lib = c.CDLL(os.environ.get("ATELIER_CLIENT", str(root / "target/debug" / name)))
@@ -67,9 +77,8 @@ def failure(error):
     return lib.atelier_fail(encode(dict(error="handler_exception", reason=reason.encode("utf8","backslashreplace").decode())))
 
 
-class AtelierDomain(Files):
+class AtelierDomain:
     def __init__(self, domain):
-        super().__init__()
         self.domain = domain
         self.handle = take(lib.atelier_open(encode(dict(abi=2,domain=domain))))
         self.scope = contextvars.ContextVar("scope", default=self.handle)
@@ -92,7 +101,6 @@ class AtelierDomain(Files):
             self.scope.set(scope)
             try:
                 if handler:
-                    data["data"] = await self._decode_files(data["data"])
                     session = data.get("session", {})
                     data = SimpleNamespace(**data, session_id=session.get("session_id"),
                         opening=session.get("opening",False),
@@ -193,12 +201,17 @@ class AtelierDomain(Files):
     def stats(self):
         return take(lib.atelier_stats(self.handle))
 
-    def _sync_request(self, target, message_type, params):
-        return take(lib.atelier_request(self.scope.get(),target.encode(),message_type.encode(),
-            encode(dict(params=params,timeout_ms=15000)), None))["data"]
+    async def get_object(self, virtual_path, owner=None):
+        return (await self.request("kernel.storage","StorageObjectGet",dict(virtual_path=virtual_path,owner=owner)))["data"]
+
+    async def delete_object(self, virtual_path, owner=None):
+        return (await self.request("kernel.storage","StorageObjectDelete",dict(virtual_path=virtual_path,owner=owner)))["data"]
+
+    async def list_objects(self, owner=None):
+        return (await self.request("kernel.storage","StorageObjectList",dict(owner=owner)))["data"]
 
     async def request(self, target, message_type, params=None, data={}, *, session=None, on_chunk=None, timeout=None):
-        body = dict(params=params or {},data=self._encode_files(data))
+        body = dict(params=params or {},data=data)
         if session:
             body["session"] = session
         if timeout is not None:
@@ -215,7 +228,7 @@ class AtelierDomain(Files):
 
     async def fanout(self, targets, message_type, params, data, timeout=None):
         items = take(await asyncio.to_thread(lib.atelier_fanout,self.scope.get(),encode(targets),
-                     message_type.encode(),encode(dict(params=params,data=self._encode_files(data),timeout_ms=int(timeout*1000) if timeout else None))))
+                     message_type.encode(),encode(dict(params=params,data=data,timeout_ms=int(timeout*1000) if timeout else None))))
         return items
 
     def open_session(self, target, message_type, params=None, data={}):
@@ -241,10 +254,10 @@ class AtelierDomain(Files):
                              dict(title=title,message=message,details=details or {}))
 
     def storage_insert(self, record_id, category, data, upsert=True, **kw):
-        return self.facility(lib.atelier_storage,"StorageInsert",dict(record_id=record_id,category=category,upsert=upsert,**kw),self._encode_files(data))
+        return self.facility(lib.atelier_storage,"StorageInsert",dict(record_id=record_id,category=category,upsert=upsert,**kw),data)
 
     def storage_update(self, record_id, data, patch=True, **kw):
-        return self.facility(lib.atelier_storage,"StorageUpdate",dict(record_id=record_id,patch=patch,**kw),self._encode_files(data))
+        return self.facility(lib.atelier_storage,"StorageUpdate",dict(record_id=record_id,patch=patch,**kw),data)
 
     def storage_delete(self, record_id=None, category=None):
         return self.facility(lib.atelier_storage,"StorageDelete",{k:v for k,v in dict(record_id=record_id,category=category).items() if v is not None})
@@ -253,7 +266,7 @@ class AtelierDomain(Files):
         return self.facility(lib.atelier_storage,"StorageAssociationQuery",dict(group_id=group_id) if group_id else {})
 
     async def storage_query(self, **params):
-        return await self._decode_files(await self.facility(lib.atelier_storage,"StorageQuery",params))
+        return await self.facility(lib.atelier_storage,"StorageQuery",params)
 
     def __getattr__(self, name):
         verb, _, key = name.partition("_")

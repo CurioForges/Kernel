@@ -35,7 +35,7 @@ const COMMANDS: &[Command] = &[
         op: "attach",
         operands: " --spec <FILE>",
         summary: "Start a domain from a JSON process spec.",
-        detail: "--spec <FILE> is one domain object (domain_id, command, optional args, env,\nworking_dir, ports and restart policy).\nUse absolute paths for working_dir and file arguments in the spec. Returns\ndomain, pid and operation_id after process attachment. Assembly is pending\nuntil registration, startup and SQLite commit. Use update to replace a running domain. Failures can include\ndiagnostics. Use operation_id with kernel.logger QueryLogs.",
+        detail: "--spec <FILE> is one domain object (domain_id, command, optional args, env,\nports and restart policy).\nUse absolute entry paths. The kernel sets the domain C4 working directory. Returns\ndomain, pid and operation_id after process attachment. Assembly is pending\nuntil registration, startup and SQLite commit. Use update to replace a running domain. Failures can include\ndiagnostics. Use operation_id with kernel.logger QueryLogs.",
     },
     Command {
         op: "detach",
@@ -193,9 +193,7 @@ Optional:
   env               String-to-string overrides, default {{}}. Kernel-managed
                     ATELIER_IPC_*, ATELIER_PORT_BINDINGS and ATELIER_MANAGED_READY
                     are reserved (case-insensitive).
-  working_dir       Existing directory or null (default: kernel's working
-                    directory). Set the absolute directory of worker.py if
-                    the script is not in the kernel's working directory.
+  working directory Fixed by kernel to the domain C4 root. Use absolute entry paths.
   ports             Array of public TCP bindings, default []. For example:
                     [{{"name":"http","listen":"127.0.0.1:8080"}}]
                     Names must be nonempty and unique; use a numeric IP address

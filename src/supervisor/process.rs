@@ -38,6 +38,7 @@ fn cancel_worker(handle: &thread::JoinHandle<()>) {
 
 /// One owner for Child and all its workers. Workers never hold this owner or Child.
 pub(super) struct ManagedProcess {
+    pub(super) native_files: Option<crate::services::objects::native::View>,
     pub(super) instance_id: u64,
     pub(super) pid: u32,
     pub(super) child: Option<Child>,
@@ -84,6 +85,7 @@ impl ManagedProcess {
         bindings: Vec<(Arc<Forwarder>, SocketAddr)>,
     ) -> Self {
         Self {
+            native_files: None,
             instance_id: generation,
             pid,
             child: Some(child),

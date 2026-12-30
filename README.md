@@ -37,3 +37,5 @@ The development build includes one Rust client library. Python, Node.js, C, Go a
 The [Constitution](docs/current/architecture/CONSTITUTION.md) is authoritative: C1–C4 define core contracts, M1–M7 are checked by `--check`, and B1–B6 guide behavior. Start at the [architecture map](docs/current/architecture/ARCHITECTURE.md) or [documentation index](docs/INDEX.md). Read [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), the [Code of Conduct](CODE_OF_CONDUCT.md), and the [Changelog](CHANGELOG.md) for project policies and release history.
 
 Atelier Kernel and the native client are licensed under [MIT](LICENSE). Third-party dependencies retain their original terms; see [Third-party notices](THIRD_PARTY_NOTICES.md).
+
+Windows development builds use the [native C4 driver](docs/current/capabilities/native-c4.md). [WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos](https://github.com/winfsp/winfsp)

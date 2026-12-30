@@ -42,6 +42,12 @@ def smoke(binary):
         db = root / "kernel.db"
         spec = root / "sample_py.json"
         instance = ["--db", str(db), "--root", str(root / "files")]
+        if not (sys.platform.startswith("linux") or os.name == "nt"):
+            rejected = subprocess.run([binary, "--init", temp], env=env, capture_output=True, timeout=60)
+            if rejected.returncode == 0 or b"C4 native filesystem unsupported" not in rejected.stderr or spec.exists():
+                raise RuntimeError(f"Expected C4 initialization to reject this platform: {rejected.stderr!r}")
+            print(f"{sys.platform}: C4 initialization rejection verified")
+            return
         subprocess.run([binary, "--init", temp], env=env, check=True, timeout=60)
         subprocess.run([binary, "--check", str(spec)], env=env, check=True, timeout=60)
         pipe = f"atelier-smoke-{uuid.uuid4().hex}"

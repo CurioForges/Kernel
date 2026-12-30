@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -81,6 +82,26 @@ func exercise(s uint64, data json.RawMessage) (*a.Owned, error) {
 	case "Fault":
 		panic("binding panic test")
 	case "Ops":
+		staging := take(a.NewStagingFile(s)).(string)
+		if filepath.IsAbs(staging) {
+			panic("absolute TMP")
+		}
+		if err := os.WriteFile(staging, []byte("binding-c4"), 0600); err != nil {
+			return nil, err
+		}
+		obj := take(a.PutObject(s, "binding-c4.bin", staging)).(map[string]any)
+		ref := take(a.FileReference(s, "binding-c4.bin", nil)).(map[string]any)
+		access := ref["access_path"].(string)
+		if _, found := ref["physical_path"]; found || filepath.IsAbs(access) || access != obj["access_path"] {
+			panic("C4 reference")
+		}
+		if data, err := os.ReadFile(access); err != nil || string(data) != "binding-c4" {
+			panic("C4 read")
+		}
+		take(a.Storage(s, "StorageObjectDelete", json.RawMessage(`{"params":{"virtual_path":"binding-c4.bin"}}`)))
+		if _, err := os.Stat(access); !os.IsNotExist(err) {
+			panic("C4 delete")
+		}
 		work := pin(func(scope uint64, _ json.RawMessage) (*a.Owned, error) {
 			return a.Reply(a.Log(scope, "info", "generated period", nil))
 		})

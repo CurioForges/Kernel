@@ -255,7 +255,7 @@ fn native_clients_impl(generated: bool) {
                     }
                 }
             }
-            eprintln!("DIRECT {name}: exact u64, exception boundary, period/begin/cancel, continued operation passed");
+            eprintln!("DIRECT {name}: exact u64, exception boundary, C4 relative object access, period/begin/cancel, continued operation passed");
         }
         if binding || matches!(lang, "c" | "go" | "rust") {
             for round in 0..4 {

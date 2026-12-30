@@ -63,6 +63,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-bin: 'false'
+      - name: Enable Linux FUSE mounts
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse3
+          test -c /dev/fuse || sudo modprobe fuse
+          test -c /dev/fuse
       - run: npm install --no-save --ignore-scripts koffi@2.16.4
       - run: cargo build --locked -p atelier-client
       - run: cargo test --locked

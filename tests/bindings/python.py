@@ -34,6 +34,16 @@ async def exercise(s, msg):
     if kind=="Fault":
         raise RuntimeError("binding exception test")
     if kind=="Ops":
+        staging=take(await api.new_staging_file_async(s))
+        assert not Path(staging).is_absolute()
+        Path(staging).write_bytes(b"binding-c4")
+        obj=take(await api.put_object_async(s,"binding-c4.bin",staging))
+        ref=take(await api.file_reference_async(s,"binding-c4.bin",None))
+        assert ref["access_path"]==obj["access_path"] and "physical_path" not in ref
+        assert not Path(ref["access_path"]).is_absolute()
+        assert Path(ref["access_path"]).read_bytes()==b"binding-c4"
+        take(await api.storage_async(s,"StorageObjectDelete",{"params":{"virtual_path":"binding-c4.bin"}}))
+        assert not Path(ref["access_path"]).exists()
         async def work(t,_):
             return api.reply(await api.log_async(t,"info","generated period",None))
         take(await api.period_async(s,"binding-period",work))

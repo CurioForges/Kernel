@@ -16,6 +16,15 @@ async function exercise(s,msg){
   if(msg.message_type==="Large")return msg.data;
   if(msg.message_type==="Fault")throw Error("binding exception test");
   if(msg.message_type==="Ops"){
+    const path=require("node:path");
+    const staging=take(await api.new_staging_fileAsync(s));
+    if(path.isAbsolute(staging))throw Error("absolute TMP");
+    fs.writeFileSync(staging,"binding-c4");
+    const obj=take(await api.put_objectAsync(s,"binding-c4.bin",staging));
+    const ref=take(await api.file_referenceAsync(s,"binding-c4.bin",null));
+    if(ref.access_path!==obj.access_path || Object.hasOwn(ref,"physical_path") || path.isAbsolute(ref.access_path) || fs.readFileSync(ref.access_path,"utf8")!=="binding-c4")throw Error("C4 reference");
+    take(await api.storageAsync(s,"StorageObjectDelete",{params:{virtual_path:"binding-c4.bin"}}));
+    if(fs.existsSync(ref.access_path))throw Error("C4 delete");
     const work=async t=>api.reply(await api.logAsync(t,"info","generated period",null));
     take(await api.periodAsync(s,"binding-period",work));
     let complete;

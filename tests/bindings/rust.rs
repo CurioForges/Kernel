@@ -76,6 +76,23 @@ a::callback!(exercise, |s, v: Value| {
         panic!("binding panic test");
     }
     if v["message_type"] == "Ops" {
+        let staging = take(a::new_staging_file(s)?)?;
+        let staging = staging.as_str().unwrap();
+        assert!(!std::path::Path::new(staging).is_absolute());
+        std::fs::write(staging, b"binding-c4")?;
+        let obj = take(a::put_object(s, "binding-c4.bin", staging)?)?;
+        let reference = take(a::file_reference(s, "binding-c4.bin", None)?)?;
+        assert_eq!(reference["access_path"], obj["access_path"]);
+        assert!(reference.get("physical_path").is_none());
+        let access = std::path::Path::new(reference["access_path"].as_str().unwrap());
+        assert!(!access.is_absolute());
+        assert_eq!(std::fs::read(access)?, b"binding-c4");
+        take(a::storage(
+            s,
+            "StorageObjectDelete",
+            Some(&json!({"params":{"virtual_path":"binding-c4.bin"}})),
+        )?)?;
+        assert!(!access.exists());
         take(a::period(s, "binding-period", Some(work))?)?;
         take(a::begin_period(
             s,

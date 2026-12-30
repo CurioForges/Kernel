@@ -22,6 +22,9 @@ const DEFAULT_ROOT: &str = "./data";
 const SAMPLE_PY_DOMAIN: &str = include_str!("../domains/sample.py");
 
 fn init_variant_skeleton(target_dir: &str) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    println!("{WINFSP_NOTICE}");
+    atelier_kernel::ObjectHub::initialize_c4()?;
     let root = Path::new(target_dir);
     let domains_dir = root.join("domains");
     fs::create_dir_all(&domains_dir)?;
@@ -34,8 +37,7 @@ fn init_variant_skeleton(target_dir: &str) -> Result<(), Box<dyn std::error::Err
             "env": {"ATELIER_CLIENT": std::env::current_exe()?.with_file_name(
                 format!("{}atelier_client{}",std::env::consts::DLL_PREFIX,std::env::consts::DLL_SUFFIX)
             )},
-            "args": ["-u", "domains/sample_domain.py"],
-            "working_dir": dunce::canonicalize(root)?,
+            "args": ["-u", dunce::canonicalize(&domains_dir)?.join("sample_domain.py")],
         });
         fs::write(&spec_path, serde_json::to_vec_pretty(&spec)?)?;
     }
@@ -206,7 +208,12 @@ fn run_smoke_probe(
     }
 }
 
+#[cfg(windows)]
+const WINFSP_NOTICE: &str = "WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos  https://github.com/winfsp/winfsp";
+
 fn print_help() {
+    #[cfg(windows)]
+    println!("{WINFSP_NOTICE}");
     println!(
         "Atelier Kernel v{} — Single-Machine Multi-Domain Microkernel Runtime",
         env!("CARGO_PKG_VERSION")
@@ -244,6 +251,8 @@ fn print_help() {
         "  --check [path]    Check domain sources or a process spec; add --db to inspect an existing database"
     );
     println!("  --init <dir>      Generate a sample domain and its process spec");
+    #[cfg(windows)]
+    println!("                    Check WinFsp and mount C4 first. Missing driver requires the bundled MSI and administrator approval.");
     println!("  --version, -v     Print version information");
     println!("  --help, -h        Print this help message");
 }

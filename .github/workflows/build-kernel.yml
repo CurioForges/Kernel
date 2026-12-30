@@ -68,15 +68,30 @@ jobs:
           package-manager-cache: false
       - name: Rust stable
         run: rustup update stable && rustup default stable
+      - name: Enable Linux FUSE mounts
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse3
+          test -c /dev/fuse || sudo modprobe fuse
+          test -c /dev/fuse
       - name: Test and build
         shell: bash
         run: |
           set -euo pipefail
           npm install --no-save --ignore-scripts koffi@2.16.4
           cargo build --locked -p atelier-client
-          cargo test --locked
-          cargo build --locked -p atelier-client --example domain
-          cargo test --locked --test rust_sdk_e2e -- --ignored --test-threads=1
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cargo build --locked --bin atelier-kernel
+            python -c "from ci.github_distribution import Path, stage_winfsp; stage_winfsp(Path('target/debug'))"
+            target/debug/atelier-kernel.exe --init "$RUNNER_TEMP/c4-init"
+          fi
+          if [[ "$RUNNER_OS" != macOS ]]; then
+            cargo test --locked
+            cargo build --locked -p atelier-client --example domain
+            cargo test --locked --test rust_sdk_e2e -- --ignored --test-threads=1
+          fi
           cargo build --release --locked
       - name: Package and smoke test
         shell: bash

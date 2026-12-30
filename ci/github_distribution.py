@@ -1,6 +1,10 @@
 """Assemble and validate GitHub distributions using the Gitea asset layout."""
 import argparse
 import hashlib
+import json
+import os
+import subprocess
+from urllib.request import urlopen
 from pathlib import Path
 import re
 import shutil
@@ -23,17 +27,33 @@ PLATFORMS = {
 FORMATS = {**PLATFORMS, "windows-aarch64": "zip", "darwin-x86_64": "tar.gz"}
 
 
+def stage_winfsp(stage):
+    """Stage the pinned, unmodified upstream installer alongside the host."""
+    spec = json.loads(Path("ci/winfsp.json").read_text(encoding="utf-8"))
+    msi = stage / spec["url"].rsplit("/", 1)[1]
+    with urlopen(spec["url"], timeout=90) as response:
+        data = response.read()
+    if hashlib.sha256(data).hexdigest() != spec["sha256"]:
+        raise ValueError("WinFsp MSI differs from pinned release")
+    msi.write_bytes(data)
+    # Windows PowerShell needs its own Security module when launched by pwsh.
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                    "if ((Get-AuthenticodeSignature -LiteralPath $env:WINFSP_MSI).Status -ne 'Valid') { exit 1 }"],
+                   env=dict(env, WINFSP_MSI=str(msi.resolve())), check=True)
+
+
 def stage_client(stage, platform):
     windows = platform.startswith("windows")
     lib = "atelier_client.dll" if windows else ("libatelier_client.dylib" if platform.startswith("darwin") else "libatelier_client.so")
     shutil.copy2(Path("target/release") / lib, stage / lib)
     if windows:
         shutil.copy2("target/release/atelier_client.dll.lib", stage / "atelier_client.dll.lib")
+        stage_winfsp(stage)
     shutil.copytree("client/include", stage / "include")
     for name in ("atelier.h", "atelier-abi.json"):
         declaration = stage / "include" / name
         declaration.write_text(declaration.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
-    shutil.copytree("client/c4", stage / "c4", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree("domains", stage / "domains", ignore=shutil.ignore_patterns("__pycache__"))
     # Generate language bindings from the exact packaged native ABI.
     subprocess.run([sys.executable, "client/bindings/generate.py", str(stage / "bindings")], check=True)

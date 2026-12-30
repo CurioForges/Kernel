@@ -220,10 +220,10 @@ fn check_tree_stop(tag: &str, spec: DomainProcessSpec) {
             // that expires in 60s and could hide a stuck stop.
             r#"$ErrorActionPreference = 'Stop'; try {
                 $p = Start-Process -FilePath ping -ArgumentList '-t','127.0.0.1' -PassThru -NoNewWindow;
-                Set-Content -Path pid.txt -Value $p.Id;
+                Set-Content -LiteralPath '{fixture_dir}/pid.txt' -Value $p.Id;
                 $p.WaitForExit();
                 throw "Fixture child exited unexpectedly: $($p.ExitCode)";
-            } catch { Set-Content -Path fixture-error.txt -Value ($_.ToString()); Write-Error $_; exit 1 }"#.to_string(),
+            } catch { Set-Content -LiteralPath '{fixture_dir}/fixture-error.txt' -Value ($_.ToString()); Write-Error $_; exit 1 }"#.replace("{fixture_dir}", &dir_text.replace('\'', "''")),
         ],
     );
     #[cfg(unix)]
@@ -231,7 +231,9 @@ fn check_tree_stop(tag: &str, spec: DomainProcessSpec) {
         "sh".to_string(),
         vec![
             "-c".to_string(),
-            "set -eu; sleep 2147483647 & child=$!; echo \"$child\" > pid.txt; wait \"$child\" || true; echo 'Fixture child exited unexpectedly' > fixture-error.txt; exit 1".to_string(),
+            "set -eu; sleep 2147483647 & child=$!; echo \"$child\" > \"$1/pid.txt\"; wait \"$child\" || true; echo 'Fixture child exited unexpectedly' > \"$1/fixture-error.txt\"; exit 1".to_string(),
+            "fixture".to_string(),
+            dir_text.clone(),
         ],
     );
 
@@ -243,7 +245,6 @@ fn check_tree_stop(tag: &str, spec: DomainProcessSpec) {
             domain_id: "tree_domain".into(),
             command,
             args,
-            working_dir: Some(dir_text),
             auto_restart: false,
             ..spec
         })

@@ -82,6 +82,7 @@ fn assert_group_reclaimed(stop_group_first: bool) {
 import os, pathlib, subprocess
 
 def record(name, pid):
+    name = str(pathlib.Path(os.environ['PROBE_DIR']) / name)
     temporary = pathlib.Path(name + '.tmp')
     temporary.write_text(str(pid))
     temporary.replace(name + '.pid')
@@ -97,7 +98,7 @@ record('new_session', subprocess.Popen(['/bin/sleep', '120'], start_new_session=
 record('domain', os.getpid())
 os.execl('/bin/sleep', 'sleep', '120')
 "#],
-                "working_dir": root,
+                "env":{"PROBE_DIR":root},
                 "auto_restart": false
     });
     let mut host = Host(

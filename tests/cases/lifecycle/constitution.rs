@@ -131,7 +131,7 @@ loaded = __import__("sqlite3")
     for (rule, lines) in [
         ("M4", &[10, 11, 25][..]),
         ("M5", &[13]),
-        ("C4", &[8, 9, 12, 14, 16, 22, 24]),
+        ("C4", &[12]),
     ] {
         for &line in lines {
             location(&stderr, rule, "storage.py", line);
@@ -142,7 +142,7 @@ loaded = __import__("sqlite3")
             .lines()
             .filter(|line| line.starts_with("  - ["))
             .count(),
-        11,
+        5,
         "{stderr}"
     );
 }
@@ -205,7 +205,7 @@ fn nested() {
     variant.write(
         "orders/storage.cjs",
         r#"let disk = require('node:fs');
-disk.readFileSync('report.txt');
+disk.readFileSync('vfs://report.txt');
 const source = require('node:process').env;
 source.ATELIER_IPC_OUT;
 "#,
@@ -218,7 +218,7 @@ fn panel() {
     use crate::dashboard as disk;
     disk::read("archive_card");
 }
-fn report() { let _ = disk::read("report.txt"); }
+fn report() { let _ = disk::read("vfs://report.txt"); }
 "#,
     );
     let output = variant.check("orders");
@@ -301,37 +301,37 @@ use std::fs::remove_file as erase;
 type Callback = fn(&str) -> bool;
 
 fn report(callback: Option<Callback>) {
-    let _ = |erase: Callback| erase("closure-action");
-    let _ = erase("after-closure");
+    let _ = |erase: Callback| erase("vfs://closure-action");
+    let _ = erase("vfs://after-closure");
 
-    match { let _ = erase("match-scrutinee"); callback } {
-        Some(erase) if erase("match-guard") => { erase("match-action"); }
-        _ => { let _ = erase("other-arm"); }
+    match { let _ = erase("vfs://match-scrutinee"); callback } {
+        Some(erase) if erase("vfs://match-guard") => { erase("vfs://match-action"); }
+        _ => { let _ = erase("vfs://other-arm"); }
     }
 
-    for erase in { let _ = erase("for-iterator"); callback.into_iter() } {
-        erase("for-action");
+    for erase in { let _ = erase("vfs://for-iterator"); callback.into_iter() } {
+        erase("vfs://for-action");
     }
-    if let Some(erase) = { let _ = erase("if-scrutinee"); callback } && erase("if-guard") {
-        erase("if-action");
+    if let Some(erase) = { let _ = erase("vfs://if-scrutinee"); callback } && erase("vfs://if-guard") {
+        erase("vfs://if-action");
     } else {
-        let _ = erase("else-action");
+        let _ = erase("vfs://else-action");
     }
-    while let Some(erase) = { let _ = erase("while-scrutinee"); callback } && erase("while-guard") {
-        erase("while-action");
+    while let Some(erase) = { let _ = erase("vfs://while-scrutinee"); callback } && erase("vfs://while-guard") {
+        erase("vfs://while-action");
         break;
     }
-    let _ = erase("after-while");
+    let _ = erase("vfs://after-while");
 
-    let Some(erase) = callback else { let _ = erase("let-else"); return; };
-    erase("let-action");
-    let _ = std::fs::remove_file("explicit-path");
+    let Some(erase) = callback else { let _ = erase("vfs://let-else"); return; };
+    erase("vfs://let-action");
+    let _ = std::fs::remove_file("vfs://explicit-path");
 }
 
 struct Report;
 impl Report {
-    fn action(&self, erase: Callback) { erase("method-action"); }
-    fn clean(&self) { let _ = erase("other-method"); }
+    fn action(&self, erase: Callback) { erase("vfs://method-action"); }
+    fn clean(&self) { let _ = erase("vfs://other-method"); }
 }
 "#;
 
@@ -377,8 +377,7 @@ import { AtelierDomain } from '../atelier_sdk.js';
 const docs = "fs.openSync('scratch'); process.env.ATELIER_IPC_OUT";
 const matcher = /fs\.openSync\('scratch'\)/;
 const domain = new AtelierDomain('catalog');
-domain.enableFileInterception();
-await disk.promises.writeFile(`vfs://items/report`, docs);
+await disk.promises.writeFile(`items/report`, docs);
 disk.readFileSync('settings.json'); // native-file: packaged static config
 function profile(disk, process, require) {
   return [disk.readFileSync('label'), process.env.ATELIER_IPC_IN, require('sqlite3')];
@@ -409,7 +408,7 @@ function profile(disk, process, require) {
 from pathlib import Path
 # os.getenv("ATELIER_IPC_IN")
 docs = '''open("scratch"); os.environ["ATELIER_IPC_OUT"]'''
-with open(file="vfs://orders/report", mode="w") as report:
+with open(file="orders/report", mode="w") as report:
     report.write(docs)
 with open("settings.json") as config:  # native-file: packaged static config
     settings = config.read()
@@ -422,7 +421,7 @@ text = load_path().read_text("utf-8")
         r#"use std::fs;
 use atelier_sdk::AtelierDomain;
 async fn record(domain: AtelierDomain) {
-    let _ = domain.write_vfs("vfs://billing/report", b"data").await;
+    let _ = domain.write_vfs("billing/report", b"data").await;
     let config = fs::read("settings.json"); // native-file: packaged static config
     let _ = billing::File::open("monthly report");
 }
@@ -530,17 +529,17 @@ fn record() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let expected = [
         ("handler.mjs", "M4", &[1, 2, 3, 4][..]),
-        ("handler.mjs", "C4", &[7, 8]),
+        ("handler.mjs", "C4", &[8]),
         ("handler.mjs", "M5", &[10, 11, 12]),
         ("native.cjs", "M4", &[2, 8]),
         ("native.cjs", "M5", &[5]),
         ("worker.py", "M4", &[1, 2]),
         ("worker.py", "M5", &[5, 6, 14, 15]),
-        ("worker.py", "C4", &[8, 11, 12]),
+        ("worker.py", "C4", &[12]),
         ("asset.py", "M4", &[1]),
         ("main.rs", "M4", &[2, 5]),
         ("main.rs", "M5", &[4]),
-        ("main.rs", "C4", &[6, 7]),
+        ("main.rs", "C4", &[7]),
     ];
     for (file, rule, lines) in expected {
         for line in lines {

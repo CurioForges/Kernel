@@ -29,6 +29,10 @@ with tempfile.TemporaryDirectory(prefix="native-",dir="target") as tmp:
     shutil.unpack_archive(archive, stage)
     lib = stage / {"linux":"libatelier_client.so", "darwin":"libatelier_client.dylib", "windows":"atelier_client.dll"}[host]
     binary = stage / ("atelier-kernel.exe" if host=="windows" else "atelier-kernel")
+    if host == "windows":
+        import json
+        spec = json.loads(Path("ci/winfsp.json").read_text(encoding="utf-8"))
+        assert hashlib.sha256((stage / spec["url"].rsplit("/", 1)[1]).read_bytes()).hexdigest() == spec["sha256"]
     assert not (stage / "sdk").exists()
     assert (stage/"include/atelier.h").read_text() == Path("client/include/atelier.h").read_text()
     run(sys.executable, "tests/ffi/ownership.py", lib)

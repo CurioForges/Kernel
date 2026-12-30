@@ -38,24 +38,20 @@ domain.handler("add", async (msg) => ({{ sum: Number(msg.data.a) + Number(msg.da
 domain.handler("file", async () => {{
   let stage = "enable";
   try {{
-    domain.enableFileInterception();
     stage = "list";
     const listed = await domain.listObjects();
     stage = "write";
     const fsp = require("fs/promises");
-    await fsp.writeFile("vfs://out/payload.bin", "v2-file-object");
+    await fsp.writeFile("payload.bin","v2-file-object");
+    await domain.request("kernel.storage","StorageObjectPut",{{virtual_path:"out/payload.bin",staging_path:"payload.bin"}});
     stage = "get";
     const meta = await domain.getObject("out/payload.bin");
     stage = "open";
-    const handle = await fsp.open("vfs://out/payload.bin", "r+");
-    stage = "encode";
-    const encoded = domain._encodeFiles({{ f: handle }});
-    stage = "decode";
-    const decoded = await domain._decodeFiles(encoded);
+    const handle=await fsp.open(meta.access_path,"r+");
     const buffer = Buffer.alloc(64);
-    const {{ bytesRead }} = await decoded.f.read(buffer, 0, 64, 0);
+    const {{ bytesRead }} = await handle.read(buffer, 0, 64, 0);
     await handle.close();
-    return {{ content: buffer.subarray(0, bytesRead).toString(), encoded: !!encoded.f.__atelier_file__, handle_path: meta.physical_path, tracked: typeof meta.physical_path === "string", listed: !!listed && typeof listed === "object" }};
+    return {{ content: buffer.subarray(0, bytesRead).toString(), encoded: !("physical_path" in meta), handle_path: meta.access_path, tracked: typeof meta.access_path === "string", listed: !!listed && typeof listed === "object" }};
   }} catch (error) {{
     return {{ failed_stage: stage, error: String(error), detail: error && error.data ? error.data : null }};
   }}
@@ -117,11 +113,11 @@ domain.handler("notify", async () => {{
 }}, contract("Notify"));
 domain.handler("c4", async () => {{
   const fs = require("fs");
-  domain.enableFileInterception();
-  await fs.promises.writeFile("vfs://e2e/obj-1.bin", "c4-payload");
+  await fs.promises.writeFile("pending.bin", "c4-payload");
+  await domain.request("kernel.storage","StorageObjectPut",{{virtual_path:"e2e/obj-1.bin",staging_path:"pending.bin"}});
   const got = await domain.getObject("e2e/obj-1.bin");
   const deleted = await domain.deleteObject("e2e/obj-1.bin");
-  return {{ size: got.size, deleted: !!deleted.deleted, physical_removed: !fs.existsSync(got.physical_path) }};
+  return {{ size: got.size, deleted: !!deleted.deleted, physical_removed: !fs.existsSync(got.access_path) }};
 }}, contract("C4"));
 domain.handler("wait", async () => {{
   const receipt = await domain.request("v2node.echo", "Echo", {{}}, {{ value: 7 }});

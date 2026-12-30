@@ -220,7 +220,7 @@ fn objects_roundtrip(kernel: &AtelierKernel, root: &Path) -> Probe {
     let object = kernel
         .object_hub()
         .lock()
-        .put("preflight", "/probe.txt", &staged.to_string_lossy())
+        .put("preflight", "probe.txt", &staged.to_string_lossy())
         .map_err(|_| Outcome::warning("object_put_failed"))?;
     expect(!file.try_exists()?, "staging_file_remained")?;
     let ledger: &KernelLedger = kernel.ledger();
@@ -233,7 +233,7 @@ fn objects_roundtrip(kernel: &AtelierKernel, root: &Path) -> Probe {
     let mut reopened =
         crate::ObjectHub::with_db_and_owner(root.to_owned(), db.clone(), ledger.database_owner())?;
     expect(
-        reopened.get("preflight", "/probe.txt") == GetOutcome::Found(object.clone()),
+        reopened.get("preflight", "probe.txt") == GetOutcome::Found(object.clone()),
         "object_metadata_mismatch",
     )?;
     expect(
@@ -241,7 +241,7 @@ fn objects_roundtrip(kernel: &AtelierKernel, root: &Path) -> Probe {
         "object_content_mismatch",
     )?;
     expect(
-        kernel.object_hub().lock().delete("preflight", "/probe.txt") == DeleteOutcome::Deleted,
+        kernel.object_hub().lock().delete("preflight", "probe.txt") == DeleteOutcome::Deleted,
         "object_delete_failed",
     )?;
     let reread =

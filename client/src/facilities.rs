@@ -187,18 +187,11 @@ impl AtelierDomain {
     /// not remove the staging file locally.
     pub async fn put_object(&self,path:&str,staging:&Path)->Result<Value>{
         let p=staging.to_str().ok_or_else(||DomainRequestError::local("invalid_request",json!({"reason":"staging path is not UTF-8"})))?;
-        self.call("kernel.storage","StorageObjectPut",json!({"virtual_path":virtual_path(path),"staging_path":p}),json!({})).await
+        self.call("kernel.storage","StorageObjectPut",json!({"virtual_path":path,"staging_path":p}),json!({})).await
     }
-    /// Create a new writable staging file under ATELIER_FILES_ROOT's sibling
-    /// .staging directory and return its path and handle. Missing configuration
-    /// returns invalid_request. Local filesystem failures return file_io.
+    /// Allocate a relative TMP name in the supervised working directory.
     pub async fn new_staging_file(&self)->Result<(PathBuf,tokio::fs::File)>{
-        let root=std::env::var_os("ATELIER_FILES_ROOT").map(PathBuf::from).ok_or_else(||DomainRequestError::local("invalid_request",json!({"reason":"ATELIER_FILES_ROOT missing"})))?;
-        let parent=root.parent().ok_or_else(||DomainRequestError::local("invalid_request",json!({"reason":"invalid files root"})))?;
-        let owner=root.file_name().ok_or_else(||DomainRequestError::local("invalid_request",json!({"reason":"invalid files root"})))?;
-        let dir=parent.join(".staging").join(owner);
-        tokio::fs::create_dir_all(&dir).await.map_err(file_error)?;
-        let p=dir.join(format!("{}.part",uuid::Uuid::new_v4().simple()));
+        let p=PathBuf::from(format!("{}.part",uuid::Uuid::new_v4().simple()));
         let file=tokio::fs::OpenOptions::new().write(true).create_new(true).open(&p).await.map_err(file_error)?;
         Ok((p,file))
     }
@@ -211,33 +204,10 @@ impl AtelierDomain {
         drop(f);
         self.put_object(path,&p).await
     }
-    /// Look up the object and open a native read handle. None selects the caller.
-    /// Missing physical_path returns invalid_response. Local open failures return file_io.
-    pub async fn open_vfs(&self,path:&str,owner:Option<&str>)->Result<tokio::fs::File>{
-        let m=self.get_object(path,owner).await?;
-        let p=m["physical_path"].as_str().ok_or_else(||DomainRequestError::local("invalid_response",m.clone()))?;
-        tokio::fs::File::open(p).await.map_err(file_error)
-    }
-    /// Resolve a C4 wire marker explicitly to a native read handle; JSON stays JSON.
-    /// A marker with a missing or empty owner or virtual_path returns invalid_request.
-    pub async fn open_file_reference(&self,value:&Value)->Result<tokio::fs::File>{
-        let invalid=||DomainRequestError::local("invalid_request",json!({"reason":"invalid C4 file reference"}));
-        let map=value.as_object().filter(|m|m.len()==1).ok_or_else(invalid)?;
-        let r=map.get("__atelier_file__").and_then(Value::as_object).ok_or_else(invalid)?;
-        let owner=r.get("owner").and_then(Value::as_str).filter(|s|!s.is_empty()).ok_or_else(invalid)?;
-        let path=r.get("virtual_path").and_then(Value::as_str).filter(|s|!s.is_empty()).ok_or_else(invalid)?;
-        self.open_vfs(path,Some(owner)).await
-    }
-    /// Build a JSON file reference without reading or creating an object.
-    /// Use None for this domain as owner. A leading vfs:// prefix and leading slashes are stripped.
-    pub fn file_reference(&self,path:&str,owner:Option<&str>)->Value{
-        json!({"__atelier_file__":{"owner":owner.unwrap_or(self.domain()),"virtual_path":virtual_path(path)}})
-    }
 }
 fn file_error(e:io::Error)->DomainRequestError{DomainRequestError::local("file_io",json!({"reason":e.to_string()}))}
-fn virtual_path(path:&str)->&str{path.strip_prefix("vfs://").unwrap_or(path).trim_start_matches('/')}
 fn object_params(path:&str,owner:Option<&str>)->Value{
-    let mut p=json!({"virtual_path":virtual_path(path)});
+    let mut p=json!({"virtual_path":path});
     if let Some(owner)=owner{p["owner"]=json!(owner);}
     p
 }

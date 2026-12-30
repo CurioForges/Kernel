@@ -1,0 +1,94 @@
+--- a/src/services/objects/native/windows.rs
++++ b/src/services/objects/native/windows.rs
+@@ -176,10 +176,30 @@
+ // The backing handle is per open, not per pathname. WinFsp enforces the
+ // caller's Windows share mode on the upper volume, while the backing always
+ // allows delete sharing so ObjectHub can replace it with old readers alive.
++#[cfg(test)]
++#[derive(Default)]
++struct WriteProfile {
++    calls: std::sync::atomic::AtomicU64,
++    bytes: std::sync::atomic::AtomicU64,
++    seek_ns: std::sync::atomic::AtomicU64,
++    touch_ns: std::sync::atomic::AtomicU64,
++    info_ns: std::sync::atomic::AtomicU64,
++    flush_calls: std::sync::atomic::AtomicU64,
++    sync_ns: std::sync::atomic::AtomicU64,
++    flush_info_ns: std::sync::atomic::AtomicU64,
++}
++#[cfg(test)]
++fn add(a: &std::sync::atomic::AtomicU64, b: u64) { a.fetch_add(b, std::sync::atomic::Ordering::Relaxed); }
++#[cfg(test)]
++fn val(a: &std::sync::atomic::AtomicU64) -> u64 { a.load(std::sync::atomic::Ordering::Relaxed) }
++#[cfg(test)]
++fn elapsed(a: std::time::Instant)->u64 { a.elapsed().as_nanos() as u64 }
+ pub(super) struct Handle {
+     name: Mutex<String>,
+     file: Option<File>,
+     tmp: bool,
++    #[cfg(test)]
++    profile: WriteProfile,
+ }
+ fn published(name: &str) -> bool {
+     name == "objects" || name.starts_with("objects/")
+@@ -300,6 +320,8 @@
+             name: Mutex::new(name),
+             file,
+             tmp,
++            #[cfg(test)]
++            profile: WriteProfile::default(),
+         };
+         h.info(info.as_mut())?;
+         Ok(h)
+@@ -386,7 +408,17 @@
+     ) -> FspResult<Handle> {
+         self.open_handle(relative(path)?, options, true, info)
+     }
+-    fn close(&self, _: Handle) {}
++    fn close(&self, h: Handle) {
++        #[cfg(test)]
++        {
++            let name=h.name.lock().clone(); let p=&h.profile;
++            if val(&p.calls)>0 && (name.starts_with("dot-profile-write-winfsp") || name.ends_with("producer/payload.bin")) {
++                eprintln!("CALLBACK_PROFILE {}", serde_json::json!({"name":name,"tmp":h.tmp,"calls":val(&p.calls),"bytes":val(&p.bytes),"seek_ns":val(&p.seek_ns),"touch_ns":val(&p.touch_ns),"info_ns":val(&p.info_ns),"flush_calls":val(&p.flush_calls),"sync_ns":val(&p.sync_ns),"flush_info_ns":val(&p.flush_info_ns)}));
++            }
++        }
++        #[cfg(not(test))]
++        drop(h);
++    }
+     fn get_file_info(&self, h: &Handle, out: &mut FileInfo) -> FspResult<()> {
+         h.info(out)
+     }
+@@ -418,9 +450,13 @@
+     fn flush(&self, h: Option<&Handle>, out: &mut FileInfo) -> FspResult<()> {
+         if let Some(h) = h {
+             if let Some(f) = &h.file {
++                #[cfg(test)] let start=std::time::Instant::now();
+                 f.sync_all()?;
+-            }
++                #[cfg(test)] { add(&h.profile.flush_calls,1); add(&h.profile.sync_ns, elapsed(start)); }
++            }
++            #[cfg(test)] let start=std::time::Instant::now();
+             h.info(out)?;
++            #[cfg(test)] add(&h.profile.flush_info_ns, elapsed(start));
+         }
+         Ok(())
+     }
+@@ -452,11 +488,17 @@
+         } else {
+             buffer.len()
+         };
++        #[cfg(test)] let start=std::time::Instant::now();
+         let bytes = f.seek_write(&buffer[..n], offset)?;
++        #[cfg(test)] { add(&h.profile.calls,1);add(&h.profile.bytes,bytes as u64);add(&h.profile.seek_ns,elapsed(start)); }
++        #[cfg(test)] let start=std::time::Instant::now();
+         if bytes > 0 {
+             h.touch(false)?;
+         }
++        #[cfg(test)] add(&h.profile.touch_ns,elapsed(start));
++        #[cfg(test)] let start=std::time::Instant::now();
+         h.info(out)?;
++        #[cfg(test)] add(&h.profile.info_ns,elapsed(start));
+         Ok(bytes as u32)
+     }
+     fn read_directory(

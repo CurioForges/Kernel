@@ -41,13 +41,19 @@ pub(crate) fn error(
     field: &str,
     schema_path: &str,
 ) -> Value {
-    json!({
+    let mut result = json!({
         "error": code,
         "target": target,
         "message_type": message_type,
         "field": field,
         "schema_path": schema_path,
-    })
+    });
+    if schema_path.ends_with("/x-atelier-c4") {
+        result["reason"] = json!(
+            "Pass a C4 file object returned by StorageObjectPut/Get and open its relative access_path. Do not pass a physical path."
+        );
+    }
+    result
 }
 
 fn valid_label(value: &str) -> bool {
@@ -110,7 +116,43 @@ fn bounded_schema(schema: &Value, root: &Value, depth: usize, budget: &mut usize
         })
 }
 
+type Hub = Arc<parking_lot::Mutex<crate::ObjectHub>>;
+type Binding = Arc<std::sync::OnceLock<std::sync::Weak<parking_lot::Mutex<crate::ObjectHub>>>>;
+struct FileReference(Binding);
+
+impl<'i> jsonschema::Keyword<'i> for FileReference {
+    fn validate(&self, value: &'i Value) -> Result<(), jsonschema::ValidationError<'i>> {
+        if self.is_valid(value) {
+            Ok(())
+        } else {
+            Err(jsonschema::ValidationError::custom("invalid C4 object"))
+        }
+    }
+    fn is_valid(&self, value: &'i Value) -> bool {
+        let (Some(owner), Some(path), Some(access)) = (
+            value["owner"].as_str(),
+            value["virtual_path"].as_str(),
+            value["access_path"].as_str(),
+        ) else {
+            return false;
+        };
+        if value.get("physical_path").is_some()
+            || access != crate::ObjectHub::access_path(owner, path)
+        {
+            return false;
+        }
+        // Registration examples describe a shape and need no live objects.
+        match self.0.get() {
+            None => crate::ObjectHub::logical_key(owner, path).is_ok(),
+            Some(hub) => hub
+                .upgrade()
+                .is_some_and(|h| h.lock().contains(owner, path)),
+        }
+    }
+}
+
 fn validator(
+    binding: Binding,
     schema: &Value,
     target: &str,
     message_type: Option<&str>,
@@ -124,6 +166,14 @@ fn validator(
     }
     jsonschema::draft202012::options()
         .offline()
+        .with_keyword("x-atelier-c4", move |_, value, _| {
+            if value != true {
+                return Err(jsonschema::ValidationError::schema(
+                    "expected x-atelier-c4 true",
+                ));
+            }
+            Ok(Box::new(FileReference(binding.clone())))
+        })
         .with_pattern_options(
             PatternOptions::fancy_regex()
                 .backtrack_limit(10_000)
@@ -134,15 +184,17 @@ fn validator(
         .map_err(|e| invalid("invalid_handler_schema", &e.schema_path().to_string()))
 }
 
-pub(crate) fn compile(domain: &str, handlers: &Value) -> Result<Handlers, Value> {
-    compile_definitions(domain, handlers, false)
+pub(crate) fn compile(domain: &str, handlers: &Value, hub: &Hub) -> Result<Handlers, Value> {
+    compile_definitions(domain, handlers, Some(hub))
 }
 
 pub(crate) fn compile_native(handlers: &Value) -> Result<Handlers, Value> {
-    compile_definitions(crate::core::protocol::KERNEL_DOMAIN_ID, handlers, true)
+    compile_definitions(crate::core::protocol::KERNEL_DOMAIN_ID, handlers, None)
 }
 
-fn compile_definitions(domain: &str, handlers: &Value, native: bool) -> Result<Handlers, Value> {
+fn compile_definitions(domain: &str, handlers: &Value, hub: Option<&Hub>) -> Result<Handlers, Value> {
+    let binding = Binding::default();
+    let native = hub.is_none();
     let batch_error = |code| error(code, domain, None, "handlers", "");
     let list = handlers
         .as_array()
@@ -217,7 +269,7 @@ fn compile_definitions(domain: &str, handlers: &Value, native: bool) -> Result<H
                         "",
                     )
                 })?;
-                validator(schema, &target, message_type, field)
+                validator(binding.clone(), schema, &target, message_type, field)
             };
             let chunk = match spec.get("result_mode").map(Value::as_str) {
                 None | Some(Some("single")) => None,
@@ -299,6 +351,9 @@ fn compile_definitions(domain: &str, handlers: &Value, native: bool) -> Result<H
                 caller_defined,
             }),
         );
+    }
+    if let Some(hub) = hub {
+        let _ = binding.set(Arc::downgrade(hub));
     }
     Ok(compiled)
 }

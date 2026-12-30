@@ -6,11 +6,15 @@ These instructions use the current development runtime and its matching client. 
 
 ## Development build
 
+Windows source builds also require libclang for bindgen. The Windows runtime uses [WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos](https://github.com/winfsp/winfsp). Run `--init` from the complete package to reuse or install the driver and verify a real mount. See [C4 setup](../capabilities/native-c4.md).
+
 Build with Rust and a C toolchain for bundled SQLite. Keep the executable and matching native library together. The sample uses Python 3 with ctypes. Put `python` on PATH on Windows and `python3` on Unix. Use a fresh demo directory. No language package installation is needed.
 
 ```sh
 cargo build --locked --release
 ```
+
+Linux initialization requires access to `/dev/fuse` and mount permissions. For an unprivileged mount, install the system's fusermount3 helper. Initialization and managed domains require a native C4 backend, currently available on Linux and Windows.
 
 With the kernel on PATH, initialize and check the demo, then leave the host running:
 
@@ -35,6 +39,8 @@ For an offline smoke test, stop the host and run `atelier-kernel --db ./demo/ker
 On Windows use `atelier-kernel.exe`. Read the [control plane](control-plane.md) and the [C ABI](../protocol/CLIENT_ABI.md) for application code.
 
 ## 中文
+
+Linux 初始化需访问 /dev/fuse 并具备挂载权限。非特权挂载需安装 fusermount3。当前 C4 支持 Linux 和 Windows。Windows 源码构建另需 libclang。完整 Windows 运行包首次执行 `--init` 时会复用或安装 WinFsp 并验证挂载，安装需要管理员授权。详见 [C4 部署](../capabilities/native-c4.md)。
 
 使用同一版本的内核和原生客户端。按上方步骤生成示例、检查单域规格，以指定的数据库和文件根启动实例。用 `control attach` 提交规格，待 `control snapshot` 显示 `active` 后调用处理器。重启时沿用同一个实例数据库，已装配的域会自动恢复。
 
