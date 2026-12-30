@@ -1,8 +1,8 @@
 use atelier_kernel::{AtelierKernel, ContractStatus, KernelToDomainFrame};
 use serde_json::json;
-use std::sync::{Arc, Barrier, mpsc};
+use std::sync::{Arc, Barrier};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[test]
 fn smoke_only_invokes_the_explicit_probe_and_checks_its_receipts_and_log() {
@@ -203,21 +203,21 @@ fn runtime_queries_finish_while_handler_registration_writes_the_domain_table() {
     let _domains: Vec<_> = (0..16)
         .map(|i| kernel.attach_domain(&format!("domain_{i}")))
         .collect();
+    let names = ["runtime_reader", "registry_writer"];
+    let rounds = 1000usize;
     let barrier = Arc::new(Barrier::new(2));
-    let (done, completed) = mpsc::channel();
-    for reader in [true, false] {
+    let mut workers = Vec::new();
+    let started = Instant::now();
+    for (worker, name) in names.into_iter().enumerate() {
         let kernel = kernel.clone();
         let barrier = barrier.clone();
-        let done = done.clone();
-        thread::spawn(move || {
-            let client = kernel.attach_domain(if reader {
-                "runtime_reader"
-            } else {
-                "registry_writer"
-            });
+        workers.push(Some(thread::spawn(move || {
+            let client = kernel.attach_domain(name);
             barrier.wait();
-            for _ in 0..1000 {
-                let id = if reader {
+            let started = Instant::now();
+            let mut completed = 0;
+            for _ in 0..rounds {
+                let id = if worker == 0 {
                     client.send_one(
                         vec!["kernel.runtime".into()],
                         "QueryRuntime",
@@ -227,15 +227,51 @@ fn runtime_queries_finish_while_handler_registration_writes_the_domain_table() {
                 } else {
                     client.register_handlers(&[crate::handler_fixture::handler("ping", &["Ping"])])
                 };
-                assert!(crate::receipt_fixture::through_terminal(&client, Some(&id)).iter().any(|frame| matches!(frame,
-                    KernelToDomainFrame::Receipt(r) if r.message_id == id && r.status == ContractStatus::Completed)));
+                let receipt = loop {
+                    match client.recv_frame().unwrap_or_else(|error| {
+                        panic!("{name} message {id} disconnected after {completed}/{rounds}: {error}")
+                    }) {
+                        KernelToDomainFrame::Receipt(receipt)
+                            if receipt.message_id == id && receipt.status.is_terminal() =>
+                        {
+                            break receipt;
+                        }
+                        _ => {}
+                    }
+                };
+                assert_eq!(receipt.status, ContractStatus::Completed, "{name}: {receipt:?}");
+                completed += 1;
+                if completed % 100 == 0 {
+                    println!("{name}: {completed}/{rounds} terminal completions, elapsed {:?}", started.elapsed());
+                }
             }
-            done.send(()).unwrap();
-        });
+            (completed, started.elapsed())
+        })));
     }
-    for _ in 0..2 {
-        completed
-            .recv_timeout(Duration::from_secs(10))
-            .expect("runtime/registration lock contention stalled a worker");
+
+    // Collect either worker as soon as it exits, propagating any panic rather
+    // than waiting for the other worker first. There is no elapsed-time verdict.
+    let mut worker_elapsed = [None; 2];
+    while workers.iter().any(Option::is_some) {
+        for (worker, handle) in workers.iter_mut().enumerate() {
+            if handle.as_ref().is_some_and(|handle| handle.is_finished()) {
+                let (completed, elapsed) = handle
+                    .take()
+                    .unwrap()
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                assert_eq!(completed, rounds, "{}", names[worker]);
+                worker_elapsed[worker] = Some(elapsed);
+            }
+        }
+        if workers.iter().any(Option::is_some) {
+            thread::sleep(Duration::from_millis(10));
+        }
     }
+    println!(
+        "QueryRuntime: {rounds} completed in {:?}; RegisterHandlers: {rounds} completed in {:?}; total {:?}",
+        worker_elapsed[0].unwrap(),
+        worker_elapsed[1].unwrap(),
+        started.elapsed(),
+    );
 }

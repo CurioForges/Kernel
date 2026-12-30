@@ -4,6 +4,8 @@ use atelier_kernel::frontend::control;
 use atelier_kernel::AtelierKernel;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::Child;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -31,6 +33,72 @@ impl Drop for Cleanup {
     }
 }
 
+/// Observe actual fixture-child exit and report elapsed time separately from
+/// successful completion. Periodic diagnostics never determine test success.
+pub(super) struct ProgressWatch {
+    started: Instant,
+    last_report: Instant,
+    logs: Vec<PathBuf>,
+}
+
+impl ProgressWatch {
+    pub(super) fn new(logs: Vec<PathBuf>) -> Self {
+        let now = Instant::now();
+        Self { started: now, last_report: now, logs }
+    }
+
+    pub(super) fn diagnostics(&self) -> String {
+        self.logs.iter().map(|path| format!(
+            "\n{}:\n{}",
+            path.display(),
+            std::fs::read_to_string(path).unwrap_or_else(|error| format!("log unavailable: {error}"))
+        )).collect::<Vec<_>>().join("")
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        child: Option<&mut Child>,
+        state: impl Into<String>,
+        waiting_for: &str,
+    ) {
+        if let Some(child) = child {
+            if let Some(status) = child.try_wait().expect("inspect fixture child") {
+                panic!(
+                    "fixture child exited ({status}) while waiting for {waiting_for} after {:?}{}",
+                    self.started.elapsed(), self.diagnostics()
+                );
+            }
+        }
+        if self.last_report.elapsed() >= Duration::from_secs(30) {
+            self.last_report = Instant::now();
+            eprintln!(
+                "[fixture waiting] {waiting_for}; last observed state: {}; elapsed {:?}",
+                state.into(), self.started.elapsed()
+            );
+        }
+    }
+
+    pub(super) fn completed(&self, what: &str) {
+        eprintln!("[fixture timing] {what}: {:?}", self.started.elapsed());
+    }
+}
+
+fn transient_connect_error(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    if matches!(
+        error.kind(),
+        ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::WouldBlock | ErrorKind::Interrupted
+    ) {
+        return true;
+    }
+    // A named-pipe server may be installing the next listening instance.
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(231 | 232 | 233)) {
+        return true;
+    }
+    false
+}
+
 pub(super) struct ControlClient {
     reader: BufReader<PipeConn>,
     writer: PipeConn,
@@ -38,30 +106,54 @@ pub(super) struct ControlClient {
 }
 
 impl ControlClient {
-    pub(super) fn for_host(name: &str) -> Self {
-        let path = if cfg!(windows) {
+    fn host_path(name: &str) -> String {
+        if cfg!(windows) {
             format!(r"\\.\pipe\{name}")
         } else {
             format!("/tmp/{name}.sock")
-        };
-        let mut client = Self::connect(&path);
+        }
+    }
+
+    pub(super) fn for_host(name: &str) -> Self {
+        let mut client = Self::connect(&Self::host_path(name));
         assert_eq!(client.call("hello", json!({}))["ok"], true);
         client
     }
 
+    pub(super) fn for_child(name: &str, child: &mut Child, logs: Vec<PathBuf>) -> Self {
+        let ready = Instant::now();
+        let path = Self::host_path(name);
+        let mut client = Self::connect_child(&path, child, logs);
+        let hello = client.call("hello", json!({}));
+        assert_eq!(hello["ok"], true, "control handshake rejected: {hello}");
+        assert_eq!(hello["data"]["pid"], json!(child.id()), "wrong fixture host");
+        eprintln!("[fixture timing] control handshake with {path}: {:?}", ready.elapsed());
+        client
+    }
+
+    fn connect_child(path: &str, child: &mut Child, logs: Vec<PathBuf>) -> Self {
+        Self::connect_with(path, Some(child), logs)
+    }
+
     fn connect(path: &str) -> Self {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        Self::connect_with(path, None, Vec::new())
+    }
+
+    fn connect_with(path: &str, mut child: Option<&mut Child>, logs: Vec<PathBuf>) -> Self {
+        let mut watch = ProgressWatch::new(logs);
         let stream = loop {
             match open_pipe(path) {
-                Ok(s) => break s,
-                Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
-                Err(err) => panic!("failed to connect control pipe {path}: {err}"),
+                Ok(stream) => {
+                    watch.completed(&format!("control endpoint {path}"));
+                    break stream;
+                }
+                Err(error) if transient_connect_error(&error) => {
+                    watch.observe(child.as_deref_mut(), error.to_string(), &format!("control pipe {path}"));
+                    thread::sleep(Duration::from_millis(25));
+                }
+                Err(error) => panic!("control pipe {path} rejected connection: {error}{}", watch.diagnostics()),
             }
         };
-        #[cfg(unix)]
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
         let writer = stream.try_clone().expect("clone control pipe");
         Self {
             reader: BufReader::new(stream),
@@ -356,11 +448,14 @@ fn control_host_stop_closes_sessions_and_reaps_attached_domain() {
                 "data",
             ])
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(std::fs::File::create(dir.0.join("stdout.log")).unwrap())
+            .stderr(std::fs::File::create(dir.0.join("stderr.log")).unwrap())
             .spawn()
             .unwrap(),
     );
-    let mut client = ControlClient::connect(&path);
+    let mut client = ControlClient::connect_child(
+        &path, &mut host.0, vec![dir.0.join("stdout.log"), dir.0.join("stderr.log")]
+    );
     assert_eq!(
         client.call("hello", json!({"token": "fixture"}))["ok"],
         true

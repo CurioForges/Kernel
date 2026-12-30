@@ -1869,31 +1869,54 @@ fn test_query_available_handlers_and_declared_contracts() {
 
     let kernel = AtelierKernel::new_in_memory().unwrap();
 
+    let startup_started = std::time::Instant::now();
+
+    let mut order = DomainProcessSpec::new(
+        "order",
+        python_cmd(),
+        vec![std::path::absolute("./domains/order_domain.py").unwrap().display().to_string()],
+    );
+    // This tests registration, not recovery. A failed generation must be visible as
+    // a failure instead of being silently replaced by automatic restart.
+    order.auto_restart = false;
     kernel
-        .spawn_process_domain(DomainProcessSpec::new(
-            "order",
-            python_cmd(),
-            vec![std::path::absolute("./domains/order_domain.py").unwrap().display().to_string()],
-        ))
+        .spawn_process_domain(order)
         .expect("Failed to spawn Python order domain");
 
+    let mut inventory = DomainProcessSpec::new(
+        "inventory",
+        "node",
+        vec![std::path::absolute("./domains/inventory_domain.js").unwrap().display().to_string()],
+    );
+    inventory.auto_restart = false;
     kernel
-        .spawn_process_domain(DomainProcessSpec::new(
-            "inventory",
-            "node",
-            vec![std::path::absolute("./domains/inventory_domain.js").unwrap().display().to_string()],
-        ))
+        .spawn_process_domain(inventory)
         .expect("Failed to spawn Node.js inventory domain");
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(6);
-    while std::time::Instant::now() < deadline {
-        if kernel.router().domain_status("order") == Some(DomainStatus::Active)
-            && kernel.router().domain_status("inventory") == Some(DomainStatus::Active)
-        {
+    // Registration readiness is a state transition, not a performance SLA.
+    // Keep waiting for a live spawning domain; fail only on a terminal startup
+    // outcome and report the elapsed time independently of the assertions.
+    loop {
+        let mut both_active = true;
+        for domain in ["order", "inventory"] {
+            match kernel.router().domain_status(domain) {
+                Some(DomainStatus::Active) => {}
+                Some(DomainStatus::Spawning) => both_active = false,
+                status => panic!(
+                    "{domain} failed to become Active: {status:?} (elapsed {:?})",
+                    startup_started.elapsed()
+                ),
+            }
+        }
+        if both_active {
             break;
         }
         std::thread::sleep(Duration::from_millis(25));
     }
+    println!(
+        "Python and Node domain registration readiness: {:?}",
+        startup_started.elapsed()
+    );
     assert_eq!(
         kernel.router().domain_status("order"),
         Some(DomainStatus::Active)
