@@ -34,10 +34,12 @@ with tempfile.TemporaryDirectory(prefix="native-",dir="target") as tmp:
         spec = json.loads(Path("ci/winfsp.json").read_text(encoding="utf-8"))
         assert hashlib.sha256((stage / spec["url"].rsplit("/", 1)[1]).read_bytes()).hexdigest() == spec["sha256"]
     assert not (stage / "sdk").exists()
-    assert (stage/"include/atelier.h").read_bytes() == Path("client/include/atelier.h").read_bytes()
+    assert (stage/"include/atelier.h").read_text() == Path("client/include/atelier.h").read_text()
     run(sys.executable, "tests/ffi/ownership.py", lib)
     run(sys.executable, "scripts/smoke_runtime.py", binary)
-    run(sys.executable, "tests/ffi/build.py", stage, stage / "include")
+    compiler = {"CC":os.environ["ATELIER_FFI_CC"]} if os.environ.get("ATELIER_FFI_CC") else {}
+    run(sys.executable, "tests/ffi/build.py", stage, stage / "include", **compiler)
+    run(sys.executable, "tests/bindings/build.py", stage, "--package")
     run("cargo","test","--locked","--test","sdk_e2e","--","--include-ignored","--test-threads=1","--nocapture",
         PROBE_LIB=str(stage), ATELIER_CLIENT=str(lib))
     run("cargo","test","--locked","--test","rust_sdk_e2e","--","--ignored","--test-threads=1",

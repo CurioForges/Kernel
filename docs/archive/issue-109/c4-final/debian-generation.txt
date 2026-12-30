@@ -1,0 +1,34 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.26
+   Compiling libc v0.2.190
+   Compiling zmij v1.0.23
+   Compiling serde_json v1.0.151
+   Compiling serde_core v1.0.229
+   Compiling itoa v1.0.18
+   Compiling memchr v2.8.3
+   Compiling syn v3.0.6
+   Compiling getrandom v0.4.3
+   Compiling syn v2.0.119
+   Compiling cfg-if v1.0.5
+   Compiling serde v1.0.229
+   Compiling socket2 v0.6.7
+   Compiling mio v1.2.6
+   Compiling pin-project-lite v0.2.17
+   Compiling bytes v1.12.2
+   Compiling serde_derive v1.0.229
+   Compiling tokio-macros v2.7.2
+   Compiling uuid v1.27.0
+   Compiling atelier-client v0.0.10 (/home/root/kernel109-c4.4kLei5/client)
+   Compiling tokio v1.54.2
+    Finished `dev` profile [unoptimized] target(s) in 12.95s
+38 exports x four bindings: exact coverage and deterministic generation
+   Compiling atelier-client v0.0.10 (/home/root/kernel109-c4.4kLei5/client)
+    Finished `test` profile [unoptimized] target(s) in 2.82s
+     Running unittests src/lib.rs (/home/root/kernel109-bindings.zeirdxGF/target/debug/deps/atelier_client-198a1bf0032ecb10)
+
+running 2 tests
+test abi::distributed_header_matches_exports ... ok
+test abi::distributed_metadata_matches_exports ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.00s

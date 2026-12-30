@@ -1,4 +1,5 @@
 use quote::ToTokens;
+use serde_json::{json, Value};
 use std::{env, fs, path::PathBuf};
 use syn::{Item, Type};
 
@@ -65,6 +66,8 @@ fn generate_header(out: &std::path::Path) {
         .map(|arg| c_type(&arg.ty))
         .collect::<Vec<_>>();
     header.push_str(&format!("/* Borrow scope and JSON until return. Return NULL or transfer one owned result. */\ntypedef {}(*atelier_callback)({});\n",c_type(ret),args.join(", ")));
+    let callback_return = c_type(ret);
+    let mut functions = Vec::new();
     for item in items {
         let Item::Fn(f) = item else { continue };
         if !f.attrs.iter().any(|a| a.path().is_ident("no_mangle")) {
@@ -76,22 +79,75 @@ fn generate_header(out: &std::path::Path) {
             ReturnType::Type(_, ty) => c_type(&ty),
         };
         let mut args = Vec::new();
+        let mut parameters = Vec::new();
+        let name = f.sig.ident.to_string();
         for arg in f.sig.inputs {
             let FnArg::Typed(arg) = arg else {
                 unreachable!()
             };
-            args.push(format!("{} {}", c_type(&arg.ty), arg.pat.to_token_stream()));
+            let kind = c_type(&arg.ty);
+            let param = arg.pat.to_token_stream().to_string();
+            args.push(format!("{kind} {param}"));
+            parameters.push(parameter(&name, &param, kind));
         }
         if args.is_empty() {
             args.push("void".into());
         }
         header.push_str(&format!("{result} {}({});\n", f.sig.ident, args.join(", ")));
+        let ownership = match (name.as_str(), result) {
+            ("atelier_ok" | "atelier_fail" | "atelier_defer", "char *") => "callback_result",
+            (_, "char *") => "owned_envelope",
+            (_, _) => "value",
+        };
+        functions.push(
+            json!({"name": name, "return": result, "ownership": ownership, "params": parameters}),
+        );
     }
     header.push_str("#ifdef __cplusplus\n}\n#endif\n#endif\n");
     fs::write(out.join("atelier.h"), &header).unwrap();
+    let metadata = json!({"abi_major": 2, "package_version": env!("CARGO_PKG_VERSION"), "callback": {"return": callback_return, "params": args, "ownership": "borrowed scope/UTF-8 until return; transfer owned result or null", "async": "return defer then finish exactly once", "retention": "retain until atelier_close returns and all calls finish"}, "exports": functions});
+    let description = serde_json::to_string_pretty(&metadata).unwrap() + "\n";
+    fs::write(out.join("atelier-abi.json"), &description).unwrap();
     if env::var_os("ATELIER_GENERATE_HEADER").is_some() {
         fs::write("include/atelier.h", header).unwrap();
+        fs::write("include/atelier-abi.json", description).unwrap();
     }
     println!("cargo:rerun-if-env-changed=ATELIER_GENERATE_HEADER");
     println!("cargo:rerun-if-changed=include/atelier.h");
+    println!("cargo:rerun-if-changed=include/atelier-abi.json");
+}
+
+// Only non-inferable FFI semantics belong here. Kernel message schemas stay in atelier_describe.
+fn parameter(function: &str, name: &str, kind: &str) -> Value {
+    let (encoding, nullable, lifetime) = match kind {
+        "uint64_t" | "uint32_t" => ("integer", false, "value"),
+        "char *" => ("owned", true, "consumed"),
+        "atelier_callback" => {
+            let nullable = matches!(name, "chunk" | "start" | "close");
+            let lifetime = match (function, name) {
+                ("atelier_handler" | "atelier_on", _) => "handle",
+                ("atelier_run", _) => "run",
+                ("atelier_request" | "atelier_period", _) => "call",
+                ("atelier_begin" | "atelier_begin_period", "done") => "completion",
+                ("atelier_begin" | "atelier_begin_period", _) => "operation",
+                _ => panic!("missing callback lifetime: {function}.{name}"),
+            };
+            ("callback", nullable, lifetime)
+        }
+        "const char *" => {
+            let encoding = if matches!(
+                name,
+                "input" | "options" | "contract" | "body" | "value" | "fields" | "targets" | "json"
+            ) {
+                "json"
+            } else {
+                "text"
+            };
+            let nullable = matches!(name, "owner" | "options" | "body" | "fields")
+                || name == "input" && function != "atelier_open";
+            (encoding, nullable, "borrowed_call")
+        }
+        _ => panic!("missing parameter rule: {function}.{name}: {kind}"),
+    };
+    json!({"name": name, "type": kind, "encoding": encoding, "nullable": nullable, "lifetime": lifetime})
 }

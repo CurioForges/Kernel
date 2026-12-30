@@ -1,0 +1,896 @@
+{
+  "abi_major": 2,
+  "callback": {
+    "async": "return defer then finish exactly once",
+    "ownership": "borrowed scope/UTF-8 until return; transfer owned result or null",
+    "params": [
+      "uint64_t",
+      "const char *"
+    ],
+    "retention": "retain until atelier_close returns and all calls finish",
+    "return": "char *"
+  },
+  "exports": [
+    {
+      "name": "atelier_version",
+      "ownership": "value",
+      "params": [],
+      "return": "uint32_t"
+    },
+    {
+      "name": "atelier_free",
+      "ownership": "value",
+      "params": [
+        {
+          "encoding": "owned",
+          "lifetime": "consumed",
+          "name": "output",
+          "nullable": true,
+          "type": "char *"
+        }
+      ],
+      "return": "void"
+    },
+    {
+      "name": "atelier_open",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "json",
+          "lifetime": "borrowed_call",
+          "name": "input",
+          "nullable": false,
+          "type": "const char *"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_close",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "handle",
+          "nullable": false,
+          "type": "uint64_t"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_defer",
+      "ownership": "callback_result",
+      "params": [],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_finish",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        },
+        {
+          "encoding": "owned",
+          "lifetime": "consumed",
+          "name": "output",
+          "nullable": true,
+          "type": "char *"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_capture",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_release",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "capture",
+          "nullable": false,
+          "type": "uint64_t"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_stats",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_new_staging_file",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_put_object",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        },
+        {
+          "encoding": "text",
+          "lifetime": "borrowed_call",
+          "name": "path",
+          "nullable": false,
+          "type": "const char *"
+        },
+        {
+          "encoding": "text",
+          "lifetime": "borrowed_call",
+          "name": "staging",
+          "nullable": false,
+          "type": "const char *"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_file_reference",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        },
+        {
+          "encoding": "text",
+          "lifetime": "borrowed_call",
+          "name": "path",
+          "nullable": false,
+          "type": "const char *"
+        },
+        {
+          "encoding": "text",
+          "lifetime": "borrowed_call",
+          "name": "owner",
+          "nullable": true,
+          "type": "const char *"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_ok",
+      "ownership": "callback_result",
+      "params": [
+        {
+          "encoding": "json",
+          "lifetime": "borrowed_call",
+          "name": "json",
+          "nullable": false,
+          "type": "const char *"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_fail",
+      "ownership": "callback_result",
+      "params": [
+        {
+          "encoding": "json",
+          "lifetime": "borrowed_call",
+          "name": "json",
+          "nullable": false,
+          "type": "const char *"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_handler",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "handle",
+          "nullable": false,
+          "type": "uint64_t"
+        },
+        {
+          "encoding": "json",
+          "lifetime": "borrowed_call",
+          "name": "contract",
+          "nullable": false,
+          "type": "const char *"
+        },
+        {
+          "encoding": "callback",
+          "lifetime": "handle",
+          "name": "handler",
+          "nullable": false,
+          "type": "atelier_callback"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_on",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "handle",
+          "nullable": false,
+          "type": "uint64_t"
+        },
+        {
+          "encoding": "text",
+          "lifetime": "borrowed_call",
+          "name": "event",
+          "nullable": false,
+          "type": "const char *"
+        },
+        {
+          "encoding": "callback",
+          "lifetime": "handle",
+          "name": "listener",
+          "nullable": false,
+          "type": "atelier_callback"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_run",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "handle",
+          "nullable": false,
+          "type": "uint64_t"
+        },
+        {
+          "encoding": "json",
+          "lifetime": "borrowed_call",
+          "name": "options",
+          "nullable": true,
+          "type": "const char *"
+        },
+        {
+          "encoding": "callback",
+          "lifetime": "run",
+          "name": "start",
+          "nullable": true,
+          "type": "atelier_callback"
+        },
+        {
+          "encoding": "callback",
+          "lifetime": "run",
+          "name": "close",
+          "nullable": true,
+          "type": "atelier_callback"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_shutdown",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_bindings",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_wait_cancelled",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_emit",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        },
+        {
+          "encoding": "json",
+          "lifetime": "borrowed_call",
+          "name": "value",
+          "nullable": false,
+          "type": "const char *"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_period",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        },
+        {
+          "encoding": "text",
+          "lifetime": "borrowed_call",
+          "name": "name",
+          "nullable": false,
+          "type": "const char *"
+        },
+        {
+          "encoding": "callback",
+          "lifetime": "call",
+          "name": "work",
+          "nullable": false,
+          "type": "atelier_callback"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_begin_period",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        },
+        {
+          "encoding": "text",
+          "lifetime": "borrowed_call",
+          "name": "name",
+          "nullable": false,
+          "type": "const char *"
+        },
+        {
+          "encoding": "callback",
+          "lifetime": "operation",
+          "name": "work",
+          "nullable": false,
+          "type": "atelier_callback"
+        },
+        {
+          "encoding": "callback",
+          "lifetime": "completion",
+          "name": "done",
+          "nullable": false,
+          "type": "atelier_callback"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_log",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        },
+        {
+          "encoding": "text",
+          "lifetime": "borrowed_call",
+          "name": "level",
+          "nullable": false,
+          "type": "const char *"
+        },
+        {
+          "encoding": "text",
+          "lifetime": "borrowed_call",
+          "name": "message",
+          "nullable": false,
+          "type": "const char *"
+        },
+        {
+          "encoding": "json",
+          "lifetime": "borrowed_call",
+          "name": "fields",
+          "nullable": true,
+          "type": "const char *"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_request",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        },
+        {
+          "encoding": "text",
+          "lifetime": "borrowed_call",
+          "name": "target",
+          "nullable": false,
+          "type": "const char *"
+        },
+        {
+          "encoding": "text",
+          "lifetime": "borrowed_call",
+          "name": "message_type",
+          "nullable": false,
+          "type": "const char *"
+        },
+        {
+          "encoding": "json",
+          "lifetime": "borrowed_call",
+          "name": "body",
+          "nullable": true,
+          "type": "const char *"
+        },
+        {
+          "encoding": "callback",
+          "lifetime": "call",
+          "name": "chunk",
+          "nullable": true,
+          "type": "atelier_callback"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_begin",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        },
+        {
+          "encoding": "text",
+          "lifetime": "borrowed_call",
+          "name": "target",
+          "nullable": false,
+          "type": "const char *"
+        },
+        {
+          "encoding": "text",
+          "lifetime": "borrowed_call",
+          "name": "message_type",
+          "nullable": false,
+          "type": "const char *"
+        },
+        {
+          "encoding": "json",
+          "lifetime": "borrowed_call",
+          "name": "body",
+          "nullable": true,
+          "type": "const char *"
+        },
+        {
+          "encoding": "callback",
+          "lifetime": "operation",
+          "name": "chunk",
+          "nullable": true,
+          "type": "atelier_callback"
+        },
+        {
+          "encoding": "callback",
+          "lifetime": "completion",
+          "name": "done",
+          "nullable": false,
+          "type": "atelier_callback"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_cancel",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        },
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "operation",
+          "nullable": false,
+          "type": "uint64_t"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_registry",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        },
+        {
+          "encoding": "text",
+          "lifetime": "borrowed_call",
+          "name": "operation",
+          "nullable": false,
+          "type": "const char *"
+        },
+        {
+          "encoding": "json",
+          "lifetime": "borrowed_call",
+          "name": "input",
+          "nullable": true,
+          "type": "const char *"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_storage",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        },
+        {
+          "encoding": "text",
+          "lifetime": "borrowed_call",
+          "name": "operation",
+          "nullable": false,
+          "type": "const char *"
+        },
+        {
+          "encoding": "json",
+          "lifetime": "borrowed_call",
+          "name": "input",
+          "nullable": true,
+          "type": "const char *"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_logger",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        },
+        {
+          "encoding": "text",
+          "lifetime": "borrowed_call",
+          "name": "operation",
+          "nullable": false,
+          "type": "const char *"
+        },
+        {
+          "encoding": "json",
+          "lifetime": "borrowed_call",
+          "name": "input",
+          "nullable": true,
+          "type": "const char *"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_telemetry",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        },
+        {
+          "encoding": "text",
+          "lifetime": "borrowed_call",
+          "name": "operation",
+          "nullable": false,
+          "type": "const char *"
+        },
+        {
+          "encoding": "json",
+          "lifetime": "borrowed_call",
+          "name": "input",
+          "nullable": true,
+          "type": "const char *"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_notify",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        },
+        {
+          "encoding": "text",
+          "lifetime": "borrowed_call",
+          "name": "operation",
+          "nullable": false,
+          "type": "const char *"
+        },
+        {
+          "encoding": "json",
+          "lifetime": "borrowed_call",
+          "name": "input",
+          "nullable": true,
+          "type": "const char *"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_runtime",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        },
+        {
+          "encoding": "text",
+          "lifetime": "borrowed_call",
+          "name": "operation",
+          "nullable": false,
+          "type": "const char *"
+        },
+        {
+          "encoding": "json",
+          "lifetime": "borrowed_call",
+          "name": "input",
+          "nullable": true,
+          "type": "const char *"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_observer",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        },
+        {
+          "encoding": "text",
+          "lifetime": "borrowed_call",
+          "name": "operation",
+          "nullable": false,
+          "type": "const char *"
+        },
+        {
+          "encoding": "json",
+          "lifetime": "borrowed_call",
+          "name": "input",
+          "nullable": true,
+          "type": "const char *"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_events",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        },
+        {
+          "encoding": "text",
+          "lifetime": "borrowed_call",
+          "name": "operation",
+          "nullable": false,
+          "type": "const char *"
+        },
+        {
+          "encoding": "json",
+          "lifetime": "borrowed_call",
+          "name": "input",
+          "nullable": true,
+          "type": "const char *"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_supervisor",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        },
+        {
+          "encoding": "text",
+          "lifetime": "borrowed_call",
+          "name": "operation",
+          "nullable": false,
+          "type": "const char *"
+        },
+        {
+          "encoding": "json",
+          "lifetime": "borrowed_call",
+          "name": "input",
+          "nullable": true,
+          "type": "const char *"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_describe",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        }
+      ],
+      "return": "char *"
+    },
+    {
+      "name": "atelier_fanout",
+      "ownership": "owned_envelope",
+      "params": [
+        {
+          "encoding": "integer",
+          "lifetime": "value",
+          "name": "scope",
+          "nullable": false,
+          "type": "uint64_t"
+        },
+        {
+          "encoding": "json",
+          "lifetime": "borrowed_call",
+          "name": "targets",
+          "nullable": false,
+          "type": "const char *"
+        },
+        {
+          "encoding": "text",
+          "lifetime": "borrowed_call",
+          "name": "message_type",
+          "nullable": false,
+          "type": "const char *"
+        },
+        {
+          "encoding": "json",
+          "lifetime": "borrowed_call",
+          "name": "input",
+          "nullable": true,
+          "type": "const char *"
+        }
+      ],
+      "return": "char *"
+    }
+  ],
+  "package_version": "0.0.10"
+}

@@ -8,6 +8,8 @@ from urllib.request import urlopen
 from pathlib import Path
 import re
 import shutil
+import subprocess
+import sys
 import tarfile
 import tomllib
 import zipfile
@@ -49,7 +51,12 @@ def stage_client(stage, platform):
         shutil.copy2("target/release/atelier_client.dll.lib", stage / "atelier_client.dll.lib")
         stage_winfsp(stage)
     shutil.copytree("client/include", stage / "include")
+    for name in ("atelier.h", "atelier-abi.json"):
+        declaration = stage / "include" / name
+        declaration.write_text(declaration.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
     shutil.copytree("domains", stage / "domains", ignore=shutil.ignore_patterns("__pycache__"))
+    # Generate language bindings from the exact packaged native ABI.
+    subprocess.run([sys.executable, "client/bindings/generate.py", str(stage / "bindings")], check=True)
     return lib
 
 

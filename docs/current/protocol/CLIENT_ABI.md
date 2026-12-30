@@ -6,15 +6,27 @@ The domain is an independent OS process. Load the library from the matching runt
 
 The archive contains `include/atelier.h`, `atelier_client.dll` and its MSVC import library on Windows, `libatelier_client.dylib` on macOS or `libatelier_client.so` on Linux. Keep the library loaded through completion of all calls and frees. Use C calling convention. The high 16 bits of `atelier_version()` are the major, the low 16 the minor. Require major 2 before calling other exports. Minor versions may add optional fields and operations. Changing existing signatures, ownership or required semantics requires a new major. Pass `"abi":2` when opening.
 
+Use the official generated bindings in the runtime archive's `bindings/` directory.
+The generator reads `include/atelier-abi.json` from the same Rust exports as
+`include/atelier.h`. Language bindings expose every native export and the nine
+facility methods without duplicating IPC or business contracts.
+
 | Runtime | Local interface |
 |---|---|
-| Python | `ctypes.CDLL`, `c_uint64` handles, `c_char_p` inputs, `c_void_p` outputs. Copy with `string_at` and free the original pointer. Run blocking waits off the asyncio thread. See `domains/demo.py` and `domains/sample.py`. |
-| Node.js | Install the generic FFI dependency with `npm install --ignore-scripts koffi@2.16.4`. Use `void *` results, decode then free. Use Koffi `register` and invoke `atelier_run` with `.async` so JavaScript can receive callbacks. See `domains/demo.js`. |
-| C | Include the header, link against the library and make it visible to the loader. Use a JSON implementation that preserves integer IDs. |
-| Go | Enable cgo with a native C compiler. Include `atelier.h` in the cgo preamble. Free `C.CString` inputs with `C.free` and library outputs with `C.atelier_free`. |
-| Rust | Use `extern "C"` declarations or a general header generator. Keep `CString` inputs live, copy `CStr` outputs before freeing them. Execute blocking calls on ordinary host threads. |
+| Python | Import `Binding` from `bindings/python/atelier.py`. It loads the matching library, converts JSON, owns native results and supports asyncio callbacks and waits. |
+| Node.js | Use `bindings/node/index.cjs` with the declared Koffi dependency. Use the Async methods for waits requiring the JS event loop; preserve large integers with BigInt. |
+| C | Include `include/atelier.h`, link against the matching native library and keep it alive. Use a JSON implementation that preserves integer IDs. |
+| Go | Use the `bindings/go` module with cgo, a native compiler and libffi. Create direct callback closures with `NewCallback` and release them after handle close and all calls complete. |
+| Rust | Use `bindings/rust` as a path dependency and the matching library. Direct generated declarations, owned results, callback panic boundary and optional Tokio blocking adapter are included. |
 
-For source builds run `cargo build --locked --release` from the repository root. The demo variable `ATELIER_CLIENT` selects an absolute library path. `--init` writes that path into the sample spec. Update it when moving a runtime. For C, Go and Rust, `tests/ffi/build.py` shows native compile and link commands. The fixed input probes under `tests/ffi` are test programs only.
+For native builds run `cargo build --locked --release` from the repository root
+and generate the bindings with `python client/bindings/generate.py <output>`.
+Set `ATELIER_CLIENT` to the absolute matching library path where applicable;
+see the generated binding README and four minimal runnable domain examples.
+The C ABI below remains the authoritative low-level interface. The bindings
+only perform language conversion and lifetimes; use `atelier_describe` for
+current facility and operation contracts. Raw native acceptance consumers remain
+in `tests/ffi`; generated-consumer acceptance is in `tests/bindings`.
 
 ## Direct callbacks
 
@@ -24,7 +36,7 @@ Use `atelier_open` with `{"abi":2,"domain":"worker"}`. Check `atelier_version() 
 2. Call `atelier_run(handle, options, start, close)`. Pass NULL for unused options or hooks. Options accept `storage_associations`. The startup hook can call `atelier_bindings(scope)`, finish port setup and subscribe. Returning success releases the startup handshake. The close hook runs on exit from the running phase. `atelier_shutdown(scope)` requests cooperative shutdown. From the owner thread, wait for run and outstanding calls, then use `atelier_close(handle)` once. Never close or unload the runtime from inside its own callback.
 3. A callback receives a borrowed `uint64_t scope` and a borrowed UTF-8 JSON string. A handler gets message IDs, source, target, type, params, data, optional session information and stream mode. A hook gets JSON null. A listener gets the event payload. The scope is the client argument during this call. Use it for nested work, including `atelier_log` and `atelier_period(scope, name, work)`. The client applies causal context without a parent ID or a thread-local variable in the host. A synchronous scope expires on return. A deferred scope lasts through completion or cancellation.
 4. Return `atelier_ok(json)` for a value, NULL for success with null, or `atelier_fail(json)` with the original failure. A callback may transfer an owned call result directly. Rust consumes the returned pointer exactly once. Catch host exceptions before returning across C. An exception may be encoded as `{"error":"handler_exception","reason":"…"}`. Listener return values are discarded after release.
-5. Callbacks may overlap and may run on foreign threads. The transport reader does not enter host code. Keep callable objects and their runtime alive until all calls and `atelier_close` finish. A synchronous host may call back into the client. An event-loop host must use its FFI's asynchronous calling convention for waits that require its own loop, including streaming and self-calls. A cancelled operation can leave already executing foreign code running.
+5. Callbacks may overlap and may run on foreign threads. The transport reader does not enter host code. Keep callable objects and their runtime alive until all calls and `atelier_close` finish. A synchronous host may call back into the client. An event-loop host must use its FFI's asynchronous calling convention for waits that require its own loop, including streaming and self-calls. A cancelled operation can leave already executing foreign code running. The native client dispatches separate invocations independently, including invocations in the same session. Synchronous foreign callbacks execute on the client's blocking thread pool (Tokio's default maximum of 512 in the current runtime), shared by that client's handlers, not by all domains. This is a worker resource limit, not a handler admission limit. Deferred callbacks release the blocking worker while awaiting their completion. A handler that waits for its contractual result need not return prematurely.
 
 A simple nested request can transfer its receipt directly to Rust.
 

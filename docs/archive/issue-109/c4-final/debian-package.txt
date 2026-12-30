@@ -1,0 +1,41 @@
+Linux-6.1.0-28-amd64-x86_64-with-glibc2.36 x86_64 Atelier-Kernel-runtime-linux-x86_64-v0.0.10.tar.gz b393419ac667af19ef09307ca5474f3fb2517eb2446a4bbe47e61a2362a95607
+Linux-6.1.0-28-amd64-x86_64-with-glibc2.36 x86_64 libatelier_client.so 9f1a7e6855a24f0de3c30a010562144453119f53ef0c80bb4eb35f3eb307d40a
+ABI 2.0: resolved 38 native functions
+ABI 2: invalid inputs, stale scopes, 32 lifetimes, 256 reads racing close and retained outputs passed
+C4 native mount, write, read and delete passed.
+[SmokeTest] Verified hub_logs persistence for 'sample_py'
+[SmokeTest] Variant smoke test PASSED (registration + 4-stage messaging + hub_logs verified)!
+Linux-6.1.0-28-amd64-x86_64-with-glibc2.36 x86_64 /home/root/kernel109-c4.4kLei5/target/native-t9wsinzv
+DIRECT direct_python: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT binding_python: exact u64, exception boundary, C4 relative object access, period/begin/cancel, continued operation passed
+DIRECT binding_python: 64 four-stage nested calls over four generations passed
+DIRECT binding_python: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT binding_node: exact u64, exception boundary, C4 relative object access, period/begin/cancel, continued operation passed
+DIRECT binding_node: 64 four-stage nested calls over four generations passed
+DIRECT binding_node: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT binding_go: exact u64, exception boundary, C4 relative object access, period/begin/cancel, continued operation passed
+DIRECT binding_go: 64 four-stage nested calls over four generations passed
+DIRECT binding_go: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT binding_rust: exact u64, exception boundary, C4 relative object access, period/begin/cancel, continued operation passed
+DIRECT binding_rust: 64 four-stage nested calls over four generations passed
+DIRECT binding_rust: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT binding_rust: cooperative shutdown, close hook and release passed
+DIRECT binding_go: cooperative shutdown, close hook and release passed
+DIRECT binding_node: cooperative shutdown, close hook and release passed
+DIRECT binding_python: cooperative shutdown, close hook and release passed
+DIRECT direct_python: cooperative shutdown, close hook and release passed
+DIRECT direct_python: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT direct_node: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT direct_c: 64 four-stage nested calls over four generations passed
+DIRECT direct_c: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT direct_go: 64 four-stage nested calls over four generations passed
+DIRECT direct_go: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT direct_rust: 64 four-stage nested calls over four generations passed
+DIRECT direct_rust: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT direct_rust: cooperative shutdown, close hook and release passed
+DIRECT direct_go: cooperative shutdown, close hook and release passed
+DIRECT direct_c: cooperative shutdown, close hook and release passed
+DIRECT direct_node: cooperative shutdown, close hook and release passed
+DIRECT direct_python: cooperative shutdown, close hook and release passed
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 101.20s
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 190.81s

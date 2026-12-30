@@ -162,3 +162,19 @@ fn distributed_header_matches_exports() {
         include_str!("../include/atelier.h").replace("\r\n", "\n")
     );
 }
+
+#[cfg(test)]
+#[test]
+fn distributed_metadata_matches_exports() {
+    let metadata: serde_json::Value =
+        serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/atelier-abi.json"))).unwrap();
+    assert_eq!(
+        metadata["abi_major"],
+        serde_json::json!(atelier_version() >> 16)
+    );
+    assert_eq!(metadata["package_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        include_str!(concat!(env!("OUT_DIR"), "/atelier-abi.json")),
+        include_str!("../include/atelier-abi.json").replace("\r\n", "\n")
+    );
+}
