@@ -1,0 +1,30 @@
+    Finished `test` profile [unoptimized] target(s) in 1m 35s
+     Running unittests src/lib.rs (/home/root/kernel109-bindings.zeirdxGF/target/debug/deps/atelier_client-9bb660fb190674cd)
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s
+     Running unittests src/lib.rs (/home/root/kernel109-bindings.zeirdxGF/target/debug/deps/atelier_kernel-5fa61b73022a0efc)
+test result: ok. 120 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 35.45s
+     Running unittests src/main.rs (/home/root/kernel109-bindings.zeirdxGF/target/debug/deps/atelier_kernel-75d711823bd43f14)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/c4.rs (/home/root/kernel109-bindings.zeirdxGF/target/debug/deps/c4-dda8b50646da1d7a)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.49s
+     Running tests/lifecycle.rs (/home/root/kernel109-bindings.zeirdxGF/target/debug/deps/lifecycle-ad50c2e86e741358)
+test result: ok. 79 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 77.97s
+     Running tests/logging.rs (/home/root/kernel109-bindings.zeirdxGF/target/debug/deps/logging-fed48dd817e9b2a2)
+test result: ok. 12 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 190.74s
+     Running tests/reliability.rs (/home/root/kernel109-bindings.zeirdxGF/target/debug/deps/reliability-c0824224564b1597)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 0.67s
+test result: ok. 51 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 73.82s
+     Running tests/runtime_trust_help.rs (/home/root/kernel109-bindings.zeirdxGF/target/debug/deps/runtime_trust_help-0b12041ae517b18b)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/rust_discipline.rs (/home/root/kernel109-bindings.zeirdxGF/target/debug/deps/rust_discipline-f82a069e0f5ef96a)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/rust_sdk_e2e.rs (/home/root/kernel109-bindings.zeirdxGF/target/debug/deps/rust_sdk_e2e-f3deddf79c5e7015)
+test result: ok. 9 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 7.42s
+     Running tests/sdk_e2e.rs (/home/root/kernel109-bindings.zeirdxGF/target/debug/deps/sdk_e2e-624d9bdb84f693b7)
+test result: ok. 2 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 7.71s
+     Running tests/transport.rs (/home/root/kernel109-bindings.zeirdxGF/target/debug/deps/transport-ba1f8314ab84a30a)
+test result: ok. 8 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 22.14s
+     Running tests/unit.rs (/home/root/kernel109-bindings.zeirdxGF/target/debug/deps/unit-daae6bab903585e1)
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.11s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

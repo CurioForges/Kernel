@@ -1,6 +1,6 @@
 # Issue #109: generated native binding implementation and pre-C4 acceptance
 
-Status: implementation and local pre-baseline acceptance, draft PR #111. Do not treat this as the final release or merge approval. Issue #97 must be merged first; regenerate from the resulting native ABI, re-run the actual checks and review the final diff. No business repository was migrated.
+Historical stage: implementation and local pre-C4 acceptance, draft PR #111. **[Final C4-aligned dual-native acceptance](c4-final/README.md)** supersedes this stage's outstanding rebase requirement. Do not treat this as the final release or merge approval. Issue #97 must be merged first; regenerate from the resulting native ABI, re-run the actual checks and review the final diff. No business repository was migrated.
 
 ## Source and architecture
 
