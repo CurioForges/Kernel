@@ -48,6 +48,7 @@ async function exercise(s,msg){
   }
   if(!snapshot)throw Error("missing snapshot");
   if(msg.result_mode==="stream")take(await api.emitAsync(s,7));
+  if(msg.message_type==="Plain")take(await api.logAsync(s,"info","plain",null));
   return api.reply(await api.requestAsync(s,"order.echo","echo",null,null));
 }
 (async()=>{

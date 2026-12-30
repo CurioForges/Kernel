@@ -1,4 +1,4 @@
-use crate::services::logs::causal::{self, Capture, Node, Parent};
+use crate::services::logs::causal::{Node, Parent};
 use crate::diag::process_diagnostics::ProcessDiagnostics;
 use crate::core::packet::{Payload, Request};
 mod sessions;
@@ -148,8 +148,6 @@ impl KernelRouter {
         logger: Arc<KernelLogHub>,
         objects: Arc<Mutex<ObjectHub>>,
     ) -> Self {
-        logger.start_causal_worker();
-        logger.handoff(ledger.take_recovery_facts());
         ledger.set_logger(&logger);
         let domains = Arc::new(RwLock::new(HashMap::<String, DomainEntry>::new()));
         let log_subscribers =
@@ -297,7 +295,6 @@ impl KernelRouter {
     }
 
     fn attach_domain_pipe_inner(&self, domain_id: &str, pipe_tx: PipeSender) -> u64 {
-        let _capture = Capture::start(&self.logger);
         let gate = self.domain_gate(domain_id);
         let _domain_guard = gate.lock();
 
@@ -406,7 +403,6 @@ impl KernelRouter {
 
     /// Atomically commits candidate instance, moving old instance into draining, and updating routes.
     pub fn commit_candidate(&self, domain_id: &str, candidate_instance_id: u64) -> bool {
-        let _capture = Capture::start(&self.logger);
         let gate = self.domain_gate(domain_id);
         let _domain_guard = gate.lock();
         let committed = self.with_candidate_association_snapshot(domain_id, candidate_instance_id, |snapshot| {
@@ -429,7 +425,6 @@ impl KernelRouter {
         domain_id: &str,
         candidate_instance_id: u64,
     ) -> Option<Arc<PreparedAssociationDeclaration>> {
-        let _capture = Capture::start(&self.logger);
         let gate = self.domain_gate(domain_id);
         let _domain_guard = gate.lock();
         let (declaration, observation, invalidated) =
@@ -590,7 +585,6 @@ impl KernelRouter {
     }
 
     pub(crate) fn finish_cutover_sessions(&self, cutover: CutoverSessions<'_>) {
-        let _capture = Capture::start(&self.logger);
         self.cancel_sessions_deliveries(&cutover.invalidated, "generation_replaced");
         drop(cutover);
     }
@@ -665,7 +659,6 @@ impl KernelRouter {
 
     /// Aborts a candidate instance without altering the active routes.
     pub fn abort_candidate(&self, domain: &str, generation: u64) -> bool {
-        let _capture = Capture::start(&self.logger);
         let gate = self.domain_gate(domain);
         let _domain_guard = gate.lock();
         let associations = self.association_generation_gate(domain);
@@ -696,7 +689,6 @@ impl KernelRouter {
 
     /// Removes an old instance from draining once all in-flight messages have been reaped.
     pub fn cleanup_draining_instance(&self, domain_id: &str, instance_id: u64) {
-        let _capture = Capture::start(&self.logger);
         let gate = self.domain_gate(domain_id);
         let _domain_guard = gate.lock();
         let old = {
@@ -1036,13 +1028,7 @@ impl KernelRouter {
     pub(crate) fn handle_packet_for_instance(
         &self, authenticated_domain: &str, instance_id: u64, frame: DomainToKernelFrame, raw: Option<Payload>,
     ) -> Option<Vec<String>> {
-        let _capture = Capture::start(&self.logger);
-        let gate = self.domain_gate(authenticated_domain);
-        let _domain_guard = gate.lock();
-        if !self.is_valid_instance_for_domain(authenticated_domain, instance_id) {
-            return None;
-        }
-        self.handle_frame_inner(authenticated_domain, instance_id, frame, raw)
+        self.handle_frame_inner(authenticated_domain, Some(instance_id), frame, raw)
     }
 
     /// Processes a structured `DomainToKernelFrame` from `authenticated_domain`.
@@ -1052,23 +1038,22 @@ impl KernelRouter {
         authenticated_domain: &str,
         frame: DomainToKernelFrame,
     ) -> Option<Vec<String>> {
-        let _capture = Capture::start(&self.logger);
-        let gate = self.domain_gate(authenticated_domain);
-        let _domain_guard = gate.lock();
-        let instance = self.domain_instance_id(authenticated_domain).unwrap_or(0);
-        if !self.is_valid_instance_for_domain(authenticated_domain, instance) {
-            return None;
-        }
-        self.handle_frame_inner(authenticated_domain, instance, frame, None)
+        self.handle_frame_inner(authenticated_domain, None, frame, None)
     }
 
     fn handle_frame_inner(
         &self,
         authenticated_domain: &str,
-        instance_id: u64,
+        instance: Option<u64>,
         frame: DomainToKernelFrame,
         raw: Option<Payload>,
     ) -> Option<Vec<String>> {
+        let gate = self.domain_gate(authenticated_domain);
+        let guard = gate.lock();
+        let instance_id = instance.or_else(|| self.domain_instance_id(authenticated_domain)).unwrap_or(0);
+        if !self.is_valid_instance_for_domain(authenticated_domain, instance_id) {
+            return None;
+        }
         match frame {
             DomainToKernelFrame::Ready { .. } => None,
             DomainToKernelFrame::Send(_) if !self.admission_open() => None,
@@ -1108,7 +1093,14 @@ impl KernelRouter {
                 }
                 record.source_instance = Some(instance_id);
                 if let Some(pipe) = self.pipe_for_instance(authenticated_domain, instance_id) {
-                    self.ledger.causal_log(authenticated_domain, instance_id, pipe.channel_id(), &context, record);
+                    let pending = self.ledger.causal_log(
+                        authenticated_domain, instance_id, pipe.channel_id(), &context, record,
+                    );
+                    // The journal may block. Only the validated log and its ancestry escape.
+                    drop(guard);
+                    if let Some((record, period)) = pending {
+                        self.logger.reinject_scoped(record, Some(instance_id), period.as_deref());
+                    }
                 }
                 None
             }
@@ -1192,17 +1184,6 @@ impl KernelRouter {
                     .map(|_| self.ledger.generate_message_id())
                     .collect();
                 for (target, id) in targets.iter().zip(&ids) {
-                    let node = Node {
-                        id: id.clone(), logical: logical.clone(),
-                        source: authenticated_domain.into(), source_generation: Some(instance_id),
-                        target: target.clone(), kernel: self.ledger.instance_id().into(),
-                        parent: Arc::new(Parent::unresolved(&outbound.context)),
-                    };
-                    let mut fact = node.fact("submission_rejected", "kernel", None);
-                    let meta = fact.causal.as_mut().unwrap();
-                    meta["status"] = json!(status);
-                    meta["cause"] = details["error"].clone();
-                    causal::record(fact);
                     let delivery = policy_of(target);
                     self.send_to_instance_inner(
                         authenticated_domain,
@@ -1381,7 +1362,6 @@ impl KernelRouter {
                 &msg.target,
                 stage,
                 None,
-                "kernel",
                 &mut None,
             ) {
                 self.observer.emit(
@@ -1553,7 +1533,6 @@ impl KernelRouter {
                                 &target,
                                 ContractStatus::ExecutionFailed,
                                 Some(json!({"error":"target_output_unavailable","reason":error.0})),
-                                "kernel",
                                 &mut None,
                             )
                         {
@@ -1613,14 +1592,12 @@ impl KernelRouter {
 
     /// Processes an inbound receipt (`Received`, `Started`, `Completed`, `ExecutionFailed`) reported by `reporting_domain`.
     pub fn handle_inbound_receipt(&self, reporting_domain: &str, inbound: InboundReceipt) {
-        let _capture = Capture::start(&self.logger);
         self.handle_inbound_receipt_inner(reporting_domain, None, inbound, None);
     }
 
     pub(crate) fn handle_inbound_receipt_for_instance(
         &self, domain: &str, generation: u64, inbound: InboundReceipt,
     ) -> bool {
-        let _capture = Capture::start(&self.logger);
         let gate = self.domain_gate(domain);
         let _guard = gate.lock();
         self.handle_inbound_receipt_inner(domain, Some(generation), inbound, None)
@@ -1657,7 +1634,7 @@ impl KernelRouter {
         };
         let gate = self.ledger.message_gate(&inbound.message_id);
         let _publication = gate.lock();
-        self.publish_inbound_receipt_locked(reporting_domain, inbound, session.as_mut(), reporting_domain, raw)
+        self.publish_inbound_receipt_locked(reporting_domain, inbound, session.as_mut(), raw)
     }
 
     fn session_fence(&self, message_id: &str) -> Result<Option<LockedSession<'_>>, ()> {
@@ -1688,7 +1665,7 @@ impl KernelRouter {
     }
 
     fn publish_inbound_receipt_locked(
-        &self, reporting_domain: &str, inbound: InboundReceipt, mut session: Option<&mut LockedSession<'_>>, producer: &str,
+        &self, reporting_domain: &str, inbound: InboundReceipt, mut session: Option<&mut LockedSession<'_>>,
         mut raw: Option<Payload>,
     ) -> bool {
         match self.ledger.advance_status_locked(
@@ -1697,7 +1674,6 @@ impl KernelRouter {
             &inbound.target,
             inbound.status,
             inbound.data,
-            producer,
             &mut raw,
         ) {
             ReceiptTransition::Advanced {
@@ -1808,7 +1784,7 @@ impl KernelRouter {
             target: msg.target.clone(),
             status: ContractStatus::Completed,
             data: Some(json!({"closed": closed})),
-        }, None, "kernel", None);
+        }, None, None);
     }
 
     fn reject_session_close(&self, source: &str, seq: u64, msg: &KernelMessage, reason: &str) {
@@ -1993,7 +1969,6 @@ impl KernelRouter {
         expected_instance_id: Option<u64>,
         reason: &str,
     ) -> bool {
-        let _capture = Capture::start(&self.logger);
         let gate = self.domain_gate(domain_id);
         let _domain_guard = gate.lock();
         self.mark_domain_faulted_locked(domain_id, expected_instance_id, reason)
@@ -2030,7 +2005,6 @@ impl KernelRouter {
         generation: Option<u64>,
         reason: &str,
     ) -> bool {
-        let _capture = Capture::start(&self.logger);
         let gate = self.domain_gate(domain_id);
         let _guard = gate.lock();
         self.mark_domain_disconnected_locked(domain_id, generation, reason, DomainStatus::Stopped)
@@ -2039,7 +2013,6 @@ impl KernelRouter {
     /// and observer state snapshots). `next_instance_id` remains globally monotonic so any
     /// future re-attach receives a strictly newer generation.
     pub(crate) fn remove_domain(&self, domain_id: &str) -> bool {
-        let _capture = Capture::start(&self.logger);
         let gate = self.domain_gate(domain_id);
         let _guard = gate.lock();
         let associations = self.association_generation_gate(domain_id);

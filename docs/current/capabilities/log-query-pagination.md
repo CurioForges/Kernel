@@ -41,16 +41,29 @@ Page JSON has a 2 MiB budget including space for metadata. Reaching the byte bud
 
 ## Message and period observations
 
-Pass `message_id` to read the evidence associated with one message.
+Use `message_id` to read the imported logs of one invocation, including its direct periods. Add `period_instance` to select one explicit period. Message submission (including rejection), receipts, handler entry/exit, period management and restart settlement do not emit logs. A silent invocation has no log row. Use receipts for outcomes and the [observer](observation.md) for message activity.
 
-    {"message_id":"MSG_ID","limit":200}
+### What a log records
 
-This view returns persisted observations for the message, including committed stages, actual handler entry and exit, direct periods, and correlated ordinary logs. Supply `period_instance` to select a period within that message. `logical_id`, `source_route`, `producer_route`, `status`, `source_generation`, `producer_generation`, `execution_generation`, `since_ts` and `until_ts` also select causal observations. The ordinary history view continues to include normal logs, including ordinary logs with verified context. It omits the additional structured lifecycle rows unless a causal selector is supplied.
+The authenticated endpoint supplies the domain and generation. The kernel verifies the live handler, channel and active period. It preserves ordinary log content, including repeated identical messages. A scoped log carries the following fields inside `causal`.
 
-To page relationships, use the same handler with `relation` set to `parent`, `children`, `ancestors` or `subtree` and a `message_id` anchor. Each page returns `nodes`, `total`, `has_more`, `next_relation_cursor`, `anchor_missing` and `evidence_incomplete`. Pass `next_relation_cursor` as `relation_cursor` to continue with identical relation and anchor. The cursor fixes an imported row upper bound. Traversal can return an empty page with a continuation when it is moving back up a deep branch. Select each node's `message_id` separately for its detailed timeline. A verified edge can point to a missing parent. An imported `submission_rejected` fact is visible as a known node with its recorded status and cause. Its correlation ID has no accepted parent edge or delivery stages. The relation “root” is evidence from an explicit unscoped sender, while “unverified” includes absent SDK metadata and expired scope.
+| Fields | Meaning |
+| --- | --- |
+| `message_id`, `logical_id`, `target`, `producer_route`, generations and `attempt` | Invocation and producer context |
+| `attribution`, `source_message_id`, `source_route`, `source_period_instance` | Direct submission context. An explicit root has attribution `root`. Absent or expired evidence can be `unverified`. |
+| `period_id` | Handler message ID or that ID followed by `/` and the explicit period instance. Period names can repeat. |
+| `parent_period_id` | Nearest ancestor with a successful journal append at this output, or null for a log root. Can differ from the direct sender. |
+| `event_id`, `sequence`, `kernel_instance` | Output identity and ordering within a kernel instance |
+| `group_id`, `parent_group_id` | First event ID of this period under the current parent group, and the selected ancestor's group ID or null |
 
-Stable row IDs control history paging. The causal object also contains the internal observation sequence and event ID for ordering facts from one kernel instance, plus their observed timestamps. Outbox Sent, application handler entry and an actual terminal receipt are separate facts. A terminal receipt can precede the exit of an already running handler or the completion of its already accepted child. A new kernel instance reports old period starts without closing evidence in `period_ends_unknown`. The old scope has no inferred execution outcome or exact end time.
+The independent journal serializes parent selection and publication. Only a successful append makes a period eligible. Progress, console-only records and failed appends do not qualify. An accepted child retains lightweight ancestry even if the caller exits. The last dependent release frees it. Real-time subscribers receive the accepted metadata. A failure reported by `records_missed` can leave a gap.
 
-The persistence boundary is the independent journal commit. The Logger refreshes an estimate of available memory on its acceptance worker during use and after pressure. The non-waiting causal handoff accounts for its pending records against that capacity. Windows uses physical, process commit and virtual address headroom. Linux uses `/proc/meminfo` `MemAvailable`, finite process address-space limits, and readable hard memory limits on the conventional cgroup v2 mount. macOS uses Mach free pages. These snapshots can change between samples and do not reserve memory for the application. On Linux, cgroup v1 and remapped cgroup mounts are outside the cgroup estimate.
+For example, in A → B → C → D, if only A and D log, D records A as parent and C as direct sender. If B logs later, the next D output records B. Repeated D outputs under the same parent group share one relation node. The previous group remains attached to A. No historical row is rewritten.
 
-Insufficient sampled headroom or a Logger facility failure can leave gaps before the journal accepts a record. The Logger reports known misses through `records_missed` and reports the cause independently of the journal. A process exit can also leave logs that were never durably accepted. Business results continue to come from their regular receipts. A completed page describes the imported evidence available within its cursor bound.
+### Reading relations
+
+Supply `relation` as `parent`, `children`, `ancestors` or `subtree`. Anchor the handler period with `message_id` or a direct period with both `message_id` and `period_instance`. A handler can be silent even when its explicit period logs. Use the message history to discover those instances.
+
+Each node represents the earliest retained log of a group. The query follows the group recorded at output, so a period with multiple groups can yield multiple parent paths. The response includes `nodes`, `total`, `has_more`, `next_relation_cursor`, `anchor_missing` and `evidence_incomplete`. Continue with the same anchor and relation and pass the returned cursor as `relation_cursor`. The cursor fixes the imported upper row bound. Traversal can return an empty continuation page while moving back up a deep branch.
+
+A missing anchor means there is no retained group for that period. When a referenced group is missing, the query reports missing evidence and preserves the recorded parent identity. A null parent alone is a normal log root. No lifecycle receipt is required for completeness. Old records remain available through history filters, including `status`, `execution_generation` and legacy `period_ends_unknown` evidence. Historical records without group identities do not create inferred relations. Start a fresh relation query after upgrading.

@@ -81,6 +81,8 @@ def exercise(scope, data):
                 if take(lib.atelier_wait_cancelled(scope))["error"] == "stream_cancelled":
                     cancelled.set()
                 raise
+        if msg["message_type"] == "Plain":
+            take(lib.atelier_log(scope, b"info", b"plain", None))
         return lib.atelier_request(scope, b"order.echo", b"echo", None, None)
     except Exception as e:
         return lib.atelier_fail(encode(str(e)))
@@ -137,17 +139,20 @@ def check(scope, data):
             assert {"purpose","params_schema","data_schema","result_schema","example"} <= message.keys()
         assert [{k:v for k,v in row.items() if k!="method"} for row in rows] == take(
             lib.atelier_registry(scope,b"QueryHandlers",b'{"params":{"scope":"builtin"}}'))["handlers"]
+        take(lib.atelier_log(scope, b"info", b"check", None))
         plain = request(b"Plain")
         child = plain["data"]
         assert child["data"]["echo_from"] == "order.echo", child
         deadline = time.monotonic() + 5
         while True:
             parents = take(lib.atelier_logger(scope,b"QueryLogs",encode({"params":{
-                "message_id":child["message_id"],"relation":"ancestors","limit":1}})))
+                "message_id":plain["message_id"],"relation":"ancestors","limit":1}})))
             if parents["nodes"] or time.monotonic() >= deadline:
                 break
             time.sleep(.02)
-        assert parents["nodes"] and parents["nodes"][0]["message_id"] == plain["message_id"], parents
+        assert parents["nodes"] and parents["nodes"][0]["message_id"] == json.loads(data)["message_id"], parents
+        silent = take(lib.atelier_logger(scope,b"QueryLogs",encode({"params":{"message_id":child["message_id"]}})))
+        assert silent["logs"] == [], silent
         assert request(b"Flow",chunk=consume)["data"]["status"] == "completed"
         sid = request(b"Open", {"operation":"open"})["data"]["session_id"]
         assert request(b"SessionFlow", {"operation":"call","session_id":sid}, consume)["data"]["status"] == "completed"

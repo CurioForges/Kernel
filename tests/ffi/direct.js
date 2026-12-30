@@ -13,6 +13,7 @@ function take(pointer) {
   } finally { free(pointer); }
 }
 const request = lib.func("void *atelier_request(uint64_t,const char *,const char *,const char *,Action *)");
+const log = lib.func("void *atelier_log(uint64_t,const char *,const char *,const char *)");
 const emit = lib.func("void *atelier_emit(uint64_t,const char *)");
 const describe = lib.func("void *atelier_describe(uint64_t)");
 const fail = lib.func("void *atelier_fail(const char *)");
@@ -43,6 +44,7 @@ const exercise = retain((scope,json) => {
     if (msg.message_type === "Finish") return shutdown(scope);
     if (!snapshot) throw Error("missing event");
     if (msg.result_mode === "stream") take(emit(scope,"7"));
+    if (msg.message_type === "Plain") take(log(scope,"info","plain",null));
     return request(scope,"order.echo","echo",null,null);
   } catch (e) { return fail(JSON.stringify(String(e))); }
 });

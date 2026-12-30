@@ -21,6 +21,7 @@ unsafe extern "C" {
         chunk: Option<Callback>,
     ) -> Output;
     fn atelier_describe(s: u64) -> Output;
+    fn atelier_log(s: u64, level: Input, message: Input, fields: Input) -> Output;
     fn atelier_emit(s: u64, value: Input) -> Output;
     fn atelier_fail(value: Input) -> Output;
     fn atelier_registry(s: u64, operation: Input, input: Input) -> Output;
@@ -85,6 +86,9 @@ unsafe extern "C" fn exercise(s: u64, input: Input) -> Output {
     }
     if msg.contains("\"result_mode\":\"stream\"") {
         check(atelier_emit(s, c"7".as_ptr()));
+    }
+    if msg.contains("\"message_type\":\"Plain\"") {
+        check(atelier_log(s, c"info".as_ptr(), c"plain".as_ptr(), null()));
     }
     atelier_request(s, c"order.echo".as_ptr(), c"echo".as_ptr(), null(), None)
 }

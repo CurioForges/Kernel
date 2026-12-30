@@ -6,7 +6,7 @@ mod causal;
 mod persistence;
 use super::database::{DatabaseOwner, acquire_database_owner};
 use persistence::{Persistence, Write};
-use crate::services::logs::causal::{Node, Parent};
+use crate::services::logs::causal::Node;
 
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::path::Path;
@@ -206,7 +206,6 @@ pub struct KernelLedger {
     logger: OnceLock<Weak<KernelLogHub>>,
     bindings: Mutex<HashMap<String, Binding>>,
     scopes: Mutex<HashMap<String, causal::HandlerScope>>,
-    recovery_facts: Mutex<Vec<crate::core::protocol::LogRecord>>,
     persistence: Persistence,
     pub(crate) db_conn: Option<Arc<Mutex<Connection>>>,
     gates: Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
@@ -329,7 +328,6 @@ impl KernelLedger {
         // 启动恢复（旧出口 5 坍缩为一个事务）：活消息按终态/非终态收敛进 audit，messages 清空。
         // "留日志不留状态"——历史终态结果保留于 audit，非终态明确终结为 ExecutionFailed。
         let kernel_instance = uuid::Uuid::new_v4().simple().to_string();
-        let mut recovery_facts = Vec::new();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         {
             let mut stmt = tx.prepare(
@@ -347,13 +345,6 @@ impl KernelLedger {
                         "execution_outcome": "unknown",
                         "reason": "previous process generation disconnected; no automatic replay"
                     }));
-                    let node = Node {
-                        id: rec.message_id.clone(), logical: rec.logical_id.clone(),
-                        source: rec.source_domain.clone(), source_generation: None,
-                        target: rec.target.clone(), kernel: kernel_instance.clone(),
-                        parent: Arc::new(Parent::unresolved(&Value::Null)),
-                    };
-                    recovery_facts.push(Self::transition_fact(&node, &rec, "kernel", None));
                 }
                 tx.execute("DELETE FROM messages WHERE message_id=?1", [&rec.message_id])?;
                 insert_audit_tx(&tx, &rec, None)?;
@@ -362,11 +353,6 @@ impl KernelLedger {
         // These deliveries belong to disconnected generations, including historical orphans.
         tx.execute("DELETE FROM kernel_outbox WHERE delivery_id IS NOT NULL", [])?;
         tx.commit()?;
-        let observed_at = crate::core::protocol::now_secs_f64();
-        for record in &mut recovery_facts {
-            record.ts = observed_at;
-        }
-
         let db_conn = Arc::new(Mutex::new(db));
         let owner = prepared.map(|(_, owner)| Arc::new(owner));
         let persistence = Persistence::start(db_conn.clone(), owner.clone())?;
@@ -377,7 +363,6 @@ impl KernelLedger {
             logger: OnceLock::new(),
             bindings: Mutex::new(HashMap::new()),
             scopes: Mutex::new(HashMap::new()),
-            recovery_facts: Mutex::new(recovery_facts),
             persistence,
             db_conn: Some(db_conn),
             gates: Mutex::new(HashMap::new()),
@@ -390,10 +375,6 @@ impl KernelLedger {
 
     pub(crate) fn finish_persistence(&self) {
         self.persistence.finish();
-    }
-
-    pub(crate) fn take_recovery_facts(&self) -> Vec<crate::core::protocol::LogRecord> {
-        std::mem::take(&mut *self.recovery_facts.lock())
     }
 
     pub(crate) fn set_logger(&self, logger: &Arc<KernelLogHub>) {
@@ -680,7 +661,7 @@ impl KernelLedger {
             (binding.target_instance, binding.channel_seq, binding.stream.is_some(), binding.session.is_some())
         };
         let record = message_metadata(self.state.lock().nucleus.get(id)?);
-        let terminal = self.commit_advance(id, &record, ContractStatus::ExecutionFailed, Some(data), "kernel", &mut None);
+        let terminal = self.commit_advance(id, &record, ContractStatus::ExecutionFailed, Some(data), &mut None);
         Some(CancelledDelivery {
             source: terminal.source_domain.clone(),
             receipt: terminal.to_receipt(),
@@ -847,12 +828,10 @@ impl KernelLedger {
                     self.set_persistence_failed(id);
                     let failed = Self::failure(&r, e);
                     self.finish_submission_child(&failed);
-                    self.capture_transition(&failed, "kernel");
                     return (failed, false);
                 }
             }
             self.finish_submission_child(&r);
-            self.capture_transition(&r, "kernel");
             self.maybe_retire_binding(id);
             return (r, true);
         }
@@ -873,7 +852,6 @@ impl KernelLedger {
                 return (self.mark_unpersisted_failure(&r, e), false);
             }
         }
-        self.capture_transition(&r, "kernel");
         (r, true)
     }
 
@@ -958,7 +936,7 @@ impl KernelLedger {
         let gate = self.message_gate(id);
         let _mutation = gate.lock();
         let mut inherited = None;
-        let mut transition = self.advance_status_locked(domain, id, target, status, data, domain, &mut inherited);
+        let mut transition = self.advance_status_locked(domain, id, target, status, data, &mut inherited);
         if let (ReceiptTransition::Advanced { receipt, .. }, Some(body)) = (&mut transition, inherited) {
             receipt.data = serde_json::from_str(&body).expect("live JSON");
         }
@@ -972,7 +950,6 @@ impl KernelLedger {
         target: &str,
         status: ContractStatus,
         data: Option<Value>,
-        producer: &str,
         raw: &mut Option<Payload>,
     ) -> ReceiptTransition {
         let live = self.state.lock().nucleus.get(id).cloned();
@@ -1030,14 +1007,13 @@ impl KernelLedger {
         } else {
             (status, data)
         };
-        let producer = if reported_status == status { producer } else { "kernel" };
         if data.is_none() {
             // Absent data (including JSON null on intermediate receipts) retains the live value.
             *raw = live.and_then(|message| message.data);
         } else if reported_status != status {
             *raw = None;
         }
-        let r = self.commit_advance(id, &old, status, data, producer, raw);
+        let r = self.commit_advance(id, &old, status, data, raw);
         ReceiptTransition::Advanced {
             source_domain: r.source_domain.clone(),
             receipt: r.to_receipt(),
@@ -1051,7 +1027,6 @@ impl KernelLedger {
         old: &DeliveryRecord,
         status: ContractStatus,
         data: Option<Value>,
-        producer: &str,
         raw: &mut Option<Payload>,
     ) -> DeliveryRecord {
         let mut r = old.clone();
@@ -1079,7 +1054,6 @@ impl KernelLedger {
             raw.clone().or_else(|| r.data.as_ref().map(live_data))
         };
         self.state.lock().nucleus.advance_message(id, r.status, live);
-        self.capture_transition(&r, producer);
         if r.status.is_terminal() {
             self.finish_submission_child(&r);
             // 终态已提交：写入时就地打标记，代际退役时零回查（历史在盘上，不该为清理去翻它）。
@@ -1094,6 +1068,7 @@ impl KernelLedger {
     fn mark_binding_terminal(&self, id: &str) {
         if let Some(b) = self.bindings.lock().get_mut(id) {
             b.terminal = true;
+            b.node = None;
             b.contract = None;
             b.stream = None;
             b.session = None;
@@ -1262,7 +1237,7 @@ impl KernelLedger {
                 "reason": reason,
                 "execution_outcome": "unknown"
             }));
-            let r = self.commit_advance(&id, &old, ContractStatus::ExecutionFailed, data, "kernel", &mut None);
+            let r = self.commit_advance(&id, &old, ContractStatus::ExecutionFailed, data, &mut None);
             notifications.push((r.source_domain.clone(), r.to_receipt()));
         }
         notifications
@@ -1335,6 +1310,7 @@ impl KernelLedger {
     fn set_persistence_failed(&self, id: &str) {
         if let Some(b) = self.bindings.lock().get_mut(id) {
             b.persistence_failed = true;
+            b.node = None;
             b.stream = None;
             b.session = None;
         }
@@ -1347,7 +1323,6 @@ impl KernelLedger {
         // 但仍须可读，否则来源域连这次失败都无法重放。
         self.state.lock().nucleus.mark_live_failure(&r.message_id, failed.data.as_ref().map(live_data));
         self.finish_submission_child(&failed);
-        self.capture_transition(&failed, "kernel");
         failed
     }
 

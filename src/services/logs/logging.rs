@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+use super::causal::Period;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use parking_lot::Mutex;
 use rusqlite::Connection;
@@ -270,11 +271,15 @@ impl LogStore {
 
     /// Accept a persistent record only after committing it to the independent disk journal.
     /// Ephemeral and console-only records preserve their original no-persistence contract.
-    pub fn emit(&self, record: LogRecord) -> Result<(), StorageError> {
+    pub fn emit(&self, mut record: LogRecord) -> Result<(), StorageError> {
+        self.emit_scoped(&mut record, None)
+    }
+
+    fn emit_scoped(&self, record: &mut LogRecord, period: Option<&Period>) -> Result<(), StorageError> {
         if record.console_only || record.ephemeral {
             return Ok(());
         }
-        if let Err(error) = self.spool.append(&record) {
+        if let Err(error) = self.spool.append(record, period) {
             self.spool.append_failed(&error);
             return Err(error);
         }
@@ -598,14 +603,7 @@ impl Drop for LogStore {
 pub struct KernelLogHub {
     store: Mutex<Option<Arc<LogStore>>>,
     path: Option<std::path::PathBuf>,
-    handoff: OnceLock<mpsc::Sender<super::causal::Work>>,
-    acceptance_worker: Mutex<Option<thread::JoinHandle<()>>>,
-    pending_bytes: AtomicUsize,
-    // Zero means the resource probe is unavailable. Other values encode bytes plus one.
-    memory_limit: AtomicUsize,
     missed: AtomicU64,
-    handoff_error: AtomicU8,
-    finishing: AtomicBool,
     failure: Mutex<Option<String>>,
     subscribers: Mutex<Vec<mpsc::Sender<LogRecord>>>,
     recent_logs: Mutex<Vec<LogRecord>>,
@@ -650,13 +648,7 @@ impl KernelLogHub {
         Ok(Self {
             store: Mutex::new(store),
             path: db_path.map(Path::to_owned),
-            handoff: OnceLock::new(),
-            acceptance_worker: Mutex::new(None),
-            pending_bytes: AtomicUsize::new(0),
-            memory_limit: AtomicUsize::new(0),
             missed: AtomicU64::new(0),
-            handoff_error: AtomicU8::new(0),
-            finishing: AtomicBool::new(false),
             failure: Mutex::new(failure),
             subscribers: Mutex::new(Vec::new()),
             recent_logs: Mutex::new(Vec::new()),
@@ -683,192 +675,6 @@ impl KernelLogHub {
             eprintln!("kernel log persistence initialization recovered");
         }
         Ok(store)
-    }
-
-    pub(crate) fn start_causal_worker(self: &Arc<Self>) {
-        self.start_causal_worker_with_probe(super::memory::available);
-    }
-
-    fn start_causal_worker_with_probe(
-        self: &Arc<Self>,
-        mut available: impl FnMut() -> Option<usize> + Send + 'static,
-    ) {
-        use super::causal::Work;
-
-        if self.handoff.get().is_some() {
-            return;
-        }
-        // Read the first sample before publishing the sender, including for recovery facts.
-        self.sample_memory_limit(&mut available);
-        const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
-        let weak = Arc::downgrade(self);
-        let (sender, receiver) = mpsc::channel();
-        match thread::Builder::new().name("hub-logstore-accept".into()).spawn(move || {
-            let mut failed_during_shutdown = false;
-            let mut deferred = None;
-            let mut refresh_after_pressure = false;
-            let mut next_sample = Instant::now() + SAMPLE_INTERVAL;
-            loop {
-                let work = if let Some(work) = deferred.take() {
-                    Some(work)
-                } else if refresh_after_pressure {
-                    match receiver.recv_timeout(next_sample.saturating_duration_since(Instant::now())) {
-                        Ok(work) => Some(work),
-                        Err(mpsc::RecvTimeoutError::Timeout) => None,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    }
-                } else {
-                    match receiver.recv() {
-                        Ok(work) => Some(work),
-                        Err(_) => break,
-                    }
-                };
-                let Some(hub) = weak.upgrade() else { break };
-                refresh_after_pressure |= matches!(work, Some(Work::MemoryPressure));
-                if (refresh_after_pressure || matches!(work, Some(Work::Records(..))))
-                    && Instant::now() >= next_sample
-                {
-                    if refresh_after_pressure {
-                        let failure = hub.handoff_error.swap(0, Ordering::Relaxed);
-                        if let Some(reason) = Self::handoff_failure(failure) {
-                            eprintln!("kernel log persistence: {reason}; records missed: {}", hub.missed());
-                        }
-                        refresh_after_pressure = false;
-                    }
-                    hub.sample_memory_limit(&mut available);
-                    next_sample = Instant::now() + SAMPLE_INTERVAL;
-                }
-                match work {
-                    Some(Work::Records(mut records, mut bytes)) => {
-                        // Coalesce small handoffs on this consumer only. Waking the
-                        // importer for each fact competes with durable delivery writes.
-                        let deadline = std::time::Instant::now() + Duration::from_millis(75);
-                        while bytes < super::log_spool::BATCH_BYTES && !failed_during_shutdown {
-                            match receiver.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
-                                Ok(super::causal::Work::Records(next, next_bytes))
-                                    if next_bytes <= super::log_spool::BATCH_BYTES - bytes =>
-                                {
-                                    records.extend(next);
-                                    bytes += next_bytes;
-                                }
-                                Ok(next) => {
-                                    deferred = Some(next);
-                                    break;
-                                }
-                                Err(_) => break,
-                            }
-                        }
-                        if failed_during_shutdown {
-                            hub.missed.fetch_add(records.len() as u64, Ordering::Relaxed);
-                        } else if !hub.accept_observations(records) {
-                            failed_during_shutdown = hub.finishing.load(Ordering::Acquire);
-                        }
-                        hub.pending_bytes.fetch_sub(bytes, Ordering::Relaxed);
-                    }
-                    Some(Work::Barrier(done)) => { let _ = done.send(()); }
-                    Some(Work::Stop) => {
-                        if let Some(reason) = Self::handoff_failure(hub.handoff_error.load(Ordering::Relaxed)) {
-                            eprintln!("kernel log persistence: {reason}; records missed: {}", hub.missed());
-                        }
-                        break;
-                    }
-                    Some(Work::MemoryPressure) | None => {}
-                }
-            }
-        }) {
-            Ok(worker) => {
-                let _ = self.handoff.set(sender);
-                *self.acceptance_worker.lock() = Some(worker);
-            }
-            Err(error) => self.report_missed(0, format!("log acceptance worker: {error}")),
-        }
-    }
-
-    fn sample_memory_limit(&self, available: &mut impl FnMut() -> Option<usize>) {
-        // Pending records were already allocated before this snapshot. Charge newly
-        // admitted bytes against the sampled additional headroom, without double counting.
-        let pending = self.pending_bytes.load(Ordering::Relaxed);
-        let limit = available().map_or(0, |bytes| pending.saturating_add(bytes).saturating_add(1));
-        self.memory_limit.store(limit, Ordering::Release);
-    }
-
-    pub(crate) fn finish_acceptance(&self) {
-        self.finishing.store(true, Ordering::Release);
-        let worker = self.acceptance_worker.lock().take();
-        if let Some(worker) = worker {
-            if let Some(sender) = self.handoff.get() {
-                let _ = sender.send(super::causal::Work::Stop);
-            }
-            let _ = worker.join();
-        }
-    }
-
-    fn accept_observations(&self, records: Vec<LogRecord>) -> bool {
-        let result = self.recover_store().and_then(|store| {
-            store.spool.append_batch(&records)?;
-            let _ = store.tx.try_send(());
-            Ok(())
-        });
-        if let Err(error) = result {
-            self.report_missed(records.len() as u64, error.to_string());
-            return false;
-        }
-        if self.failure.lock().take().is_some() {
-            eprintln!("kernel log persistence recovered; records missed: {}", self.missed());
-        }
-        for record in records {
-            self.broadcast(record);
-        }
-        true
-    }
-
-    pub(crate) fn handoff(&self, records: Vec<LogRecord>) {
-        if records.is_empty() {
-            return;
-        }
-        // Count owned bytes, including JSON allocation overhead, independently of record count.
-        let bytes = records.iter().map(super::causal::allocated_bytes).sum::<usize>();
-        let count = records.len() as u64;
-        let Some(sender) = self.handoff.get() else {
-            self.flag_handoff_unavailable(count);
-            return;
-        };
-        let mut reason = 2;
-        let reserved = self.pending_bytes.try_update(Ordering::Relaxed, Ordering::Relaxed, |pending| {
-            let Some(limit) = self.memory_limit.load(Ordering::Acquire).checked_sub(1) else {
-                reason = 3;
-                return None;
-            };
-            pending.checked_add(bytes).filter(|&total| total <= limit)
-        });
-        if reserved.is_err() {
-            self.missed.fetch_add(count, Ordering::Relaxed);
-            // Coalesce wakeups while the existing worker is writing or awaiting a new sample.
-            if self.handoff_error.compare_exchange(0, reason, Ordering::Relaxed, Ordering::Relaxed).is_ok()
-                && sender.send(super::causal::Work::MemoryPressure).is_err()
-            {
-                self.handoff_error.store(1, Ordering::Relaxed);
-            }
-            return;
-        }
-        if sender.send(super::causal::Work::Records(records, bytes)).is_err() {
-            self.pending_bytes.fetch_sub(bytes, Ordering::Relaxed);
-            self.flag_handoff_unavailable(count);
-        }
-    }
-
-    fn flag_handoff_unavailable(&self, count: u64) {
-        self.missed.fetch_add(count, Ordering::Relaxed);
-        self.handoff_error.store(1, Ordering::Relaxed);
-    }
-
-    fn handoff_failure(reason: u8) -> Option<&'static str> {
-        match reason {
-            1 => Some("log acceptance worker unavailable"),
-            2 => Some("log acceptance exceeds sampled memory headroom"),
-            3 => Some("log acceptance memory headroom unavailable"),
-            _ => None,
-        }
     }
 
     pub(crate) fn record_worker_failure(&self, error: String) {
@@ -907,7 +713,11 @@ impl KernelLogHub {
     }
 
     /// Reinject a record with the owning process generation, used for crash/restart cleanup.
-    pub fn reinject_from(&self, mut record: LogRecord, source_instance: Option<u64>) {
+    pub fn reinject_from(&self, record: LogRecord, source_instance: Option<u64>) {
+        self.reinject_scoped(record, source_instance, None);
+    }
+
+    pub(crate) fn reinject_scoped(&self, mut record: LogRecord, source_instance: Option<u64>, period: Option<&Period>) {
         record.source_instance = source_instance;
         // level 的规范形式是大写（与内核自身日志、查询筛选、控制台着色一致）。
         record.level = normalize_level(&record.level);
@@ -959,7 +769,7 @@ impl KernelLogHub {
         }
 
         // 3. Accept into the durable journal before announcing a persistent live record.
-        if let Err(error) = self.recover_store().and_then(|store| store.emit(record.clone())) {
+        if let Err(error) = self.recover_store().and_then(|store| store.emit_scoped(&mut record, period)) {
             self.report_missed(1, error.to_string());
             return;
         }
@@ -1011,20 +821,12 @@ impl KernelLogHub {
     /// Infrastructure health and any outstanding admission diagnostic.
     pub fn persistence_error(&self) -> Option<String> {
         let failure = self.failure.lock().clone();
-        failure.or_else(|| Self::handoff_failure(self.handoff_error.load(Ordering::Relaxed)).map(str::to_owned))
+        failure
             .or_else(|| self.store.lock().as_ref().and_then(|store| store.persistence_error()))
     }
 
     pub(crate) fn flush(&self, timeout: Duration) -> Result<(), StorageError> {
-        let started = std::time::Instant::now();
-        if let Some(sender) = self.handoff.get() {
-            let (done, wait) = mpsc::channel();
-            sender.send(super::causal::Work::Barrier(done)).map_err(|error| {
-                StorageError::LogPersistence(error.to_string())
-            })?;
-            wait.recv_timeout(timeout).map_err(|error| StorageError::LogPersistence(error.to_string()))?;
-        }
-        self.store()?.flush(timeout.saturating_sub(started.elapsed()))
+        self.store()?.flush(timeout)
     }
 
     /// Queries persisted logs from SQLite `hub_logs`.
@@ -1066,6 +868,13 @@ impl KernelLogHub {
     pub(crate) fn unknown_period_ends(
         &self, page: &LogPage, kernel_instance: &str,
     ) -> Result<Vec<serde_json::Value>, StorageError> {
+        // Only pre-migration history can contain period management records.
+        let mut starts = page.logs.iter().filter_map(|r| r.causal.as_ref())
+            .filter(|fact| fact["event"] == "period_start" && fact["kernel_instance"] != kernel_instance)
+            .peekable();
+        if starts.peek().is_none() {
+            return Ok(Vec::new());
+        }
         let store = self.store()?;
         let _in_memory = store.query_gate.as_ref().map(|gate| gate.lock());
         let db = store.query_conn.lock();
@@ -1076,9 +885,8 @@ impl KernelLogHub {
              AND json_extract(causal,'$.event') IN ('period_finish','period_interrupted'))",
         )?;
         let mut unknown = Vec::new();
-        for fact in page.logs.iter().filter_map(|record| record.causal.as_ref()) {
-            if fact["event"] == "period_start" && fact["kernel_instance"] != kernel_instance
-                && let (Some(message), Some(period)) = (fact["message_id"].as_str(), fact["period_instance"].as_i64())
+        for fact in starts {
+            if let (Some(message), Some(period)) = (fact["message_id"].as_str(), fact["period_instance"].as_i64())
                 && !ends.query_row(rusqlite::params![message, period], |row| row.get::<_, bool>(0))?
             {
                 unknown.push(serde_json::json!({

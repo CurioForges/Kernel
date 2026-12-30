@@ -145,6 +145,9 @@ func exercise(s uint64, data json.RawMessage) (*a.Owned, error) {
 	if msg["result_mode"] == "stream" {
 		take(a.Emit(s, 7))
 	}
+	if msg["message_type"] == "Plain" {
+		take(a.Log(s, "info", "plain", nil))
+	}
 	return a.Reply(a.Request(s, "order.echo", "echo", nil, nil))
 }
 func main() {

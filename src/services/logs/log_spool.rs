@@ -121,29 +121,16 @@ impl LogSpool {
             append_failure: Mutex::new(None),
         }))
     }
-    pub fn append(&self, record: &LogRecord) -> Result<(), StorageError> {
-        let text = serde_json::to_string(record)?;
+    pub fn append(
+        &self, record: &mut LogRecord, period: Option<&super::causal::Period>,
+    ) -> Result<(), StorageError> {
         let db = self.db.lock();
-        db.execute("INSERT INTO pending_logs(record) VALUES(?1)", [text])?;
-        self.accepted
-            .store(db.last_insert_rowid() as u64, Ordering::Release);
-        Ok(())
-    }
-    pub fn append_batch(&self, records: &[LogRecord]) -> Result<(), StorageError> {
-        if let [record] = records {
-            return self.append(record);
+        let pending = period.map(|p| (p, p.prepare(record.causal.as_mut().unwrap())));
+        db.execute("INSERT INTO pending_logs(record) VALUES(?1)", [serde_json::to_string(record)?])?;
+        if let Some((period, group)) = pending {
+            period.publish(group);
         }
-        let mut db = self.db.lock();
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        {
-            let mut append = tx.prepare_cached("INSERT INTO pending_logs(record) VALUES(?1)")?;
-            for record in records {
-                append.execute([serde_json::to_string(record)?])?;
-            }
-        }
-        let accepted = tx.last_insert_rowid() as u64;
-        tx.commit()?;
-        self.accepted.store(accepted, Ordering::Release);
+        self.accepted.store(db.last_insert_rowid() as u64, Ordering::Release);
         Ok(())
     }
 
@@ -268,7 +255,7 @@ mod tests {
         let spool = LogSpool::open(None, &c, None).unwrap();
         c.execute_batch("CREATE TRIGGER reject_record BEFORE INSERT ON hub_logs WHEN NEW.message='bad' BEGIN SELECT RAISE(FAIL,'injected insert failure'); END;").unwrap();
         for text in ["first", "bad", "last"] {
-            spool.append(&record(text)).unwrap();
+            spool.append(&mut record(text), None).unwrap();
         }
         assert!(spool.import_batch(&mut c).is_err());
         assert_eq!(
@@ -298,7 +285,7 @@ mod tests {
     fn committed_batch_replayed_after_cleanup_failure_is_not_duplicated() {
         let mut c = target();
         let spool = LogSpool::open(None, &c, None).unwrap();
-        spool.append(&record("once")).unwrap();
+        spool.append(&mut record("once"), None).unwrap();
         spool.db.lock().execute_batch("CREATE TRIGGER reject_cleanup BEFORE DELETE ON pending_logs BEGIN SELECT RAISE(FAIL,'injected cleanup failure'); END;").unwrap();
         assert!(spool.import_batch(&mut c).is_err());
         assert_eq!(
@@ -323,7 +310,7 @@ mod tests {
         let c = target();
         let spool = LogSpool::open(None, &c, None).unwrap();
         spool.db.lock().execute_batch("CREATE TRIGGER reject_append BEFORE INSERT ON pending_logs BEGIN SELECT RAISE(FAIL,'injected disk write failure'); END;").unwrap();
-        assert!(spool.append(&record("not accepted")).is_err());
+        assert!(spool.append(&mut record("not accepted"), None).is_err());
         assert_eq!(spool.accepted.load(Ordering::Acquire), 0);
     }
 }

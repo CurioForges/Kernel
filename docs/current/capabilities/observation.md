@@ -22,6 +22,8 @@
 
 ## 二、执行进度：`kernel.logger`
 
+[日志历史和因果关系](log-query-pagination.md#message-and-period-observations)只按实际日志关联周期。消息提交、回执和周期管理不自动产生日志。进度不参与日志父级选择。
+
 进度不另设处理器，复用日志通道，用 `ephemeral` 标记。各语言的日志、活动查询和订阅见公共 API 对照；Rust 使用异步 `log` 上报。
 
 身份是 `(内核绑定的 source_domain, key)`，不同域的同名 `key` 互不干扰。`frac` 是比例，`waiting` 表示排队，`state` 取 `running` / `completed` / `failed` / `cancelled`。终态更新必须复用原 `key`。`done` 只是终止兼容字段，**不能当成功标志**。详见 [进度状态](progress.md)。
