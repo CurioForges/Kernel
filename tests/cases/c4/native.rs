@@ -87,9 +87,11 @@ fn mounted_versions() {
     let foreign = alias.with_file_name("unpublished.bin");
     let created = fs::File::create_new(&foreign);
     eprintln!(
-        "C4 create under foreign projected directory: {:?}",
+        "C4 create under foreign objects directory: {:?}",
         created.as_ref().map(|_| ())
     );
+    #[cfg(windows)]
+    assert!(created.is_err());
     #[cfg(target_os = "linux")]
     if hub.lock().native.as_ref().unwrap().projection.is_none() {
         assert!(created.is_err());
@@ -148,10 +150,9 @@ fn mounted_versions() {
         .join("objects")
         .join("producer/media/movie.bin");
     assert_eq!(fs::read(&alias).unwrap(), b"new-value");
-    assert_eq!(
-        hub.lock().delete("producer", logical),
-        DeleteOutcome::Deleted
-    );
+    fs::remove_file(&alias).unwrap();
+    assert!(!hub.lock().contains("producer", logical));
+    assert!(!Path::new(&new.physical_path).exists());
     assert!(!alias.exists());
 }
 
@@ -376,12 +377,25 @@ fn mounted_tmp() {
     fs::write(v.stage.join(name), b"read again").unwrap();
     let physical = v.backing.join(name);
     let last = || tmp::last_use(&physical.metadata().unwrap()).unwrap();
+    #[cfg(windows)]
+    let events = |idx: usize| windows::TMP_EVENTS[idx].load(std::sync::atomic::Ordering::Relaxed);
     let mut reader = fs::File::open(v.stage.join(name)).unwrap();
     for _ in 0..2 {
         let before = last();
         std::thread::sleep(Duration::from_millis(1100));
         let started = SystemTime::now() - Duration::from_millis(25);
+        #[cfg(windows)]
+        let reads = events(0);
         reader.read_exact(&mut [0u8; 1]).unwrap();
+        #[cfg(windows)]
+        {
+            eprintln!(
+                "WinFsp TMP read callbacks persisted {} -> {}",
+                reads,
+                events(0)
+            );
+            assert!(events(0) > reads);
+        }
         for _ in 0..100 {
             if last() >= started {
                 break;
@@ -393,7 +407,18 @@ fn mounted_tmp() {
     }
     let before = last();
     std::thread::sleep(Duration::from_millis(1100));
+    #[cfg(windows)]
+    let writes = events(1);
     fs::write(v.stage.join(name), b"updated").unwrap();
+    #[cfg(windows)]
+    {
+        eprintln!(
+            "WinFsp TMP write callbacks persisted {} -> {}",
+            writes,
+            events(1)
+        );
+        assert!(events(1) > writes);
+    }
     eprintln!("TMP write {before:?} -> {:?}", last());
     assert!(last() > before);
     let used = last();
@@ -460,4 +485,24 @@ fn collector_recovers_abandoned_tmp_by_last_use() {
     }
     assert!(!stage.join("unused").exists());
     assert!(stage.join("recent").is_file());
+}
+
+#[cfg(windows)]
+#[test]
+fn winfsp_installer_missing_or_changed_is_rejected_before_elevation() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        windows::installer(dir.path()).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    let spec: serde_json::Value =
+        serde_json::from_str(include_str!("../../../ci/winfsp.json")).unwrap();
+    let name = spec["url"].as_str().unwrap().rsplit('/').next().unwrap();
+    fs::write(dir.path().join(name), b"not an installer").unwrap();
+    assert!(
+        windows::installer(dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("does not match")
+    );
 }

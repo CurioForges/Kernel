@@ -74,6 +74,11 @@ jobs:
           set -euo pipefail
           npm install --no-save --ignore-scripts koffi@2.16.4
           cargo build --locked -p atelier-client
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cargo build --locked --bin atelier-kernel
+            python -c "from ci.github_distribution import Path, stage_winfsp; stage_winfsp(Path('target/debug'))"
+            target/debug/atelier-kernel.exe --init "$RUNNER_TEMP/c4-init"
+          fi
           cargo test --locked
           cargo build --locked -p atelier-client --example domain
           cargo test --locked --test rust_sdk_e2e -- --ignored --test-threads=1

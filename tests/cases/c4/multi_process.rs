@@ -55,18 +55,9 @@ async def work(msg):
     with open(alias,"rb") as old:
         assert old.read(1)==b"X"
         with open(path,"wb") as f: f.write(b"replacement")
-        if os.name=="nt":
-            # The CRT reader denies FILE_SHARE_DELETE. The old version must
-            # remain intact and publication must be retryable after close.
-            try: new=await publish()
-            except DomainRequestError as e:
-                assert "os error 32" in str(e.data),e.data
-                assert old.read()==owner.encode()[1:] and os.path.exists(path)
-                old.close()
-                new=await publish()
-        else: new=await publish()
+        new=await publish()
         assert new["owner"]==owner and new["created_at"]==meta["created_at"]
-        if not old.closed: assert old.read()==owner.encode()[1:]
+        assert old.read()==owner.encode()[1:]
         assert subprocess.check_output([sys.executable,"-c","import sys;print(open(sys.argv[1]).read())",new["access_path"]]).strip()==b"replacement"
     assert (await domain.delete_object(name,owner))["deleted"]
     assert not os.path.exists(alias)

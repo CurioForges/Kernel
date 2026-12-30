@@ -145,7 +145,7 @@ impl AtelierKernel {
         let kernel = Self::open_file_components(db_path, project_root.clone(), true)?;
         let mode = std::env::var("ATELIER_C4_MODE").ok();
         let base = std::env::var_os("ATELIER_C4_MOUNT_ROOT");
-        if mode.is_some() || base.is_some() {
+        if cfg!(windows) || mode.is_some() || base.is_some() {
             let mut hub = kernel.object_hub.lock();
             let base = base.map(std::path::PathBuf::from).unwrap_or_else(|| hub.default_mount());
             hub.enable_native(&base, mode.as_deref())?;

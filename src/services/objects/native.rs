@@ -14,10 +14,11 @@ pub(crate) mod tmp;
 mod windows;
 
 pub(crate) struct Root {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     base: PathBuf,
     #[cfg(target_os = "linux")]
     direct: bool,
+    #[cfg(unix)]
     projection: Option<tempfile::TempDir>,
     stages: BTreeMap<(String, u64), PathBuf>,
 }
@@ -32,7 +33,9 @@ pub(crate) struct View {
     activity: Option<linux::Activity>,
     #[cfg(target_os = "linux")]
     mount: Option<fuser::BackgroundSession>,
-    #[cfg(target_os = "linux")]
+    #[cfg(windows)]
+    mount: Option<windows::Mount>,
+    #[cfg(any(target_os = "linux", windows))]
     _point: Option<tempfile::TempDir>,
 }
 
@@ -70,25 +73,32 @@ impl ObjectHub {
                 ));
             }
         };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            if !matches!(mode, None | Some("winfsp")) {
+                return Err(io::Error::other("expected C4 winfsp on Windows"));
+            }
+            windows::check()?;
+        }
+        #[cfg(all(unix, not(target_os = "linux")))]
         let projection = match mode {
             None | Some("links") => true,
-            #[cfg(windows)]
-            Some("ntfs") => true,
             _ => return Err(io::Error::other("unsupported C4 mode")),
         };
         let root = Root {
+            #[cfg(unix)]
             projection: if projection {
                 Some(tempfile::Builder::new().prefix("c4-").tempdir_in(&base)?)
             } else {
                 None
             },
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             base,
             #[cfg(target_os = "linux")]
             direct: mode != Some("ordinary"),
             stages: BTreeMap::new(),
         };
+        #[cfg(unix)]
         if root.projection.is_some() {
             for obj in self.objects.values() {
                 Self::logical_key(&obj.owner, &obj.virtual_path).map_err(io::Error::other)?;
@@ -166,8 +176,9 @@ impl ObjectHub {
         &mut self,
         stage: &Path,
         target: &Path,
-        key: &(String, String),
+        #[cfg_attr(windows, allow(unused_variables))] key: &(String, String),
     ) -> io::Result<()> {
+        #[cfg(unix)]
         let link = if let Some(root) = &self.native {
             root.link(&key.0, &key.1, target)?
         } else {
@@ -177,6 +188,7 @@ impl ObjectHub {
         let moved = windows::replace(stage, target);
         #[cfg(not(windows))]
         let moved = fs::rename(stage, target);
+        #[cfg(unix)]
         if moved.is_err()
             && let Some(link) = link
         {
@@ -186,6 +198,7 @@ impl ObjectHub {
     }
 }
 
+#[cfg(unix)]
 impl Root {
     fn link(&self, owner: &str, path: &str, target: &Path) -> io::Result<Option<PathBuf>> {
         let Some(root) = &self.projection else {
@@ -211,9 +224,6 @@ impl Root {
                 Err(e) => return Err(e),
             }
         }
-        #[cfg(windows)]
-        std::os::windows::fs::symlink_file(target, &link)?;
-        #[cfg(unix)]
         std::os::unix::fs::symlink(target, &link)?;
         Ok(Some(link))
     }
@@ -236,7 +246,10 @@ impl View {
         let mut guard = hub.lock();
         if guard.native.is_none() {
             let base = guard.default_mount();
+            #[cfg(unix)]
             guard.enable_native(&base, Some("links"))?;
+            #[cfg(windows)]
+            guard.enable_native(&base, None)?;
         }
         let root = guard.native.as_ref().unwrap();
         let parent = guard.staging_root.join(owner).join(".atelier-native");
@@ -252,15 +265,23 @@ impl View {
             backing: temp.path().to_owned(),
             #[cfg(target_os = "linux")]
             activity: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             mount: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             _point: None,
         };
+        #[cfg(windows)]
+        {
+            let point = tempfile::Builder::new()
+                .prefix("c4-")
+                .tempdir_in(&root.base)?;
+            drop(guard);
+            view.stage = point.path().join("root");
+            view.mount = Some(windows::mount(hub.clone(), &view.backing, &view.stage)?);
+            view._point = Some(point);
+        }
+        #[cfg(unix)]
         if let Some(dir) = &root.projection {
-            #[cfg(windows)]
-            std::os::windows::fs::symlink_dir(dir.path(), temp.path().join("objects"))?;
-            #[cfg(unix)]
             std::os::unix::fs::symlink(dir.path(), temp.path().join("objects"))?;
             drop(guard);
         } else {
@@ -319,13 +340,78 @@ impl Drop for View {
                 eprintln!("C4 unmount {:?}: {error}", self.stage);
             }
         }
-        let alias = self.backing.join("objects");
-        if alias.is_symlink() {
-            #[cfg(windows)]
-            let _ = fs::remove_dir(alias);
-            #[cfg(unix)]
-            let _ = fs::remove_file(alias);
+        #[cfg(windows)]
+        drop(self.mount.take());
+        #[cfg(unix)]
+        {
+            let alias = self.backing.join("objects");
+            if alias.is_symlink() {
+                let _ = fs::remove_file(alias);
+            }
         }
         let _ = fs::remove_dir(&self.backing);
+    }
+}
+
+// Both native drivers use the same ObjectHub index and virtual directory rules.
+// None denotes a directory. Opening the returned backing under the hub lock
+// pins the version resolved by this lookup.
+#[cfg(any(target_os = "linux", windows))]
+impl ObjectHub {
+    fn published(&self, path: &str) -> io::Result<Option<&Path>> {
+        if path == "objects" {
+            return Ok(None);
+        }
+        let name = path
+            .strip_prefix("objects/")
+            .ok_or(io::ErrorKind::NotFound)?;
+        let (owner, logical) = name.split_once('/').unwrap_or((name, ""));
+        if let Some(id) = self.by_path.get(&(owner.into(), logical.into())) {
+            return Ok(Some(Path::new(&self.objects[id].physical_path)));
+        }
+        let prefix = if logical.is_empty() {
+            String::new()
+        } else {
+            format!("{logical}/")
+        };
+        if self
+            .by_path
+            .range((owner.to_owned(), prefix.clone())..)
+            .next()
+            .is_some_and(|((o, p), _)| o == owner && p.starts_with(&prefix))
+        {
+            return Ok(None);
+        }
+        Err(io::ErrorKind::NotFound.into())
+    }
+
+    fn published_children(&self, dir: &str) -> BTreeMap<String, bool> {
+        let mut items = BTreeMap::new();
+        if dir == "objects" {
+            for (owner, _) in self.by_path.keys() {
+                items.insert(owner.clone(), true);
+            }
+        } else if let Some(name) = dir.strip_prefix("objects/") {
+            let (owner, prefix) = name
+                .split_once('/')
+                .map_or((name, String::new()), |(o, p)| (o, format!("{p}/")));
+            for (o, path) in self
+                .by_path
+                .range((owner.to_owned(), prefix.clone())..)
+                .map(|(k, _)| k)
+            {
+                if o != owner || !path.starts_with(&prefix) {
+                    break;
+                }
+                let tail = &path[prefix.len()..];
+                let (name, directory) = tail
+                    .split_once('/')
+                    .map_or((tail, false), |(name, _)| (name, true));
+                if !matches!(name, "" | "." | "..") && !name.contains('\0') {
+                    items.entry(name.to_owned()).or_insert(directory);
+                }
+            }
+        }
+        items
     }
 }

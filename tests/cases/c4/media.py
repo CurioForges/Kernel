@@ -16,7 +16,7 @@ root, stage, objects, *extra, video, payload = map(Path, sys.argv[1:])
 modes = {"native": (root, video, payload)}
 if extra:
     modes["ordinary"] = (extra[0], extra[1]/"producer/source.mp4", extra[1]/"producer/payload.bin")
-mode = os.getenv("C4_TEST_MODE", "ntfs" if os.name == "nt" else "passthrough")
+mode = os.getenv("C4_TEST_MODE", "winfsp" if os.name == "nt" else "passthrough")
 modes[mode] = (stage, objects/"producer/source.mp4", objects/"producer/payload.bin")
 block = bytes([95]) * (1024**2)
 size = 96 * len(block)
@@ -25,13 +25,38 @@ digests = {}
 print(platform.platform(), subprocess.check_output(["ffmpeg", "-version"]).splitlines()[0], flush=True)
 
 
+if os.name == "nt":
+    import _winapi
+    host = _winapi.OpenProcess(0x1000 | 0x10, False, os.getppid())
+    child_cpu, child_peak = 0.0, 0
+
+
+def windows_usage(handle, peak):
+    handle = ctypes.c_void_p(int(handle))
+    times = [ctypes.c_ulonglong() for _ in range(4)]
+    assert ctypes.windll.kernel32.GetProcessTimes(handle, *(ctypes.byref(t) for t in times))
+    info = (ctypes.c_ulonglong * 16)()
+    assert ctypes.windll.psapi.GetProcessMemoryInfo(handle, info, ctypes.sizeof(info))
+    return (times[2].value + times[3].value) / 10_000_000, info[1 if peak else 2] // 1024
+
+
+def media_command(args):
+    global child_cpu, child_peak
+    with subprocess.Popen(args, stdout=subprocess.PIPE) as proc:
+        output, _ = proc.communicate()
+        if proc.returncode:
+            raise subprocess.CalledProcessError(proc.returncode, args)
+        if os.name == "nt":
+            seconds, peak = windows_usage(proc._handle, True)
+            child_cpu += seconds
+            child_peak = max(child_peak, peak)
+        return output
+
+
 def usage():
     if os.name == "nt":
-        import _winapi
-        handle = ctypes.c_void_p(-1)
-        info = (ctypes.c_ulonglong * 16)()
-        assert ctypes.windll.psapi.GetProcessMemoryInfo(handle, info, ctypes.sizeof(info))
-        return time.process_time(), info[1] // 1024
+        seconds, peak = windows_usage(-1, True)
+        return seconds + child_cpu, max(peak, child_peak)
     import resource
     me = resource.getrusage(resource.RUSAGE_SELF)
     kids = resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -40,7 +65,7 @@ def usage():
 
 def hub_usage():
     if os.name == "nt":
-        return None, None
+        return windows_usage(host, False)
     fields = Path(f"/proc/{os.getppid()}/stat").read_text().rsplit(")", 1)[1].split()
     return (int(fields[11])+int(fields[12])) / os.sysconf("SC_CLK_TCK"), int(fields[21])*4096//1024
 
@@ -92,9 +117,9 @@ def run(test, out, source, data):
             assert data.stat().st_size == size
         return 600
     name = out/"result.mp4"
-    subprocess.run(["ffmpeg","-hide_banner","-nostdin","-loglevel","error","-y","-i",source,
-                    "-c:v","libx264","-preset","medium","-threads","2","-an","-movflags","+faststart",name], check=True)
-    stream = json.loads(subprocess.check_output(["ffprobe","-v","error","-of","json","-show_entries",
+    media_command(["ffmpeg","-hide_banner","-nostdin","-loglevel","error","-y","-i",source,
+                    "-c:v","libx264","-preset","medium","-threads","2","-an","-movflags","+faststart",name])
+    stream = json.loads(media_command(["ffprobe","-v","error","-of","json","-show_entries",
                         "stream=width,height,nb_frames,duration",name]))["streams"][0]
     assert (stream["width"],stream["height"],int(stream["nb_frames"]),float(stream["duration"])) == (1280,720,240,8)
     digest = hashlib.sha256(name.read_bytes()).hexdigest()
@@ -128,3 +153,6 @@ for test in ["cold", "warm", "write", "seek", "stat", "transcode"]:
     med = {m: statistics.median(r["seconds"] for r in samples if r["mode"]==m and r["test"]==test) for m in modes}
     print(test, med, {m: round((sec/med["native"]-1 if test=="transcode" else med["native"]/sec)*100,2)
                       for m,sec in med.items()}, flush=True)
+
+if os.name == "nt":
+    _winapi.CloseHandle(host)

@@ -1,5 +1,9 @@
 # GitHub distribution
 
+## Windows C4 runtime
+
+Windows development packages include the original signed installer for [WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos](https://github.com/winfsp/winfsp). Both distribution workflows use the URL and SHA-256 pinned in [ci/winfsp.json](../../../ci/winfsp.json) and check the signature before packaging. See [one-time initialization](../capabilities/native-c4.md). Earlier releases are unchanged.
+
 ## Release entry points
 
 Gitea is the version authority. Merging a PR or pushing a branch does not

@@ -177,33 +177,12 @@ impl C4 {
             }
             return Ok(Some(opts.open(target)?));
         }
-        let mut parts = path
-            .strip_prefix("objects")
-            .map_err(|_| Errno::ENOENT)?
-            .iter();
-        let owner = parts.next().and_then(OsStr::to_str).ok_or(Errno::ENOENT)?;
-        let logical = parts.as_path().to_str().ok_or(Errno::ENOENT)?;
         let hub = self.hub.lock();
-        let key = (owner.to_owned(), logical.to_owned());
-        if !logical.is_empty()
-            && let Some(id) = hub.by_path.get(&key)
-        {
-            return Ok(Some(opts.open(&hub.objects[id].physical_path)?));
-        }
-        let prefix = if logical.is_empty() {
-            String::new()
-        } else {
-            format!("{logical}/")
-        };
-        if hub
-            .by_path
-            .range((owner.to_owned(), prefix.clone())..)
-            .next()
-            .is_some_and(|((o, p), _)| o == owner && p.starts_with(&prefix))
-        {
-            return Ok(None);
-        }
-        Err(Errno::ENOENT)
+        Ok(hub
+            .published(path.to_str().ok_or(Errno::ENOENT)?)
+            .map_err(|_| Errno::ENOENT)?
+            .map(|p| opts.open(p))
+            .transpose()?)
     }
 
     fn children(&self, dir: &Path) -> Result<BTreeMap<String, FileType>, Errno> {
@@ -228,31 +207,12 @@ impl C4 {
                 }
             }
         } else {
-            let parts = dir.strip_prefix("objects").map_err(|_| Errno::ENOTDIR)?;
-            let hub = self.hub.lock();
-            if parts.as_os_str().is_empty() {
-                for (owner, _) in hub.by_path.keys() {
-                    items.insert(owner.clone(), Directory);
-                }
-            } else {
-                let mut parts = parts.iter();
-                let owner = parts.next().unwrap().to_str().ok_or(Errno::EINVAL)?;
-                let mut prefix = parts.as_path().to_string_lossy().into_owned();
-                if !prefix.is_empty() {
-                    prefix.push('/')
-                }
-                for ((o, path), _) in hub.by_path.range((owner.to_owned(), prefix.clone())..) {
-                    if o != owner || !path.starts_with(&prefix) {
-                        break;
-                    }
-                    let tail = &path[prefix.len()..];
-                    let (name, kind) = tail
-                        .split_once('/')
-                        .map_or((tail, RegularFile), |(name, _)| (name, Directory));
-                    if !matches!(name, "" | "." | "..") && !name.contains('\0') {
-                        items.entry(name.to_owned()).or_insert(kind);
-                    }
-                }
+            for (name, directory) in self
+                .hub
+                .lock()
+                .published_children(dir.to_str().ok_or(Errno::EINVAL)?)
+            {
+                items.insert(name, if directory { Directory } else { RegularFile });
             }
         }
         Ok(items)

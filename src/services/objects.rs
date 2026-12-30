@@ -470,6 +470,7 @@ impl ObjectHub {
                 "unlink object for owner={owner:?}, virtual_path={virtual_path:?}: {error}; index retained"
             )),
         }
+        #[cfg(unix)]
         if let Some(view) = &self.native {
             view.unlink(owner, virtual_path);
         }
