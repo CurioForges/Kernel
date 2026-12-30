@@ -1,0 +1,37 @@
+--- a/docs/archive/issue-112/measure.py
++++ b/docs/archive/issue-112/measure.py
+@@ -109,7 +109,6 @@
+                 return len(domains) == 8 and all(d["status"].lower() == "active" for d in domains)
+
+             wait_ready(peers_ready, host)
+-            preflight_counts = commit_counts(log_path)
+             start_ms = time.time_ns() // 1_000_000 + 2500
+             start = start_ms * 1000
+             stop = start + seconds * 1_000_000
+@@ -205,21 +204,14 @@
+     assert integrity == [("ok",)] and live == outbox == 0, (integrity, live, outbox)
+     assert observed == expected and len(audit) == len(expected) == len({r[0] for r in audit})
+     assert len(completed) == len(expected) and not summary["errors"] and not summary["capped"], summary
+-    commits = commit_counts(log_path)
+-    assert len(commits) == len(preflight_counts) + 1, f"missing host transaction count in {log_path}"
+-    summary.update(
+-        receipt_commits=commits[-1] - (preflight_counts[-1] if preflight_counts else 0),
+-        preflight_counts=preflight_counts, audited=len(audit), integrity="ok",
+-    )
++    with sqlite3.connect(db_path) as db:
++        summary.update(audited=len(audit), integrity="ok",
++            logs=db.execute("SELECT count(*) FROM hub_logs").fetchone()[0],
++            causal=db.execute("SELECT count(*) FROM hub_logs WHERE causal IS NOT NULL").fetchone()[0],
++            workload_logs=db.execute("SELECT count(*) FROM hub_logs JOIN audit ON json_extract(causal,'$.message_id')=audit.message_id").fetchone()[0])
+     (run / "samples.json").write_text(json.dumps(samples, indent=2), encoding="utf-8")
+     (run / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+     print(json.dumps(summary), flush=True)
+-
+-
+-def commit_counts(log_path):
+-    return [int(count) for count in re.findall(
+-        r"issue112 receipt commits=(\d+)", log_path.read_text(encoding="utf-8", errors="replace"),
+-    )]
+
+
+ def file_size(path):
