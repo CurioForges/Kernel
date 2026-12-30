@@ -288,7 +288,8 @@ async function discover(msg) {
 }
 function terminalEncoding(msg) {
     const { kind, failure } = msg.data;
-    if (kind === "exit") process.exit(17);
+    // A crash interrupts the active FFI call without running JS shutdown hooks.
+    if (kind === "exit") process.kill(process.pid, "SIGKILL");
     if (kind === "legal") {
         throw new DomainExecutionFailed({ code: "expected", details: [null, false, 4] });
     }
@@ -412,7 +413,7 @@ async function streamBridge(msg) {
 async function sessionWork(msg) {
     if (msg.session.opening) sessionResources.add(msg.session.session_id);
     if (!sessionResources.has(msg.session.session_id)) throw new DomainExecutionFailed({ error: "fixture_resource_missing" });
-    if (msg.data?.exit) process.exit(17);
+    if (msg.data?.exit) process.kill(process.pid, "SIGKILL");
     if (msg.message_type === "SessionValues") {
         try {
             for (const value of [7, 9]) await domain.emitStream(msg.message_id, value);
