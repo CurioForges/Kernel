@@ -1,0 +1,502 @@
+[Windows / 847235a / workspace]
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.46s
+test services::objects::native::tests::collector_recovers_abandoned_tmp_by_last_use ... ok
+test result: ok. 115 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 20.41s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests\c4.rs
+test objects::cross_domain_delete_removes_the_physical_file ... ok
+test file_object::c4_file_object_round_trip ... ok
+test multi_process::c4_multi_process_object_round_trip ... ok
+test objects::failed_object_index_writes_report_actual_file_state_and_recover ... ok
+test objects::logical_path_is_the_only_address_and_ids_stay_inside_the_kernel ... ok
+test objects::failed_object_rename_preserves_existing_objects_and_reports_failed_index_rollback ... ok
+test objects::overwrite_reuses_the_same_object_path ... ok
+test objects::index_survives_restart ... ok
+test storage_file_object::c4_storage_file_object_round_trip ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.75s
+Running tests\lifecycle.rs
+test result: ok. 74 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 33.33s
+Running tests\logging.rs
+test result: ok. 12 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 11.44s
+Running tests\reliability.rs
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 51 filtered out; finished in 0.19s
+test result: ok. 45 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 25.87s
+Running tests\runtime_trust_help.rs
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+Running tests\rust_discipline.rs
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+Running tests\rust_sdk_e2e.rs
+test result: ok. 9 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 3.35s
+Running tests\sdk_e2e.rs
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 2.64s
+Running tests\transport.rs
+test result: ok. 6 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 1.77s
+Running tests\unit.rs
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.61s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[Windows / 847235a / NTFS / mounted]
+TMP read SystemTime { intervals: 134431066622070665 }, threshold SystemTime { intervals: 134431066632894462 } -> SystemTime { intervals: 134431066633143827 }
+TMP read SystemTime { intervals: 134431066633143827 }, threshold SystemTime { intervals: 134431066643900402 } -> SystemTime { intervals: 134431066644150061 }
+TMP write SystemTime { intervals: 134431066644150061 } -> SystemTime { intervals: 134431066655156099 }
+test services::objects::native::tests::mounted_tmp ... ok
+C4 create under foreign projected directory: Ok(())
+test services::objects::native::tests::mounted_versions ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 6.93s
+
+[Debian / 847235a / c4 lifecycle transport]
+Running tests/c4.rs
+test objects::cross_domain_delete_removes_the_physical_file ... ok
+test file_object::c4_file_object_round_trip ... ok
+test multi_process::c4_multi_process_object_round_trip ... ok
+test objects::failed_object_index_writes_report_actual_file_state_and_recover ... ok
+test objects::logical_path_is_the_only_address_and_ids_stay_inside_the_kernel ... ok
+test objects::failed_object_rename_preserves_existing_objects_and_reports_failed_index_rollback ... ok
+test objects::overwrite_reuses_the_same_object_path ... ok
+test objects::index_survives_restart ... ok
+test storage_file_object::c4_storage_file_object_round_trip ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.07s
+Running tests/lifecycle.rs
+test result: ok. 79 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 57.15s
+Running tests/transport.rs
+test result: ok. 8 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 22.58s
+
+[Debian / 847235a / ordinary / mounted]
+C4 INIT capable=InitFlags(FUSE_ASYNC_READ | FUSE_POSIX_LOCKS | FUSE_ATOMIC_O_TRUNC | FUSE_EXPORT_SUPPORT | FUSE_BIG_WRITES | FUSE_DONT_MASK | FUSE_SPLICE_WRITE | FUSE_SPLICE_MOVE | FUSE_SPLICE_READ | FUSE_FLOCK_LOCKS | FUSE_HAS_IOCTL_DIR | FUSE_AUTO_INVAL_DATA | FUSE_DO_READDIRPLUS | FUSE_READDIRPLUS_AUTO | FUSE_ASYNC_DIO | FUSE_WRITEBACK_CACHE | FUSE_NO_OPEN_SUPPORT | FUSE_PARALLEL_DIROPS | FUSE_HANDLE_KILLPRIV | FUSE_POSIX_ACL | FUSE_ABORT_ERROR | FUSE_MAX_PAGES | FUSE_CACHE_SYMLINKS | FUSE_NO_OPENDIR_SUPPORT | FUSE_EXPLICIT_INVAL_DATA | FUSE_HANDLE_KILLPRIV_V2 | FUSE_SETXATTR_EXT | FUSE_SECURITY_CTX | FUSE_HAS_INODE_DAX | FUSE_HAS_EXPIRE_ONLY) passthrough=false
+C4 destroy direct=false READ=0 WRITE=1
+C4 destroy direct=false READ=0 WRITE=2
+C4 destroy direct=false READ=11 WRITE=2
+TMP read SystemTime { tv_sec: 1798633033, tv_nsec: 390032082 }, threshold SystemTime { tv_sec: 1798633034, tv_nsec: 466639066 } -> SystemTime { tv_sec: 1798633034, tv_nsec: 489969302 }
+TMP read SystemTime { tv_sec: 1798633034, tv_nsec: 492002229 }, threshold SystemTime { tv_sec: 1798633035, tv_nsec: 567353313 } -> SystemTime { tv_sec: 1798633035, tv_nsec: 592692981 }
+TMP write SystemTime { tv_sec: 1798633035, tv_nsec: 592692981 } -> SystemTime { tv_sec: 1798633036, tv_nsec: 701843706 }
+C4 destroy direct=false READ=2 WRITE=4
+C4 create under foreign projected directory: Err(Os { code: 30, kind: ReadOnlyFilesystem, message: "Read-only file system" })
+C4 destroy direct=false READ=22 WRITE=0
+C4 destroy direct=false READ=18 WRITE=12
+C4 destroy direct=false READ=2 WRITE=0
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 14.55s
+
+[Debian / 847235a / ordinary / integration]
+Running tests/c4.rs
+test file_object::c4_file_object_round_trip ... ok
+test multi_process::c4_multi_process_object_round_trip ... ok
+test objects::cross_domain_delete_removes_the_physical_file ... ok
+test objects::failed_object_index_writes_report_actual_file_state_and_recover ... ok
+test objects::failed_object_rename_preserves_existing_objects_and_reports_failed_index_rollback ... ok
+test objects::index_survives_restart ... ok
+test objects::logical_path_is_the_only_address_and_ids_stay_inside_the_kernel ... ok
+test objects::overwrite_reuses_the_same_object_path ... ok
+test storage_file_object::c4_storage_file_object_round_trip ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.84s
+
+[Debian / 847235a / workspace]
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.57s
+test services::objects::native::tests::collector_recovers_abandoned_tmp_by_last_use ... ok
+test result: ok. 120 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 30.37s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/c4.rs
+test objects::cross_domain_delete_removes_the_physical_file ... ok
+test file_object::c4_file_object_round_trip ... ok
+test multi_process::c4_multi_process_object_round_trip ... ok
+test objects::failed_object_index_writes_report_actual_file_state_and_recover ... ok
+test objects::logical_path_is_the_only_address_and_ids_stay_inside_the_kernel ... ok
+test objects::failed_object_rename_preserves_existing_objects_and_reports_failed_index_rollback ... ok
+test objects::overwrite_reuses_the_same_object_path ... ok
+test objects::index_survives_restart ... ok
+test storage_file_object::c4_storage_file_object_round_trip ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.01s
+Running tests/lifecycle.rs
+test result: ok. 79 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 65.49s
+Running tests/logging.rs
+test result: ok. 12 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 169.31s
+Running tests/reliability.rs
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 0.71s
+test result: ok. 51 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 74.34s
+Running tests/runtime_trust_help.rs
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+Running tests/rust_discipline.rs
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/rust_sdk_e2e.rs
+test result: ok. 9 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 8.04s
+Running tests/sdk_e2e.rs
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 7.85s
+Running tests/transport.rs
+test result: ok. 8 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 19.49s
+Running tests/unit.rs
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.62s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[Debian / requested passthrough / capability failure]
+test services::objects::native::tests::mounted_versions ... FAILED
+C4 destroy direct=true READ=0 WRITE=0
+called `Result::unwrap()` on an `Err` value: Custom { kind: Unsupported, error: "C4 FUSE_PASSTHROUGH unavailable" }
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 124 filtered out; finished in 0.05s
+
+[WSL / 847235a / passthrough / integration]
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.91s
+
+[WSL / 847235a / strace multi_process]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 1.80s
+
+[WSL / finalprobe / passthrough / mounted]
+C4 INIT capable=InitFlags(FUSE_ASYNC_READ | FUSE_POSIX_LOCKS | FUSE_ATOMIC_O_TRUNC | FUSE_EXPORT_SUPPORT | FUSE_BIG_WRITES | FUSE_DONT_MASK | FUSE_SPLICE_WRITE | FUSE_SPLICE_MOVE | FUSE_SPLICE_READ | FUSE_FLOCK_LOCKS | FUSE_HAS_IOCTL_DIR | FUSE_AUTO_INVAL_DATA | FUSE_DO_READDIRPLUS | FUSE_READDIRPLUS_AUTO | FUSE_ASYNC_DIO | FUSE_WRITEBACK_CACHE | FUSE_NO_OPEN_SUPPORT | FUSE_PARALLEL_DIROPS | FUSE_HANDLE_KILLPRIV | FUSE_POSIX_ACL | FUSE_ABORT_ERROR | FUSE_MAX_PAGES | FUSE_CACHE_SYMLINKS | FUSE_NO_OPENDIR_SUPPORT | FUSE_EXPLICIT_INVAL_DATA | FUSE_HANDLE_KILLPRIV_V2 | FUSE_SETXATTR_EXT | FUSE_SECURITY_CTX | FUSE_HAS_INODE_DAX | FUSE_CREATE_SUPP_GROUP | FUSE_HAS_EXPIRE_ONLY | FUSE_DIRECT_IO_ALLOW_MMAP | FUSE_PASSTHROUGH | FUSE_NO_EXPORT_SUPPORT | FUSE_HAS_RESEND | FUSE_ALLOW_IDMAP | FUSE_REQUEST_TIMEOUT) passthrough=true
+C4 destroy direct=true READ=0 WRITE=0
+C4 destroy direct=true READ=0 WRITE=0
+C4 destroy direct=true READ=0 WRITE=0
+TMP read SystemTime { tv_sec: 1798632917, tv_nsec: 763573573 }, threshold SystemTime { tv_sec: 1798632918, tv_nsec: 838978798 } -> SystemTime { tv_sec: 1798632918, tv_nsec: 858934324 }
+TMP read SystemTime { tv_sec: 1798632918, tv_nsec: 858934324 }, threshold SystemTime { tv_sec: 1798632919, tv_nsec: 939558560 } -> SystemTime { tv_sec: 1798632919, tv_nsec: 964964589 }
+TMP write SystemTime { tv_sec: 1798632919, tv_nsec: 964964589 } -> SystemTime { tv_sec: 1798632921, tv_nsec: 76894704 }
+C4 destroy direct=true READ=0 WRITE=0
+C4 create under foreign projected directory: Err(Os { code: 30, kind: ReadOnlyFilesystem, message: "Read-only file system" })
+C4 destroy direct=true READ=0 WRITE=0
+C4 destroy direct=true READ=0 WRITE=0
+C4 destroy direct=true READ=0 WRITE=0
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 6.59s
+
+[Windows / release / native tests and media]
+TMP read SystemTime { intervals: 134430898935401193 }, threshold SystemTime { intervals: 134430898946259926 } -> SystemTime { intervals: 134430898946507698 }
+TMP read SystemTime { intervals: 134430898946507698 }, threshold SystemTime { intervals: 134430898957333386 } -> SystemTime { intervals: 134430898957583388 }
+TMP write SystemTime { intervals: 134430898957583388 } -> SystemTime { intervals: 134430898968591541 }
+test services::objects::native::tests::mounted_tmp ... ok
+test services::objects::native::tests::mounted_versions ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 42.20s
+
+[Windows / release / media repeat 2]
+test services::objects::native::tests::mounted_media ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 33.29s
+
+[Windows / release / media repeat 3]
+test services::objects::native::tests::mounted_media ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 33.23s
+
+[Debian / release / ordinary]
+C4 INIT capable=InitFlags(FUSE_ASYNC_READ | FUSE_POSIX_LOCKS | FUSE_ATOMIC_O_TRUNC | FUSE_EXPORT_SUPPORT | FUSE_BIG_WRITES | FUSE_DONT_MASK | FUSE_SPLICE_WRITE | FUSE_SPLICE_MOVE | FUSE_SPLICE_READ | FUSE_FLOCK_LOCKS | FUSE_HAS_IOCTL_DIR | FUSE_AUTO_INVAL_DATA | FUSE_DO_READDIRPLUS | FUSE_READDIRPLUS_AUTO | FUSE_ASYNC_DIO | FUSE_WRITEBACK_CACHE | FUSE_NO_OPEN_SUPPORT | FUSE_PARALLEL_DIROPS | FUSE_HANDLE_KILLPRIV | FUSE_POSIX_ACL | FUSE_ABORT_ERROR | FUSE_MAX_PAGES | FUSE_CACHE_SYMLINKS | FUSE_NO_OPENDIR_SUPPORT | FUSE_EXPLICIT_INVAL_DATA | FUSE_HANDLE_KILLPRIV_V2 | FUSE_SETXATTR_EXT | FUSE_SECURITY_CTX | FUSE_HAS_INODE_DAX | FUSE_HAS_EXPIRE_ONLY) passthrough=false
+C4 destroy direct=false READ=2 WRITE=1
+C4 destroy direct=false READ=2 WRITE=2
+TMP read SystemTime { tv_sec: 1798615867, tv_nsec: 738975314 }, threshold SystemTime { tv_sec: 1798615868, tv_nsec: 818112379 } -> SystemTime { tv_sec: 1798615868, tv_nsec: 839004547 }
+TMP read SystemTime { tv_sec: 1798615868, tv_nsec: 843477084 }, threshold SystemTime { tv_sec: 1798615869, tv_nsec: 918670451 } -> SystemTime { tv_sec: 1798615869, tv_nsec: 943872909 }
+TMP write SystemTime { tv_sec: 1798615869, tv_nsec: 943872909 } -> SystemTime { tv_sec: 1798615871, tv_nsec: 51063536 }
+C4 destroy direct=false READ=2 WRITE=4
+C4 destroy direct=false READ=22 WRITE=0
+C4 destroy direct=false READ=18 WRITE=12
+C4 destroy direct=false READ=2 WRITE=0
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 10.43s
+
+[Debian / release / ordinary media]
+C4 INIT capable=InitFlags(FUSE_ASYNC_READ | FUSE_POSIX_LOCKS | FUSE_ATOMIC_O_TRUNC | FUSE_EXPORT_SUPPORT | FUSE_BIG_WRITES | FUSE_DONT_MASK | FUSE_SPLICE_WRITE | FUSE_SPLICE_MOVE | FUSE_SPLICE_READ | FUSE_FLOCK_LOCKS | FUSE_HAS_IOCTL_DIR | FUSE_AUTO_INVAL_DATA | FUSE_DO_READDIRPLUS | FUSE_READDIRPLUS_AUTO | FUSE_ASYNC_DIO | FUSE_WRITEBACK_CACHE | FUSE_NO_OPEN_SUPPORT | FUSE_PARALLEL_DIROPS | FUSE_HANDLE_KILLPRIV | FUSE_POSIX_ACL | FUSE_ABORT_ERROR | FUSE_MAX_PAGES | FUSE_CACHE_SYMLINKS | FUSE_NO_OPENDIR_SUPPORT | FUSE_EXPLICIT_INVAL_DATA | FUSE_HANDLE_KILLPRIV_V2 | FUSE_SETXATTR_EXT | FUSE_SECURITY_CTX | FUSE_HAS_INODE_DAX | FUSE_HAS_EXPIRE_ONLY) passthrough=false
+C4 destroy direct=false READ=23412 WRITE=1526
+test services::objects::native::tests::mounted_media ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 124 filtered out; finished in 73.12s
+
+[WSL / release / passthrough]
+C4 INIT capable=InitFlags(FUSE_ASYNC_READ | FUSE_POSIX_LOCKS | FUSE_ATOMIC_O_TRUNC | FUSE_EXPORT_SUPPORT | FUSE_BIG_WRITES | FUSE_DONT_MASK | FUSE_SPLICE_WRITE | FUSE_SPLICE_MOVE | FUSE_SPLICE_READ | FUSE_FLOCK_LOCKS | FUSE_HAS_IOCTL_DIR | FUSE_AUTO_INVAL_DATA | FUSE_DO_READDIRPLUS | FUSE_READDIRPLUS_AUTO | FUSE_ASYNC_DIO | FUSE_WRITEBACK_CACHE | FUSE_NO_OPEN_SUPPORT | FUSE_PARALLEL_DIROPS | FUSE_HANDLE_KILLPRIV | FUSE_POSIX_ACL | FUSE_ABORT_ERROR | FUSE_MAX_PAGES | FUSE_CACHE_SYMLINKS | FUSE_NO_OPENDIR_SUPPORT | FUSE_EXPLICIT_INVAL_DATA | FUSE_HANDLE_KILLPRIV_V2 | FUSE_SETXATTR_EXT | FUSE_SECURITY_CTX | FUSE_HAS_INODE_DAX | FUSE_CREATE_SUPP_GROUP | FUSE_HAS_EXPIRE_ONLY | FUSE_DIRECT_IO_ALLOW_MMAP | FUSE_PASSTHROUGH | FUSE_NO_EXPORT_SUPPORT | FUSE_HAS_RESEND | FUSE_ALLOW_IDMAP | FUSE_REQUEST_TIMEOUT) passthrough=true
+C4 destroy direct=true READ=0 WRITE=0
+C4 destroy direct=true READ=0 WRITE=0
+TMP read SystemTime { tv_sec: 1798615945, tv_nsec: 113628588 }, threshold SystemTime { tv_sec: 1798615946, tv_nsec: 188927747 } -> SystemTime { tv_sec: 1798615946, tv_nsec: 208549583 }
+TMP read SystemTime { tv_sec: 1798615946, tv_nsec: 208549583 }, threshold SystemTime { tv_sec: 1798615947, tv_nsec: 289183230 } -> SystemTime { tv_sec: 1798615947, tv_nsec: 314345317 }
+TMP write SystemTime { tv_sec: 1798615947, tv_nsec: 314345317 } -> SystemTime { tv_sec: 1798615948, tv_nsec: 425333884 }
+C4 destroy direct=true READ=0 WRITE=0
+C4 destroy direct=true READ=0 WRITE=0
+C4 destroy direct=true READ=0 WRITE=0
+C4 destroy direct=true READ=0 WRITE=0
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 5.32s
+
+[WSL / release / strace mounted_versions]
+test services::objects::native::tests::mounted_versions ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 124 filtered out; finished in 0.17s
+
+[WSL / release / ordinary and passthrough media]
+C4 INIT capable=InitFlags(FUSE_ASYNC_READ | FUSE_POSIX_LOCKS | FUSE_ATOMIC_O_TRUNC | FUSE_EXPORT_SUPPORT | FUSE_BIG_WRITES | FUSE_DONT_MASK | FUSE_SPLICE_WRITE | FUSE_SPLICE_MOVE | FUSE_SPLICE_READ | FUSE_FLOCK_LOCKS | FUSE_HAS_IOCTL_DIR | FUSE_AUTO_INVAL_DATA | FUSE_DO_READDIRPLUS | FUSE_READDIRPLUS_AUTO | FUSE_ASYNC_DIO | FUSE_WRITEBACK_CACHE | FUSE_NO_OPEN_SUPPORT | FUSE_PARALLEL_DIROPS | FUSE_HANDLE_KILLPRIV | FUSE_POSIX_ACL | FUSE_ABORT_ERROR | FUSE_MAX_PAGES | FUSE_CACHE_SYMLINKS | FUSE_NO_OPENDIR_SUPPORT | FUSE_EXPLICIT_INVAL_DATA | FUSE_HANDLE_KILLPRIV_V2 | FUSE_SETXATTR_EXT | FUSE_SECURITY_CTX | FUSE_HAS_INODE_DAX | FUSE_CREATE_SUPP_GROUP | FUSE_HAS_EXPIRE_ONLY | FUSE_DIRECT_IO_ALLOW_MMAP | FUSE_PASSTHROUGH | FUSE_NO_EXPORT_SUPPORT | FUSE_HAS_RESEND | FUSE_ALLOW_IDMAP | FUSE_REQUEST_TIMEOUT) passthrough=true
+C4 destroy direct=false READ=23412 WRITE=1302
+C4 destroy direct=true READ=0 WRITE=0
+test services::objects::native::tests::mounted_media ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 124 filtered out; finished in 58.91s
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 1 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 1 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 2 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 2 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 3 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 3 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 4 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 4 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 5 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 5 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 6 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 6 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 7 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 7 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 8 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 8 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 9 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 9 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 10 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 10 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 11 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 11 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 12 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 12 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 13 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 13 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 14 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 14 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 15 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 15 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 16 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 16 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 17 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 17 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 18 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 18 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 19 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 19 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 20 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 20 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 21 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 21 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 22 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 22 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 23 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 23 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 24 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 24 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 25 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 25 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 26 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 26 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 27 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 27 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 28 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 28 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 29 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 29 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 30 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 30 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 31 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 31 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 32 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 32 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 33 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 34 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 35 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 35 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 34 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 33 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 36 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 36 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 37 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 37 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 38 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 39 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 40 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 40 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 39 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 38 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 41 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 41 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 42 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 42 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 43 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 44 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 45 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 45 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 44 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 43 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 46 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 46 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 47 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 47 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 48 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 49 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 50 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 50 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 49 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 48 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 51 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 51 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 52 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 52 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 53 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 54 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 55 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 55 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 54 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 53 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 56 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 56 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 57 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 57 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 58 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 59 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 60 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 60 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 59 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 58 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 61 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 61 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 62 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 62 })
+
+[Windows / package]
+Windows-11-10.0.26300-SP0 AMD64 Atelier-Kernel-runtime-windows-x86_64-v0.0.10.zip 6a27890aea01ab75b2ca5d7119f1a84bebc0fb409f784b52af789f6b640487b9
+Windows-11-10.0.26300-SP0 AMD64 atelier_client.dll 1409c8ea4b4b71fd6e0f7d20dd48e879a29d8865e18e9f5717901166e34526e4
+ABI 2.0: resolved 38 native functions
+ABI 2: invalid inputs, stale scopes, 32 lifetimes, 256 reads racing close and retained outputs passed
+Running tests\sdk_e2e.rs
+DIRECT python: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT c: 64 four-stage nested calls over four generations passed
+DIRECT c: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT go: 64 four-stage nested calls over four generations passed
+DIRECT go: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT rust: 64 four-stage nested calls over four generations passed
+DIRECT rust: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: cooperative shutdown, close hook and release passed
+DIRECT c: cooperative shutdown, close hook and release passed
+DIRECT go: cooperative shutdown, close hook and release passed
+DIRECT rust: cooperative shutdown, close hook and release passed
+DIRECT python: cooperative shutdown, close hook and release passed
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 26.96s
+Running tests\rust_sdk_e2e.rs
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 110.60s
+
+[Debian / package]
+Linux-6.1.0-28-amd64-x86_64-with-glibc2.36 x86_64 Atelier-Kernel-runtime-linux-x86_64-v0.0.10.tar.gz b1542d3fcfe84db0901966f7b7c43a7cfa398d6a1a0aeb4719f848d3df320f37
+Linux-6.1.0-28-amd64-x86_64-with-glibc2.36 x86_64 libatelier_client.so 419a0e996b27e4e7a6c9cabab12c9d905b7b538bd9412bece1ffd9ee08a00913
+ABI 2.0: resolved 38 native functions
+ABI 2: invalid inputs, stale scopes, 32 lifetimes, 256 reads racing close and retained outputs passed
+Running tests/sdk_e2e.rs
+DIRECT python: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT c: 64 four-stage nested calls over four generations passed
+DIRECT c: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT go: 64 four-stage nested calls over four generations passed
+DIRECT go: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT rust: 64 four-stage nested calls over four generations passed
+DIRECT rust: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: cooperative shutdown, close hook and release passed
+DIRECT c: cooperative shutdown, close hook and release passed
+DIRECT go: cooperative shutdown, close hook and release passed
+DIRECT rust: cooperative shutdown, close hook and release passed
+DIRECT python: cooperative shutdown, close hook and release passed
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 75.46s
+Running tests/rust_sdk_e2e.rs
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 187.27s
+
+[Debian / earlier workspace failures]
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.53s
+test result: ok. 119 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 37.12s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests/c4.rs
+test objects::cross_domain_delete_removes_the_physical_file ... ok
+test file_object::c4_file_object_round_trip ... ok
+test multi_process::c4_multi_process_object_round_trip ... ok
+test objects::failed_object_index_writes_report_actual_file_state_and_recover ... ok
+test objects::logical_path_is_the_only_address_and_ids_stay_inside_the_kernel ... ok
+test objects::failed_object_rename_preserves_existing_objects_and_reports_failed_index_rollback ... ok
+test objects::overwrite_reuses_the_same_object_path ... ok
+test objects::index_survives_restart ... ok
+test storage_file_object::c4_storage_file_object_round_trip ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.50s
+Running tests/lifecycle.rs
+test diagnostics::lifecycle_receipts_and_logger_correlate_faults_after_detach ... FAILED
+test integration::test_query_available_handlers_and_declared_contracts ... FAILED
+test invocation::cli_and_domain_ipc_return_the_same_kernel_receipt_fields ... FAILED
+test invocation::concurrent_cli_calls_keep_receipts_associated_with_each_request ... FAILED
+test invocation::documented_envelope_example_and_defaults_match_the_running_kernel ... FAILED
+test invocation::explicit_call_and_legacy_cli_return_equivalent_receipts ... FAILED
+test invocation::local_call_routes_builtins_and_rejects_unregistered_targets ... FAILED
+test invocation::native_cli_flushes_stream_results_and_cancels_disconnected_calls ... FAILED
+test invocation::storage_association_recovery::boot_associations_recover_across_native_process_exit ... FAILED
+test result: FAILED. 69 passed; 9 failed; 0 ignored; 0 measured; 0 filtered out; finished in 99.01s
+Running tests/logging.rs
+test result: ok. 12 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 168.88s
+Running tests/reliability.rs
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 0.69s
+test result: ok. 51 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 79.87s
+Running tests/runtime_trust_help.rs
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+Running tests/rust_discipline.rs
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+Running tests/rust_sdk_e2e.rs
+test result: ok. 9 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 14.51s
+Running tests/sdk_e2e.rs
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 11.36s
+Running tests/transport.rs
+test result: ok. 8 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 31.57s
+Running tests/unit.rs
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 30.16s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[Debian / earlier lifecycle]
+Running tests/lifecycle.rs
+test registration::runtime_queries_finish_while_handler_registration_writes_the_domain_table ... FAILED
+test result: FAILED. 77 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 91.23s
+
+[Debian / isolated registration]
+Running tests/lifecycle.rs
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 77 filtered out; finished in 2.82s
+
+[Debian / lifecycle rerun before merge]
+Running tests/lifecycle.rs
+test result: ok. 78 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 82.23s
+
+[Windows / earlier SDK failure]
+ABI 2.0: resolved 38 native functions
+ABI 2: invalid inputs, stale scopes, 32 lifetimes, 256 reads racing close and retained outputs passed
+Running tests\sdk_e2e.rs
+DIRECT python: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT c: 64 four-stage nested calls over four generations passed
+DIRECT c: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT go: 64 four-stage nested calls over four generations passed
+DIRECT go: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT rust: 64 four-stage nested calls over four generations passed
+DIRECT rust: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: cooperative shutdown, close hook and release passed
+DIRECT c: cooperative shutdown, close hook and release passed
+DIRECT go: cooperative shutdown, close hook and release passed
+DIRECT rust: cooperative shutdown, close hook and release passed
+DIRECT python: cooperative shutdown, close hook and release passed
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.65s
+Running tests\rust_sdk_e2e.rs
+test causal::all_sdk_handlers_emit_verified_periods_and_direct_edges ... FAILED
+test result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 107.34s
+
+[Debian / earlier SDK failure]
+ABI 2.0: resolved 38 native functions
+ABI 2: invalid inputs, stale scopes, 32 lifetimes, 256 reads racing close and retained outputs passed
+Running tests/sdk_e2e.rs
+DIRECT python: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT c: 64 four-stage nested calls over four generations passed
+DIRECT c: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT go: 64 four-stage nested calls over four generations passed
+DIRECT go: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT rust: 64 four-stage nested calls over four generations passed
+DIRECT rust: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: cooperative shutdown, close hook and release passed
+DIRECT c: cooperative shutdown, close hook and release passed
+DIRECT go: cooperative shutdown, close hook and release passed
+DIRECT rust: cooperative shutdown, close hook and release passed
+DIRECT python: cooperative shutdown, close hook and release passed
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 56.21s
+Running tests/rust_sdk_e2e.rs
+test result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 197.85s
+
+[Windows / causal rerun 1]
+Running tests\rust_sdk_e2e.rs
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 3.70s
+
+[Windows / causal rerun 2]
+Running tests\rust_sdk_e2e.rs
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 3.83s
+
+[Windows / causal rerun 3]
+Running tests\rust_sdk_e2e.rs
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 4.03s
+
+[Windows / earlier CRT reader / excerpt]
+object_rename_failed: 另一个程序正在使用此文件，进程无法访问。 (os error 32)

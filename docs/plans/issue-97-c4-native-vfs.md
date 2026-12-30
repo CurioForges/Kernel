@@ -1,8 +1,8 @@
 # #97 C4/ObjectHub 原生文件访问层
 
-[初版实测](../archive/issue-97/README.md)仅适用于 c2f17b5。[现行契约](../current/capabilities/native-c4.md)按 12 月 30 日 13:31 前正式决定调整。两域原生访问验证后已移除内核发行包的过渡钩子。独立产品域未迁移。
+[修订实测及未达标项](../archive/issue-97/revised/README.md)包含合入 8879d036 后的复测。[初版实测](../archive/issue-97/README.md)仅适用于 c2f17b5。[现行契约](../current/capabilities/native-c4.md)按 12 月 30 日 13:31 前正式决定调整。两域原生访问验证后已移除内核发行包的过渡钩子。独立产品域未迁移。
 
-实施依据：[Issue #97](https://github.com/CurioForges/Kernel/issues/97) 完整原文、业主最新正式决策及 #95 实证。基线 0f3b79040fb8bf0a7b5f32a85d7bdbfda345cb8e（#96 已合并，GitHub/Gitea 一致）。
+实施依据：[Issue #97](https://github.com/CurioForges/Kernel/issues/97) 完整原文、业主最新正式决策及 #95 实证。初始基线 0f3b79040fb8bf0a7b5f32a85d7bdbfda345cb8e（#96 已合并，GitHub/Gitea 一致）。
 
 目标为原生文件访问、真实直通、显式提交、跨域操作、创建域事实、代际隔离、原子替换和恢复。工作目录归内核确定。TMP 自最后实际读写起默认保留三天，由 ObjectHub 独立回收。
 
