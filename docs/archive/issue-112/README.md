@@ -1,7 +1,22 @@
-# Issue #112: Receipt persistence
+# #112 四阶段回执持久化
 
-Authoritative requirements: https://github.com/CurioForges/Kernel/issues/112 (including owner decisions).
-Baseline: 0a1cefc85e9bb8d8d1147af6f66189b112273dc9.
+[工单和业主决定](https://github.com/CurioForges/Kernel/issues/112) · [草稿 PR](https://github.com/CurioForges/Kernel/pull/115) · [双平台实测](REPORT.md)
 
-This draft is the construction entry point; implementation and verified acceptance evidence are pending.
-Scope: receipt persistence only. Preserve existing four-stage semantics, reliable admission/outbox/recovery and public contracts. Log responsibility and daily storage partitioning belong to separate issues #114 and #113.
+## 实现
+
+源码基线为 `0a1cefc85e9bb8d8d1147af6f66189b112273dc9`，草稿起点为 `10c5145339ba1c6eb2184f63617f14ff8e583622`，实现提交为 `12d184a300eef4543199112f983c136b1983290a`。
+
+| 操作 | 权威状态与写入边界 |
+| --- | --- |
+| Durable 接纳 | 在同一个操作内写入 `messages` 和完整 Outbox 信封。外层事务提交后，目标出口才确认接纳并允许发布 Sent。 |
+| Received、Started | 沿用每条消息的阶段门和内存权威状态，立即发布。每次刷盘保存仍在途消息的最新中间状态。内存查询和同身份重放即时可见。 |
+| Durable 终态 | 同一个操作内写入 `audit`，并删除在途行和持久信封。外层事务提交后才发布终态。入口即拒绝的 Durable 消息直接在 `audit` 记终态。 |
+| 非 Durable 消息 | 在途状态由内存账本管理，沿用现有终态淘汰规则。 |
+
+[回执写入线程](../../../src/services/ledger/persistence.rs) 取当时已排队的至多 64 个可靠写入共用一个 SQLite WAL/FULL 事务，无人为合批等待。每个操作用一个 SQLite savepoint。语句级失败回滚该操作，外层提交失败则整组都无法取得成功。路由和内核继续走既有持久化失败回执路径。
+
+写入线程用每秒批次更新内存累积的中间状态。该批次使用同一写入线程的独立事务，即使 SQLite 回滚整个中间状态事务，也不会撤销接纳或终态提交。正常关闭在入口和生命周期工作排空后唤醒写入线程处理余量。中间状态失败会报告到宿主 stderr 并保留待重试状态，后到的阶段取代同一消息的旧快照。终态成功提交后清除其排队快照，批处理也只更新现存行。若关闭排空仍然失败，宿主会报告失败。
+
+异常退出会丢失距上次成功刷盘之间的中间状态。空闲或运行正常时从首条待写中间状态起每秒调度，遇到 SQLite 等待、写入失败或宿主停顿，窗口可延长。此前已持久接纳的消息和已提交终态由原恢复事务处理，旧代际未终态的执行结果仍标为未知。
+
+对外协议和 ABI 无变更。因果日志职责见 [#114](https://github.com/CurioForges/Kernel/issues/114)，分库和日级分片见 [#113](https://github.com/CurioForges/Kernel/issues/113)。
