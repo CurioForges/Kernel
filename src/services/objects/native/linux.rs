@@ -9,11 +9,32 @@ use std::fs::File;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::time::{Duration, SystemTime};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Auto,
+    Ordinary,
+    Passthrough,
+}
+
+impl Mode {
+    pub(super) fn parse(value: Option<&str>) -> io::Result<Self> {
+        match value {
+            None | Some("auto") => Ok(Self::Auto),
+            Some("ordinary") => Ok(Self::Ordinary),
+            Some("passthrough") => Ok(Self::Passthrough),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ATELIER_C4_MODE must be auto, ordinary or passthrough on Linux",
+            )),
+        }
+    }
+}
+
 pub(super) fn mount(
-    hub: Arc<Mutex<ObjectHub>>,
+    hub: &Arc<Mutex<ObjectHub>>,
     stage: &Path,
     point: &Path,
-    direct: bool,
+    mode: Mode,
 ) -> io::Result<BackgroundSession> {
     let mut cfg = Config::default();
     cfg.mount_options = vec![
@@ -26,9 +47,10 @@ pub(super) fn mount(
     nodes.insert(PathBuf::new(), None);
     fuser::spawn_mount(
         C4 {
-            hub,
+            hub: Arc::downgrade(hub),
             stage: stage.to_owned(),
-            direct,
+            mode,
+            direct: false,
             nodes: Mutex::new(nodes),
             #[cfg(test)]
             counts: Default::default(),
@@ -38,9 +60,27 @@ pub(super) fn mount(
     )
 }
 
+pub(super) fn unmount(mount: BackgroundSession, point: &Path) -> io::Result<()> {
+    match mount.umount_and_join() {
+        Err(error) if error.raw_os_error() == Some(libc::EBUSY) => {
+            // The generation has retired. Abort this FUSE connection and detach
+            // its name even if a descriptor still pins the old mount.
+            let path = std::ffi::CString::new(point.as_os_str().as_bytes())?;
+            // The NUL-terminated mountpoint remains live through the syscall.
+            if unsafe { libc::umount2(path.as_ptr(), libc::MNT_FORCE | libc::MNT_DETACH) } == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        }
+        result => result,
+    }
+}
+
 struct C4 {
-    hub: Arc<Mutex<ObjectHub>>,
+    hub: std::sync::Weak<Mutex<ObjectHub>>,
     stage: PathBuf,
+    mode: Mode,
     direct: bool,
     nodes: Mutex<Nodes>,
     #[cfg(test)]
@@ -139,16 +179,41 @@ impl Node {
         &mut self,
         _flags: i32,
         direct: bool,
+        mode: Mode,
         register: impl FnOnce(&File) -> io::Result<BackingId>,
     ) -> Result<Option<&BackingId>, Errno> {
         let file = self.file.as_ref().ok_or(Errno::EISDIR)?;
         if self.opens == 0 && !self.path.starts_with("objects") {
             file.lock_shared()?;
         }
-        if direct && self.backing.is_none() {
-            self.backing = Some(register(file)?);
-            #[cfg(test)]
-            eprintln!("C4 BACKING_OPEN {:?}", self.backing);
+        if direct && self.opens == 0 {
+            match register(file) {
+                Ok(id) => {
+                    self.backing = Some(id);
+                    #[cfg(test)]
+                    eprintln!("C4 BACKING_OPEN {:?}", self.backing);
+                }
+                // A kernel can advertise the capability but deny backing registration
+                // for these credentials or for this backing filesystem.
+                Err(e)
+                    if mode == Mode::Auto
+                        && matches!(
+                            e.raw_os_error(),
+                            Some(
+                                libc::EPERM
+                                    | libc::EACCES
+                                    | libc::ELOOP
+                                    | libc::EOPNOTSUPP
+                                    | libc::ENOTTY
+                            )
+                        ) => {}
+                Err(e) => {
+                    if !self.path.starts_with("objects") {
+                        let _ = file.unlock();
+                    }
+                    return Err(e.into());
+                }
+            }
         }
         self.opens += 1;
         Ok(self.backing.as_ref())
@@ -156,6 +221,10 @@ impl Node {
 }
 
 impl C4 {
+    fn hub(&self) -> Result<Arc<Mutex<ObjectHub>>, Errno> {
+        self.hub.upgrade().ok_or(Errno::EIO)
+    }
+
     fn staged(&self, parent: INodeNo, name: &OsStr) -> Result<PathBuf, Errno> {
         let path = self.nodes.lock().child(parent, name)?;
         if path.starts_with("objects") {
@@ -177,7 +246,8 @@ impl C4 {
             }
             return Ok(Some(opts.open(target)?));
         }
-        let hub = self.hub.lock();
+        let owner = self.hub()?;
+        let hub = owner.lock();
         Ok(hub
             .published(path.to_str().ok_or(Errno::ENOENT)?)
             .map_err(|_| Errno::ENOENT)?
@@ -208,7 +278,7 @@ impl C4 {
             }
         } else {
             for (name, directory) in self
-                .hub
+                .hub()?
                 .lock()
                 .published_children(dir.to_str().ok_or(Errno::EINVAL)?)
             {
@@ -218,9 +288,18 @@ impl C4 {
         Ok(items)
     }
 
-    fn file<T>(&self, ino: INodeNo, op: impl FnOnce(&File) -> io::Result<T>) -> Result<T, Errno> {
+    fn file<T>(
+        &self,
+        ino: INodeNo,
+        data: bool,
+        op: impl FnOnce(&File) -> io::Result<T>,
+    ) -> Result<T, Errno> {
         let nodes = self.nodes.lock();
-        let file = nodes.get(ino)?.file.as_ref().ok_or(Errno::EISDIR)?;
+        let node = nodes.get(ino)?;
+        if data && node.backing.is_some() {
+            return Err(Errno::EIO);
+        }
+        let file = node.file.as_ref().ok_or(Errno::EISDIR)?;
         Ok(op(file)?)
     }
 }
@@ -236,6 +315,14 @@ macro_rules! attempt {
 
 impl Filesystem for C4 {
     fn init(&mut self, _: &Request, cfg: &mut KernelConfig) -> io::Result<()> {
+        self.direct =
+            self.mode != Mode::Ordinary && cfg.capabilities().contains(InitFlags::FUSE_PASSTHROUGH);
+        if self.mode == Mode::Passthrough && !self.direct {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "C4 FUSE_PASSTHROUGH unavailable",
+            ));
+        }
         if self.direct {
             cfg.add_capabilities(InitFlags::FUSE_PASSTHROUGH)
                 .map_err(|_| {
@@ -310,14 +397,15 @@ impl Filesystem for C4 {
         reply.attr(&Duration::ZERO, &attr)
     }
     fn open(&self, _: &Request, ino: INodeNo, flags: OpenFlags, reply: ReplyOpen) {
-        let _guard = self.hub.lock();
+        let hub = attempt!(reply, self.hub());
+        let _guard = hub.lock();
         let mut nodes = self.nodes.lock();
         let Some(node) = nodes.live.get_mut(&ino) else {
             return reply.error(Errno::ESTALE);
         };
         let backing = attempt!(
             reply,
-            node.open(flags.0, self.direct, |f| reply.open_backing(f))
+            node.open(flags.0, self.direct, self.mode, |f| reply.open_backing(f))
         );
         if let Some(id) = backing {
             reply.opened_passthrough(FileHandle(ino.0), FopenFlags::empty(), id)
@@ -335,7 +423,8 @@ impl Filesystem for C4 {
         flags: i32,
         reply: ReplyCreate,
     ) {
-        let _guard = self.hub.lock();
+        let hub = attempt!(reply, self.hub());
+        let _guard = hub.lock();
         let path = attempt!(reply, self.staged(parent, name));
         let file = attempt!(
             reply,
@@ -353,7 +442,7 @@ impl Filesystem for C4 {
         );
         let node = nodes.live.get_mut(&ino).unwrap();
         let attr = attempt!(reply, node.attr(ino));
-        match node.open(flags, self.direct, |f| reply.open_backing(f)) {
+        match node.open(flags, self.direct, self.mode, |f| reply.open_backing(f)) {
             Ok(Some(id)) => reply.created_passthrough(
                 &Duration::ZERO,
                 &attr,
@@ -422,11 +511,8 @@ impl Filesystem for C4 {
         {
             self.counts.lock()[0] += 1;
         }
-        if self.direct {
-            return reply.error(Errno::EIO);
-        }
         let mut buf = vec![0; size as usize];
-        let n = attempt!(reply, self.file(ino, |f| f.read_at(&mut buf, offset)));
+        let n = attempt!(reply, self.file(ino, true, |f| f.read_at(&mut buf, offset)));
         reply.data(&buf[..n]);
     }
     fn write(
@@ -445,16 +531,13 @@ impl Filesystem for C4 {
         {
             self.counts.lock()[1] += 1;
         }
-        if self.direct {
-            return reply.error(Errno::EIO);
-        }
-        let n = attempt!(reply, self.file(ino, |f| f.write_at(data, offset)));
+        let n = attempt!(reply, self.file(ino, true, |f| f.write_at(data, offset)));
         reply.written(n as u32)
     }
     fn fsync(&self, _: &Request, ino: INodeNo, _: FileHandle, datasync: bool, reply: ReplyEmpty) {
         attempt!(
             reply,
-            self.file(ino, |f| if datasync {
+            self.file(ino, false, |f| if datasync {
                 f.sync_data()
             } else {
                 f.sync_all()
@@ -472,7 +555,8 @@ impl Filesystem for C4 {
         flags: RenameFlags,
         reply: ReplyEmpty,
     ) {
-        let _guard = self.hub.lock();
+        let hub = attempt!(reply, self.hub());
+        let _guard = hub.lock();
         let src = attempt!(reply, self.staged(parent, name));
         let dest = attempt!(reply, self.staged(to, new));
         attempt!(
@@ -494,13 +578,15 @@ impl Filesystem for C4 {
             let Some((owner, name)) = name.to_str().and_then(|p| p.split_once('/')) else {
                 return reply.error(Errno::EISDIR);
             };
-            match self.hub.lock().delete(owner, name) {
+            let hub = attempt!(reply, self.hub());
+            match hub.lock().delete(owner, name) {
                 DeleteOutcome::Deleted => return reply.ok(),
                 DeleteOutcome::Unknown => return reply.error(Errno::ENOENT),
                 _ => return reply.error(Errno::EIO),
             }
         }
-        let _guard = self.hub.lock();
+        let hub = attempt!(reply, self.hub());
+        let _guard = hub.lock();
         attempt!(reply, fs::remove_file(self.stage.join(path)));
         reply.ok()
     }

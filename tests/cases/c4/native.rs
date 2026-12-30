@@ -3,13 +3,13 @@ use std::io::{Read, Seek, Write};
 use std::process::Command;
 
 fn open(root: &Path) -> Arc<Mutex<ObjectHub>> {
+    open_with_mode(root, std::env::var("C4_TEST_MODE").ok().as_deref())
+}
+
+fn open_with_mode(root: &Path, mode: Option<&str>) -> Arc<Mutex<ObjectHub>> {
     let db = Connection::open(root.join("hub.db")).unwrap();
     let mut hub = ObjectHub::with_db(root.join("data"), Arc::new(Mutex::new(db))).unwrap();
-    hub.enable_native(
-        &root.join("views"),
-        std::env::var("C4_TEST_MODE").ok().as_deref(),
-    )
-    .unwrap();
+    hub.enable_native(&root.join("views"), mode).unwrap();
     Arc::new(Mutex::new(hub))
 }
 
@@ -90,18 +90,8 @@ fn mounted_versions() {
         "C4 create under foreign objects directory: {:?}",
         created.as_ref().map(|_| ())
     );
-    #[cfg(windows)]
     assert!(created.is_err());
-    #[cfg(target_os = "linux")]
-    if hub.lock().native.as_ref().unwrap().projection.is_none() {
-        assert!(created.is_err());
-    }
-    if created.is_ok() {
-        drop(created);
-        fs::remove_file(&foreign).unwrap();
-    } else {
-        assert!(!foreign.exists());
-    }
+    assert!(!foreign.exists());
     assert!(!hub.lock().contains("producer", "media/unpublished.bin"));
     let mut old = fs::File::open(&alias).unwrap();
     fs::write(&output, b"new-value").unwrap();
@@ -300,7 +290,18 @@ asyncio.run(d.run_async())
 #[ignore = "manual native media comparison; requires Python, FFmpeg and ffprobe"]
 fn mounted_media() {
     let tmp = tempfile::tempdir().unwrap();
-    let hub = open(tmp.path());
+    let mode = std::env::var("C4_TEST_MODE").unwrap_or_else(|_| {
+        if cfg!(windows) {
+            "winfsp".into()
+        } else {
+            "passthrough".into()
+        }
+    });
+    assert!(matches!(
+        mode.as_str(),
+        "passthrough" | "ordinary" | "winfsp"
+    ));
+    let hub = open_with_mode(tmp.path(), Some(&mode));
     let writer = view(&hub, "producer", 1);
     let mut cmd = Command::new(if cfg!(windows) { "python" } else { "python3" });
     cmd.arg("tests/cases/c4/media.py")
@@ -308,8 +309,8 @@ fn mounted_media() {
         .arg(&writer.stage)
         .arg(writer.stage.join("objects"));
     #[cfg(target_os = "linux")]
-    let _ordinary = if hub.lock().native.as_ref().unwrap().direct {
-        hub.lock().native.as_mut().unwrap().direct = false;
+    let _ordinary = if mode == "passthrough" {
+        hub.lock().native.as_mut().unwrap().mode = linux::Mode::Ordinary;
         let v = view(&hub, "producer", 2);
         cmd.arg(&v.stage).arg(v.stage.join("objects"));
         Some(v)
@@ -505,4 +506,21 @@ fn winfsp_installer_missing_or_changed_is_rejected_before_elevation() {
             .to_string()
             .contains("does not match")
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a FUSE mount"]
+fn mounted_retirement_detaches_a_pinned_mount() {
+    let tmp = tempfile::tempdir().unwrap();
+    let hub = open(tmp.path());
+    let view = view(&hub, "producer", 1);
+    let point = view.stage.clone();
+    let handle = fs::File::open(&point).unwrap();
+    drop(view);
+    assert_eq!(
+        point.symlink_metadata().unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    drop(handle);
 }

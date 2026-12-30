@@ -377,7 +377,7 @@ impl ObjectHub {
         }
         let moved = physical.parent().map_or(Ok(()), std::fs::create_dir_all)
             .map_err(|error| format!("create object directory: {error}"))
-            .and_then(|()| self.publish_file(&staging, &physical, &key)
+            .and_then(|()| Self::publish_file(&staging, &physical)
                 .map_err(|error| format!("object_rename_failed: {error}")));
         if let Err(error) = moved {
             let rollback = if created {
@@ -469,10 +469,6 @@ impl ObjectHub {
             Err(error) => return DeleteOutcome::UnlinkFailed(format!(
                 "unlink object for owner={owner:?}, virtual_path={virtual_path:?}: {error}; index retained"
             )),
-        }
-        #[cfg(unix)]
-        if let Some(view) = &self.native {
-            view.unlink(owner, virtual_path);
         }
         if let Err(error) = self.remove_index(&key, &object_id) {
             return DeleteOutcome::IndexDeleteFailed(format!(

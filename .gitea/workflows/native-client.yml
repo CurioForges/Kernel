@@ -42,6 +42,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      - name: Check runner FUSE prerequisites
+        run: |
+          test -c /dev/fuse || { echo 'C4 requires a FUSE-enabled runner with /dev/fuse'; exit 1; }
+          if [ "$(id -u)" -ne 0 ]; then command -v fusermount3; fi
       - name: Test the native client and kernel
         run: |
           npm install --no-save --ignore-scripts koffi@2.16.4

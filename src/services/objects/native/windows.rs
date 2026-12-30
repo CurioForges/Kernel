@@ -660,32 +660,14 @@ fn install(msi: &Path) -> io::Result<()> {
     }
 }
 
-impl ObjectHub {
-    /// Only the explicit first-run CLI may install the bundled dependency.
-    pub fn initialize_windows_c4() -> io::Result<()> {
-        if installed().is_none() {
-            let exe = std::env::current_exe()?;
-            let (path, _verified) = installer(exe.parent().unwrap())?;
-            install(&path)?;
-            println!("C4 WinFsp installed.");
-        } else {
-            println!("C4 using installed WinFsp.");
-        }
-        let tmp = tempfile::tempdir()?;
-        let hub = Arc::new(Mutex::new(ObjectHub::new(tmp.path().join("data"))));
-        let base = std::env::var_os("ATELIER_C4_MOUNT_ROOT")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| tmp.path().join("views"));
-        let mode = std::env::var("ATELIER_C4_MODE").ok();
-        hub.lock().enable_native(&base, mode.as_deref())?;
-        let v = View::start(&hub, "init")?;
-        let path = v.stage.join("probe");
-        fs::write(&path, b"C4")?;
-        if fs::read(&path)? != b"C4" {
-            return Err(io::Error::other("C4 WinFsp probe read failed"));
-        }
-        fs::remove_file(path)?;
-        println!("C4 WinFsp mount, write, read and delete passed.");
-        Ok(())
+pub(super) fn initialize_dependency() -> io::Result<()> {
+    if installed().is_none() {
+        let exe = std::env::current_exe()?;
+        let (path, _verified) = installer(exe.parent().unwrap())?;
+        install(&path)?;
+        println!("C4 WinFsp installed.");
+    } else {
+        println!("C4 using installed WinFsp.");
     }
+    Ok(())
 }

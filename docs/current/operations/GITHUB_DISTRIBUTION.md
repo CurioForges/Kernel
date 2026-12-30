@@ -29,7 +29,7 @@ start a formal release.
   are unchanged. The CNB/GitLab mirror job copies already published Gitea
   releases; it does not choose or increment a new Kernel version.
 
-GitHub builds Linux x86_64 and AArch64, Windows x86_64, and macOS ARM64.
+GitHub builds Linux x86_64 and AArch64, Windows x86_64, and macOS ARM64. Current development builds on macOS verify that initialization refuses to run without a C4 backend. Managed domains and native C4 acceptance require a supported backend.
 The runtime archive names and root layout match Gitea. Each runtime archive
 contains the executable, the [native library and generated header](../protocol/CLIENT_ABI.md), demos and docs. Each file has a SHA-256 sidecar, plus a combined
 `SHA256SUMS.txt`.

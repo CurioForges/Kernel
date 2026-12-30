@@ -23,10 +23,8 @@ const SAMPLE_PY_DOMAIN: &str = include_str!("../domains/sample.py");
 
 fn init_variant_skeleton(target_dir: &str) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
-    {
-        println!("{WINFSP_NOTICE}");
-        atelier_kernel::ObjectHub::initialize_windows_c4()?;
-    }
+    println!("{WINFSP_NOTICE}");
+    atelier_kernel::ObjectHub::initialize_c4()?;
     let root = Path::new(target_dir);
     let domains_dir = root.join("domains");
     fs::create_dir_all(&domains_dir)?;

@@ -34,6 +34,14 @@ jobs:
         with:
           go-version: stable
           cache: false
+      - name: Enable Linux FUSE mounts
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse3
+          test -c /dev/fuse || sudo modprobe fuse
+          test -c /dev/fuse
       - name: Test packaged ABI on the host architecture
         shell: bash
         env:
@@ -52,6 +60,13 @@ jobs:
             cargo build --locked --bin atelier-kernel
             python -c "from ci.github_distribution import Path, stage_winfsp; stage_winfsp(Path('target/debug'))"
             target/debug/atelier-kernel.exe --init "$RUNNER_TEMP/c4-init"
+          fi
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            cargo build --locked --release
+            python ci/github_distribution.py bundle "$PLATFORM"
+            python scripts/smoke_runtime.py "dist/kernel-runtime-$PLATFORM/atelier-kernel"
+            echo "C4 backend unavailable on macOS. Managed-domain and native client acceptance were not executed."
+            exit 0
           fi
           # Preserve the workspace verdict while collecting independent package results.
           workspace=0

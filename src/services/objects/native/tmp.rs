@@ -98,7 +98,7 @@ pub(super) fn sweep(
             #[cfg(windows)]
             let result = windows::expire(&path, cutoff);
             #[cfg(unix)]
-            let result = expire(&guard, &path, cutoff);
+            let result = expire(&path, cutoff);
             drop(guard);
             if let Err(error) = result
                 && error.kind() != io::ErrorKind::NotFound
@@ -111,16 +111,8 @@ pub(super) fn sweep(
 }
 
 #[cfg(unix)]
-fn expire(hub: &ObjectHub, path: &Path, cutoff: SystemTime) -> io::Result<()> {
+fn expire(path: &Path, cutoff: SystemTime) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
-    // A link-only view has no FUSE release callback. Defer deletion there
-    // until retirement rather than unlink a descriptor still in use.
-    if let Some(root) = &hub.native
-        && root.projection.is_some()
-        && root.stages.values().any(|stage| path.starts_with(stage))
-    {
-        return Ok(());
-    }
     let file = fs::File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)

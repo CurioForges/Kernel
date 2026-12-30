@@ -8,7 +8,7 @@ atelier-kernel call --help
 atelier-kernel control --help
 ```
 
-On Windows use `atelier-kernel.exe`. Run `atelier-kernel.exe --init ./demo` once to check [WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos](https://github.com/winfsp/winfsp) and test a real C4 mount before creating the sample. Only initialization can request administrator approval to install the bundled signed MSI. [Setup and diagnostics](../capabilities/native-c4.md). See the [control-plane reference](control-plane.md) for authentication, named pipe behavior, attach/detach and rolling updates. Supply a control token only when your instance requires it. Do not put real tokens in commands that will be logged.
+`--init` verifies a real C4 mount before writing the sample. Linux requires FUSE. Platforms without a C4 mount backend report unsupported. On Windows use `atelier-kernel.exe`. Run `atelier-kernel.exe --init ./demo` once to check [WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos](https://github.com/winfsp/winfsp) and test a real C4 mount before creating the sample. Only initialization can request administrator approval to install the bundled signed MSI. [Setup and diagnostics](../capabilities/native-c4.md). See the [control-plane reference](control-plane.md) for authentication, named pipe behavior, attach/detach and rolling updates. Supply a control token only when your instance requires it. Do not put real tokens in commands that will be logged.
 
 Builds with unified handler discovery support these commands:
 
