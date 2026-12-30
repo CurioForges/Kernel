@@ -95,17 +95,14 @@ fn start(dir: &Path, pipe: Option<&str>) -> Child {
 }
 
 fn wait_empty_host(host: &mut Host) {
-    let deadline = Instant::now() + TIMEOUT;
+    let mut watch = ProgressWatch::new(host.log_paths());
     loop {
         let log = fs::read_to_string(host.dir.join("kernel.log")).unwrap_or_default();
         if log.contains("Microkernel runtime active (0 domain(s) supervised)") {
+            watch.completed("empty host ready");
             return;
         }
-        assert!(
-            host.child.try_wait().unwrap().is_none() && Instant::now() < deadline,
-            "{log}\n{}",
-            fs::read_to_string(host.dir.join("kernel.err")).unwrap_or_default()
-        );
+        watch.observe(Some(&mut host.child), "empty host not ready", "empty host ready");
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -117,7 +114,7 @@ fn wait_start_hooks(host: &mut Host) {
 }
 
 fn wait_published(host: &mut Host, expected: &[&str]) -> Vec<Value> {
-    let deadline = Instant::now() + TIMEOUT;
+    let mut watch = ProgressWatch::new(host.log_paths());
     loop {
         let (ok, reply) = cli(
             &host.dir,
@@ -134,29 +131,25 @@ fn wait_published(host: &mut Host, expected: &[&str]) -> Vec<Value> {
             .iter()
             .all(|target| routes.contains(&json!(target)))
         {
+            watch.completed(&format!("publication of {expected:?}"));
             return routes.clone();
         }
-        assert!(
-            host.child.try_wait().unwrap().is_none() && Instant::now() < deadline,
-            "waiting for publication of {expected:?}: {reply}\n{}\n{}",
-            fs::read_to_string(host.dir.join("kernel.log")).unwrap_or_default(),
-            fs::read_to_string(host.dir.join("kernel.err")).unwrap_or_default(),
+        watch.observe(
+            Some(&mut host.child),
+            json!(routes).to_string(),
+            &format!("publication of {expected:?}")
         );
         thread::sleep(Duration::from_millis(20));
     }
 }
 
 fn wait_file(dir: &Path, host: &mut Child, file: &str) {
-    let deadline = Instant::now() + TIMEOUT;
+    let mut watch = ProgressWatch::new(vec![dir.join("kernel.log"), dir.join("kernel.err")]);
     while !dir.join(file).exists() {
-        assert!(
-            host.try_wait().unwrap().is_none() && Instant::now() < deadline,
-            "{file} missing\n{}\n{}",
-            fs::read_to_string(dir.join("kernel.log")).unwrap_or_default(),
-            fs::read_to_string(dir.join("kernel.err")).unwrap_or_default(),
-        );
+        watch.observe(Some(&mut *host), "marker absent", file);
         thread::sleep(Duration::from_millis(20));
     }
+    watch.completed(file);
 }
 
 fn body(data: Value) -> String {
@@ -234,7 +227,8 @@ fn boot_associations_recover_across_native_process_exit() {
         child: start(&dir, Some(&pipe)),
         dir,
     };
-    let mut control = super::super::control_detach::ControlClient::for_host(&pipe);
+    let logs = host.log_paths();
+    let mut control = ControlClient::for_child(&pipe, &mut host.child, logs);
     assert_eq!(control.call("attach", json!({"spec":domains[0]}))["ok"], true);
     wait_published(&mut host, &["observer.storage"]);
     assert_eq!(request(&host.dir, "observer", json!({"op":"discover"})), json!({"groups":[]}));
@@ -317,13 +311,15 @@ fn boot_associations_recover_across_native_process_exit() {
     );
     fs::remove_file(host.dir.join("delay-replica")).unwrap();
     wait_file(&host.dir, &mut host.child, "replica.binding");
-    let deadline = Instant::now() + TIMEOUT;
+    let mut watch = ProgressWatch::new(host.log_paths());
     let active = loop {
         let group = request(&host.dir, "origin", json!({"op":"query"}));
         if group["state"] == "active" {
+            watch.completed("replica re-declared");
             break group;
         }
-        assert!(Instant::now() < deadline, "replica did not re-declare");
+        watch.observe(Some(&mut host.child), json!([group["state"], group["revision"]]).to_string(), "replica re-declaration");
+        thread::sleep(Duration::from_millis(20));
     };
     assert_ne!(active["revision"], group["revision"]);
     let mut after = hold(
@@ -336,17 +332,16 @@ fn boot_associations_recover_across_native_process_exit() {
     host.child = start(&host.dir, None);
     wait_start_hooks(&mut host);
     wait_published(&mut host, &["origin.storage", "replica.storage"]);
-    let deadline = Instant::now() + TIMEOUT;
     wait_file(&host.dir, &mut host.child, "replica.binding");
+    let mut watch = ProgressWatch::new(host.log_paths());
     let latest = loop {
         let group = request(&host.dir, "replica", json!({"op":"query"}));
         if group["state"] == "active" {
+            watch.completed("startup declarations rebuilt");
             break group;
         }
-        assert!(
-            Instant::now() < deadline,
-            "startup declarations were not rebuilt"
-        );
+        watch.observe(Some(&mut host.child), json!([group["state"], group["revision"]]).to_string(), "startup declarations rebuilt");
+        thread::sleep(Duration::from_millis(20));
     };
     assert_ne!(latest["revision"], group["revision"]);
     assert_eq!(

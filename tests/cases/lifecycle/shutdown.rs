@@ -38,8 +38,13 @@ time.sleep(120)
     let pipe = format!("shutdown-{}", uuid::Uuid::new_v4().simple());
     let mut host = Host(Command::new(env!("CARGO_BIN_EXE_atelier-kernel"))
         .args(["--control-pipe", &pipe, "--db", "kernel.db", "--root", "files"])
-        .current_dir(&root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
-    let mut control = super::control_detach::ControlClient::for_host(&pipe);
+        .current_dir(&root).stdin(Stdio::null())
+        .stdout(std::fs::File::create(root.join("control.stdout.log")).unwrap())
+        .stderr(std::fs::File::create(root.join("control.stderr.log")).unwrap())
+        .spawn().unwrap());
+    let mut control = super::control_detach::ControlClient::for_child(
+        &pipe, &mut host.0, vec![root.join("control.stdout.log"), root.join("control.stderr.log")]
+    );
     let attached = control.call("attach", json!({"spec":{"domain_id":"probe","command":"python","args":["-c",code],"auto_restart":false}}));
     assert_eq!(attached["ok"], true);
     let deadline = Instant::now() + Duration::from_secs(15);
