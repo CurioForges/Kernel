@@ -34,8 +34,7 @@ fn init_variant_skeleton(target_dir: &str) -> Result<(), Box<dyn std::error::Err
             "env": {"ATELIER_CLIENT": std::env::current_exe()?.with_file_name(
                 format!("{}atelier_client{}",std::env::consts::DLL_PREFIX,std::env::consts::DLL_SUFFIX)
             )},
-            "args": ["-u", "domains/sample_domain.py"],
-            "working_dir": dunce::canonicalize(root)?,
+            "args": ["-u", dunce::canonicalize(&domains_dir)?.join("sample_domain.py")],
         });
         fs::write(&spec_path, serde_json::to_vec_pretty(&spec)?)?;
     }

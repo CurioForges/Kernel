@@ -11,6 +11,14 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+fn backing(root:&Path,object:&Value)->PathBuf{
+    assert!(object.get("physical_path").is_none());
+    let db=rusqlite::Connection::open(root.join("kernel.db")).unwrap();
+    let path:String=db.query_row("SELECT physical_path FROM objects WHERE owner=?1 AND virtual_path=?2",
+        [object["owner"].as_str().unwrap(),object["virtual_path"].as_str().unwrap()],|row|row.get(0)).unwrap();
+    PathBuf::from(path)
+}
+
 fn terminal(client: &atelier_kernel::DomainPipeClient) -> atelier_kernel::MessageReceipt {
     crate::receipt_fixture::terminal(client, None)
 }
@@ -105,7 +113,7 @@ fn logical_path_is_the_only_address_and_ids_stay_inside_the_kernel() {
     assert_eq!(obj["virtual_path"], "users/avatars/a.png");
     assert_eq!(obj["size"], 6);
     assert_eq!(obj["file_type"], "image/png");
-    let physical = obj["physical_path"].as_str().unwrap().to_string();
+    let physical = backing(&root,&obj).display().to_string();
     let physical_path = std::path::Path::new(&physical);
     assert_eq!(
         physical_path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()),
@@ -124,7 +132,7 @@ fn logical_path_is_the_only_address_and_ids_stay_inside_the_kernel() {
     let read = get(&consumer, "users/avatars/a.png", Some("producer"));
     assert_eq!(read.status, S::Completed, "{:?}", read.data);
     let read = read.data.unwrap();
-    assert_eq!(read["physical_path"], obj["physical_path"]);
+    assert_eq!(read["access_path"], obj["access_path"]);
     assert_eq!(read["size"], 6);
 
     // 跨域查询
@@ -151,7 +159,7 @@ fn cross_domain_delete_removes_the_physical_file() {
     let rogue = k.attach_domain("rogue");
 
     let obj = put(&producer, &root, "producer", "out/a.bin", b"payload");
-    let physical = PathBuf::from(obj["physical_path"].as_str().unwrap());
+    let physical = backing(&root,&obj);
     assert!(physical.exists());
 
     // 跨域删除允许，且删除文件
@@ -181,11 +189,11 @@ fn overwrite_reuses_the_same_object_path() {
 
     let first = put(&producer, &root, "producer", "final/clip.mp4", b"old");
     let second = put(&producer, &root, "producer", "final/clip.mp4", b"new-content");
-    assert_eq!(first["physical_path"], second["physical_path"]);
+    assert_eq!(first["access_path"], second["access_path"]);
     assert_eq!(second["size"], 11);
     assert_eq!(second["file_type"], "video/mp4");
     assert_eq!(
-        fs::read(second["physical_path"].as_str().unwrap()).unwrap(),
+        fs::read(backing(&root,&second)).unwrap(),
         b"new-content"
     );
 
@@ -203,7 +211,7 @@ fn index_survives_restart() {
         let producer = k.attach_domain("producer");
         let obj = put(&producer, &root, "producer", "a/b.bin", b"restart-persistent");
         (
-            obj["physical_path"].as_str().unwrap().to_string(),
+            obj["access_path"].as_str().unwrap().to_string(),
             obj["size"].as_u64().unwrap(),
         )
     };
@@ -213,7 +221,7 @@ fn index_survives_restart() {
     let read = get(&producer, "a/b.bin", None);
     assert_eq!(read.status, S::Completed, "{:?}", read.data);
     let read = read.data.unwrap();
-    assert_eq!(read["physical_path"], physical);
+    assert_eq!(read["access_path"], physical);
     assert_eq!(read["size"], size);
 
     let _ = fs::remove_dir_all(&root);
@@ -257,7 +265,8 @@ fn failed_object_index_writes_report_actual_file_state_and_recover() {
     let adopted = put_staged(&owner, "fixture", &staged);
     assert_eq!(adopted.status, S::Completed, "{adopted:?}");
     let data = adopted.data.unwrap();
-    let physical = Path::new(data["physical_path"].as_str().unwrap());
+    let file=backing(root,&data);
+    let physical = file.as_path();
     assert_eq!(object_rows(&db, "producer"), vec![("fixture".into(), 7), ("healthy".into(), 4)]);
 
     let blocked_stage = stage(root, "blocked", "fixture", b"directory");
@@ -359,7 +368,7 @@ fn failed_object_rename_preserves_existing_objects_and_reports_failed_index_roll
     let owner = kernel.attach_domain("producer");
     object_failure(get(&owner, "fixture", None), "object_file_missing", &[]);
     assert_eq!(get(&owner, "healthy", None).data.unwrap(), healthy);
-    assert_eq!(fs::read(healthy["physical_path"].as_str().unwrap()).unwrap(), b"keep");
+    assert_eq!(fs::read(backing(root,&healthy)).unwrap(), b"keep");
     assert_eq!(put(&owner, root, "producer", "fixture", b"recovered")["size"], 9);
     assert_eq!(object_rows(&db, "producer")[0], ("fixture".into(), 9));
 }

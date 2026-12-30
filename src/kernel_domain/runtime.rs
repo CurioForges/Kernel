@@ -45,7 +45,6 @@ impl KernelHandlers {
                             "pid": state.pid(),
                             "command": spec.command,
                             "args": spec.args,
-                            "working_dir": spec.working_dir,
                             "ports": spec.ports,
                             "active_managed_ports": if status == DomainStatus::Active {
                                 state.active_managed_ports(instance_id)

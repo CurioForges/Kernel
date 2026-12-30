@@ -1,171 +1,304 @@
-//! Native views have the lifetime of a supervised process tree. Only the
-//! authenticated storage invocation can promote a staged file.
+//! Each supervised generation gets its own TMP root and a shared view of
+//! published names. ObjectHub alone decides whether a publication creates
+//! an object or replaces an existing one.
 use super::*;
 use std::{fs, io};
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(all(test, any(target_os = "linux", windows)))]
 #[path = "../../../tests/cases/c4/native.rs"]
 mod tests;
-
-#[cfg(target_os = "linux")]
-mod linux;
+pub(crate) mod tmp;
 #[cfg(windows)]
 mod windows;
 
 pub(crate) struct Root {
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     base: PathBuf,
     #[cfg(target_os = "linux")]
     direct: bool,
-    #[cfg(windows)]
-    pub(super) windows: windows::Projection,
-    stages: BTreeMap<(String, u64), (PathBuf, PathBuf)>,
+    projection: Option<tempfile::TempDir>,
+    stages: BTreeMap<(String, u64), PathBuf>,
 }
 
 pub(crate) struct View {
     hub: Arc<Mutex<ObjectHub>>,
     owner: String,
     generation: Option<u64>,
-    pub(crate) objects: PathBuf,
     pub(crate) stage: PathBuf,
     backing: PathBuf,
     #[cfg(target_os = "linux")]
+    activity: Option<linux::Activity>,
+    #[cfg(target_os = "linux")]
     mount: Option<fuser::BackgroundSession>,
     #[cfg(target_os = "linux")]
-    _point: tempfile::TempDir,
+    _point: Option<tempfile::TempDir>,
 }
 
 impl ObjectHub {
-    pub(crate) fn enable_native(&mut self, base: &Path, mode: Option<&str>) -> io::Result<()> {
-        #[cfg(not(any(windows, target_os = "linux")))]
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!("C4 {mode:?} at {base:?}"),
-        ));
+    pub(crate) fn default_mount(&self) -> PathBuf {
+        self.root.join(".views")
+    }
 
-        #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) fn access_path(owner: &str, path: &str) -> String {
+        format!("objects/{owner}/{path}")
+    }
+    pub(crate) fn logical_key(owner: &str, path: &str) -> Result<(), String> {
+        if !crate::DomainProcessSpec::valid_id(owner)
+            || path.split('/').any(|p| {
+                p.is_empty()
+                    || p.ends_with(['.', ' '])
+                    || p.contains(['\\', ':', '*', '?', '"', '<', '>', '|', '\0'])
+            })
         {
-            fs::create_dir_all(base)?;
-            let base = dunce::canonicalize(base)?;
-            #[cfg(windows)]
-            let windows = windows::Projection::new(&base, mode, self.objects.values())?;
-            #[cfg(target_os = "linux")]
-            let direct = match mode.unwrap_or("passthrough") {
-                "passthrough" => true,
-                "ordinary" => false,
-                _ => return Err(io::Error::other("expected C4 passthrough or ordinary")),
-            };
-            self.native = Some(Root {
-                #[cfg(not(windows))]
-                base,
-                #[cfg(target_os = "linux")]
-                direct,
-                #[cfg(windows)]
-                windows,
-                stages: BTreeMap::new(),
-            });
-            Ok(())
+            return Err("object_invalid_path: expected a relative C4 logical name".into());
         }
+        Ok(())
+    }
+
+    pub(crate) fn enable_native(&mut self, base: &Path, mode: Option<&str>) -> io::Result<()> {
+        fs::create_dir_all(base)?;
+        let base = dunce::canonicalize(base)?;
+        #[cfg(target_os = "linux")]
+        let projection = match mode.unwrap_or("passthrough") {
+            "passthrough" | "ordinary" => false,
+            "links" => true,
+            _ => {
+                return Err(io::Error::other(
+                    "expected C4 passthrough, ordinary or links",
+                ));
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
+        let projection = match mode {
+            None | Some("links") => true,
+            #[cfg(windows)]
+            Some("ntfs") => true,
+            _ => return Err(io::Error::other("unsupported C4 mode")),
+        };
+        let root = Root {
+            projection: if projection {
+                Some(tempfile::Builder::new().prefix("c4-").tempdir_in(&base)?)
+            } else {
+                None
+            },
+            #[cfg(target_os = "linux")]
+            base,
+            #[cfg(target_os = "linux")]
+            direct: mode != Some("ordinary"),
+            stages: BTreeMap::new(),
+        };
+        if root.projection.is_some() {
+            for obj in self.objects.values() {
+                Self::logical_key(&obj.owner, &obj.virtual_path).map_err(io::Error::other)?;
+                let target = Path::new(&obj.physical_path);
+                if target.is_file() {
+                    root.link(&obj.owner, &obj.virtual_path, target)?;
+                }
+            }
+        }
+        self.native = Some(root);
+        Ok(())
     }
 
     pub(crate) fn put_for_generation(
         hub: &Mutex<Self>,
-        owner: &str,
+        caller: &str,
         generation: u64,
+        owner: &str,
         path: &str,
         source: &str,
     ) -> Result<FileObject, String> {
         let mut guard = hub.lock();
-        if let Some(root) = &guard.native {
-            let source_path = Path::new(source);
-            if let Some((stage, backing)) = root.stages.get(&(owner.to_owned(), generation))
-                && let Ok(relative) = source_path.strip_prefix(stage)
-            {
-                // Flat staging names only. Never traverse a mount while holding
-                // the hub lock: a FUSE lookup can itself need the hub.
-                if relative.file_name().map(Path::new) != Some(relative) {
-                    return Err("object_invalid_staging: expected a file name".into());
-                }
-                let file = backing.join(relative);
-                if !file.symlink_metadata().is_ok_and(|m| m.is_file()) {
-                    return Err("object_source_missing: expected a regular staged file".into());
-                }
-                return guard.put_checked(owner, path, file);
-            }
-            // Even a legacy path can resolve to a FUSE mount through a
-            // symlink. Release the index lock before resolving that path.
-            let expected = guard.staging_root.join(owner);
+        let stage = guard
+            .native
+            .as_ref()
+            .and_then(|root| root.stages.get(&(caller.into(), generation)))
+            .cloned();
+        let Some(stage) = stage else {
+            // Embedded callers have no supervised CWD. Never resolve paths
+            // across a FUSE mount while holding the ObjectHub lock.
+            let root = guard.staging_root.join(caller);
             drop(guard);
-            let file = Self::checked_staging(&expected, source, true)?;
-            return hub.lock().put_checked(owner, path, file);
+            let file = Self::checked_staging(&root, source, true)?;
+            return hub.lock().publish_as(caller, owner, path, file);
+        };
+        let mut file = stage;
+        let name = Path::new(source);
+        if name.starts_with("objects") {
+            return Err("object_invalid_staging: expected TMP".into());
         }
-        guard.put(owner, path, source)
+        for part in name.components() {
+            use std::path::Component;
+            match part {
+                Component::CurDir => continue,
+                Component::Normal(n) => file.push(n),
+                _ => return Err("object_invalid_staging: expected a relative TMP path".into()),
+            }
+            let meta = file
+                .symlink_metadata()
+                .map_err(|e| format!("object_source_missing: {e}"))?;
+            if tmp::is_link(&meta) {
+                return Err("object_invalid_staging: symlink".into());
+            }
+        }
+        if !file.is_file() {
+            return Err("object_source_missing: expected regular file".into());
+        }
+        guard.publish_as(caller, owner, path, file)
+    }
+
+    fn publish_as(
+        &mut self,
+        caller: &str,
+        owner: &str,
+        path: &str,
+        file: PathBuf,
+    ) -> Result<FileObject, String> {
+        if caller != owner && !self.contains(owner, path) {
+            return Err("object_not_found: create new objects in the calling domain".into());
+        }
+        self.put_checked(owner, path, file)
     }
 
     pub(super) fn publish_file(
         &mut self,
         stage: &Path,
         target: &Path,
-        _key: &(String, String),
+        key: &(String, String),
     ) -> io::Result<()> {
+        let link = if let Some(root) = &self.native {
+            root.link(&key.0, &key.1, target)?
+        } else {
+            None
+        };
         #[cfg(windows)]
-        if let Some(root) = &mut self.native {
-            return root.windows.publish(stage, target, _key);
+        let moved = windows::replace(stage, target);
+        #[cfg(not(windows))]
+        let moved = fs::rename(stage, target);
+        if moved.is_err()
+            && let Some(link) = link
+        {
+            let _ = fs::remove_file(link);
         }
-        fs::rename(stage, target)
+        moved
+    }
+}
+
+impl Root {
+    fn link(&self, owner: &str, path: &str, target: &Path) -> io::Result<Option<PathBuf>> {
+        let Some(root) = &self.projection else {
+            return Ok(None);
+        };
+        let link = root.path().join(owner).join(path);
+        let target = std::path::absolute(target)?;
+        if fs::read_link(&link).is_ok_and(|p| p == target) {
+            return Ok(None);
+        }
+        let mut parent = root.path().to_owned();
+        for part in link.parent().unwrap().strip_prefix(root.path()).unwrap() {
+            parent.push(part);
+            match fs::create_dir(&parent) {
+                Ok(()) => (),
+                Err(e)
+                    if e.kind() == io::ErrorKind::AlreadyExists
+                        && !tmp::is_link(&parent.symlink_metadata()?)
+                        && parent.is_dir() =>
+                {
+                    ()
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(target, &link)?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, &link)?;
+        Ok(Some(link))
+    }
+
+    pub(super) fn unlink(&self, owner: &str, path: &str) {
+        if let Some(root) = &self.projection {
+            let link = root.path().join(owner).join(path);
+            let _ = fs::remove_file(&link);
+            for dir in link.ancestors().skip(1) {
+                if dir == root.path() || fs::remove_dir(dir).is_err() {
+                    break;
+                }
+            }
+        }
     }
 }
 
 impl View {
-    pub(crate) fn start(hub: &Arc<Mutex<ObjectHub>>, owner: &str) -> io::Result<Option<Self>> {
-        let guard = hub.lock();
-        let Some(root) = &guard.native else {
-            return Ok(None);
-        };
+    pub(crate) fn start(hub: &Arc<Mutex<ObjectHub>>, owner: &str) -> io::Result<Self> {
+        let mut guard = hub.lock();
+        if guard.native.is_none() {
+            let base = guard.default_mount();
+            guard.enable_native(&base, Some("links"))?;
+        }
+        let root = guard.native.as_ref().unwrap();
         let parent = guard.staging_root.join(owner).join(".atelier-native");
         fs::create_dir_all(&parent)?;
         let temp = tempfile::Builder::new()
             .prefix("c4-")
             .tempdir_in(dunce::canonicalize(parent)?)?;
-        #[cfg(target_os = "linux")]
-        let (point, mount, objects, stage) = {
-            let point = tempfile::Builder::new()
-                .prefix("c4-")
-                .tempdir_in(&root.base)?;
-            let direct = root.direct;
-            drop(guard);
-            let session = linux::mount(hub.clone(), temp.path(), point.path(), direct)?;
-            let objects = point.path().join("objects");
-            let stage = point.path().join("stage");
-            (point, session, objects, stage)
-        };
-        #[cfg(windows)]
-        let (objects, stage) = (root.windows.path().to_owned(), temp.path().to_owned());
-        #[cfg(not(any(windows, target_os = "linux")))]
-        let (objects, stage) = (root.base.clone(), temp.path().to_owned());
-        Ok(Some(Self {
+        let mut view = Self {
             hub: hub.clone(),
-            owner: owner.to_owned(),
+            owner: owner.into(),
             generation: None,
-            objects,
-            stage,
-            backing: temp.keep(),
+            stage: temp.path().to_owned(),
+            backing: temp.path().to_owned(),
             #[cfg(target_os = "linux")]
-            mount: Some(mount),
+            activity: None,
             #[cfg(target_os = "linux")]
-            _point: point,
-        }))
+            mount: None,
+            #[cfg(target_os = "linux")]
+            _point: None,
+        };
+        if let Some(dir) = &root.projection {
+            #[cfg(windows)]
+            std::os::windows::fs::symlink_dir(dir.path(), temp.path().join("objects"))?;
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(dir.path(), temp.path().join("objects"))?;
+            drop(guard);
+        } else {
+            #[cfg(target_os = "linux")]
+            {
+                let point = tempfile::Builder::new()
+                    .prefix("c4-")
+                    .tempdir_in(&root.base)?;
+                let direct = root.direct;
+                drop(guard);
+                view.mount = Some(linux::mount(
+                    hub.clone(),
+                    temp.path(),
+                    point.path(),
+                    direct,
+                )?);
+                view.stage = point.path().to_owned();
+                view._point = Some(point);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            view.activity = Some(linux::Activity::start(&view.stage, &view.backing)?);
+        }
+        view.backing = temp.keep();
+        Ok(view)
     }
-
     pub(crate) fn bind(&mut self, generation: u64) {
-        self.hub.lock().native.as_mut().unwrap().stages.insert(
-            (self.owner.clone(), generation),
-            (self.stage.clone(), self.backing.clone()),
-        );
+        self.hub
+            .lock()
+            .native
+            .as_mut()
+            .unwrap()
+            .stages
+            .insert((self.owner.clone(), generation), self.backing.clone());
         self.generation = Some(generation);
     }
 }
-
 impl Drop for View {
     fn drop(&mut self) {
         if let Some(generation) = self.generation {
@@ -178,12 +311,21 @@ impl Drop for View {
                 .remove(&(self.owner.clone(), generation));
         }
         #[cfg(target_os = "linux")]
-        if let Some(mount) = self.mount.take()
-            && let Err(error) = mount.umount_and_join()
         {
-            eprintln!("C4 unmount {:?}: {error}", self.stage);
+            drop(self.activity.take());
+            if let Some(mount) = self.mount.take()
+                && let Err(error) = mount.umount_and_join()
+            {
+                eprintln!("C4 unmount {:?}: {error}", self.stage);
+            }
         }
-        // Keep unsubmitted output for the existing explicit recovery policy.
+        let alias = self.backing.join("objects");
+        if alias.is_symlink() {
+            #[cfg(windows)]
+            let _ = fs::remove_dir(alias);
+            #[cfg(unix)]
+            let _ = fs::remove_file(alias);
+        }
         let _ = fs::remove_dir(&self.backing);
     }
 }

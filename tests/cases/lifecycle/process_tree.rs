@@ -100,7 +100,7 @@ fn check_tree_stop(tag: &str, spec: DomainProcessSpec) {
             // 孙进程继承 stdout/stderr 写端；父进程写 pid 后自己睡 60 秒。
             format!(
                 "$p = Start-Process -FilePath ping -ArgumentList '-n','60','127.0.0.1' -PassThru -NoNewWindow; \
-                 Set-Content -Path pid.txt -Value $p.Id; Start-Sleep 60"
+                 Set-Content -Path '{dir_text}/pid.txt' -Value $p.Id; Start-Sleep 60"
             ),
         ],
     );
@@ -109,7 +109,7 @@ fn check_tree_stop(tag: &str, spec: DomainProcessSpec) {
         "sh".to_string(),
         vec![
             "-c".to_string(),
-            "sleep 60 & echo $! > pid.txt; sleep 60".to_string(),
+            format!("sleep 60 & echo $! > '{dir_text}/pid.txt'; sleep 60"),
         ],
     );
 
@@ -120,7 +120,6 @@ fn check_tree_stop(tag: &str, spec: DomainProcessSpec) {
             domain_id: "tree_domain".into(),
             command,
             args,
-            working_dir: Some(dir_text),
             auto_restart: false,
             ..spec
         })

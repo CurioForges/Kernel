@@ -115,8 +115,8 @@ d = AtelierDomain("assembly")
 def read(msg):
     return os.environ["ASSEMBLY_PROBE_VERSION"]
 async def start():
-    Path("entered").touch()
-    while not Path("ready").exists():
+    Path(__file__).with_name("entered").touch()
+    while not Path(__file__).with_name("ready").exists():
         await asyncio.sleep(0.01)
     if os.environ.get("ASSEMBLY_STARTUP_ERROR"):
         raise RuntimeError("fixture startup failed")
@@ -135,7 +135,7 @@ asyncio.run(d.run_async(on_start=start))
         ).ok()
     };
     let spec = |v: &str| json!({
-        "domain_id":"assembly", "command":"python3", "args":[script], "working_dir":root,
+        "domain_id":"assembly", "command":"python3", "args":[script],
         "auto_restart":false,
         "env":{"PYTHONPATH":format!("{}/tests/ffi/python", env!("CARGO_MANIFEST_DIR")),
                "ASSEMBLY_PROBE_VERSION":v, "PRIVATE_ENV_FIXTURE":"unpublished-fixture-secret"}
@@ -396,8 +396,8 @@ fn control_host_stop_closes_sessions_and_reaps_attached_domain() {
         json!({
             "domain": "fixture", "timeout_ms": 60000, "spec": {
                 "domain_id": "fixture", "command": if cfg!(windows) { "python" } else { "python3" },
-                "args": ["-c", "import os,time; from pathlib import Path; p=Path('candidate.tmp'); p.write_text(str(os.getpid())); p.replace('candidate.pid'); time.sleep(60)"],
-                "working_dir": &dir.0, "auto_restart": false,
+                "args": ["-c", "import os,time; from pathlib import Path; p=Path(os.environ['PROBE_DIR'])/'candidate.tmp'; p.write_text(str(os.getpid())); p.replace(p.with_suffix('.pid')); time.sleep(60)"],
+                "env":{"PROBE_DIR": &dir.0}, "auto_restart": false,
             },
         }),
     );
@@ -710,7 +710,7 @@ async def start():
         return
     mode = sys.argv[1]
     await domain.query_handlers()  # Its receipt follows candidate handler registration.
-    marker = Path(mode + ".pid")
+    marker = Path(__file__).with_name(mode + ".pid")
     temporary = marker.with_suffix(".tmp")
     temporary.write_text(str(os.getpid()))
     temporary.replace(marker)
@@ -718,7 +718,7 @@ async def start():
         raise RuntimeError("candidate startup rejected")
     if mode == "exit":
         os._exit(23)
-    while not Path(mode + ".release").exists():
+    while not Path(__file__).with_name(mode + ".release").exists():
         await asyncio.sleep(0.01)
 
 asyncio.run(domain.run_async(on_start=start))
@@ -728,7 +728,7 @@ asyncio.run(domain.run_async(on_start=start))
     let spec = dir.0.join("worker.json");
     let initial_spec = json!({
         "domain_id":"worker", "command": if cfg!(windows) { "python" } else { "python3" },
-        "args":["-u", "worker.py"], "working_dir": &dir.0, "auto_restart":false,
+        "args":["-u", dir.0.join("worker.py")], "auto_restart":false,
         "env":{"PYTHONPATH": std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ffi/python")}
     });
     let padded = initial_spec.to_string() + &" ".repeat(4 << 20);
@@ -779,7 +779,7 @@ asyncio.run(domain.run_async(on_start=start))
     };
     let start_candidate = |mode: &str| {
         let mut candidate: Value = serde_json::from_slice(&std::fs::read(&spec).unwrap()).unwrap();
-        candidate["args"] = json!(["-u", "worker.py", mode]);
+        candidate["args"] = json!(["-u", dir.0.join("worker.py"), mode]);
         std::fs::write(&spec, candidate.to_string()).unwrap();
     };
     let candidate_pid = |mode: &str| {
@@ -900,8 +900,7 @@ asyncio.run(domain.run_async(on_start=start))
         &spec,
         json!({
             "domain_id": "worker",
-            "command": dir.0.join("nonexistent-candidate"),
-            "working_dir": &dir.0
+            "command": dir.0.join("nonexistent-candidate")
         })
         .to_string(),
     )
@@ -1330,7 +1329,8 @@ fn raw_discovery_is_read_only_and_builtin_write_contracts_match_the_dispatchers(
     let file = result(call("kernel.storage", "StorageObjectPut", put, json!({})));
     assert!(schema(&storage, "StorageObjectPut", "result_schema", &file));
     assert_eq!(file["file_type"], "application/octet-stream");
-    assert_eq!(std::fs::read(file["physical_path"].as_str().unwrap()).unwrap(), b"discovery-review");
+    assert_eq!(file["access_path"],"objects/catalog_check/out/native-fixture.bin");
+    assert!(file.get("physical_path").is_none());
     let got = result(call("kernel.storage", "StorageObjectGet", path.clone(), json!({})));
     assert!(schema(&storage, "StorageObjectGet", "result_schema", &got));
     assert_eq!(got, file);
@@ -1342,7 +1342,7 @@ fn raw_discovery_is_read_only_and_builtin_write_contracts_match_the_dispatchers(
         assert!(schema(&storage, "StorageObjectDelete", "result_schema", &deleted));
         assert_eq!(deleted, expected);
     }
-    assert!(!std::path::Path::new(file["physical_path"].as_str().unwrap()).exists());
+    assert_eq!(std::fs::read_dir(root.join("catalog_check")).unwrap().count(),0);
 
     let (command,args) = sleeper_cmd();
     let params = json!({"domain_id":"sandbox_worker","spec":{"domain_id":"sandbox_worker","command":command,

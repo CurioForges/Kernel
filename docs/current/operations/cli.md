@@ -54,7 +54,7 @@ Check the control reply's `ok` flag; read its error information when false. For 
 | --- | --- | --- | --- |
 | M4 域边界 | 越出域根的相对导入、显式 `sqlite3` 导入及常见字面量动态导入 | 越出域根的字面量相对加载，覆盖 `require`、`import`、`import()` 与再导出。识别 `sqlite3`、`better-sqlite3` 和 `node:sqlite` | 显式 SQLite 或内核 crate 导入和路径、越域的字面量 `include` 和 `#[path]` |
 | M5 专用 IPC | `os.environ`、`os.environb` 及已知 `os` 环境 API 的字面量保留键 | `process.env` 的静态属性访问及常见解构，包含从 `node:process` 的直接导入 | AST 中 `ATELIER_IPC_` 开头的字符串字面量及 `env!`、`option_env!` 的显式键 |
-| C4 文件操作 | `open`、常见 `os` 文件操作和直接 `Path("…")` 文件调用的字面量路径须使用 `vfs://` | 已知 `fs` / `fs.promises` 文件操作的字面量路径须使用 `vfs://`。识别直接导入、别名及常见解构 | 已知 `std::fs` / `tokio::fs`、`File` 和 `OpenOptions` 的字面量路径须改走 SDK 或声明原生用途，即使写成 `vfs://` 也不会被 Rust 客户端自动接管 |
+| C4 文件操作 | 普通相对路径可直接使用，识别残留的 `vfs://` 调用 | 标准 fs 直接打开相对路径，识别同一旧前缀 | 标准文件 API 可直接使用，识别同一旧前缀 |
 
 合法原生资产可在域根的 `.atelier-c4-native` 中按**源码相对路径**声明，也可在操作所在行附 `native-file:` 注释。声明只豁免 C4。源码读取或解析失败会给出 `M6` 诊断，源码诊断包含文件和行号。有诊断时退出码为 `1`，已执行的各项检查未发现违规时为 `0`。
 

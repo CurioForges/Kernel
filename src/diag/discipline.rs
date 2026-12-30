@@ -122,7 +122,7 @@ fn check_spec_file(
         report.violations.push(ConstitutionViolation { rule: rule.into(), location, detail });
         return;
     }
-    let work_dir = spec.working_dir.as_deref().map(Path::new).unwrap_or_else(|| Path::new("."));
+    let work_dir = Path::new(".");
 
         let mut skip_next = false;
         for arg in &spec.args {
@@ -498,10 +498,10 @@ impl<'a> SourceCheck<'a> {
         if !self.native_file
             && !self.native_lines.contains(&self.line(call))
             && !self.native_lines.contains(&self.line(argument))
-            && !path.starts_with("vfs://")
+            && path.starts_with("vfs://")
         {
             self.issue(argument, "C4", format!(
-                "file operation `{operation}` must use the vfs:// virtual namespace (e.g. vfs://users/a.png) so the kernel storage hub can index it"
+                "file operation {operation} uses a removed vfs:// hook. Open the relative access_path or write a relative TMP"
             ));
         }
     }

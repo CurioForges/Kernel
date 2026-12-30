@@ -277,22 +277,15 @@ The `observation` event listener also receives DomainStatusChanged and DomainSta
 
 `kernel.events` sends ordered, generation-bound snapshots and changes to explicitly subscribed participants. Set the SDK's domain event callback before subscribing. Subscribe and unsubscribe use standard request receipts. `DomainEvent` is a kernel-to-domain event without a reply. See [directed domain events](../capabilities/domain-events.md) for subscription semantics, payload, and lifecycle.
 
-## C4 file objects (`vfs://`)
+## C4 file objects (VFS)
 
-The kernel storage hub indexes `(domain, virtual_path) → object_id → physical_path`. Physical files are flat unique-id files under `<project_root>/<domain>/<object_id>`; the domain directory tree is virtual and lives in the kernel index. Business domains only see the file object (`owner/virtual_path/size/file_type/physical_path/timestamps`) and the logical path — never `object_id`.
+ObjectHub returns a JSON object containing `owner`, `virtual_path`, `access_path`, `size`, `file_type`, `created_at` and `updated_at`. Pass that object unchanged. Open its relative `access_path` with ordinary APIs in the supervised working directory. Physical paths and internal IDs stay in the kernel. External assets and the runtime remain under application control.
 
-See [C4 access](CLIENT_ABI.md#c4) for explicit staging and the temporary Python and Node hooks. Supervised processes can also use the experimental [native C4 view](../capabilities/native-c4.md). Only the temporary language hooks adopt on close. Native staging always requires explicit put.
+Declare a file slot with `{"x-atelier-c4":true}` in the handler JSON Schema, for example `{"properties":{"clip":{"x-atelier-c4":true}}}`. The existing validator checks the logical key, published index entry and matching access path there. Registration examples require a valid shape, without a live object. A physical path in that slot fails the individual contract. Unmarked business strings, external file names and prose receive no C4 inspection. No automatic handle conversion occurs.
 
-Rules:
+Write a relative TMP, close writers and request `StorageObjectPut` with `virtual_path` and relative `staging_path`. A new object belongs to the caller. Set `owner` to replace another domain’s existing object. Any domain can get, list, read, edit or delete existing objects. Editing an open file is visible in place. Use a separate TMP and put for atomic replacement. Closing a file never publishes it. Delete through `StorageObjectDelete` for consistent index removal across platforms.
 
-- Only `vfs://` paths are intercepted; every other path is untouched, so third-party libraries keep native semantics.
-- Write mode returns a native file-object subclass (`io.BufferedWriter` / `io.TextIOWrapper` in Python; `FileHandle`/stream in Node) and adopts on close/completion. Business code never calls a non-native operation.
-- Staging lives in `<project_root>/.staging/<domain>/` (outside the domain root); the kernel renames it into the flat object path on `put`.
-- `put` is index-first: a file never appears in the domain root without an index row. Overwrites reuse the same `object_id` / `physical_path`.
-- `get` refreshes `size/file_mtime` with one `stat`; no content reads, no hashes, no implicit index cleanup.
-- A failed index write returns an execution failure. If the file has already moved or is already absent, the failure reports that state and the failed index stage. A failed `put` before the move removes only its newly created index entry and reports any rollback failure. A failed metadata write leaves the index at its last persisted values. Python opens resolved incoming references in `rb+` and reports an open error with the object identity, path, access mode and underlying cause.
-- Creation is owner-scoped; `get`/`list`/`delete` accept an `owner` argument for cross-domain access. Deleting an object removes the physical file.
-- `atelier-kernel --check` flags recognized Python and Node.js file calls with literal paths outside `vfs://`, subject to C4 native asset declarations. See [domain source checks](../operations/cli.md#域源码静态检查开发分支未随-v009-发布) for coverage and the Rust rule.
+Put indexes new names before moving data, reuses the object ID on replacement and reports the failed stage and rollback outcome. Get refreshes size and modification time without reading contents. List returns indexed metadata. A missing file does not silently remove its record. Resolve uncertain outcomes before retrying. See [C4 deployment and limitations](../capabilities/native-c4.md) and [ABI](CLIENT_ABI.md#c4).
 
 ## Client operations
 

@@ -167,7 +167,6 @@ struct DomainSupervisorInner {
     cutover_fixture: Mutex<Option<CutoverFixture>>,
     #[cfg(target_os = "linux")]
     launcher: linux_launcher::DomainLauncher,
-    files_root: Option<std::path::PathBuf>,
     assembly: Option<assembly::AssemblyStore>,
     router: Arc<KernelRouter>,
     domains: RwLock<HashMap<String, Arc<DomainControl>>>,
@@ -235,7 +234,7 @@ impl DomainSupervisorInner {
         domain_id: &str,
         spec: &DomainProcessSpec,
         diagnostics: &ProcessDiagnostics,
-        native: Option<&crate::services::objects::native::View>,
+        native: &crate::services::objects::native::View,
     ) -> Result<
         (
             Child,
@@ -262,6 +261,8 @@ impl DomainSupervisorInner {
                 .envs(&spec.env)
                 .env_remove("ATELIER_C4_MOUNT_ROOT")
                 .env_remove("ATELIER_C4_MODE")
+                .env_remove("ATELIER_C4_TMP_DAYS")
+                .env_remove("ATELIER_FILES_ROOT")
                 .env_remove("ATELIER_C4_OBJECTS")
                 .env_remove("ATELIER_C4_STAGE")
                 .env_remove("ATELIER_IPC_READ_FD")
@@ -278,18 +279,7 @@ impl DomainSupervisorInner {
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
-            if let Some(view) = native {
-                cmd.env("ATELIER_C4_OBJECTS", &view.objects)
-                    .env("ATELIER_C4_STAGE", &view.stage);
-            }
-            if let Some(root) = self.files_root.as_ref() {
-                let domain_root = root.join(&spec.domain_id);
-                let _ = std::fs::create_dir_all(&domain_root);
-                cmd.env("ATELIER_FILES_ROOT", domain_root.to_string_lossy().to_string());
-            }
-            if let Some(dir) = &spec.working_dir {
-                cmd.current_dir(dir);
-            }
+            cmd.current_dir(&native.stage);
             configure_process_group(cmd);
         };
 
@@ -400,7 +390,7 @@ impl DomainSupervisorInner {
         let mut native = crate::services::objects::native::View::start(&self.router.objects, id)
             .map_err(|source| SupervisorError::SpawnFailed { domain: id.into(), source })?;
         let (mut child, tree, in_listener, out_listener) =
-            self.spawn_child_endpoint(id, &child_spec, diagnostics, native.as_ref())?;
+            self.spawn_child_endpoint(id, &child_spec, diagnostics, &native)?;
         let pid = child.id();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
@@ -414,10 +404,8 @@ impl DomainSupervisorInner {
         };
         diagnostics.bind(pid, generation);
         let mut process = ManagedProcess::new(generation, pid, child, tree, diagnostics.clone(), sender, bindings);
-        if let Some(view) = &mut native {
-            view.bind(generation);
-        }
-        process.native_files = native;
+        native.bind(generation);
+        process.native_files = Some(native);
         let result = (|| -> std::io::Result<()> {
             #[cfg(unix)]
             {
@@ -866,12 +854,11 @@ pub struct DomainSupervisor {
 }
 impl DomainSupervisor {
     pub fn new(router: Arc<KernelRouter>) -> Self {
-        Self::with_assembly(router, None, None)
+        Self::with_assembly(router, None)
     }
 
     pub(crate) fn with_assembly(
         router: Arc<KernelRouter>,
-        files_root: Option<std::path::PathBuf>,
         assembly: Option<assembly::AssemblyStore>,
     ) -> Self {
         let inner = Arc::new(DomainSupervisorInner {
@@ -879,7 +866,6 @@ impl DomainSupervisor {
             cutover_fixture: Mutex::new(None),
             #[cfg(target_os = "linux")]
             launcher: linux_launcher::DomainLauncher::default(),
-            files_root,
             assembly,
             router,
             domains: RwLock::new(HashMap::new()),

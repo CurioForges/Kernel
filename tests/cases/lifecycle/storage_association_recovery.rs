@@ -33,21 +33,21 @@ async def storage(msg):
     if req["op"] == "read":
         return await domain.storage_query(domain=req["domain"], record_id="row")
     if req["op"] == "hold-before":
-        pathlib.Path("ready-before").touch()
-        while not pathlib.Path("go").exists():
+        pathlib.Path(__file__).with_name("ready-before").touch()
+        while not pathlib.Path(__file__).with_name("go").exists():
             await asyncio.sleep(0.01)
-        pathlib.Path("submitting").touch()
+        pathlib.Path(__file__).with_name("submitting").touch()
     try:
         result = await domain.storage_update("row", {"value":req["value"]}, expected_revision={"group":req["revision"]})
     except DomainRequestError as error:
         raise DomainExecutionFailed(error.data)
     if req["op"] == "hold-after":
-        pathlib.Path("committed").touch()
+        pathlib.Path(__file__).with_name("committed").touch()
         await asyncio.Event().wait()
     return result
 
 def bound(result):
-    pathlib.Path(name + ".binding").write_text(json.dumps(result))
+    pathlib.Path(__file__).with_name(name + ".binding").write_text(json.dumps(result))
 
 domain.on_ready_result(bound)
 
@@ -56,8 +56,8 @@ async def ready():
         return
     if not (await domain.storage_query(record_id="row"))["items"]:
         await domain.storage_insert("row", "test", {"value": 1})
-    pathlib.Path(name + ".ready").touch()
-    while name == "replica" and pathlib.Path("delay-replica").exists():
+    pathlib.Path(__file__).with_name(name + ".ready").touch()
+    while name == "replica" and pathlib.Path(__file__).with_name("delay-replica").exists():
         await asyncio.sleep(0.01)
 
 bindings = [] if name == "observer" else [{"group_id":"group","record_id":"row","path":"/value"}]
@@ -209,7 +209,7 @@ fn boot_associations_recover_across_native_process_exit() {
     let domains = ["observer", "origin", "replica"].map(|name| {
         json!({
             "domain_id":name, "command":if cfg!(windows) {"python"} else {"python3"},
-            "args":["-u", "recovery.py", name],
+            "args":["-u", dir.join("recovery.py"), name],
             "env":{"PYTHONPATH":Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ffi/python")},
             "auto_restart":false
         })

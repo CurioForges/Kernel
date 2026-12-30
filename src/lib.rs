@@ -67,6 +67,7 @@ pub use supervisor::config::{
 /// 5. Domain Storage Engine (Per-domain SQLite table creation & message-driven CRUD)
 /// 6. Kernel Logger & LogStore (Structured multi-state logging, ephemeral progress & SQLite hub_logs)
 pub struct AtelierKernel {
+    _tmp: services::objects::native::tmp::Collector,
     kernel_domain: kernel_domain::KernelDomain,
     observer: Arc<KernelObserver>,
     storage: Arc<DomainStorageEngine>,
@@ -87,7 +88,7 @@ impl AtelierKernel {
         let project_root = std::env::temp_dir()
             .join(format!("atelier-files-{}", uuid::Uuid::new_v4()));
         let object_hub = Arc::new(Mutex::new(ObjectHub::new(project_root.clone())));
-        Self::from_components(ledger, storage, logger, object_hub, project_root, None)
+        Self::from_components(ledger, storage, logger, object_hub, None)
     }
 
     /// Creates a new Atelier Kernel backed by a persistent SQLite database file.
@@ -142,11 +143,12 @@ impl AtelierKernel {
     ) -> Result<Self, StorageError> {
         preflight::prerequisites(db_path, project_root.as_deref(), fixture_program)?;
         let kernel = Self::open_file_components(db_path, project_root.clone(), true)?;
-        if let Some(root) = std::env::var_os("ATELIER_C4_MOUNT_ROOT") {
-            kernel.object_hub.lock().enable_native(
-                Path::new(&root),
-                std::env::var("ATELIER_C4_MODE").ok().as_deref(),
-            )?;
+        let mode = std::env::var("ATELIER_C4_MODE").ok();
+        let base = std::env::var_os("ATELIER_C4_MOUNT_ROOT");
+        if mode.is_some() || base.is_some() {
+            let mut hub = kernel.object_hub.lock();
+            let base = base.map(std::path::PathBuf::from).unwrap_or_else(|| hub.default_mount());
+            hub.enable_native(&base, mode.as_deref())?;
         }
         let db = kernel
             .ledger
@@ -188,7 +190,7 @@ impl AtelierKernel {
         let assembly = preflight::initialize(live, "assembly", &path, || {
             supervisor::assembly::AssemblyStore::open(&path, ledger.database_owner())
         })?;
-        Self::from_components(ledger, storage, logger, object_hub, project_root, Some(assembly))
+        Self::from_components(ledger, storage, logger, object_hub, Some(assembly))
     }
 
     fn from_components(
@@ -196,7 +198,6 @@ impl AtelierKernel {
         storage: Arc<DomainStorageEngine>,
         logger: Arc<KernelLogHub>,
         object_hub: Arc<Mutex<ObjectHub>>,
-        project_root: std::path::PathBuf,
         assembly: Option<supervisor::assembly::AssemblyStore>,
     ) -> Result<Self, StorageError> {
         let observer = Arc::new(KernelObserver::default());
@@ -209,10 +210,11 @@ impl AtelierKernel {
         ));
         storage.attach_association_router(Arc::downgrade(&router));
         let kernel_domain = kernel_domain::KernelDomain::assemble(router.clone(), object_hub.clone())?;
-        let supervisor = Arc::new(DomainSupervisor::with_assembly(Arc::clone(&router), Some(project_root), assembly));
+        let supervisor = Arc::new(DomainSupervisor::with_assembly(Arc::clone(&router), assembly));
         router.set_supervisor(Arc::downgrade(&supervisor));
 
         Ok(Self {
+            _tmp: services::objects::native::tmp::Collector::start(&object_hub)?,
             kernel_domain,
             observer,
             storage,

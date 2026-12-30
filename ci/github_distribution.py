@@ -28,7 +28,6 @@ def stage_client(stage, platform):
     if windows:
         shutil.copy2("target/release/atelier_client.dll.lib", stage / "atelier_client.dll.lib")
     shutil.copytree("client/include", stage / "include")
-    shutil.copytree("client/c4", stage / "c4", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree("domains", stage / "domains", ignore=shutil.ignore_patterns("__pycache__"))
     return lib
 

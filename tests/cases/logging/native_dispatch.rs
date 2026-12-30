@@ -24,6 +24,7 @@ fn a_child_message_submitted_by_the_native_endpoint_inherits_its_parent() {
         let contracts = handler_contracts::compile(
             name,
             &json!([crate::handler_fixture::handler(route, &["Work"]),]),
+            &router.objects,
         )
         .ok()
         .unwrap();

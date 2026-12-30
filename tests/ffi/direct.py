@@ -157,13 +157,13 @@ def check(scope, data):
             staging = take(lib.atelier_new_staging_file(scope))
             with open(staging, "wb") as handle:
                 handle.write(b"direct")
-            logical = b"vfs://direct.txt"
+            logical = b"direct.txt"
             take(lib.atelier_put_object(scope, logical, staging.encode()))
-            ref = take(lib.atelier_file_reference(scope, logical, None))["__atelier_file__"]
-            assert ref == {"owner":"direct_python","virtual_path":"direct.txt"}, ref
+            ref = take(lib.atelier_file_reference(scope, logical, None))
+            assert ref["access_path"]=="objects/direct_python/direct.txt" and "physical_path" not in ref, ref
             params = encode({"params":{"virtual_path":ref["virtual_path"]}})
             stored = take(lib.atelier_storage(scope, b"StorageObjectGet", params))
-            with open(stored["physical_path"], "rb") as handle:
+            with open(stored["access_path"], "rb") as handle:
                 assert handle.read() == b"direct"
             take(lib.atelier_storage(scope, b"StorageObjectDelete", params))
             take(lib.atelier_period(scope, b"direct", work))

@@ -93,14 +93,13 @@ async def association(msg):
         return {"status": error.status, "data": error.data}
 @d.handler("file_read", contract("IntegrationTest"))
 async def file_read(msg):
-    with msg.data["file"] as f:
+    with open(msg.data["file"]["access_path"],"rb") as f:
         return {"text":f.read().decode("utf-8")}
 @d.handler("file_write", contract("IntegrationTest"))
 async def file_write(msg):
-    d.enable_file_interception()
-    with open("vfs://out/python.bin","wb") as f:
+    with open("python.bin","wb") as f:
         f.write(b"from python")
-    return {"file":{"__atelier_file__":{"owner":"py_peer","virtual_path":"out/python.bin"}}}
+    return {"file":(await d.request("kernel.storage","StorageObjectPut",dict(virtual_path="out/python.bin",staging_path="python.bin")))["data"]}
 async def prepare_associations():
     seed = json.loads(os.environ.get("ATELIER_FIXTURE_ASSOCIATION_RECORD", "null"))
     if seed and not (await d.storage_query(record_id=seed["id"]))["items"]:
@@ -174,8 +173,8 @@ d.handler("association", async msg => {{
   }}
 }}, contract("IntegrationTest"));
 d.handler("call_rust", async msg => (await d.request("rust_sdk_test.echo","Echo",{{}},msg.data)).data, contract("IntegrationTest"));
-d.handler("file_read",async msg=>{{const f=msg.data.file;try{{return {{text:(await f.readFile()).toString("utf8")}};}}finally{{await f.close();}}}}, contract("IntegrationTest"));
-d.handler("file_write",async ()=>{{d.enableFileInterception();await require("fs/promises").writeFile("vfs://out/node.bin","from node");return {{file:{{__atelier_file__:{{owner:"node_peer",virtual_path:"out/node.bin"}}}}}};}}, contract("IntegrationTest"));
+d.handler("file_read",async msg=>({{text:await require("fs/promises").readFile(msg.data.file.access_path,"utf8")}}),contract("IntegrationTest"));
+d.handler("file_write",async ()=>{{await require("fs/promises").writeFile("node.bin","from node");return {{file:(await d.request("kernel.storage","StorageObjectPut",{{virtual_path:"out/node.bin",staging_path:"node.bin"}})).data}};}},contract("IntegrationTest"));
 d.run({{
   storageAssociations: process.env.ATELIER_FIXTURE_ASSOCIATION_FILE
     ? JSON.parse(require("node:fs").readFileSync(process.env.ATELIER_FIXTURE_ASSOCIATION_FILE, "utf8"))
@@ -354,7 +353,7 @@ d.run({{
     assert_eq!(r.status,ContractStatus::ExecutionFailed);
     assert_eq!(r.data.unwrap()["error"]["code"],"demo");
     for text in ["first rust object","overwritten rust object"] {
-        let result=call(&client,"rust_sdk_test.file_write",json!({"path":"vfs://out/rust.bin","text":text}));
+        let result=call(&client,"rust_sdk_test.file_write",json!({"path":"out/rust.bin","text":text}));
         assert_eq!(result.status,ContractStatus::Completed,"{:?}",result.data);
         let data=result.data.unwrap();
         assert_eq!(data["meta"]["size"],text.len());
@@ -370,8 +369,8 @@ d.run({{
         assert_eq!(r.status,ContractStatus::Completed,"{:?}",r.data);assert_eq!(r.data.unwrap()["text"],expected);
     }
     let r=call(&client,"rust_sdk_test.file_delete",json!({"path":"out/rust.bin"}));assert_eq!(r.status,ContractStatus::Completed,"{:?}",r.data);
-    let r=call(&client,"rust_sdk_test.file_read",json!({"file":{"__atelier_file__":{"owner":"rust_sdk_test","virtual_path":"out/rust.bin"}}}));
-    assert_eq!(r.status,ContractStatus::ExecutionFailed);
+    let r=call(&client,"rust_sdk_test.file_read",json!({"file":{"owner":"rust_sdk_test","virtual_path":"out/rust.bin","access_path":"objects/rust_sdk_test/out/rust.bin"}}));
+    assert_eq!(r.status,ContractStatus::ContractInvalid);
     let r=call(&client,"rust_sdk_test.log",json!({}));assert_eq!(r.status,ContractStatus::Completed,"{:?}",r.data);
     assert!(kernel.logger().recent_logs().iter().any(|r|r.source_domain.as_deref()==Some("rust_sdk_test")&&r.message.contains("rust sdk e2e")));
     storage_associations::exercise(&kernel, &client, &db, rust_spec, node_spec, python_spec);

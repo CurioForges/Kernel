@@ -8,7 +8,7 @@ fn file_object_json(file: &FileObject) -> Value {
     json!({
         "owner": file.owner,
         "virtual_path": file.virtual_path,
-        "physical_path": file.physical_path,
+        "access_path": file.access_path,
         "size": file.size,
         "file_type": file.file_type,
         "created_at": file.created_at,
@@ -41,7 +41,8 @@ impl KernelHandlers {
                     );
                 };
                 let result = crate::ObjectHub::put_for_generation(
-                    &self.objects, source_domain, invocation.generation, virtual_path, staging_path,
+                    &self.objects, source_domain, invocation.generation,
+                    msg.params.get("owner").and_then(Value::as_str).unwrap_or(source_domain), virtual_path, staging_path,
                 );
                 match result {
                     Ok(file) => return (ContractStatus::Completed, Some(file_object_json(&file))),
