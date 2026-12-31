@@ -26,14 +26,31 @@ def native_platform():
     cpu={"amd64":"x86_64","x86_64":"x86_64","aarch64":"aarch64","arm64":"aarch64"}.get(platform.machine().lower())
     return f"{system}-{cpu}"
 
-def parse_tests(text, tests):
-    for line in text.splitlines():
-        m=RESULT.fullmatch(ANSI.sub("",line.strip()))
+def parse_tests(text, tests, serial=False):
+    # Native child stderr may appear between libtest's serial start and verdict.
+    # Only the explicitly single-threaded phases can associate a standalone verdict.
+    pending=None
+    def record(name, verdict):
+        old=tests.get(name)
+        if old!="FAILED" and not (old=="ok" and verdict=="ignored"):
+            tests[name]=verdict
+    for raw in text.splitlines():
+        line=ANSI.sub("",raw.strip())
+        m=RESULT.fullmatch(line)
         if m:
-            name, verdict=m.groups()
-            old=tests.get(name)
-            if old!="FAILED" and not (old=="ok" and verdict=="ignored"):
-                tests[name]=verdict
+            record(*m.groups())
+            pending=None
+        elif serial:
+            start=re.fullmatch(r"test ([^\s]+) \.\.\.(?: .*)?",line)
+            if start:
+                pending=start.group(1)
+            elif line in ("ok","FAILED","ignored"):
+                if pending is not None:
+                    record(pending,line)
+                    pending=None
+            elif line.startswith(("test result:", "running ", "successes:", "failures:", "---- ")):
+                pending=None
+
 
 def evaluate(target, phases, tests):
     result=[]
@@ -80,7 +97,7 @@ def run(target,out,profile):
             status="unavailable"
         report["phases"][name]={"status":status,"exit_code":rc,"elapsed_seconds":round(time.monotonic()-start,3),"log_sha256":sha(log)}
         if tests:
-            parse_tests(log.read_text(encoding="utf-8"),report["tests"])
+            parse_tests(log.read_text(encoding="utf-8"),report["tests"],serial=name in ("native-c4","package"))
         save()
         return status=="passed"
     save()
@@ -135,6 +152,7 @@ def run(target,out,profile):
 def gate(paths,revision,out):
     received={}
     errors=[]
+    coverage={}
     for p in paths:
         r=json.loads(p.read_text(encoding="utf-8"))
         target=r.get("platform")
@@ -155,15 +173,15 @@ def gate(paths,revision,out):
         for name in ("workspace","native-c4","package"):
             log=p.parent/(name+".log")
             if log.is_file():
-                parse_tests(log.read_text(encoding="utf-8"),tests)
+                parse_tests(log.read_text(encoding="utf-8"),tests,serial=name in ("native-c4","package"))
         actual=evaluate(target,phases,tests)
-        if r.get("coverage")!=actual:
-            errors.append(f"{target}: coverage report differs from log evidence")
+        # Recompute from verified raw logs; a derived summary is not an authoritative witness.
+        coverage[target]=actual
         errors.extend(f"{target}: {x['id']} {x['status']}" for x in actual if x["status"] not in ("passed","not_applicable"))
         if not any("runtime-" in x for x in r.get("artifacts",{})):
             errors.append(f"{target}: package digest missing")
     errors.extend("missing required platform: "+x for x in sorted(REQUIRED-received.keys()))
-    verdict={"revision":revision,"required":sorted(REQUIRED),"received":sorted(received),"passed":not errors,"errors":errors}
+    verdict={"revision":revision,"required":sorted(REQUIRED),"received":sorted(received),"passed":not errors,"errors":errors,"coverage":coverage}
     out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(verdict,indent=2)+"\n",encoding="utf-8")
     print(json.dumps(verdict,indent=2))

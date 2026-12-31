@@ -69,6 +69,24 @@ class GateTests(unittest.TestCase):
     def test_coverage_gap(self):
         self.rows[0]["windows"]="GAP"
         self.gate(self.report("windows-x86_64"),self.report("linux-x86_64"),passed=False)
+    def test_serial_interleaved_child_stderr(self):
+        tests={}
+        log="test case::one ... [KernelPreflight] message\nchild output\nok\ntest case::two ... FAILED\n"
+        n.parse_tests(log,tests,serial=True)
+        self.assertEqual(tests,{"case::one":"ok","case::two":"FAILED"})
+        tests={}
+        n.parse_tests(log,tests)
+        self.assertEqual(tests,{"case::two":"FAILED"})
+    def test_serial_missing_verdict_cannot_pass(self):
+        tests={}
+        n.parse_tests("test case::missing ... child log\ntest result: ok\nok\n",tests,serial=True)
+        self.assertEqual(tests,{})
+    def test_gate_uses_verified_witness_not_derived_summary(self):
+        a=self.report("windows-x86_64")
+        r=json.loads(a.read_text())
+        r["coverage"]=[]
+        a.write_text(json.dumps(r),encoding="utf-8")
+        self.gate(a,self.report("linux-x86_64"),passed=True)
     def test_failed_witness_is_sticky(self):
         tests={}
         n.parse_tests("test test::name ... FAILED\ntest test::name ... ok\n",tests)
