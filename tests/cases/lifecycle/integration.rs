@@ -3,7 +3,7 @@ use std::time::Duration;
 use atelier_kernel::{
     AtelierKernel, ContractStatus, DomainProcessSpec, DomainStatus, KERNEL_LOGGER_TARGET,
     KERNEL_NOTIFY_TARGET, KERNEL_TELEMETRY_TARGET, KernelToDomainFrame, MSG_DELIVERY_DURABLE,
-    MSG_DELIVERY_EPHEMERAL, MSG_DELIVERY_VOLATILE, MSG_QUERY_LOGS, MSG_QUERY_PROGRESS,
+    MSG_DELIVERY_VOLATILE, MSG_QUERY_LOGS, MSG_QUERY_PROGRESS,
     MSG_STORAGE_DELETE, MSG_STORAGE_QUERY, check_constitution,
 };
 use serde_json::json;
@@ -349,7 +349,7 @@ fn test_registration_routing_and_target_invalid_interception() {
         KernelToDomainFrame::Deliver(msg) => {
             assert_eq!(msg.message_id, multi_msg_ids[0]);
             assert_ne!(multi_msg_ids[0], multi_msg_ids[1]);
-            assert_ne!(msg.logical_id, msg.message_id);
+            assert_eq!(msg.logical_id, msg.message_id);
             assert_eq!(msg.source_domain, "gateway");
             assert_eq!(msg.target, "billing.charge");
         }
@@ -1295,10 +1295,10 @@ fn test_auto_restart_respects_max_restarts_limit() {
     assert_eq!(std::fs::read_to_string(&starts).unwrap().lines().count(), 3);
 }
 
-/// 11. Tests the three built-in delivery persistence message types:
-/// `Durable` (SQLite + memory), `Volatile` (memory only), and `Ephemeral` (in-flight memory only, evicted on completion).
+/// 11. Business domains expose exactly two delivery message types:
+/// `Durable` (SQLite + memory) and `Volatile` (memory only).
 #[test]
-fn test_delivery_persistence_message_types_durable_volatile_ephemeral() {
+fn test_delivery_persistence_message_types_durable_volatile() {
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tmp")
         .join(format!("ledger-policy-{}", uuid::Uuid::new_v4()));
@@ -1307,13 +1307,12 @@ fn test_delivery_persistence_message_types_durable_volatile_ephemeral() {
 
     let durable_id;
     let volatile_id;
-    let ephemeral_id;
 
     {
         let kernel = AtelierKernel::open_with_db(&db_path).unwrap();
         let sender = kernel.attach_domain("sender");
         let worker = kernel.attach_domain("worker");
-        crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable", "Volatile", "Ephemeral"])]));
+        crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable", "Volatile"])]));
 
         // 1. Durable message: persisted in SQLite `kernel_ledger` and retained in memory
         durable_id = sender.send_one(
@@ -1380,49 +1379,24 @@ fn test_delivery_persistence_message_types_durable_volatile_ephemeral() {
         );
         assert!(kernel.ledger().get_persisted_record(&volatile_id).is_none());
 
-        // 3. Ephemeral message: tracked in memory while in-flight, NEVER written to SQLite,
-        // and automatically evicted from memory once Completed.
-        ephemeral_id = sender.send_one(
+        // The legacy third business spelling now follows the default durable policy.
+        let legacy = sender.send_one(
             vec!["worker.run".to_string()],
-            MSG_DELIVERY_EPHEMERAL,
+            "Ephemeral",
             json!({}),
-            json!({"token": "stream-1"}),
+            json!({"job": "legacy-default"}),
         );
-        assert!(
-            kernel
-                .ledger()
-                .get_record(&ephemeral_id, "worker.run")
-                .is_some(),
-            "Ephemeral message must be tracked in-memory while in-flight"
+        assert_eq!(
+            kernel.ledger().get_record(&legacy, "worker.run").unwrap().policy,
+            atelier_kernel::DeliveryPolicy::Durable,
         );
-        assert!(
-            kernel
-                .ledger()
-                .get_persisted_record(&ephemeral_id)
-                .is_none(),
-            "Ephemeral message must never be persisted to SQLite"
-        );
-        worker.report_receipt(&ephemeral_id, "worker.run", ContractStatus::Received, None);
-        worker.report_receipt(&ephemeral_id, "worker.run", ContractStatus::Started, None);
-        worker.report_receipt(
-            &ephemeral_id,
-            "worker.run",
-            ContractStatus::Completed,
-            Some(json!({"ok": "ephemeral"})),
-        );
-        assert!(
-            kernel
-                .ledger()
-                .get_record(&ephemeral_id, "worker.run")
-                .is_none(),
-            "Ephemeral message must be evicted from in-memory ledger upon reaching terminal status"
-        );
-        assert_eq!(kernel.ledger().persisted_count(), 1);
+        worker.report_receipt(&legacy, "worker.run", ContractStatus::Completed, None);
+        assert_eq!(kernel.ledger().persisted_count(), 2);
     }
 
     // Reopen kernel with the same SQLite database file: Durable 终态跨重启保留于 audit（宪法 C3:54）。
     let reopened = AtelierKernel::open_with_db(&db_path).unwrap();
-    assert_eq!(reopened.ledger().persisted_count(), 1);
+    assert_eq!(reopened.ledger().persisted_count(), 2);
     assert_eq!(
         reopened
             .ledger()
@@ -1438,17 +1412,116 @@ fn test_delivery_persistence_message_types_durable_volatile_ephemeral() {
             .get_record(&volatile_id, "worker.run")
             .is_none()
     );
-    assert!(
-        reopened
-            .ledger()
-            .get_record(&ephemeral_id, "worker.run")
-            .is_none()
-    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn test_durable_staging_for_assembled_offline_target() {
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let sender = kernel.attach_domain("staging_sender");
+    let worker = kernel.attach_domain("staging_worker");
+
+    let durable = sender.send_one(
+        vec!["staging_worker.run".into()], "Durable", json!({}), json!({"job": 1}),
+    );
+    let staged = kernel.ledger().get_record(&durable, "staging_worker.run").unwrap();
+    assert_eq!(staged.status, ContractStatus::Sent);
+    assert!(worker.drain_frames().is_empty(), "offline target received a blind delivery");
+    assert!(sender.drain_frames().iter().any(|frame| matches!(
+        frame, KernelToDomainFrame::Receipt(receipt)
+        if receipt.message_id == durable && receipt.status == ContractStatus::Sent
+    )));
+
+    let volatile = sender.send_one(
+        vec!["staging_worker.run".into()], "Volatile", json!({}), json!({"job": 2}),
+    );
+    let receipt = crate::receipt_fixture::terminal(&sender, Some(&volatile));
+    assert_eq!(receipt.status, ContractStatus::TargetInvalid);
+    assert_eq!(receipt.data.unwrap()["error"], "target_not_found_or_inactive");
+
+    for kind in ["Durable", "Volatile"] {
+        let missing = sender.send_one(
+            vec!["not_assembled.run".into()], kind, json!({}), json!({}),
+        );
+        let receipt = crate::receipt_fixture::terminal(&sender, Some(&missing));
+        assert_eq!(receipt.status, ContractStatus::TargetInvalid);
+    }
+
+    let registration = worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
+    let frames = crate::receipt_fixture::through_terminal(&worker, Some(&registration));
+    assert!(matches!(frames.last(), Some(KernelToDomainFrame::Receipt(receipt))
+        if receipt.status == ContractStatus::Completed));
+    let delivered = frames.into_iter().find_map(|frame| match frame {
+        KernelToDomainFrame::Deliver(message) => Some(message),
+        _ => None,
+    }).or_else(|| {
+        // Registration completion and the released business frame use independent
+        // transport paths; either one may be observed first.
+        match worker.recv_frame_timeout(std::time::Duration::from_secs(5)).unwrap() {
+            KernelToDomainFrame::Deliver(message) => Some(message),
+            _ => None,
+        }
+    }).expect("activation releases the staged envelope");
+    assert_eq!(delivered.message_id, durable);
+    assert_eq!(delivered.logical_id, staged.logical_id);
+    assert_eq!(delivered.source_domain, "staging_sender");
+    assert_eq!(delivered.data, json!({"job": 1}));
+
+    worker.report_receipt(&durable, "staging_worker.run", ContractStatus::Completed, Some(json!({"ok": true})));
+    let completed = crate::receipt_fixture::terminal(&sender, Some(&durable));
+    assert_eq!(completed.message_id, durable);
+    assert_eq!(completed.logical_id, staged.logical_id);
+    assert_eq!(completed.status, ContractStatus::Completed);
+}
+
+#[test]
+fn test_staged_delivery_rechecks_the_live_handler_contract() {
+    let kernel = AtelierKernel::new_in_memory().unwrap();
+    let sender = kernel.attach_domain("staging_contract_sender");
+    let worker = kernel.attach_domain("staging_contract_worker");
+    let id = sender.send_one(
+        vec!["staging_contract_worker.run".into()], "Durable", json!({}), json!({}),
+    );
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[
+        crate::handler_fixture::handler("run", &["OtherType"]),
+    ]));
+    assert!(worker.drain_frames().iter().all(|frame| !matches!(frame, KernelToDomainFrame::Deliver(_))));
+    let receipt = crate::receipt_fixture::terminal(&sender, Some(&id));
+    assert_eq!(receipt.status, ContractStatus::ContractInvalid);
+    assert_eq!(receipt.data.unwrap()["error"], "unsupported_handler_message_type");
+}
+
+#[test]
+fn test_staged_delivery_is_not_replayed_after_kernel_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("staged-restart.db");
+    let id = {
+        let kernel = AtelierKernel::open_with_db(&db_path).unwrap();
+        let sender = kernel.attach_domain("restart_staging_sender");
+        let _worker = kernel.attach_domain("restart_staging_worker");
+        let id = sender.send_one(
+            vec!["restart_staging_worker.run".into()], "Durable", json!({}), json!({"job": 1}),
+        );
+        assert_eq!(
+            kernel.ledger().get_record(&id, "restart_staging_worker.run").unwrap().status,
+            ContractStatus::Sent,
+        );
+        id
+    };
+
+    let reopened = AtelierKernel::open_with_db(&db_path).unwrap();
+    let worker = reopened.attach_domain("restart_staging_worker");
+    let registration = worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
+    let frames = crate::receipt_fixture::through_terminal(&worker, Some(&registration));
+    assert!(matches!(frames.last(), Some(KernelToDomainFrame::Receipt(receipt))
+        if receipt.status == ContractStatus::Completed));
+    assert!(frames.iter().all(|frame| !matches!(frame, KernelToDomainFrame::Deliver(message)
+        if message.message_id == id)),
+        "passive staging is memory-only and must not replay after restart");
+}
+
 /// 12. Concurrency Stress Test:
-/// Multi-threaded senders and workers concurrently dispatching `Durable`, `Volatile`, `Ephemeral`,
+/// Multi-threaded senders and workers concurrently dispatching `Durable`, `Volatile`,
 /// fan-out, and `kernel.storage` CRUD messages against a file-backed SQLite kernel.
 #[test]
 fn test_concurrent_multidomain_stress() {
@@ -1465,7 +1538,7 @@ fn test_concurrent_multidomain_stress() {
 
     let num_workers = 4usize;
     let num_senders = 8usize;
-    let msgs_per_sender = 60usize; // 480 outbound submissions (20 Durable, 20 Volatile, 20 Ephemeral per sender)
+    let msgs_per_sender = 40usize; // 320 submissions: 20 Durable + 20 Volatile per sender.
 
     // Prepare every participant before any business thread starts. The watchdog
     // bounds time without progress; it is not a throughput requirement.
@@ -1572,17 +1645,16 @@ fn test_concurrent_multidomain_stress() {
         sender_handles.push(std::thread::spawn(move || {
             let mut durable_ids = Vec::new();
             let mut volatile_ids = Vec::new();
-            let mut ephemeral_ids = Vec::new();
 
             b.wait();
 
             for i in 0..msgs_per_sender {
                 let target_worker = (s_idx + i) % num_workers;
                 let target = format!("worker_{target_worker}.process");
-                let msg_type = match i % 3 {
-                    0 => MSG_DELIVERY_DURABLE,
-                    1 => MSG_DELIVERY_VOLATILE,
-                    _ => MSG_DELIVERY_EPHEMERAL,
+                let msg_type = if i % 2 == 0 {
+                    MSG_DELIVERY_DURABLE
+                } else {
+                    MSG_DELIVERY_VOLATILE
                 };
                 let mid = client.send_one(
                     vec![target.clone()],
@@ -1590,10 +1662,10 @@ fn test_concurrent_multidomain_stress() {
                     json!({"sender": s_idx, "idx": i}),
                     json!({"payload": i}),
                 );
-                match i % 3 {
-                    0 => durable_ids.push((mid, target)),
-                    1 => volatile_ids.push((mid, target)),
-                    _ => ephemeral_ids.push((mid, target)),
+                if i % 2 == 0 {
+                    durable_ids.push((mid, target));
+                } else {
+                    volatile_ids.push((mid, target));
                 }
 
                 // Interleave concurrent domain storage writes every 10 messages
@@ -1633,7 +1705,7 @@ fn test_concurrent_multidomain_stress() {
                 "Sender {s_name} did not receive all Completed receipts: {failed:?}"
             );
 
-            (durable_ids, volatile_ids, ephemeral_ids)
+            (durable_ids, volatile_ids)
         }));
     }
 
@@ -1643,18 +1715,15 @@ fn test_concurrent_multidomain_stress() {
 
     let mut all_durable = Vec::new();
     let mut all_volatile = Vec::new();
-    let mut all_ephemeral = Vec::new();
     for sh in sender_handles {
-        let (d, v, e) = sh.join().expect("Sender thread panicked");
+        let (d, v) = sh.join().expect("Sender thread panicked");
         all_durable.extend(d);
         all_volatile.extend(v);
-        all_ephemeral.extend(e);
     }
 
-    let expected_per_tier = (num_senders * msgs_per_sender) / 3;
+    let expected_per_tier = (num_senders * msgs_per_sender) / 2;
     assert_eq!(all_durable.len(), expected_per_tier);
     assert_eq!(all_volatile.len(), expected_per_tier);
-    assert_eq!(all_ephemeral.len(), expected_per_tier);
 
     // Verify SQLite `kernel_ledger` has ONLY the `Durable` messages and all are `Completed`
     assert_eq!(kernel.ledger().persisted_count(), expected_per_tier);
@@ -1671,12 +1740,6 @@ fn test_concurrent_multidomain_stress() {
             kernel.ledger().get_record(mid, target).is_none(),
             "Volatile terminal rows are evicted from memory"
         );
-        assert!(kernel.ledger().get_persisted_record(mid).is_none());
-    }
-
-    // Verify `Ephemeral` messages were evicted from memory upon terminal status and never in SQLite
-    for (mid, target) in &all_ephemeral {
-        assert!(kernel.ledger().get_record(mid, target).is_none());
         assert!(kernel.ledger().get_persisted_record(mid).is_none());
     }
 
