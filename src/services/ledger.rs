@@ -188,6 +188,9 @@ struct Binding {
     target_instance: u64,
     channel_seq: u64,
     persistence_failed: bool,
+    /// Durable metadata is admitted, but its complete envelope is passively staged
+    /// by the router until the assembled target becomes active.
+    staged: bool,
     /// 该 id 已提交终态。写入时标记，代际退役据此清理，不需要回查历史。
     terminal: bool,
 }
@@ -586,6 +589,16 @@ impl KernelLedger {
         self.bindings.lock().get(id).map(|b| b.origin)
     }
 
+    pub(crate) fn mark_staged(&self, id: &str, staged: bool) {
+        if let Some(binding) = self.bindings.lock().get_mut(id) {
+            binding.staged = staged;
+        }
+    }
+
+    pub(crate) fn is_staged(&self, id: &str) -> bool {
+        self.bindings.lock().get(id).is_some_and(|binding| binding.staged)
+    }
+
     pub(crate) fn accepts_channel(&self, id: &str, channel: &str) -> bool {
         self.bindings
             .lock()
@@ -946,7 +959,21 @@ impl KernelLedger {
         // outbox 重放走自己的表不经过 accept。所以这里只需要 O(1) 的 active 守卫，
         // 不再扫描审计历史——真正的重复写入由 messages 主键冲突显式失败。
         if let Some(existing) = self.state.lock().nucleus.get(&msg.message_id).cloned() {
-            return (record_from_message(&existing), false);
+            if !self.is_staged(&msg.message_id) {
+                return (record_from_message(&existing), false);
+            }
+            // Passive staging admitted only the durable metadata. Target activation
+            // now attaches the original envelope without changing its identity or
+            // creating a second live row.
+            if msg.delivery == DeliveryPolicy::Durable {
+                if let Err(error) = self.persistence.commit(Write::Release(
+                    channel.to_owned(), channel_seq, frame.clone(),
+                )) {
+                    return (self.mark_unpersisted_failure(&r, error), false);
+                }
+            }
+            self.mark_staged(&msg.message_id, false);
+            return (record_from_message(&existing), true);
         }
         self.state.lock().nucleus.put(
             msg.message_id.clone(),
@@ -1532,7 +1559,7 @@ fn audit_metadata(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditRecord> {
         message_id: row.get(0)?,
         logical_id: row.get(1)?,
         seq: row.get::<_, i64>(2)? as u64,
-        source: row.get(3)?,
+        source_domain: row.get(3)?,
         target: row.get(4)?,
         message_type: row.get(5)?,
         policy: parse_policy(&policy).map_err(to_sql_error)?,
