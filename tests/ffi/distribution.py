@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory(prefix="native-",dir="target") as tmp:
     compiler = {"CC":os.environ["ATELIER_FFI_CC"]} if os.environ.get("ATELIER_FFI_CC") else {}
     run(sys.executable, "tests/ffi/build.py", stage, stage / "include", **compiler)
     run(sys.executable, "tests/bindings/build.py", stage, "--package")
-    run("cargo","test","--locked","--test","sdk_e2e","--","--include-ignored","--test-threads=1","--nocapture",
+    run("cargo","test","--locked","--test","sdk_e2e","--","--include-ignored","--test-threads=1","--show-output",
         PROBE_LIB=str(stage), ATELIER_CLIENT=str(lib))
     run("cargo","test","--locked","--test","rust_sdk_e2e","--","--ignored","--test-threads=1",
         ATELIER_CLIENT=str(lib))
