@@ -1559,7 +1559,7 @@ fn audit_metadata(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditRecord> {
         message_id: row.get(0)?,
         logical_id: row.get(1)?,
         seq: row.get::<_, i64>(2)? as u64,
-        source_domain: row.get(3)?,
+        source: row.get(3)?,
         target: row.get(4)?,
         message_type: row.get(5)?,
         policy: parse_policy(&policy).map_err(to_sql_error)?,
