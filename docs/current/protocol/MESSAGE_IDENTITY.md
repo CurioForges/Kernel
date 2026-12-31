@@ -64,6 +64,11 @@ nonterminal Durable delivery becomes an explicit failure with possibly unknown
 execution outcome, without automatic replay. Sequence deduplication resets with
 the sender process generation. Business side effects still need domain-owned idempotency.
 
+Persistent hosts archive terminal receipts by the UTC day of settlement. The
+history window runs for 72 hours from settlement. History lookups leave that
+window unchanged. Pending and in-flight messages remain governed by the delivery
+and recovery contract.
+
 Current reliability and compatibility evidence is recorded in
 [核心可靠性验收记录](../../archive/CORE_RELIABILITY_ACCEPTANCE.md).
 The client exposes `send` returning kernel child IDs and result waits by those IDs. It learns identities from kernel receipts and retains results according to [SDK result ownership](SDK_CONTRACT.md#result-ownership).

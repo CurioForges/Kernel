@@ -161,6 +161,9 @@ impl KernelHandlers {
                             StorageError::InvalidStorageQuery(_) => {
                                 (ContractStatus::ContractInvalid, "invalid_storage_query")
                             }
+                            StorageError::InvalidPermanent => {
+                                (ContractStatus::ContractInvalid, "invalid_storage_permanent")
+                            }
                             StorageError::InvalidAssociation(_) => (
                                 ContractStatus::ContractInvalid,
                                 "invalid_storage_association",

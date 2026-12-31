@@ -377,7 +377,7 @@ fn storage() -> Vec<Value> {
             object(
                 &[],
                 json!({"domain":string(),"target_domain":string(),"record_id":string(),"category":string(),
-                    "upsert":{"type":"boolean","default":true},"expected_revision":association_revisions()}),
+                    "upsert":{"type":"boolean","default":true},"permanent":boolean(),"expected_revision":association_revisions()}),
             ),
             json!(true),
             json!({"type":"object","required":["domain","record_id","inserted"],"properties":{
@@ -410,7 +410,7 @@ fn storage() -> Vec<Value> {
             object(
                 &["record_id"],
                 json!({"domain":string(),"target_domain":string(),"record_id":id,"patch":{"type":"boolean","default":true},
-                    "expected_revision":association_revisions()}),
+                    "permanent":boolean(),"expected_revision":association_revisions()}),
             ),
             json!(true),
             json!({"type":"object","required":["record_id","updated_count"],"properties":{

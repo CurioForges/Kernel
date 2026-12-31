@@ -131,7 +131,7 @@ impl Node {
     }
 }
 
-pub(super) fn create_indexes(db: &Connection) -> rusqlite::Result<()> {
+pub(super) fn create_indexes(db: &Connection, schema: &str) -> rusqlite::Result<()> {
     for field in [
         "message_id",
         "logical_id",
@@ -144,12 +144,12 @@ pub(super) fn create_indexes(db: &Connection) -> rusqlite::Result<()> {
         "status",
     ] {
         db.execute_batch(&format!(
-            "CREATE INDEX IF NOT EXISTS idx_hub_logs_causal_{field}
+            "CREATE INDEX IF NOT EXISTS {schema}.idx_hub_logs_causal_{field}
              ON hub_logs(json_extract(causal,'$.{field}'),id) WHERE causal IS NOT NULL;"
         ))?;
     }
-    db.execute_batch(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_hub_logs_causal_event
+    db.execute_batch(&format!(
+        "CREATE UNIQUE INDEX IF NOT EXISTS {schema}.idx_hub_logs_causal_event
          ON hub_logs(json_extract(causal,'$.event_id')) WHERE causal IS NOT NULL;",
-    )
+    ))
 }

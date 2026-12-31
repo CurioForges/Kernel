@@ -3,6 +3,8 @@
 mod strict_contracts;
 #[path = "cases/sdk/storage_associations.rs"]
 mod storage_associations;
+#[path = "cases/receipt_fixture.rs"]
+mod receipt_fixture;
 #[path = "cases/sdk/domain_events.rs"]
 mod domain_events;
 
@@ -235,27 +237,23 @@ d.run({{
         std::thread::sleep(Duration::from_millis(50));
     }
     let client=kernel.attach_domain("verifier");
-    let audit = rusqlite::Connection::open(&db).unwrap();
     for peer in ["rust_sdk_test", "py_peer", "node_peer"] {
         let batch = call(&client, &format!("{peer}.batch_wait"), json!({}));
         assert_eq!(batch.status, ContractStatus::Completed, "{peer}: {batch:?}");
         let batch = batch.data.unwrap();
         let ids = batch.as_array().unwrap();
         assert_eq!(ids.len(), 3);
-        for (id, status) in ids.iter().zip(["execution_failed", "completed", "completed"]) {
+        for (id, status) in ids.iter().zip([ContractStatus::ExecutionFailed, ContractStatus::Completed, ContractStatus::Completed]) {
             // The local fanout deadline does not cancel the durable child.
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             let recorded = loop {
-                let observed: rusqlite::Result<String> = audit.query_row(
-                    "SELECT status FROM audit WHERE message_id=?1", [id.as_str().unwrap()], |row| row.get(0),
-                );
-                match observed {
-                    Ok(value) if value == status || std::time::Instant::now() >= deadline => break value,
-                    Ok(_) | Err(rusqlite::Error::QueryReturnedNoRows) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-                    other => break other.unwrap(),
+                let observed = kernel.ledger().get_persisted_record(id.as_str().unwrap()).map(|record| record.status);
+                if observed == Some(status) || std::time::Instant::now() >= deadline {
+                    break observed;
                 }
+                std::thread::sleep(Duration::from_millis(10));
             };
-            assert_eq!(recorded, status, "{peer}: {id}");
+            assert_eq!(recorded, Some(status), "{peer}: {id}");
         }
 
         let storage = |body| {

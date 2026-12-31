@@ -2635,9 +2635,8 @@ fn sdk_payload_matrix() {
             assert_eq!(result.as_array().unwrap().len(), concurrent);
             for group in result.as_array().unwrap() {
                 for id in group["ids"].as_array().unwrap() {
-                    let rows: i64 = sql.query_row("SELECT count(*) FROM audit WHERE message_id=? AND status='completed'",
-                        [id.as_str().unwrap()], |r| r.get(0)).unwrap();
-                    assert_eq!(rows, i64::from(kind == "Durable"));
+                    let persisted = k.ledger().get_persisted_record(id.as_str().unwrap()).map(|record| record.status);
+                    assert_eq!(persisted, (kind == "Durable").then_some(Status::Completed));
                 }
             }
             let pending: i64 = sql.query_row("SELECT (SELECT count(*) FROM messages)+(SELECT count(*) FROM kernel_outbox)", [], |r|r.get(0)).unwrap();

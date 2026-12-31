@@ -673,7 +673,7 @@ fn tx06_final_publish_does_not_wait_for_sqlite_or_observer_history() {
     let old = assert_live(&reader, &ports, "bound");
     let name = format!("tx06-{}", uuid::Uuid::new_v4().simple());
     let _channel = crate::frontend::control::spawn(&kernel, &name, Some("fixture".into())).unwrap();
-    let db = rusqlite::Connection::open(path).unwrap();
+    let db = rusqlite::Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
     db.busy_timeout(Duration::from_secs(3)).unwrap();
     let protected = || -> i64 {
         db.query_row(

@@ -491,7 +491,7 @@ fn lifecycle_logger_write_failure_does_not_reject_attach_or_detach() {
         Arc::new(AtelierKernel::open_with_db_and_root(&db, root.path().join("objects")).unwrap());
     host.logger().set_console_enabled(false);
     let journal =
-        rusqlite::Connection::open(Path::new(&format!("{}.log-spool.sqlite", db.display())))
+        rusqlite::Connection::open(crate::receipt_fixture::service_path(&db,"logs/history.sqlite.log-spool.sqlite"))
             .unwrap();
     journal
         .execute_batch(

@@ -159,7 +159,7 @@ impl AtelierKernel {
         project_root: Option<std::path::PathBuf>,
         live: bool,
     ) -> Result<Self, StorageError> {
-        let open = || KernelLedger::open_with_db(Some(db_path));
+        let open = || KernelLedger::open_sharded(db_path);
         let ledger = Arc::new(preflight::initialize(live, "ledger", db_path, open)?);
         let path = ledger.database_path().expect("file-backed database path");
         let storage = Arc::new(preflight::initialize(live, "storage", &path, || {
@@ -181,6 +181,12 @@ impl AtelierKernel {
                 ledger.database_owner(),
             )
         })?));
+        {
+            let conn = ledger.db_conn.as_ref().unwrap().lock();
+            let owner = ledger.database_owner();
+            let _writer = services::database::acquire_writer(owner.as_deref());
+            services::storage::associations::protect_host(&conn)?;
+        }
         let assembly = preflight::initialize(live, "assembly", &path, || {
             supervisor::assembly::AssemblyStore::open(&path, ledger.database_owner())
         })?;
@@ -207,8 +213,18 @@ impl AtelierKernel {
         let supervisor = Arc::new(DomainSupervisor::with_assembly(Arc::clone(&router), assembly));
         router.set_supervisor(Arc::downgrade(&supervisor));
 
+        let storage_gc = Arc::downgrade(&storage);
+        let ledger_gc = Arc::downgrade(&ledger);
         Ok(Self {
-            _tmp: services::objects::native::tmp::Collector::start(&object_hub)?,
+            _tmp: services::objects::native::tmp::Collector::start_with(&object_hub, move || {
+                let now = core::protocol::now_millis();
+                if let Some(storage) = storage_gc.upgrade() && let Err(error) = storage.collect_expired(now) {
+                    eprintln!("business TMP collection: {error}");
+                }
+                if let Some(ledger) = ledger_gc.upgrade() && let Err(error) = ledger.collect_expired(now) {
+                    eprintln!("receipt history collection: {error}");
+                }
+            })?,
             kernel_domain,
             observer,
             storage,

@@ -258,10 +258,10 @@ fn blocked_storage_writer_leaves_existing_reads_and_same_source_routes_available
         &[MSG_DELIVERY_VOLATILE],
     )]);
     crate::receipt_fixture::registered(&worker, &registration);
-    let seed = caller.storage_insert(json!({"record_id":"seed"}), json!({"v":1}));
+    let seed = caller.storage_insert(json!({"record_id":"seed","permanent":true}), json!({"v":1}));
     assert_eq!(crate::receipt_fixture::terminal(&caller, Some(&seed)).status, ContractStatus::Completed);
 
-    let external = rusqlite::Connection::open(&path).unwrap();
+    let external = rusqlite::Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
     external.execute_batch("BEGIN IMMEDIATE").unwrap();
     let blocked = caller.storage_insert(json!({"record_id":"blocked"}), json!({"v":2}));
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -992,14 +992,16 @@ fn test_unified_multi_state_logging_and_hub_logs_persistence() {
             .any(|r| r.message == "tick-heartbeat")
     );
 
-    // Wait briefly for LogStore async writer batch to flush to disk
-    std::thread::sleep(Duration::from_millis(350));
-
     // 5. Query persisted `hub_logs`
-    let stored_logs = kernel
-        .logger()
-        .query_logs(100, None, None, None, None, None)
-        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let stored_logs = loop {
+        let page = kernel.logger().query_logs(100, None, None, None, None, None).unwrap();
+        if page.iter().any(|record| record.message == "Order #1001 processed") {
+            break page;
+        }
+        assert!(std::time::Instant::now() < deadline, "log import did not reach the final record");
+        std::thread::sleep(Duration::from_millis(10));
+    };
 
     // Verify hub_logs contains only true historical logs, NOT ephemeral progress and NOT console_only!
     assert!(

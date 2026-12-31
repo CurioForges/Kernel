@@ -175,12 +175,14 @@ pub(super) fn exercise(
     node_spec: DomainProcessSpec,
     python_spec: DomainProcessSpec,
 ) {
-    let db = rusqlite::Connection::open(path).unwrap();
+    let db = rusqlite::Connection::open(crate::receipt_fixture::business_path(path)).unwrap();
+    let shard = crate::receipt_fixture::history_today(path, "business");
+    db.execute("ATTACH DATABASE ?1 AS daily_fixture", [shard.to_str().unwrap()]).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
     let snapshot = || -> (i64, i64, i64) {
         db.query_row(
             "SELECT json_extract(r.data,'$.n'), json_extract(p.data,'$.nested.n'), json_extract(n.data,'$.x')
-             FROM store_rust_sdk_test r, store_py_peer p, store_node_peer n
+             FROM daily_fixture.store_rust_sdk_test r, daily_fixture.store_py_peer p, daily_fixture.store_node_peer n
              WHERE r.record_id='rust' AND p.record_id='python' AND n.record_id='node'",
             [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
         ).unwrap()
@@ -272,7 +274,7 @@ pub(super) fn exercise(
     );
 
     db.execute_batch(
-        "CREATE TRIGGER reject_replica BEFORE UPDATE ON store_py_peer
+        "CREATE TRIGGER daily_fixture.reject_replica BEFORE UPDATE ON store_py_peer
         BEGIN SELECT RAISE(ABORT, 'replica fixture'); END;",
     )
     .unwrap();
@@ -293,7 +295,7 @@ pub(super) fn exercise(
         )
         .unwrap();
     assert_eq!(authority, "7");
-    db.execute_batch("DROP TRIGGER reject_replica;").unwrap();
+    db.execute_batch("DROP TRIGGER daily_fixture.reject_replica;").unwrap();
 
     let supervisor = kernel.supervisor();
     let roll_node = |spec: DomainProcessSpec| {
@@ -398,7 +400,7 @@ pub(super) fn exercise(
     );
     assert_eq!(
         db.query_row(
-            "SELECT json_extract(data,'$.alone') FROM store_node_peer WHERE record_id='node'",
+            "SELECT json_extract(data,'$.alone') FROM daily_fixture.store_node_peer WHERE record_id='node'",
             [],
             |r| r.get::<_, i64>(0)
         )
@@ -556,7 +558,7 @@ pub(super) fn exercise(
     );
     assert_eq!(
         db.query_row(
-            "SELECT json_extract(data,'$.f8'), json_extract(data,'$.f1032') FROM store_scale_peer",
+            "SELECT json_extract(data,'$.f8'), json_extract(data,'$.f1032') FROM daily_fixture.store_scale_peer",
             [],
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
         )

@@ -3,6 +3,7 @@
 //! database owns settled submission identities without storing their outcomes.
 
 mod causal;
+mod history;
 mod persistence;
 use super::database::{DatabaseOwner, acquire_database_owner};
 use persistence::{Persistence, Write};
@@ -64,8 +65,9 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS messages(
   target TEXT NOT NULL,message_type TEXT NOT NULL,policy TEXT NOT NULL DEFAULT 'durable',status TEXT NOT NULL,
   data TEXT,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL);
   CREATE INDEX IF NOT EXISTS idx_messages_logical ON messages(logical_id);
-  CREATE INDEX IF NOT EXISTS idx_messages_status ON messages(status);
-  CREATE TABLE IF NOT EXISTS audit(
+  CREATE INDEX IF NOT EXISTS idx_messages_status ON messages(status);";
+
+const AUDIT_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS audit(
     id INTEGER PRIMARY KEY AUTOINCREMENT,message_id TEXT NOT NULL,logical_id TEXT NOT NULL,seq INTEGER NOT NULL,
     source_domain TEXT NOT NULL,target TEXT NOT NULL,message_type TEXT NOT NULL,policy TEXT NOT NULL,
     status TEXT NOT NULL,data TEXT,created_at INTEGER NOT NULL);
@@ -207,6 +209,7 @@ pub struct KernelLedger {
     bindings: Mutex<HashMap<String, Binding>>,
     scopes: Mutex<HashMap<String, causal::HandlerScope>>,
     persistence: Persistence,
+    history: Option<Arc<Mutex<crate::services::daily::Files>>>,
     pub(crate) db_conn: Option<Arc<Mutex<Connection>>>,
     gates: Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
     evicted: AtomicU64,
@@ -271,12 +274,27 @@ impl KernelLedger {
     }
 
     pub fn open_with_db(path: Option<&Path>) -> Result<Self, StorageError> {
+        Self::open(path, false)
+    }
+
+    pub(crate) fn open_sharded(path: &Path) -> Result<Self, StorageError> {
+        Self::open(Some(path), true)
+    }
+
+    fn open(path: Option<&Path>, sharded: bool) -> Result<Self, StorageError> {
         let prepared = path.map(acquire_database_owner).transpose()?;
 
         if let Some((path, _)) = &prepared {
-            let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let flags = if sharded { rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE } else { rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY };
+            let db = Connection::open_with_flags(path, flags)?;
             crate::diag::discipline::check_existing_sqlite_structure(&db, |_, result| result)?;
             crate::services::logs::log_spool::check_existing_structure(path)?;
+            if sharded && ["hub_logs", "audit", "storage_associations"].iter().any(|table| table_present(&db, table)) {
+                return Err(std::io::Error::other("existing database uses the previous layout; select a new database path").into());
+            }
+            if sharded {
+                crate::diag::discipline::check_sharded_sqlite(path, false)?;
+            }
         }
         let mut db = match prepared.as_ref().map(|(path, _)| path) {
             Some(p) => {
@@ -287,10 +305,15 @@ impl KernelLedger {
             }
             None => Connection::open_in_memory()?,
         };
-        db.execute_batch(
-            "PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;PRAGMA busy_timeout=5000;",
-        )?;
+        db.execute_batch(if sharded {
+            "PRAGMA journal_mode=DELETE;PRAGMA synchronous=FULL;PRAGMA busy_timeout=5000;"
+        } else {
+            "PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;PRAGMA busy_timeout=5000;"
+        })?;
         db.execute_batch(SCHEMA)?;
+        if !sharded {
+            db.execute_batch(AUDIT_SCHEMA)?;
+        }
         crate::services::storage::associations::register_writer_function(&db)?;
         crate::services::outbox::initialize(&db)?;
 
@@ -328,18 +351,30 @@ impl KernelLedger {
         // 启动恢复（旧出口 5 坍缩为一个事务）：活消息按终态/非终态收敛进 audit，messages 清空。
         // "留日志不留状态"——历史终态结果保留于 audit，非终态明确终结为 ExecutionFailed。
         let kernel_instance = uuid::Uuid::new_v4().simple().to_string();
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        {
-            let mut stmt = tx.prepare(
+        let now = now_millis();
+        let rows = {
+            let mut stmt = db.prepare(
                 "SELECT message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at,updated_at FROM messages",
             )?;
-            let rows = stmt
+            stmt
                 .query_map([], messages_row_to_record)?
-                .collect::<Result<Vec<_>, _>>()?;
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let mut history = if let Some((path, _)) = prepared.as_ref().filter(|_| sharded) {
+            Some(crate::services::daily::Files::open(crate::services::daily::service_dir(path, "receipts"))?)
+        } else {
+            None
+        };
+        let days = rows.iter().map(|record| {
+            if record.status.is_terminal() { record.updated_at } else { now }
+        }).filter(|time| *time > now - crate::services::daily::RETENTION_MS).collect::<Vec<_>>();
+        history::with_days(&mut db, history.as_mut(), days, |db, daily, attached| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            history::initialize(&tx, attached)?;
             for mut rec in rows {
                 if !rec.status.is_terminal() {
                     rec.status = ContractStatus::ExecutionFailed;
-                    rec.updated_at = now_millis();
+                    rec.updated_at = now;
                     rec.data = Some(json!({
                         "error": "kernel_restarted_with_inflight_delivery",
                         "execution_outcome": "unknown",
@@ -347,15 +382,19 @@ impl KernelLedger {
                     }));
                 }
                 tx.execute("DELETE FROM messages WHERE message_id=?1", [&rec.message_id])?;
-                insert_audit_tx(&tx, &rec, None)?;
+                if !daily || rec.updated_at > now - crate::services::daily::RETENTION_MS {
+                    insert_audit_tx(&tx, &rec, None, daily)?;
+                }
             }
-        }
-        // These deliveries belong to disconnected generations, including historical orphans.
-        tx.execute("DELETE FROM kernel_outbox WHERE delivery_id IS NOT NULL", [])?;
-        tx.commit()?;
+            // These deliveries belong to disconnected generations, including historical orphans.
+            tx.execute("DELETE FROM kernel_outbox WHERE delivery_id IS NOT NULL", [])?;
+            tx.commit()?;
+            Ok(())
+        })?;
         let db_conn = Arc::new(Mutex::new(db));
         let owner = prepared.map(|(_, owner)| Arc::new(owner));
-        let persistence = Persistence::start(db_conn.clone(), owner.clone())?;
+        let history = history.map(|files| Arc::new(Mutex::new(files)));
+        let persistence = Persistence::start(db_conn.clone(), owner.clone(), history.clone())?;
         Ok(Self {
             next_id_seq: AtomicU64::new(1),
             instance_id: kernel_instance,
@@ -364,6 +403,7 @@ impl KernelLedger {
             bindings: Mutex::new(HashMap::new()),
             scopes: Mutex::new(HashMap::new()),
             persistence,
+            history,
             db_conn: Some(db_conn),
             gates: Mutex::new(HashMap::new()),
             evicted: AtomicU64::new(0),
@@ -375,6 +415,14 @@ impl KernelLedger {
 
     pub(crate) fn finish_persistence(&self) {
         self.persistence.finish();
+    }
+
+    pub(crate) fn collect_expired(&self, now: i64) -> Result<(), StorageError> {
+        if let Some(history) = &self.history {
+            let _db = self.db_conn.as_ref().unwrap().lock();
+            history::sweep(&mut history.lock(), now)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn set_logger(&self, logger: &Arc<KernelLogHub>) {
@@ -1094,9 +1142,15 @@ impl KernelLedger {
         let messages: i64 = db
             .query_row("SELECT count(*) FROM messages", [], |r| r.get(0))
             .unwrap_or(0);
-        let audit: i64 = db
-            .query_row("SELECT count(*) FROM audit", [], |r| r.get(0))
-            .unwrap_or(0);
+        let mut audit: i64 = 0;
+        if let Some(files) = &self.history {
+            let _ = history::visit::<()>(&files.lock(), now_millis(), |db, cutoff| {
+                audit += db.query_row("SELECT count(*) FROM audit WHERE settled_at>?1", [cutoff], |row| row.get::<_, i64>(0))?;
+                Ok(None)
+            });
+        } else {
+            audit = db.query_row("SELECT count(*) FROM audit", [], |r| r.get(0)).unwrap_or(0);
+        }
         (messages + audit) as usize
     }
 
@@ -1139,7 +1193,7 @@ impl KernelLedger {
         }
         if let Some(db) = self.db_conn.as_ref() {
             let db = db.lock();
-            for table in ["messages", "audit"] {
+            for table in ["messages", "audit"].into_iter().filter(|&table| table == "messages" || self.history.is_none()) {
                 let mut stmt = db
                     .prepare(&format!(
                         "SELECT message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at,{} FROM {table} WHERE logical_id=?1",
@@ -1164,6 +1218,17 @@ impl KernelLedger {
                         }
                     }
                 }
+            }
+            if let Some(files) = &self.history {
+                let _ = history::visit::<()>(&files.lock(), now_millis(), |db, cutoff| {
+                    let mut stmt = db.prepare("SELECT message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at FROM audit WHERE logical_id=?1 AND settled_at>?2")?;
+                    for item in stmt.query_map(params![logical, cutoff], audit_row_to_record)?.flatten() {
+                        if seen.insert(item.message_id.clone()) {
+                            out.push(record_from_audit(&item).to_receipt());
+                        }
+                    }
+                    Ok(None)
+                });
             }
         }
         out
@@ -1272,10 +1337,23 @@ impl KernelLedger {
 
     fn read_audit_payload(&self, id: &str) -> Option<(DeliveryRecord, Option<Payload>)> {
         let db = self.db_conn.as_ref()?.lock();
+        self.read_audit_under_lock(&db, id)
+    }
+
+    fn read_audit_under_lock(&self, db: &Connection, id: &str) -> Option<(DeliveryRecord, Option<Payload>)> {
+        let decode = |row: &rusqlite::Row<'_>| Ok((record_from_audit(&audit_metadata(row)?), row.get::<_, Option<String>>(8)?.map(Arc::new)));
+        if let Some(files) = &self.history {
+            return history::visit(&files.lock(), now_millis(), |db, cutoff| {
+                Ok(db.query_row(
+                    "SELECT message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at FROM audit WHERE message_id=?1 AND settled_at>?2 LIMIT 1",
+                    params![id, cutoff], decode,
+                ).optional()?)
+            }).ok().flatten();
+        }
         db.query_row(
             "SELECT message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at FROM audit WHERE message_id=?1 LIMIT 1",
             [id],
-            |row| Ok((record_from_audit(&audit_metadata(row)?), row.get::<_, Option<String>>(8)?.map(Arc::new))),
+            decode,
         )
         .optional()
         .ok()
@@ -1296,15 +1374,9 @@ impl KernelLedger {
         if msg.is_some() {
             return msg;
         }
-        db.query_row(
-            "SELECT message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at FROM audit WHERE message_id=?1",
-            [id],
-            audit_row_to_record,
-        )
-        .optional()
-        .ok()
-        .flatten()
-        .map(|a| record_from_audit(&a))
+        let (mut record, body) = self.read_audit_under_lock(&db, id)?;
+        record.data = body.map(|raw| serde_json::from_str(&raw)).transpose().ok()?;
+        Some(record)
     }
 
     fn set_persistence_failed(&self, id: &str) {
@@ -1509,23 +1581,24 @@ fn encoded_data<'a>(r: &DeliveryRecord, raw: Option<&'a Payload>) -> serde_json:
     }
 }
 
-fn insert_audit_tx(db: &Connection, r: &DeliveryRecord, raw: Option<&Payload>) -> Result<(), StorageError> {
-    db.execute(
-        "INSERT INTO audit(message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at) \
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-        params![
-            r.message_id,
-            r.logical_id,
-            r.seq as i64,
-            r.source_domain,
-            r.target,
-            r.message_type,
-            policy_str(r.policy),
-            status_str(r.status),
-            encoded_data(r, raw)?,
-            r.created_at
-        ],
-    )?;
+fn insert_audit_tx(db: &Connection, r: &DeliveryRecord, raw: Option<&Payload>, daily: bool) -> Result<(), StorageError> {
+    let schema = if daily { crate::services::daily::Day::at(r.updated_at).schema() } else { "main".into() };
+    let columns = if daily { ", settled_at" } else { "" };
+    let placeholder = if daily { ", ?11" } else { "" };
+    let mut stmt = db.prepare_cached(&format!(
+        "INSERT INTO {schema}.audit(message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at{columns})
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10{placeholder})"
+    ))?;
+    let encoded = encoded_data(r, raw)?;
+    let seq = r.seq as i64;
+    let policy = policy_str(r.policy);
+    let status = status_str(r.status);
+    let mut values: Vec<&dyn rusqlite::ToSql> = Vec::from(params![r.message_id,r.logical_id,seq,r.source_domain,r.target,r.message_type,
+        policy,status,encoded,r.created_at]);
+    if daily {
+        values.push(&r.updated_at);
+    }
+    stmt.execute(values.as_slice())?;
     Ok(())
 }
 

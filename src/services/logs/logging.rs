@@ -177,6 +177,7 @@ pub struct LogStore {
     writer_handle: Option<thread::JoinHandle<()>>,
     query_conn: Mutex<Connection>,
     query_gate: Option<Arc<Mutex<()>>>,
+    daily: Option<Arc<Mutex<crate::services::daily::Files>>>,
     _owner: Option<Arc<DatabaseOwner>>,
 }
 
@@ -188,12 +189,12 @@ impl LogStore {
             let db = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             crate::diag::discipline::check_existing_sqlite_structure(&db, |_, result| result)?;
             super::log_spool::check_existing_structure(&path)?;
-            return Self::open_checked(Some(&path), Some(Arc::new(owner)));
+            return Self::open_checked(Some(&path), Some(Arc::new(owner)), false);
         }
-        Self::open_checked(None, None)
+        Self::open_checked(None, None, false)
     }
 
-    fn open_checked(db_path: Option<&Path>, owner: Option<Arc<DatabaseOwner>>) -> Result<Self, StorageError> {
+    fn open_checked(db_path: Option<&Path>, owner: Option<Arc<DatabaseOwner>>, daily: bool) -> Result<Self, StorageError> {
         let (conn_writer, conn_reader) = match db_path {
             Some(path) => {
                 if let Some(parent) = path.parent() {
@@ -204,8 +205,9 @@ impl LogStore {
                 let w = Connection::open(path)?;
                 let r = Connection::open(path)?;
                 let _writer = acquire_writer(owner.as_deref());
-                w.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;")?;
-                r.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;")?;
+                w.execute_batch(if daily { "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;" }
+                    else { "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;" })?;
+                r.busy_timeout(Duration::from_secs(5))?;
                 (w, r)
             }
             None => {
@@ -217,9 +219,45 @@ impl LogStore {
             }
         };
 
-        // Create table and indexes on both connections
+        let history = if daily {
+            conn_writer.execute_batch("CREATE TABLE IF NOT EXISTS kernel_log_sequence(id INTEGER PRIMARY KEY CHECK(id=1), last_id INTEGER NOT NULL);
+                INSERT OR IGNORE INTO kernel_log_sequence VALUES (1, 0);")?;
+            Some(Arc::new(Mutex::new(crate::services::daily::Files::open(db_path.unwrap().parent().unwrap().to_owned())?)))
+        } else {
+            let _writer = acquire_writer(owner.as_deref());
+            Self::create_history(&conn_writer, "main")?;
+            None
+        };
+
+        let spool = super::log_spool::LogSpool::open(db_path, &conn_writer, owner.clone())?;
+        let (tx, rx) = mpsc::sync_channel::<()>(1); // Wakeups only; never stores log payloads.
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop.clone();
+        let worker_spool = spool.clone();
+        // Shared-cache in-memory SQLite returns SQLITE_LOCKED rather than waiting on WAL.
+        let query_gate = db_path.is_none().then(|| Arc::new(Mutex::new(())));
+        let worker_gate = query_gate.clone();
+        let worker_history = history.clone();
+        let writer_handle = thread::Builder::new()
+            .name("hub-logstore-writer".into())
+            .spawn(move || {
+                Self::writer_loop(conn_writer, rx, worker_stop, worker_spool, worker_gate, worker_history)
+            })?;
+        Ok(Self {
+            tx,
+            spool,
+            stop,
+            writer_handle: Some(writer_handle),
+            query_conn: Mutex::new(conn_reader),
+            query_gate,
+            daily: history,
+            _owner: owner,
+        })
+    }
+
+    pub(super) fn create_history(conn: &Connection, schema: &str) -> Result<(), StorageError> {
         let ddl = format!(
-            "CREATE TABLE IF NOT EXISTS {LOGS_TABLE} (
+            "CREATE TABLE IF NOT EXISTS {schema}.{LOGS_TABLE} (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 ts REAL NOT NULL,
                 level TEXT NOT NULL,
@@ -231,42 +269,15 @@ impl LogStore {
                 lifecycle TEXT,
                 causal TEXT
             );
-            CREATE INDEX IF NOT EXISTS idx_{LOGS_TABLE}_ts ON {LOGS_TABLE}(ts);
-            CREATE INDEX IF NOT EXISTS idx_{LOGS_TABLE}_level ON {LOGS_TABLE}(level);
-            CREATE INDEX IF NOT EXISTS idx_{LOGS_TABLE}_layer ON {LOGS_TABLE}(layer);"
+            CREATE INDEX IF NOT EXISTS {schema}.idx_{LOGS_TABLE}_ts ON {LOGS_TABLE}(ts);
+            CREATE INDEX IF NOT EXISTS {schema}.idx_{LOGS_TABLE}_level ON {LOGS_TABLE}(level);
+            CREATE INDEX IF NOT EXISTS {schema}.idx_{LOGS_TABLE}_layer ON {LOGS_TABLE}(layer);
+            CREATE INDEX IF NOT EXISTS {schema}.idx_hub_logs_operation
+                 ON hub_logs(json_extract(lifecycle,'$.operation_id')) WHERE lifecycle IS NOT NULL;"
         );
-        {
-            let _writer = acquire_writer(owner.as_deref());
-            conn_writer.execute_batch(&ddl)?;
-            conn_writer.execute_batch(
-                "CREATE INDEX IF NOT EXISTS idx_hub_logs_operation
-                 ON hub_logs(json_extract(lifecycle,'$.operation_id')) WHERE lifecycle IS NOT NULL;",
-            )?;
-            super::causal::create_indexes(&conn_writer)?;
-        }
-
-        let spool = super::log_spool::LogSpool::open(db_path, &conn_writer, owner.clone())?;
-        let (tx, rx) = mpsc::sync_channel::<()>(1); // Wakeups only; never stores log payloads.
-        let stop = Arc::new(AtomicBool::new(false));
-        let worker_stop = stop.clone();
-        let worker_spool = spool.clone();
-        // Shared-cache in-memory SQLite returns SQLITE_LOCKED rather than waiting on WAL.
-        let query_gate = db_path.is_none().then(|| Arc::new(Mutex::new(())));
-        let worker_gate = query_gate.clone();
-        let writer_handle = thread::Builder::new()
-            .name("hub-logstore-writer".into())
-            .spawn(move || {
-                Self::writer_loop(conn_writer, rx, worker_stop, worker_spool, worker_gate)
-            })?;
-        Ok(Self {
-            tx,
-            spool,
-            stop,
-            writer_handle: Some(writer_handle),
-            query_conn: Mutex::new(conn_reader),
-            query_gate,
-            _owner: owner,
-        })
+        conn.execute_batch(&ddl)?;
+        super::causal::create_indexes(conn, schema)?;
+        Ok(())
     }
 
     /// Accept a persistent record only after committing it to the independent disk journal.
@@ -303,11 +314,21 @@ impl LogStore {
         stop: Arc<AtomicBool>,
         spool: Arc<crate::services::logs::log_spool::LogSpool>,
         gate: Option<Arc<Mutex<()>>>,
+        daily: Option<Arc<Mutex<crate::services::daily::Files>>>,
     ) {
+        let mut sweep = std::time::Instant::now();
         loop {
             let result = {
                 let _guard = gate.as_ref().map(|g| g.lock());
-                spool.import_batch(&mut conn)
+                let mut daily = daily.as_ref().map(|days| days.lock());
+                if let Some(days) = daily.as_deref_mut() && std::time::Instant::now() >= sweep {
+                    let cutoff = now_secs_f64() - crate::services::daily::RETENTION_MS as f64 / 1000.0;
+                    if let Err(error) = Self::collect_expired(days, cutoff) {
+                        spool.diagnostic(error);
+                    }
+                    sweep = std::time::Instant::now() + Duration::from_secs(60);
+                }
+                spool.import_into(&mut conn, daily.as_deref_mut())
             };
             match result {
                 Ok(true) => continue,
@@ -326,6 +347,19 @@ impl LogStore {
             // A failed transaction keeps the entire journal batch intact for retry/restart.
             let _ = rx.recv_timeout(Duration::from_millis(200));
         }
+    }
+
+    fn collect_expired(days: &mut crate::services::daily::Files, cutoff: f64) -> Result<(), StorageError> {
+        days.sweep_history((cutoff * 1000.0).floor() as i64, |db| {
+            if !Self::history_table_exists(db, "main")? {
+                return Ok(false);
+            }
+            db.query_row("SELECT EXISTS(SELECT 1 FROM hub_logs WHERE ts>?1)", [cutoff], |row| row.get(0))
+        })
+    }
+
+    fn history_table_exists(db: &Connection, schema: &str) -> rusqlite::Result<bool> {
+        db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {schema}.sqlite_schema WHERE type='table' AND name='{LOGS_TABLE}')"), [], |row| row.get(0))
     }
 
     /// Queries historical records from `hub_logs`.
@@ -368,6 +402,7 @@ impl LogStore {
 
     /// Reads a bounded, stable-ID page directly from SQLite. Does not flush or mix live copies.
     pub fn query_page(&self, query: &LogQuery<'_>) -> Result<LogPage, StorageError> {
+        use crate::services::daily::{Day, RETENTION_MS};
         let LogQuery {
             limit,
             before_id,
@@ -401,10 +436,37 @@ impl LogStore {
         let limit = limit.min(LOG_PAGE_MAX_ROWS);
         let _guard = self.query_gate.as_ref().map(|g| g.lock());
         let conn = self.query_conn.lock();
+        let days = self.daily.as_ref().map(|days| days.lock());
+        let reader = days.as_ref().map(|_| Connection::open_in_memory()).transpose()?;
+        let db = reader.as_ref().unwrap_or(&conn);
+        let cutoff = now_secs_f64() - RETENTION_MS as f64 / 1000.0;
+        let source = if let Some(days) = &days {
+            let mut arms = Vec::new();
+            for &day in days.days.range(Day::at((cutoff * 1000.0) as i64)..) {
+                if until_ts.is_some_and(|until| until < day.start() as f64 / 1000.0) {
+                    break;
+                }
+                let schema = day.schema();
+                days.attach_read(db, day)?;
+                if Self::history_table_exists(db, &schema)? {
+                    arms.push(format!("SELECT * FROM {schema}.{LOGS_TABLE}"));
+                }
+            }
+            if arms.is_empty() {
+                return Ok(LogPage { logs: Vec::new(), total: 0, has_more: false, next_before_id: None });
+            }
+            format!("({})", arms.join(" UNION ALL "))
+        } else {
+            LOGS_TABLE.into()
+        };
         let mut sql = format!(
-            "SELECT id, ts, level, layer, component, message, phase, source_domain, lifecycle, causal FROM {LOGS_TABLE} WHERE 1=1"
+            "SELECT id, ts, level, layer, component, message, phase, source_domain, lifecycle, causal FROM {source} WHERE 1=1"
         );
         let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+        if days.is_some() {
+            sql.push_str(" AND ts > ?");
+            params_vec.push(Box::new(cutoff));
+        }
         if message_id.is_none() && logical_id.is_none() && period_instance.is_none()
             && source_route.is_none() && producer_route.is_none() && status.is_none()
             && source_generation.is_none() && producer_generation.is_none()
@@ -508,7 +570,7 @@ impl LogStore {
         sql.push_str(" ORDER BY id DESC LIMIT ?");
         params_vec.push(Box::new((limit + 1) as i64));
 
-        let mut stmt = conn.prepare(&sql)?;
+        let mut stmt = db.prepare(&sql)?;
         let param_refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
 
         let rows = stmt.query_map(param_refs.as_slice(), |row| {
@@ -593,6 +655,10 @@ impl Drop for LogStore {
     }
 }
 
+#[cfg(test)]
+#[path = "../../../tests/cases/logging/daily_history.rs"]
+mod daily_history_tests;
+
 /// Top-level Unified Kernel Logging Hub.
 ///
 /// Coordinates:
@@ -632,8 +698,10 @@ impl KernelLogHub {
         db_path: Option<&Path>,
         owner: Option<Arc<DatabaseOwner>>,
     ) -> Result<Self, StorageError> {
-        let initialization = if owner.is_some() {
-            LogStore::open_checked(db_path, owner.clone())
+        let daily = owner.is_some();
+        let path = db_path.map(|path| if daily { crate::services::daily::service_dir(path, "logs").join("history.sqlite") } else { path.to_owned() });
+        let initialization = if daily {
+            LogStore::open_checked(path.as_deref(), None, true)
         } else {
             LogStore::new(db_path)
         };
@@ -647,7 +715,7 @@ impl KernelLogHub {
         };
         Ok(Self {
             store: Mutex::new(store),
-            path: db_path.map(Path::to_owned),
+            path,
             missed: AtomicU64::new(0),
             failure: Mutex::new(failure),
             subscribers: Mutex::new(Vec::new()),
@@ -669,7 +737,7 @@ impl KernelLogHub {
         if let Some(store) = slot.as_ref() {
             return Ok(store.clone());
         }
-        let store = Arc::new(LogStore::open_checked(self.path.as_deref(), self._owner.clone())?);
+        let store = Arc::new(LogStore::open_checked(self.path.as_deref(), None, self._owner.is_some())?);
         *slot = Some(store.clone());
         if self.failure.lock().take().is_some() {
             eprintln!("kernel log persistence initialization recovered");
