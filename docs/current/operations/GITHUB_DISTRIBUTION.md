@@ -15,8 +15,11 @@ start a formal release.
   tag-push workflow. Gitea still recognizes the historical
   `release: vX.Y.Z [skip ci]` title for retries. Run **Kernel release** from
   `master` with `release_tag=vX.Y.Z`. Use the same tag to retry a failed release;
-  the workflow never bumps versions or pushes to `master`. Use `notify_tag`
-  only to notify downstream repositories about an already published release.
+  the workflow never bumps versions or pushes to `master`. Formal releases
+  verify the committed documentation snapshot and release notes before tagging.
+  Publishing the Kernel does not rebuild downstream domains. Run the independent
+  manual `notify_tag=vX.Y.Z` entry point to notify domain repositories about an
+  already published release; this does not build or publish the Kernel.
 - **GitHub:** When a new `vX.Y.Z` tag reaches GitHub, **Build Kernel and native client**
   builds and tests that tag, then publishes its artifacts to GitHub Packages
   (GHCR) and the matching GitHub Release. To retry on the same tag, run
@@ -40,7 +43,7 @@ The [final platform scope](../release/README.md#platform-support) is Windows x86
 The formal GitHub and Gitea release workflows use the two-platform inventory. A successful historical build or a prior release asset is not current support. Linux forced passthrough requires actual kernel capability; ordinary FUSE is supported on the formal Linux target.
 
 The runtime archive names and root layout match Gitea. Each runtime archive
-contains the executable, the [native library and generated header](../protocol/CLIENT_ABI.md), generated Rust/Python/Node.js/Go bindings under `bindings/`, demos, docs and the unified Skill under `skills/atelier-kernel/`. Each file has a SHA-256 sidecar, plus a combined
+contains the executable, the [native library and generated header](../protocol/CLIENT_ABI.md), generated Rust/Python/Node.js/Go bindings under `bindings/`, demos, docs and the unified Skill under `skills/atelier-kernel/`. Each runtime archive has a SHA-256 sidecar; GitHub also publishes a combined
 `SHA256SUMS.txt`.
 
 The latest published preview [v0.0.10](https://github.com/CurioForges/Kernel/releases/tag/v0.0.10) has four runtime archives and three old SDK artifacts; use its [versioned reference](../../versions/v0.0.10/README.md), not ABI 2.0 instructions.

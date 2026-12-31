@@ -4,7 +4,7 @@ name: Kernel release
 # 1. prepare：从已合并的版本提交创建 Tag 和草稿 Release
 # 2. build-runtime：编译 Gitea 支持的运行时，上传产物到草稿
 # 3. publish：核对产物清单并公开 Release
-# 4. notify-domains：按 topic 通知域仓库重建
+# 独立手动入口 notify_tag：按 topic 通知域仓库重建，不随发布自动触发
 
 on:
   workflow_dispatch:
@@ -100,6 +100,23 @@ jobs:
         run: |
           cp ci/kernel_release.py "$RUNNER_TEMP/kernel_release.py"
           git checkout --detach "$COMMIT_SHA"
+
+      - name: Validate formal release before creating tag
+        shell: bash
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, subprocess
+          from pathlib import Path
+
+          tag = os.environ["TAG"]
+          if tuple(map(int, tag[1:].split("."))) >= (0, 1, 0):
+              from scripts.docs_snapshot import verify_snapshot
+              verify_snapshot(Path("docs/versions") / tag, "HEAD")
+              subprocess.run(["python3", "scripts/check_release.py"], check=True)
+          PY
 
       - name: Create draft
         id: rel
@@ -251,14 +268,13 @@ jobs:
           runpy.run_path('ci/kernel_release.py', run_name='__main__')
 
   notify-domains:
-    needs: [prepare, publish]
-    if: always() && !cancelled() && github.ref_name == 'master' && (inputs.notify_tag || needs.publish.result == 'success')
+    if: github.ref_name == 'master' && inputs.notify_tag
     runs-on: local
     timeout-minutes: 15
     env:
       GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
       GITEA_URL: ${{ github.server_url }}
-      VERSION: ${{ inputs.notify_tag || needs.prepare.outputs.version }}
+      VERSION: ${{ inputs.notify_tag }}
     steps:
       - name: Notify all domain repos
         shell: ${{ runner.os == 'Windows' && 'python {0}' || 'python3 {0}' }}
