@@ -1,0 +1,94 @@
+name: Native contract qualification
+on:
+  workflow_dispatch:
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: linux-x64, platform: linux-x86_64}
+          - {runner: windows-x64, platform: windows-x86_64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: Linux native dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse3 libffi-dev ffmpeg
+          test -c /dev/fuse || sudo modprobe fuse
+          test -c /dev/fuse
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        id: ffi
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-libffi mingw-w64-ucrt-x86_64-gcc
+      - name: Native WinFsp and FFI
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.ffi.outputs.msys2-location }}
+        run: |
+          $prefix = (Join-Path $env:MSYS_ROOT 'ucrt64').Replace('\','/')
+          "CGO_CFLAGS=-I$prefix/include" >> $env:GITHUB_ENV
+          "CGO_LDFLAGS=-L$prefix/lib" >> $env:GITHUB_ENV
+          "ATELIER_FFI_CC=$prefix/bin/gcc.exe" >> $env:GITHUB_ENV
+          "$prefix/bin" >> $env:GITHUB_PATH
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+          cargo build --locked --bin atelier-kernel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "from ci.github_distribution import Path, stage_winfsp; stage_winfsp(Path('target/debug'))"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          target/debug/atelier-kernel.exe --init "$env:RUNNER_TEMP/c4-init"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - run: npm install --no-save --ignore-scripts koffi@2.16.4
+      - name: Run qualification
+        run: python ci/native_contracts.py run ${{ matrix.platform }} --out evidence
+      - uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: native-${{ matrix.platform }}
+          path: evidence/
+          if-no-files-found: error
+  gate:
+    needs: native
+    if: always()
+    runs-on: linux-x64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v3
+        continue-on-error: true
+        with:
+          path: evidence
+      - name: Verify both native reports
+        shell: bash
+        run: |
+          shopt -s nullglob
+          python ci/native_contracts.py gate --revision "$(git rev-parse HEAD)" --out native-gate.json evidence/*/report.json
+      - uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: native-contract-gate
+          path: native-gate.json

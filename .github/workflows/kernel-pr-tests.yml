@@ -6,12 +6,31 @@ on:
     types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
     paths:
       - '.github/workflows/kernel-pr-tests.yml'
+      - '.github/workflows/native-bindings.yml'
+      - 'ci/github_distribution.py'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain*'
       - '.cargo/**'
       - 'src/**'
-      - 'sdk/**'
+      - 'client/**'
+      - 'tests/**'
+      - 'domains/**'
+      - 'scripts/smoke_runtime.py'
+      - '!**/*.md'
+
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/kernel-pr-tests.yml'
+      - '.github/workflows/native-bindings.yml'
+      - 'ci/github_distribution.py'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain*'
+      - '.cargo/**'
+      - 'src/**'
+      - 'client/**'
       - 'tests/**'
       - 'domains/**'
       - 'scripts/smoke_runtime.py'
@@ -21,12 +40,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: kernel-pr-tests-${{ github.event.pull_request.number }}
+  group: kernel-pr-tests-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
   test:
-    if: '!github.event.pull_request.draft'
+    if: github.event_name == 'push' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -44,4 +63,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-bin: 'false'
+      - name: Enable Linux FUSE mounts
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse3
+          test -c /dev/fuse || sudo modprobe fuse
+          test -c /dev/fuse
+      - run: npm install --no-save --ignore-scripts koffi@2.16.4
+      - run: cargo build --locked -p atelier-client
       - run: cargo test --locked

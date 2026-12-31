@@ -7,7 +7,6 @@ use serde_json::json;
 mod discovery_cli;
 mod control_cli;
 mod shutdown;
-mod sdk_cli;
 
 use atelier_kernel::core::protocol::{now_secs_f64, parse_target_address};
 use atelier_kernel::frontend::invocation::{self, InvocationHost};
@@ -20,38 +19,12 @@ use atelier_kernel::{
 const DEFAULT_DATABASE: &str = "./data/atelier_kernel.db";
 const DEFAULT_ROOT: &str = "./data";
 
-const SAMPLE_PY_DOMAIN: &str = r#"#!/usr/bin/env python3
-import asyncio
-
-from atelier_sdk import AtelierDomain
-
-domain = AtelierDomain("sample_py")
-
-
-@domain.handler("ping", {
-    "purpose": "Record a health probe and echo its payload",
-    "version": 1,
-    "messages": [{
-        "message_type": "ping",
-        "params_schema": {"const": {}},
-        "data_schema": {"type": "object"},
-        "result_schema": {"type": "object", "required": ["pong", "from", "received"],
-                          "properties": {"pong": {"const": True}, "from": {"const": "sample_py"},
-                                         "received": {"type": "object"}}},
-        "example": {"params": {}, "data": {}, "result": {"pong": True, "from": "sample_py", "received": {}}},
-    }],
-})
-async def on_ping(msg):
-    domain.logger.info("Received ping", source=msg.source_domain)
-    await domain.storage_insert("last_ping", "health", msg.data)
-    return {"pong": True, "from": "sample_py", "received": msg.data}
-
-
-if __name__ == "__main__":
-    asyncio.run(domain.run_async())
-"#;
+const SAMPLE_PY_DOMAIN: &str = include_str!("../domains/sample.py");
 
 fn init_variant_skeleton(target_dir: &str) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    println!("{WINFSP_NOTICE}");
+    atelier_kernel::ObjectHub::initialize_c4()?;
     let root = Path::new(target_dir);
     let domains_dir = root.join("domains");
     fs::create_dir_all(&domains_dir)?;
@@ -60,13 +33,19 @@ fn init_variant_skeleton(target_dir: &str) -> Result<(), Box<dyn std::error::Err
     if !spec_path.exists() {
         let spec = json!({
             "domain_id": "sample_py",
-            "command": "python3",
-            "args": ["-u", "domains/sample_domain.py"],
-            "working_dir": dunce::canonicalize(root)?,
+            "command": if cfg!(windows) {"python"} else {"python3"},
+            "env": {"ATELIER_CLIENT": std::env::current_exe()?.with_file_name(
+                format!("{}atelier_client{}",std::env::consts::DLL_PREFIX,std::env::consts::DLL_SUFFIX)
+            )},
+            "args": ["-u", dunce::canonicalize(&domains_dir)?.join("sample_domain.py")],
         });
         fs::write(&spec_path, serde_json::to_vec_pretty(&spec)?)?;
     }
 
+    let demo = domains_dir.join("demo.py");
+    if !demo.exists() {
+        fs::write(demo, include_str!("../domains/demo.py"))?;
+    }
     let sample_py_path = domains_dir.join("sample_domain.py");
     if !sample_py_path.exists() {
         fs::write(&sample_py_path, SAMPLE_PY_DOMAIN)?;
@@ -229,7 +208,12 @@ fn run_smoke_probe(
     }
 }
 
+#[cfg(windows)]
+const WINFSP_NOTICE: &str = "WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos  https://github.com/winfsp/winfsp";
+
 fn print_help() {
+    #[cfg(windows)]
+    println!("{WINFSP_NOTICE}");
     println!(
         "Atelier Kernel v{} — Single-Machine Multi-Domain Microkernel Runtime",
         env!("CARGO_PKG_VERSION")
@@ -238,7 +222,6 @@ fn print_help() {
     println!("USAGE:");
     println!("  atelier-kernel [OPTIONS]");
     println!("  atelier-kernel control <OP> [ARGS] --pipe <NAME>");
-    println!("  atelier-kernel sdk --help");
     println!("  atelier-kernel handlers --builtin {}", discovery_cli::OPTIONS);
     println!("  {}", discovery_cli::TRUST_HELP);
     println!("  atelier-kernel call <domain>.<handler> '<JSON>' [--db <path>] [--envelope]");
@@ -265,9 +248,11 @@ fn print_help() {
     println!("  --cli             Run interactive CLI REPL frontend domain");
     println!("  --auto, -a        Run automated 7-stage kernel verification suite and exit");
     println!(
-        "  --check [path]    Check domain sources or a process spec; add --db to inspect an existing database"
+        "  --check [path]    Check Python/JS/Rust/Go/C sources, go.mod or a process spec; add --db to inspect an existing database"
     );
     println!("  --init <dir>      Generate a sample domain and its process spec");
+    #[cfg(windows)]
+    println!("                    Check WinFsp and mount C4 first. Missing driver requires the bundled MSI and administrator approval.");
     println!("  --version, -v     Print version information");
     println!("  --help, -h        Print this help message");
 }
@@ -398,13 +383,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         Some("call") => return run_invocation(&args[2..]),
-        Some("sdk") => {
-            let code = sdk_cli::run(&args[2..]);
-            if code != 0 {
-                std::process::exit(code);
-            }
-            return Ok(());
-        }
         Some("handlers") => {
             if !discovery_cli::run_offline(&args[2..])? {
                 std::process::exit(1);

@@ -9,7 +9,7 @@
 | C1 端点身份与命名空间 | [宪法](../architecture/CONSTITUTION.md#c1--物理管道身份与命名空间契约) · [命名端点传输](transport.md) |
 | C2 消息信封和显式处理器契约 | [宪法](../architecture/CONSTITUTION.md#c2--两层消息结构与-10-类标准-message_type-契约) · [严格注册](../protocol/SDK_CONTRACT.md#business-handler-contracts) · [发现](../protocol/SDK_CONTRACT.md#handler-discovery) |
 | C3 四阶段回执、错误与幂等边界 | [宪法](../architecture/CONSTITUTION.md#c3--四阶段回执与零盲发契约) · [消息身份与扇出](../protocol/MESSAGE_IDENTITY.md) |
-| C4 大文件与虚拟对象 | [宪法](../architecture/CONSTITUTION.md#c4--存储枢纽数据对象索引契约大文件不走管道) · [C4 SDK 语义](../protocol/SDK_CONTRACT.md#c4-file-objects-vfs) |
+| C4 大文件与虚拟对象 | [宪法](../architecture/CONSTITUTION.md#c4--存储枢纽数据对象索引契约大文件不走管道) · [C4 文件对象契约](../protocol/SDK_CONTRACT.md#c4-file-objects-vfs) · [原生文件访问](native-c4.md) |
 
 ## 内置设施
 
@@ -27,4 +27,4 @@
 
 ## 使用和边界
 
-[事实生产者权威](../architecture/CONSTITUTION.md#producer-authority) · [三语言 API 对照](../protocol/SDK_CONTRACT.md#api-semantics-and-naming-python-nodejs-and-rust) · [Python](../sdk/python.md) · [Node.js](../sdk/nodejs.md) · [Rust](../sdk/rust.md) · [控制面](../operations/control-plane.md) · [CLI](../operations/cli.md) · [回压](outbox-overflow.md) · [进程诊断](process-diagnostics.md)
+[事实生产者权威](../architecture/CONSTITUTION.md#producer-authority) · [客户端 ABI](../protocol/CLIENT_ABI.md) · [控制面](../operations/control-plane.md) · [CLI](../operations/cli.md) · [回压](outbox-overflow.md) · [进程诊断](process-diagnostics.md)

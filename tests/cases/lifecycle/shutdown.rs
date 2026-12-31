@@ -38,8 +38,13 @@ time.sleep(120)
     let pipe = format!("shutdown-{}", uuid::Uuid::new_v4().simple());
     let mut host = Host(Command::new(env!("CARGO_BIN_EXE_atelier-kernel"))
         .args(["--control-pipe", &pipe, "--db", "kernel.db", "--root", "files"])
-        .current_dir(&root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
-    let mut control = super::control_detach::ControlClient::for_host(&pipe);
+        .current_dir(&root).stdin(Stdio::null())
+        .stdout(std::fs::File::create(root.join("control.stdout.log")).unwrap())
+        .stderr(std::fs::File::create(root.join("control.stderr.log")).unwrap())
+        .spawn().unwrap());
+    let mut control = super::control_detach::ControlClient::for_child(
+        &pipe, &mut host.0, vec![root.join("control.stdout.log"), root.join("control.stderr.log")]
+    );
     let attached = control.call("attach", json!({"spec":{"domain_id":"probe","command":"python","args":["-c",code],"auto_restart":false}}));
     assert_eq!(attached["ok"], true);
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -63,4 +68,62 @@ time.sleep(120)
         assert_eq!(WaitForSingleObject(domain, 0), WAIT_OBJECT_0, "domain still alive after host exit");
         CloseHandle(domain);
     }
+}
+
+#[test]
+fn forced_host_exit_reclaims_windows_job_tree() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::{Foundation::{HANDLE, WAIT_TIMEOUT}, System::Threading::{PROCESS_TERMINATE, TerminateProcess}};
+    struct Witness(HANDLE);
+    impl Drop for Witness {
+        fn drop(&mut self) {
+            unsafe {
+                if WaitForSingleObject(self.0, 0) == WAIT_TIMEOUT {
+                    TerminateProcess(self.0, 1);
+                    WaitForSingleObject(self.0, u32::MAX);
+                }
+                CloseHandle(self.0);
+            }
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join("job.pids");
+    let code = format!(r#"import os,pathlib,subprocess,sys,time
+r=open(os.environ['ATELIER_IPC_IN'],'rb',buffering=0)
+w=open(os.environ['ATELIER_IPC_OUT'],'wb',buffering=0)
+child=subprocess.Popen([sys.executable,'-c','import threading;threading.Event().wait()'],creationflags=subprocess.CREATE_NO_WINDOW)
+p=pathlib.Path({})
+temporary=p.with_suffix('.tmp')
+temporary.write_text(f'{{os.getpid()}} {{child.pid}}')
+temporary.replace(p)
+import threading;threading.Event().wait()
+"#,serde_json::to_string(&marker.to_string_lossy()).unwrap());
+    let pipe=format!("native-job-{}",uuid::Uuid::new_v4().simple());
+    let mut host=Host(Command::new(env!("CARGO_BIN_EXE_atelier-kernel"))
+        .args(["--control-pipe",&pipe,"--db","kernel.db","--root","files"]).current_dir(root.path())
+        .stdin(Stdio::null()).stdout(fs::File::create(root.path().join("stdout.log")).unwrap())
+        .stderr(fs::File::create(root.path().join("stderr.log")).unwrap()).spawn().unwrap());
+    let mut control=super::control_detach::ControlClient::for_child(&pipe,&mut host.0,vec![root.path().join("stdout.log"),root.path().join("stderr.log")]);
+    let attached=control.call("attach",json!({"spec":{"domain_id":"job_probe","command":"python","args":["-c",code],"auto_restart":false,"windows_job":true}}));
+    assert_eq!(attached["ok"],true,"{attached}");
+    let pids=loop {
+        if let Ok(text)=fs::read_to_string(&marker) { break text.split_whitespace().map(|x|x.parse::<u32>().unwrap()).collect::<Vec<_>>(); }
+        assert!(host.0.try_wait().unwrap().is_none(),"host exited before fixture created child");
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(pids.len(),2);
+    let witnesses=pids.iter().map(|pid|{
+        let handle=unsafe{OpenProcess(PROCESS_SYNCHRONIZE|PROCESS_TERMINATE,0,*pid)};
+        assert!(!handle.is_null());
+        assert_eq!(unsafe{WaitForSingleObject(handle,0)},WAIT_TIMEOUT);
+        Witness(handle)
+    }).collect::<Vec<_>>();
+    let unrelated=Host(Command::new("python").args(["-c","import threading;threading.Event().wait()"])
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+    assert_ne!(unsafe{TerminateProcess(host.0.as_raw_handle() as HANDLE,73)},0);
+    assert_eq!(host.0.wait().unwrap().code(),Some(73));
+    for process in &witnesses {
+        assert_eq!(unsafe{WaitForSingleObject(process.0,u32::MAX)},WAIT_OBJECT_0);
+    }
+    assert_eq!(unsafe{WaitForSingleObject(unrelated.0.as_raw_handle() as HANDLE,0)},WAIT_TIMEOUT);
 }

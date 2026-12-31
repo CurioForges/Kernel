@@ -11,7 +11,7 @@ impl KernelHandlers {
         match msg.message_type.as_str() {
             MSG_REGISTER_HANDLERS => {
                 let diagnostics = self.router.process_diagnostics(domain, generation);
-                let handlers = match handler_contracts::compile(domain, &msg.params["handlers"]) {
+                let handlers = match handler_contracts::compile(domain, &msg.params["handlers"], &self.objects) {
                     Ok(handlers) => handlers,
                     Err(error) => {
                         self.router

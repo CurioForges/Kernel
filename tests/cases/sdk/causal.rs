@@ -8,9 +8,9 @@ use std::{
 #[test]
 #[ignore = "requires all three native SDK runtimes and the built Rust example"]
 fn all_sdk_handlers_emit_verified_periods_and_direct_edges() {
-    let sdk = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("sdk");
+    let sdk = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/ffi");
     let rust = sdk
-        .join("rust/target/debug/examples")
+        .join("../../target/debug/examples")
         .join(if cfg!(windows) {
             "domain.exe"
         } else {
@@ -29,10 +29,11 @@ def contract(kind):
         example=dict(params={}, data={}, result={}))])
 @d.handler("echo", contract("Echo"))
 async def echo(msg):
+    d.logger.info("python child")
     return msg.data
 @d.handler("causal", contract("IntegrationTest"))
 async def causal(msg):
-    with d.period("nested"):
+    async with d.period("nested"):
         d.logger.info("python causal period")
         child = await d.request(msg.data["target"], "Echo", {}, {})
         return {"child":child["message_id"]}
@@ -45,21 +46,21 @@ async def causal_boundaries(msg):
         saved = d.capture_context()
         return {}
     if op == "late":
-        with saved:
+        async with saved:
             try:
-                with d.period("expired"):
+                async with d.period("expired"):
                     raise AssertionError("expired period started")
             except RuntimeError:
                 pass
             receipt = await d.request(msg.data["target"], "Echo", {}, {})
             return {"child":receipt["message_id"]}
     if op == "fail":
-        with d.period("failure"):
+        async with d.period("failure"):
             raise ValueError("intentional_scope_failure")
     if op == "cancel":
         entered = asyncio.Event()
         async def pending_period():
-            with d.period("cancelled"):
+            async with d.period("cancelled"):
                 entered.set()
                 await asyncio.Event().wait()
         task = asyncio.create_task(pending_period())
@@ -71,9 +72,9 @@ async def causal_boundaries(msg):
             return {}
     if op == "concurrent":
         async def child(context, branch):
-            with context, d.period("same"):
+            async with context, d.period("same"):
                 try:
-                    with d.period("illegal_nested"):
+                    async with d.period("illegal_nested"):
                         raise AssertionError("nested period started")
                 except RuntimeError:
                     pass
@@ -93,10 +94,10 @@ const contract = kind => ({purpose:"Verify causal scope",version:1,messages:[{
  message_type:kind,params_schema:{type:"object"},data_schema:true,result_schema:true,
  example:{params:{},data:{},result:{}}
 }]});
-d.handler("echo", msg => msg.data, contract("Echo"));
+d.handler("echo", msg => { d.logger.info("node child"); return msg.data; }, contract("Echo"));
 d.handler("causal", msg => d.period("nested", async () => {
  d.logger.info("node causal period");
- const child = await d.request(msg.data.target, "Echo", {}, {});
+ const child = await d.request(msg.data.target, "IntegrationTest", {}, {});
  return {child:child.message_id};
 }), contract("IntegrationTest"));
 let saved;
@@ -110,7 +111,7 @@ d.handler("causal_boundaries", async msg => {
    let rejected = false;
    try { await d.period("expired", () => {}); } catch { rejected = true; }
    if (!rejected) throw new Error("expired period started");
-   const receipt = await d.request(target,"Echo",{},{});
+   const receipt = await d.request(target,"IntegrationTest",{},{});
    return {child:receipt.message_id};
  });
  if (op === "fail") return d.period("failure", () => { throw new Error("intentional_scope_failure"); });
@@ -197,7 +198,7 @@ d.run();
     };
     for (route, target) in [
         (routes[0], "causal_node.echo"),
-        (routes[1], "rust_sdk_test.echo"),
+        (routes[1], "rust_sdk_test.log"),
         (routes[2], "causal_python.echo"),
     ] {
         client.send(
@@ -210,43 +211,19 @@ d.run();
         assert_eq!(result.status, ContractStatus::Completed, "{result:?}");
         let parent = result.message_id;
         let child = result.data.unwrap()["child"].as_str().unwrap().to_owned();
-        let deadline = Instant::now() + Duration::from_secs(8);
-        loop {
-            let page = query(json!({"message_id":parent}));
-            let entries = page["logs"].as_array().unwrap();
-            let observations: Vec<_> = entries.iter().map(|entry| &entry["causal"]).collect();
-            if observations
-                .iter()
-                .any(|entry| entry["event"] == "handler_exit")
-            {
-                for event in [
-                    "handler_enter",
-                    "period_start",
-                    "log",
-                    "period_finish",
-                    "handler_exit",
-                ] {
-                    assert!(
-                        observations.iter().any(|entry| entry["event"] == event),
-                        "{route} {event}: {entries:?}"
-                    );
-                }
-                let child_page = query(json!({"message_id":child}));
-                assert!(child_page["logs"].as_array().unwrap().iter().any(|row| {
-                    let fact = &row["causal"];
-                    fact["source_message_id"] == parent
-                        && fact["source_route"] == route
-                        && fact["source_period_instance"].as_u64().is_some()
-                }));
-                break;
-            }
-            assert!(Instant::now() < deadline, "{route} {entries:?}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let children = query(json!({"message_id":parent,"relation":"children","limit":1}));
-        assert_eq!(children["nodes"][0]["message_id"], child);
-        let ancestor: Value = query(json!({"message_id":child,"relation":"ancestors","limit":1}));
-        assert_eq!(ancestor["nodes"][0]["message_id"], parent);
+        let log = scope_log(&query, &parent);
+        assert_eq!(log["period_name"], "nested");
+        assert!(log["parent_period_id"].is_null());
+        let child_log = scope_log(&query, &child);
+        assert_eq!(child_log["source_message_id"], parent);
+        assert_eq!(child_log["source_route"], route);
+        assert_eq!(child_log["source_period_instance"], log["period_instance"]);
+        assert_eq!(child_log["parent_period_id"], log["period_id"]);
+        assert_eq!(child_log["parent_group_id"], log["group_id"]);
+        let period =
+            query(json!({"message_id":parent,"period_instance":log["period_instance"],"limit":1}));
+        assert_eq!(period["total"], 1);
+        assert_eq!(period["logs"][0]["causal"], log);
     }
     verify_scope_boundaries(&host, &query);
 }
@@ -254,20 +231,17 @@ d.run();
 #[path = "../handler_fixture.rs"]
 mod fixture;
 
-fn scope_facts(query: &impl Fn(Value) -> Value, id: &str, event: &str) -> Vec<Value> {
+fn scope_log(query: &impl Fn(Value) -> Value, id: &str) -> Value {
     let deadline = Instant::now() + Duration::from_secs(12);
     loop {
         let page = query(json!({"message_id":id}));
-        let facts: Vec<_> = page["logs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|log| log["causal"].clone())
-            .collect();
-        if facts.iter().any(|fact| fact["event"] == event) {
-            return facts;
+        if page["total"] != 0 {
+            assert_eq!(page["total"], 1, "{page}");
+            let fact = &page["logs"][0]["causal"];
+            assert_eq!(fact["event"], "log");
+            return fact.clone();
         }
-        assert!(Instant::now() < deadline, "{id} missing {event}: {facts:?}");
+        assert!(Instant::now() < deadline, "missing log for {id}");
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -285,7 +259,7 @@ fn verify_scope_boundaries(host: &AtelierKernel, query: &impl Fn(Value) -> Value
     let right = host.attach_domain("causal_right");
     for (domain, echo) in [
         ("causal_python", "causal_node.echo"),
-        ("causal_node", "rust_sdk_test.echo"),
+        ("causal_node", "rust_sdk_test.log"),
         ("rust_sdk_test", "causal_python.echo"),
     ] {
         let route = format!("{domain}.causal_boundaries");
@@ -314,6 +288,13 @@ fn verify_scope_boundaries(host: &AtelierKernel, query: &impl Fn(Value) -> Value
         for message in &deliveries {
             let tag = message.data["tag"].as_str().unwrap();
             routed.entry(tag).or_default().push(&message.message_id);
+            for status in [ContractStatus::Received, ContractStatus::Started] {
+                gate.report_receipt(&message.message_id, &message.target, status, None);
+            }
+            for event in [Some("handler_enter"), None, Some("handler_exit")] {
+                host.router().handle_frame_for_instance(gate.domain_id(),gate.instance_id(),
+                    serde_json::from_value(json!({"frame_type":"log","context":{"event":event,"message_id":message.message_id,"status":"completed"},"record":{"message":"gate"}})).unwrap());
+            }
             gate.report_receipt(
                 &message.message_id,
                 &message.target,
@@ -337,66 +318,32 @@ fn verify_scope_boundaries(host: &AtelierKernel, query: &impl Fn(Value) -> Value
                 .map(|id| id.as_str().unwrap())
                 .collect();
             assert_eq!(children, routed[tag].iter().copied().collect());
-            let facts = scope_facts(query, &parent, "handler_exit");
-            let starts: HashSet<_> = facts
-                .iter()
-                .filter(|fact| fact["event"] == "period_start")
-                .map(|fact| {
-                    assert_eq!(fact["period_name"], "same", "{route}: {fact:?}");
-                    fact["period_instance"].as_u64().unwrap()
-                })
-                .collect();
-            let finishes: HashSet<_> = facts
-                .iter()
-                .filter(|fact| fact["event"] == "period_finish")
-                .map(|fact| {
-                    assert_eq!(fact["scope_status"], "completed", "{route}: {fact:?}");
-                    fact["period_instance"].as_u64().unwrap()
-                })
-                .collect();
-            assert_eq!(starts.len(), 2, "{route}: {facts:?}");
-            assert_eq!(starts, finishes);
-            let child_periods: HashSet<_> = children
-                .into_iter()
-                .map(|id| {
-                    let facts = scope_facts(query, id, "submission");
-                    let fact = facts
-                        .iter()
-                        .find(|fact| fact["event"] == "submission")
-                        .unwrap();
-                    assert_eq!(fact["source_message_id"], parent, "{route}: {tag} {fact:?}");
-                    assert_eq!(fact["source_route"], route);
-                    assert_eq!(fact["attribution"], "verified");
-                    fact["source_period_instance"].as_u64().unwrap()
-                })
-                .collect();
-            assert_eq!(child_periods, starts);
+            let mut periods = HashSet::new();
+            for id in children {
+                let fact = scope_log(query, id);
+                assert_eq!(fact["source_message_id"], parent, "{route}: {tag} {fact:?}");
+                assert_eq!(fact["source_route"], route);
+                assert_eq!(fact["attribution"], "verified");
+                assert!(fact["parent_period_id"].is_null());
+                periods.insert(fact["source_period_instance"].as_u64().unwrap());
+            }
+            assert_eq!(periods.len(), 2);
+            assert_eq!(query(json!({"message_id":parent}))["total"], 0);
         }
 
-        for (op, receipt_status, handler_status, period_status) in [
-            ("fail", ContractStatus::ExecutionFailed, "failed", "failed"),
-            (
-                "cancel",
-                ContractStatus::Completed,
-                "completed",
-                "cancelled",
-            ),
+        for (op, receipt_status) in [
+            ("fail", ContractStatus::ExecutionFailed),
+            ("cancel", ContractStatus::Completed),
         ] {
             let parent = submit(&left, json!({"op":op}));
             let terminal = super::terminal(&left);
             assert_eq!(terminal.message_id, parent);
             assert_eq!(terminal.status, receipt_status, "{route}: {terminal:?}");
-            let facts = scope_facts(query, &parent, "handler_exit");
-            assert!(
-                facts.iter().any(|fact| fact["event"] == "handler_exit"
-                    && fact["scope_status"] == handler_status),
-                "{route}: {facts:?}"
-            );
-            assert!(
-                facts.iter().any(|fact| fact["event"] == "period_finish"
-                    && fact["scope_status"] == period_status),
-                "{route}: {facts:?}"
-            );
+            if domain == "rust_sdk_test" && op == "cancel" {
+                assert_eq!(scope_log(query, &parent)["period_name"], "cancelled");
+            } else {
+                assert_eq!(query(json!({"message_id":parent}))["total"], 0);
+            }
         }
 
         submit(&left, json!({"op":"save"}));
@@ -409,17 +356,9 @@ fn verify_scope_boundaries(host: &AtelierKernel, query: &impl Fn(Value) -> Value
             "{route}: {terminal:?}"
         );
         let result = terminal.data.unwrap();
-        let late = scope_facts(query, result["child"].as_str().unwrap(), "submission");
-        let submitted = late
-            .iter()
-            .find(|fact| fact["event"] == "submission")
-            .unwrap();
-        assert_eq!(submitted["attribution"], "unverified");
-        assert!(
-            submitted["source_message_id"].is_null(),
-            "{route}: {late:?}"
-        );
-        let current = scope_facts(query, &parent, "handler_exit");
-        assert!(!current.iter().any(|fact| fact["event"] == "period_start"));
+        let late = scope_log(query, result["child"].as_str().unwrap());
+        assert_eq!(late["attribution"], "unverified");
+        assert!(late["source_message_id"].is_null() && late["parent_period_id"].is_null());
+        assert_eq!(query(json!({"message_id":parent}))["total"], 0);
     }
 }

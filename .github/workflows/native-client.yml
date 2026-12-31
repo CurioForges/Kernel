@@ -1,0 +1,150 @@
+name: Native client acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Native platform selection (both is the formal gate)
+        type: choice
+        options: [both, windows-x86_64, linux-x86_64, linux-aarch64]
+        default: both
+      profile:
+        description: Full qualification or a diagnostic subset
+        type: choice
+        options: [full, core, package]
+        default: full
+  schedule:
+    - cron: '30 2 * * 1'
+  pull_request:
+    branches: [master]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+permissions:
+  contents: read
+concurrency:
+  group: native-contracts-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  plan:
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release/v'))
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      full_gate: ${{ steps.plan.outputs.full_gate }}
+      revision: ${{ steps.plan.outputs.revision }}
+      profile: ${{ steps.plan.outputs.profile }}
+    steps:
+      - id: plan
+        shell: bash
+        env:
+          SELECTED: ${{ inputs.platform || 'both' }}
+          PROFILE: ${{ inputs.profile || 'full' }}
+          REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python - <<'PY'
+          import json, os
+          choices = {'linux-x86_64':'ubuntu-24.04','windows-x86_64':'windows-2022','linux-aarch64':'ubuntu-24.04-arm'}
+          selected = os.environ['SELECTED']
+          profile = os.environ['PROFILE']
+          targets = ['linux-x86_64','windows-x86_64'] if selected == 'both' else [selected]
+          matrix = {'include':[{'platform':p,'runner':choices[p]} for p in targets]}
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              f.write('matrix='+json.dumps(matrix)+'\n')
+              f.write('full_gate='+str(selected=='both' and profile=='full').lower()+'\n')
+              f.write('revision='+os.environ['REVISION']+'\n')
+              f.write('profile='+profile+'\n')
+          PY
+  native:
+    needs: plan
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.revision }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux native filesystem and FFI
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse3 libffi-dev ffmpeg
+          test -c /dev/fuse || sudo modprobe fuse
+          test -c /dev/fuse
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        id: ffi
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-libffi mingw-w64-ucrt-x86_64-gcc
+      - name: Windows native filesystem and FFI
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.ffi.outputs.msys2-location }}
+        run: |
+          $prefix = (Join-Path $env:MSYS_ROOT 'ucrt64').Replace('\','/')
+          "CGO_CFLAGS=-I$prefix/include" >> $env:GITHUB_ENV
+          "CGO_LDFLAGS=-L$prefix/lib" >> $env:GITHUB_ENV
+          "ATELIER_FFI_CC=$prefix/bin/gcc.exe" >> $env:GITHUB_ENV
+          "$prefix/bin" >> $env:GITHUB_PATH
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+          cargo build --locked --bin atelier-kernel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "from ci.github_distribution import Path, stage_winfsp; stage_winfsp(Path('target/debug'))"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          target/debug/atelier-kernel.exe --init "$env:RUNNER_TEMP/c4-init"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - run: npm install --no-save --ignore-scripts koffi@2.16.4
+      - name: Native qualification
+        run: python ci/native_contracts.py run ${{ matrix.platform }} --profile ${{ needs.plan.outputs.profile }} --out evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-${{ matrix.platform }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
+  gate:
+    needs: [plan, native]
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.full_gate == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: native-*
+          path: evidence
+      - name: Reject missing, incorrect or unexecuted required witnesses
+        env:
+          REVISION: ${{ needs.plan.outputs.revision }}
+        run: |
+          shopt -s nullglob
+          python ci/native_contracts.py gate --revision "$REVISION" --out native-gate.json evidence/*/report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-contract-gate
+          path: native-gate.json
+          if-no-files-found: error

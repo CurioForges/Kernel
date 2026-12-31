@@ -19,15 +19,15 @@ async def probe(msg):
     async def roundtrip(index):
         body = {"value": payload, "index": index}
         start = time.perf_counter()
-        ids = await source.send(targets, kind, {"marker": "雪"}, body)
-        admitted = time.perf_counter()
-        results = await source.wait_results(ids)
+        items = await source.fanout(targets, kind, {"marker": "雪"}, body, delivery=kind.lower())
+        results = [item["ok"] for item in items]
+        ids = [item["message_id"] for item in results]
         end = time.perf_counter()
         assert len(set(ids)) == len(ids) == len(targets)
         for child, target, response in zip(ids, targets, results):
             assert response["message_id"] == child and response["target"] == target
             assert response["status"] == "completed" and response["data"] == body
-        return {"ids": ids, "admit_ms": (admitted-start)*1000, "total_ms": (end-start)*1000}
+        return {"ids": ids, "total_ms": (end-start)*1000}
     return await asyncio.gather(*(roundtrip(i) for i in range(concurrent)))
 
 

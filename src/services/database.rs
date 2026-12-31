@@ -115,3 +115,7 @@ pub(crate) fn acquire_database_owner(
         },
     ))
 }
+
+#[cfg(test)]
+#[path = "../../tests/cases/reliability/native_owner_inheritance.rs"]
+mod native_inheritance;

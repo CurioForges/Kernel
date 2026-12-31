@@ -129,7 +129,7 @@ impl ProcessFixture {
 
 fn fixture(root: &Path, lang: &str, mode: &str, ports: [SocketAddr; 2]) -> ProcessFixture {
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let sdk = source.join("sdk");
+    let sdk = source.join("tests/ffi");
     let prefix = root.join(mode);
     let mut args = Vec::new();
     let command = match lang {
@@ -153,7 +153,7 @@ fn fixture(root: &Path, lang: &str, mode: &str, ports: [SocketAddr; 2]) -> Proce
             } else {
                 "domain"
             };
-            let executable = sdk.join("rust/target/debug/examples").join(filename);
+            let executable = sdk.join("../../target/debug/examples").join(filename);
             assert!(executable.is_file(), "build SDK example at {executable:?}");
             executable.to_string_lossy().into_owned()
         }

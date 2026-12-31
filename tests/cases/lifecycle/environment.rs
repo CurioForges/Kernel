@@ -16,7 +16,7 @@ fn python() -> String {
     std::env::var("PYTHON")
         .unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into())
 }
-const SCRIPT: &str = concat!(include_str!("../../../sdk/python/atelier_sdk/_ipc.py"), r#"import os,json,time,sys,socket
+const SCRIPT: &str = concat!(include_str!("../../../tests/ffi/raw_frames.py"), r#"import os,json,time,sys,socket
 from pathlib import Path
 
 
@@ -225,7 +225,7 @@ fn stale_parent_ipc_mode_is_not_inherited_by_unix_domain() {
             let _ = self.0.wait();
         }
     }
-    let _host = Host(
+    let mut host = Host(
         Command::new(env!("CARGO_BIN_EXE_atelier-kernel"))
             .args(["--control-pipe", &pipe, "--db", "probe.db", "--root", "files"])
             .current_dir(&root)
@@ -233,12 +233,14 @@ fn stale_parent_ipc_mode_is_not_inherited_by_unix_domain() {
             .env("ATELIER_IPC_READ_FD", "12345")
             .env("ATELIER_IPC_WRITE_FD", "12346")
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(std::fs::File::create(root.join("control.stdout.log")).unwrap())
+            .stderr(std::fs::File::create(root.join("control.stderr.log")).unwrap())
             .spawn()
             .unwrap(),
     );
-    let mut control = super::control_detach::ControlClient::for_host(&pipe);
+    let mut control = super::control_detach::ControlClient::for_child(
+        &pipe, &mut host.0, vec![root.join("control.stdout.log"), root.join("control.stderr.log")]
+    );
     assert_eq!(control.call("attach", json!({"spec":spec(&root)}))["ok"], true);
     let deadline = Instant::now() + Duration::from_secs(8);
     let file = loop {

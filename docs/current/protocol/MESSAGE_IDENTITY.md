@@ -55,7 +55,12 @@ Observation records are a separate view, not a second source for the result.
 Delivery, caller receipt, observation and ledger records expose logical_id and
 message_id. Target receipts only need to report message_id; the kernel obtains
 logical_id from its authoritative ledger. Domain implementations cannot choose it.
-Native submission methods that return child message IDs provide them in target order.
+The internal Rust client returns allocated child IDs in target order; the public C ABI fanout returns ordered per-target outcomes.
+
+A durable child submitted while its assembled target is offline keeps its
+assigned identity and verified causal edge while it waits in the sending generation’s own target-indexed container. The Ledger persists the internal awaiting_target metadata; the container keeps the original payload until actual dispatch or settlement. Repeating the same submission during that wait cannot create
+another delivery. The first receipt is the normal `Sent` or a terminal
+rejection. See [business message delivery](SDK_CONTRACT.md#business-message-delivery).
 
 This is session-scoped transport idempotency, not durable exactly-once execution:
 Durable facts and completed results are retained in SQLite and read on demand;
@@ -64,12 +69,15 @@ nonterminal Durable delivery becomes an explicit failure with possibly unknown
 execution outcome, without automatic replay. Sequence deduplication resets with
 the sender process generation. Business side effects still need domain-owned idempotency.
 
+Persistent hosts archive terminal receipts by the UTC day of settlement. The
+history window runs for 72 hours from settlement. History lookups leave that
+window unchanged. Pending and in-flight messages remain governed by the delivery
+and recovery contract.
+
 Current reliability and compatibility evidence is recorded in
 [核心可靠性验收记录](../../archive/CORE_RELIABILITY_ACCEPTANCE.md).
-The Python, Node.js and Rust SDKs expose async send returning kernel child IDs
-and result waits by those IDs. They learn identities from kernel receipts and
-retain results according to [SDK result ownership](SDK_CONTRACT.md#result-ownership).
+The internal Rust client associates sends and waits by kernel child ID. The public ABI exposes request, begin and fanout, not separate send/wait functions. It learns identities from kernel receipts and retains results according to [client result ownership](SDK_CONTRACT.md#result-ownership).
 
 ## Causal observations
 
-A new submission can carry a direct parent context belonging to the handler currently executing on the authenticated source generation and channel. The kernel fixes the verified edge after allocating the submission identities and before routing its children. The parent edge and Sent are separate facts. Fan-out shares the verified source context and each target keeps its own message ID. Receipt replays do not allocate another edge or execution attempt. A handler exit, authoritative terminal message status or generation loss closes eligibility for new verified edges. See [QueryLogs](../capabilities/log-query-pagination.md#message-and-period-observations) for evidence and paging.
+A new submission can carry a direct parent context belonging to the handler currently executing on the authenticated source generation and channel. The kernel fixes the verified edge after allocating the submission identities and before routing its children. This runtime link carries the source period to accepted children. Neither the link nor Sent creates a log record. Fan-out shares the verified source context and each target keeps its own message ID. Receipt replays do not allocate another edge or execution attempt. A handler exit, authoritative terminal message status or generation loss closes eligibility for new verified edges. On actual log output the kernel selects the nearest ancestor that has already logged. See [QueryLogs](../capabilities/log-query-pagination.md#message-and-period-observations) for evidence and paging.

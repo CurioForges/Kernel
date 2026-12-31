@@ -9,20 +9,25 @@ use atelier_kernel::core::protocol::ContractStatus;
 use serde_json::{Value, json};
 
 fn deliver(ledger: &KernelLedger, seq: u64, kind: &str, data: Option<Value>) {
+    let (domain, target, operation) = match kind {
+        "Volatile" => ("kernel", "kernel.storage", "StorageInsert"),
+        "Ephemeral" => ("kernel", "kernel.runtime", "QueryRuntime"),
+        _ => ("worker", "worker.run", kind),
+    };
     let (logical, ids, _) = ledger.allocate_submission("sender", seq, 1);
     ledger.record_initial_target_state(
         &ids[0],
         &logical,
         seq,
         "sender",
-        "worker.run",
-        kind,
+        target,
+        operation,
         ContractStatus::Sent,
         None,
     );
-    ledger.advance_status("worker", &ids[0], "worker.run", ContractStatus::Received, None);
-    ledger.advance_status("worker", &ids[0], "worker.run", ContractStatus::Started, None);
-    ledger.advance_status("worker", &ids[0], "worker.run", ContractStatus::Completed, data);
+    ledger.advance_status(domain, &ids[0], target, ContractStatus::Received, None);
+    ledger.advance_status(domain, &ids[0], target, ContractStatus::Started, None);
+    ledger.advance_status(domain, &ids[0], target, ContractStatus::Completed, data);
 }
 
 fn report(label: &str, ledger: &KernelLedger) -> Value {
@@ -50,7 +55,7 @@ fn eviction_reclaims_identity_rows() {
             seq,
             "sender",
             "kernel.telemetry",
-            "Ephemeral",
+            "SubscribeTelemetry",
             ContractStatus::Sent,
             Some(payload.clone()),
         );
@@ -80,8 +85,8 @@ fn terminal_at_ingress_volatile_does_not_leak() {
             &logical,
             seq,
             "sender",
-            "worker.missing",
-            "Volatile",
+            "kernel.registry",
+            "RegisterHandlers",
             ContractStatus::TargetInvalid,
             Some(json!({"error": "no_handler"})),
         );
@@ -101,15 +106,15 @@ fn issue69_ephemeral_completion_does_not_wipe_volatile_history() {
         &logical,
         5,
         "sender",
-        "worker.run",
-        "Volatile",
+        "kernel.storage",
+        "StorageInsert",
         ContractStatus::Sent,
         None,
     );
     ledger.advance_status(
-        "worker",
+        "kernel",
         &ids[0],
-        "worker.run",
+        "kernel.storage",
         ContractStatus::Completed,
         Some(json!({"ok":true})),
     );

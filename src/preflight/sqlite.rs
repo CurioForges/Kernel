@@ -56,8 +56,8 @@ pub(super) fn run(p: &Probes, dir: &Path, program: Option<&Path>) {
     });
     let mut initialized = None;
     p.check("E05", &db, || {
-        let ledger = KernelLedger::open_with_db(Some(&db))?;
-        let storage = DomainStorageEngine::open_file(&db)?;
+        let ledger = KernelLedger::open_sharded(&db)?;
+        let storage = DomainStorageEngine::open_file_with_owner(&db, ledger.database_owner())?;
         storage.ensure_domain_table("preflight")?;
         initialized = Some((ledger, storage));
         Ok(())
@@ -68,20 +68,8 @@ pub(super) fn run(p: &Probes, dir: &Path, program: Option<&Path>) {
             .ok_or(Outcome::unverified("sqlite_fixture_unavailable"))?;
         let conn = ledger.db_conn.as_ref().unwrap().lock();
         let settings = crate::services::storage::sqlite_journal_settings(&conn)?;
-        verify_wal(settings, 2, "ledger_wal_or_full_sync_not_observed")?;
-        verify_wal(
-            storage.journal_settings()?,
-            1,
-            "storage_wal_or_normal_sync_not_observed",
-        )?;
-        let (busy, frames, written): (i64, i64, i64) =
-            conn.query_row("PRAGMA wal_checkpoint(FULL)", [], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })?;
-        expect(
-            busy == 0 && frames >= 0 && frames == written,
-            "checkpoint_incomplete",
-        )
+        verify_rollback(settings, "ledger_rollback_journal_or_full_sync_not_observed")?;
+        verify_rollback(storage.journal_settings()?, "storage_rollback_journal_or_full_sync_not_observed")
     });
     let created = p.check("E07", &db, || {
         let mut conn = Connection::open(&db)?;
@@ -140,19 +128,19 @@ fn io_error(error: std::fs::TryLockError) -> std::io::Error {
     error.into()
 }
 
-fn verify_wal(settings: (String, i64), expected_sync: i64, reason: &'static str) -> super::Probe {
+fn verify_rollback(settings: (String, i64), reason: &'static str) -> super::Probe {
     expect(
-        settings.0.eq_ignore_ascii_case("wal") && settings.1 == expected_sync,
+        settings.0.eq_ignore_ascii_case("delete") && settings.1 == 2,
         reason,
     )
 }
 
 #[cfg(test)]
 #[test]
-fn sqlite_without_wal_is_reported_without_inferring_the_cause() {
+fn sqlite_without_rollback_journal_is_reported_without_inferring_the_cause() {
     let db = Connection::open_in_memory().unwrap();
     let settings = crate::services::storage::sqlite_journal_settings(&db).unwrap();
-    let outcome = verify_wal(settings, 2, "wal_not_observed").unwrap_err();
+    let outcome = verify_rollback(settings, "rollback_journal_not_observed").unwrap_err();
     assert!(outcome.status == super::Status::Warning);
-    assert_eq!(outcome.reason, "wal_not_observed");
+    assert_eq!(outcome.reason, "rollback_journal_not_observed");
 }

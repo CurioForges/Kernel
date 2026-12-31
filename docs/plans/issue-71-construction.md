@@ -1,12 +1,15 @@
-# Issue #71 · 施工或审计入口
+# Issue #71 施工记录
 
-权威任务定义：[Issue #71](https://github.com/CurioForges/Kernel/issues/71) 及其最新业主正式回复。
+权威依据：[Issue #71](https://github.com/CurioForges/Kernel/issues/71) 及业主最新正式决策。
 
 ## 状态
-实现及候选验收已完成，后续由 Dot 独立核对。构建基线为 GitHub/Gitea 主干 `2d94c9007a58795d39d2c6f70621dcee15b08676`。安装入口见 [Agent Skill](../current/operations/agent-skill.md)，实测记录见 [#71 验收报告](../archive/issue-71-agent-skill-acceptance.md)。0.1.0 最终契约核对由 #75 承接。
+
+沿用 PR82 工作分支，同步双主干 e059bb8 后对齐原生 ABI、生成绑定、C4、两轴处理器模式、持久/临时投递、真实日志及平台范围。原历史 SDK 候选说明不再用于当前版本。公开入口：[Agent Skill 安装与示例](../current/operations/agent-skill.md)。[最终双端验收报告](../archive/issue-71/README.md)。
 
 ## 边界
-按业主要求作为 0.1.0 发布前最后任务，待所有前置能力及稳定 CLI/SDK 契约确定后实施。仅一个 atelier-kernel Skill；真实 help 与自描述为权威，动态发现、调用、扩展与维护，不固化业务清单、不重复内核能力或新增协议。完整安装入口、示例，Windows/Linux 实际验收、兼容范围如实记录。具体布局在施工前依据实际规范决定。
+
+仅一个 atelier-kernel Skill；真实 CLI help、自描述、原生 ABI 为权威；动态发现、调用、扩展和维护。不固化业务清单、不重复内核能力，不恢复旧 SDK 或增加协议。Windows/Linux x86_64 正式支持，Linux ARM64 可选，不虚报兼容性。
 
 ## 交付
-沿用本 PR 及分支；提交并推送实际结果，完整说明 SHA、变更、测试环境、命令、结果与未执行项。按原工单验收，涉及架构决策先请业主定案。保持草稿直至交付核对，未经授权不得合并、发布或部署。此文档不替代正式工单，也不授权提前施工。
+
+保持既定草稿 PR，完成双端真实运行及交付检查后转待审；独立审查及合并以业主授权为准。后续完整功能验收和正式发版保持独立。

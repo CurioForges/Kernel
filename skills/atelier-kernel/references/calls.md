@@ -1,31 +1,43 @@
-# Discover and invoke a handler
+# Discovery and calls
 
-Use `atelier-kernel control --help`, `atelier-kernel handlers --help` and `atelier-kernel call --help` from the selected installation. On Windows the binary is `atelier-kernel.exe`. The control pipe uses local IPC and may require `ATELIER_CONTROL_TOKEN` in the current shell. `call` selects the invocation endpoint through the running instance's database path. Explicit paths help when the CLI and host have different working directories.
-
-## Discover
+Consult installed `control --help`, `handlers --help`, and `call --help`. The control pipe may require `ATELIER_CONTROL_TOKEN` in the invoking shell; keep credentials out of output.
 
 ```text
 atelier-kernel control handlers --pipe NAME --scope all --view directory --json
-atelier-kernel control handlers --pipe NAME --target DOMAIN.HANDLER --scope all --view full --json
+atelier-kernel control handlers --pipe NAME --scope all --target DOMAIN.HANDLER --view full --json
 atelier-kernel handlers --builtin --target kernel.registry --message-type QueryHandlers
+atelier-kernel handlers --runtime-trust --json
 ```
 
-The last command shows compiled-in declarations without connecting. To query the active registry through the call interface, send `QueryHandlers` to `kernel.registry` with `--envelope --db DATABASE`. For a directory, set `params` to `{"view":"directory","scope":"all"}`. For one contract, use `{"view":"full","scope":"all","target":"DOMAIN.HANDLER"}`. Inside a domain, use Python/Rust `query_handlers` or Node.js `queryHandlers`. Narrow a query if it exceeds the discovery budget. Built-in discovery also describes protocols such as events and one-way frames. Use `call` only for a supported domain message that returns a receipt.
+The last two commands are offline. For online discovery through the message interface call `kernel.registry` with `{"message_type":"QueryHandlers","params":{"scope":"all","view":"directory"}}`. Set `view:"full"` and `target:"DOMAIN.HANDLER"` in params for a specific contract. A native domain can use the registry facility directly, and `describe(scope)` for current ABI and facility contracts. Discover actual message types; do not call system push events as requests.
 
 ## Invoke
 
-Use the exact declared message type and construct one JSON argument with `message_type`, `params` and `data`. Pass it via `atelier-kernel call DOMAIN.HANDLER JSON --envelope --db DATABASE`. Keep the JSON a single argument. The full text view includes POSIX and PowerShell templates on runtimes that support them. The short form with no `--envelope` sets the message type to the handler name and treats the JSON argument as data.
+Use a single JSON argument with the declared `message_type`, `params` and `data`:
 
-| Declaration | Invocation |
-| --- | --- |
-| Ordinary, single result | Use local `call`. Inside an SDK domain use `request` for the terminal receipt. `send` submits and returns a message identity. |
-| Ordinary, streaming result | Use `call --stream` for increment frames followed by the terminal receipt. In an SDK domain use `request` with Python `on_chunk`, Node.js `onChunk` or Rust `RequestOptions::on_chunk`. Increment delivery is ordered and temporary. A partial stream can end in failure. |
-| Session, single or streaming result | Use the authenticated SDK participants. Both generations subscribe to directed domain events before open. Open returns the kernel-issued session ID and opening result. Use the ID as SDK session metadata for later calls and close. Each operation has its own receipt. Supply a stream consumer when the selected message declares it. A live session belongs to its original participants and can end on explicit close, generation exit or successful cutover. See the installed SDK's `open_session`/`close_session` or Node.js `openSession`/`closeSession` help. |
+```text
+atelier-kernel call DOMAIN.HANDLER JSON --envelope --db DATABASE
+```
 
-## Interpret
+Without `--envelope`, the handler name is the message type and JSON is data. Only use the short form if the contract declares that type. Native clients use the generated binding or atelier.h. These axes are independent:
 
-- `sent`, `received` and `started` are milestones. A terminal `completed` is success for what the producer promised in that contract. Use its `data` directly. If the contract promises job submission, follow the producer's documented completion event or query for later job results.
-- On failure, report the terminal status, message ID and returned details. `contract_invalid` can reject admission before delivery. `execution_failed` can carry the producer's original error. `response_contract_invalid` can occur after execution. Preserve the distinction between terminal failure and local CLI/SDK transport or wait errors without a terminal receipt. Do not resubmit a mutation merely because waiting ended.
-- For file arguments and results, honor the declared C4 contract. Use SDK file objects and `vfs://` references as specified. Keep large bytes off the message pipe and physical paths and internal object IDs inside their owning domain. Follow the language-specific API, including Rust's explicit file methods.
+| interaction_mode | result_mode | Invocation |
+| --- | --- | --- |
+| ordinary | single | CLI call or native request |
+| ordinary | stream | CLI call --stream or native request with chunk callback |
+| session | single | Native participants subscribe to domain events; open, call, close with the issued session ID |
+| session | stream | Same session operations, with a chunk callback for declared streaming messages |
 
-See the runtime-matched **SDK contract** for discovery, C3 receipts, ordinary/streaming/session semantics, cancellation and C4 (`docs/current/protocol/SDK_CONTRACT.md` in a matching source checkout). Find released documentation through the [Kernel documentation entrance](https://github.com/CurioForges/Kernel/blob/master/docs/INDEX.md).
+Use native request/begin body `{"params":{},"data":{},"delivery":"durable"}`. Session open uses `session:{"operation":"open"}`; call uses `{"operation":"call","session_id":"…"}`; close uses message type SessionClose and `operation:"close"`. Both participants subscribe first; session identity belongs to its original generations. The exact message declaration governs the result and chunk schemas. A partial stream can still fail.
+
+Durable is the default business delivery intent; volatile is temporary. These do not select a message type or interaction mode. Durable messages to an assembled offline target wait within the source generation without a Sent receipt until actual dispatch; volatile messages fail immediately. Unknown/unassembled targets fail. Waiting is not a separate public state; source retirement settles waiting work, and restart does not replay it.
+
+## Interpret the result
+
+Sent, Received and Started are milestones; Completed is the producer's authoritative result. Each delivery has one message_id; logical_id groups one submission's targets. A local transport/wait error need not contain a terminal receipt; don't silently replay a mutation. For a failure use status, message ID and original error data. Observer is for message activity, Logger for actual logs, not an alternate authority.
+
+## Files
+
+Inside a managed domain use ordinary relative file I/O in its native C4 generation working directory. Close a completed staging/TMP file before committing through the native `put_object` or `StorageObjectPut`. Pass the returned file object as JSON, and open its `access_path` at the receiver with ordinary file APIs. Never substitute an internal physical path. Query/list/delete formal objects using the live storage contract. No language-specific file hooks.
+
+See matching [message and handler contracts](https://github.com/CurioForges/Kernel/blob/master/docs/current/protocol/SDK_CONTRACT.md) and [C ABI](https://github.com/CurioForges/Kernel/blob/master/docs/current/protocol/CLIENT_ABI.md) for detailed current development semantics. For a released version use its archived docs.

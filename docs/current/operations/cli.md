@@ -8,7 +8,7 @@ atelier-kernel call --help
 atelier-kernel control --help
 ```
 
-On Windows use `atelier-kernel.exe`. See the [control-plane reference](control-plane.md) for authentication, named pipe behavior, attach/detach and rolling updates. Supply a control token only when your instance requires it. Do not put real tokens in commands that will be logged.
+`--init` verifies a real C4 mount before writing the sample. Linux requires FUSE. Platforms without a C4 mount backend report unsupported. On Windows use `atelier-kernel.exe`. Run `atelier-kernel.exe --init ./demo` once to check [WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos](https://github.com/winfsp/winfsp) and test a real C4 mount before creating the sample. Only initialization can request administrator approval to install the bundled signed MSI. [Setup and diagnostics](../capabilities/native-c4.md). See the [control-plane reference](control-plane.md) for authentication, named pipe behavior, attach/detach and rolling updates. Supply a control token only when your instance requires it. Do not put real tokens in commands that will be logged.
 
 Builds with unified handler discovery support these commands:
 
@@ -46,61 +46,28 @@ This opt-in help describes the installed kernel's guarantees, their precondition
 
 Check the control reply's `ok` flag; read its error information when false. For a processor call, `completed` supplies the authoritative business `data` under the processor contract. Consume it directly. Other terminal statuses report failure; a local argument or IPC error can end the call without a receipt. See [Completed and producer authority](../protocol/SDK_CONTRACT.md#completed-and-producer-authority). Storage and process supervision options on unmerged branches are not part of this reference.
 
-## 域源码静态检查（开发分支，未随 v0.0.9 发布）
+## 域源码静态检查
 
-`atelier-kernel --check <路径>` 接受单域进程规格、源码目录或单个域源码文件，缺省检查当前目录。附加 `--db <路径>` 可只读检查已有的实例库。内核内置三种解析器，检查源码时无需启动域进程或安装 Node.js、Python。目录扫描沿用现有范围，跳过 SDK 副本、依赖、构建和测试目录及已有测试文件命名。扫描扩展名为 `.py`、`.js`、`.mjs`、`.cjs` 和 `.rs`。Node SDK 随包提供的 TypeScript 类型声明和业务 `.ts` 源码均不属于此扫描范围。
+`atelier-kernel --check [PATH]` 接受单域进程规格、源码目录或单个域源码文件，缺省检查当前目录。附加 `--db <路径>` 可只读检查已有的实例库。内核内嵌五种语言的成熟语法解析器，检查时无需启动域进程，也无需安装 Python、Node.js、Go、C 或 Rust 工具链。目录扫描沿用现有范围，跳过旧 SDK 副本、依赖、构建和测试目录及已有测试文件命名（包含 Go 的 `*_test.go`）。扫描扩展名为 `.py`、`.js`、`.mjs`、`.cjs`、`.rs`、`.go`、`.c`、`.h`，以及 `go.mod`；TypeScript 不在范围内。
 
-| 规则 | Python（Ruff） | Node.js（Oxc） | Rust（syn） |
-| --- | --- | --- | --- |
-| M4 域边界 | 越出域根的相对导入、显式 `sqlite3` 导入及常见字面量动态导入 | 越出域根的字面量相对加载，覆盖 `require`、`import`、`import()` 与再导出。识别 `sqlite3`、`better-sqlite3` 和 `node:sqlite` | 显式 SQLite 或内核 crate 导入和路径、越域的字面量 `include` 和 `#[path]` |
-| M5 专用 IPC | `os.environ`、`os.environb` 及已知 `os` 环境 API 的字面量保留键 | `process.env` 的静态属性访问及常见解构，包含从 `node:process` 的直接导入 | AST 中 `ATELIER_IPC_` 开头的字符串字面量及 `env!`、`option_env!` 的显式键 |
-| C4 文件操作 | `open`、常见 `os` 文件操作和直接 `Path("…")` 文件调用的字面量路径须使用 `vfs://` | 已知 `fs` / `fs.promises` 文件操作的字面量路径须使用 `vfs://`。识别直接导入、别名及常见解构 | 已知 `std::fs` / `tokio::fs`、`File` 和 `OpenOptions` 的字面量路径须改走 SDK 或声明原生用途，即使写成 `vfs://` 也不会被 Rust SDK 自动接管 |
+| 规则 | Python（Ruff） | JavaScript（Oxc） | Rust（syn） | Go（Tree-sitter Go / go.mod） | C（Tree-sitter C） |
+| --- | --- | --- | --- | --- | --- |
+| M4 域边界 | 越过域根的相对导入、明确 sqlite3 导入或直接动态导入 | 越过域根的模块加载或导出、已知 SQLite 模块 | 已知 SQLite/内核 crate 及越域 include、#[path] | 已知 SQLite 驱动导入或 database/sql.Open 静态 SQLite 驱动；识别已知域模块 import、直接 require 和本地 replace | 已知 SQLite 头文件及常见直接函数调用、可确定的跨域私有头文件/源码 include |
+| M5 专用 IPC | os 环境 API 静态键 | process.env 静态键及解构 | AST 中 ATELIER_IPC_ 字符串及 env!/option_env! | os.Getenv、LookupEnv、Setenv、Unsetenv 静态键 | 已知 C / Windows 环境 API 静态键 |
+| M6 | 读取或解析失败，报告文件、行号 | 同左 | 同左 | 同左 | 同左 |
 
-合法原生资产可在域根的 `.atelier-c4-native` 中按**源码相对路径**声明，也可在操作所在行附 `native-file:` 注释。声明只豁免 C4。源码读取或解析失败会给出 `M6` 诊断，源码诊断包含文件和行号。有诊断时退出码为 `1`，已执行的各项检查未发现违规时为 `0`。
+源码根按 `domains/<域>` 识别；独立 Rust / Go 项目按相应 Cargo.toml / go.mod 识别，独立 C 源码目录以显式扫描目录为根（单文件则以其所在目录为根）。运行时 C4 工作目录不是源码根。Go 的已知模块来自扫描范围内的 go.mod 和同一 domains 目录下各域根的 go.mod；不访问远程依赖或自动解析 go.work、构建标签和 module cache。cgo 紧邻 import C 的注释前言由同一 C 解析器检查（不解析 #cgo 构建参数）；精确匹配随内核分发的公共 ABI 声明内容的头文件视为已知公开制品，不把其 C++ 条件链接包装误判为业务源码语法错误。C 的引号 include 使用包含文件的目录，绝对路径可检查；宏与编译器 include search path 需额外构建上下文。合法公开 C ABI 头文件、公共依赖和域内引用不视为跨域私有引用。静态可确认的另一域路径才报告 M4；未知依赖不能推断为违规。
 
-`.mjs` 按 ES 模块解析，`.cjs` 按 CommonJS 解析，`.js` 支持两类模块语法。源码检查不读取包的模块配置或解析依赖。变量路径、间接调用、复杂别名、跨文件数据流和 Rust 宏展开需要另行审查。退出码 `0` 只表示已执行的检查未发现违规。
+源码检查不再对标准文件 API 或 C4 路径字面量执行 C4 静态门禁。C4 文件对象的公开消息契约、运行时引用校验以及原生虚拟文件系统仍然有效。源码读取或解析失败给出 M6 诊断，有违规时退出码 1，已执行检查没有发现违规时为 0。
 
-Python 根据所在词法作用域识别内置名称与显式导入，局部同名业务绑定按其自身作用域处理。JavaScript 依据 Oxc 符号区分同名变量，重绑定的别名不再推定为标准库。Rust 在词法作用域中区分显式导入和同名局部绑定，包括函数及闭包参数、匹配分支和循环或条件中的模式绑定。涉及分支或执行顺序的动态重绑定需要另行审查。
+源码检查不是编译器、完整依赖图或安全沙箱。动态路径、宏、编译条件、复杂或间接的别名及字面量转义不能可靠静态判定时不作结论；Go 对可能遮蔽导入别名的调用保守处理。Python 使用词法作用域，JavaScript 使用 Oxc 符号，Rust 使用 syn 的语法树和词法作用域。Go/C 使用 Tree-sitter 语法树的已知节点，而非字符串搜索；不执行源代码、不调用编译器。涉及分支或执行顺序的动态重绑定需要另行审查。
 
 持久内核宿主启动时执行[环境预检](preflight.md)。诊断经标准错误流输出，便于与正常 CLI 返回值分别读取。
-## SDK project commands
 
-The development build provides these commands before runtime startup. They use
-the current directory unless `--project DIR` is supplied.
+## Storage maintenance
 
-```sh
-atelier-kernel sdk install python --project ./domain
-atelier-kernel sdk install node --project ./domain
-atelier-kernel sdk install rust --project ./domain
-atelier-kernel sdk status --project ./domain --json
-atelier-kernel sdk python --help AtelierDomain.send --project ./domain
-atelier-kernel sdk node --help AtelierDomain.send --project ./domain --json
-atelier-kernel sdk rust --help AtelierDomain::send --project ./domain
-```
+Stop the host using the selected instance before `atelier-kernel --db ./data/atelier_kernel.db --rebuild-storage-indexes`. See [index maintenance](../capabilities/storage-indexes.md).
 
-`status` reads the project SDK version, path, toolchain and availability of source
-descriptions. Omit the symbol to list all declarations. JSON output uses stdout and
-tool diagnostics use stderr. Invalid arguments return exit status 2. Failed
-queries and installation errors return 1. An installed version conflict must be
-resolved in the project before installation can proceed.
+## Domain client
 
-`install` uses uv, npm or Cargo and pins the exact kernel version. A fresh
-Python project uses `pyproject.toml`, `uv.lock` and `.venv`. An existing plain
-virtual environment stays in place. Node records a project-local tarball in its
-dependency lock. Cargo records a project-local Rust source dependency. When a
-toolchain must be downloaded, the command shows its official source and
-user-level destination. Use `--runtime X.Y.Z` to request a stable runtime version.
-`--env PATH` selects an existing Python virtual environment or a specific Node or
-Cargo executable. Cargo workspaces that would route writes to an ancestor are
-reported before installation.
-
-The executable checks its adjacent `sdk/` directory first. Use
-`--artifacts DIR` to supply a directory with the versioned SDK packages and
-their `.sha256` files. This supports builds from the same checkout before a release
-exists. `--offline` disables toolchain and package downloads, so native dependency
-caches must already contain anything the project needs. Published SDK packages
-that predate self-description cannot provide help for this development build.
-
-Python and Node query the selected installation's native `describe` API. Rust
-calls the linked SDK library after Cargo confirms the project resolves the same
-version and source. SDK commands operate without a running kernel.
+Use the [native library and generated header](../protocol/CLIENT_ABI.md) in the runtime bundle. The former language package installer and project probes have been retired.

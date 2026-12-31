@@ -4,7 +4,7 @@
 
 ## Ready 声明
 
-域完成注册和 `on_start` 后，用 Ready 的 `storage_associations` 提交该代的全部本域位置。每个位置只需 `group_id`、`record_id` 和 `path`。内核从认证管道识别域，按相同组 ID 自动聚合。
+域完成注册和启动回调后，客户端用 Ready 的 `storage_associations` 提交该代的全部本域位置。每个位置只需 `group_id`、`record_id` 和 `path`。内核从认证管道识别域，按相同组 ID 自动聚合。
 
 ~~~json
 {"frame_type":"ready","storage_associations":[{"group_id":"job-status","record_id":"r1","path":"/state"}]}
@@ -18,11 +18,11 @@
 
 候选初始化期间旧代继续服务。内核在新代接任后提交关联，切换过程不依赖绑定成功。相同且已确认的声明无需重写。省略清单或传空列表会释放该域原位置。候选启动失败保留原绑定。进程停止、退出或卸载不会自行解绑，已绑定副本继续同步。
 
-原代通过普通代际 IPC 接收一次 `ready_result`，其中 `association_status` 是 `applied` 或 `rejected`，`association_warnings` 是结构化原因。可定位的错误包括 `group_id`、`record_id`、`path` 和 `detail`。没有关联工作的隐式 Ready 可省略应答。调用方应在发送 Ready 前注册回调，可以在 `on_start` 中注册，回调由启动后的接收循环调度。普通接入和处理器注册不以等待该结果为条件。滚动更新发起方同时通过控制回执看到已有告警。
+原代通过普通代际 IPC 接收一次 `ready_result`，其中 `association_status` 是 `applied` 或 `rejected`，`association_warnings` 是结构化原因。可定位的错误包括 `group_id`、`record_id`、`path` 和 `detail`。没有关联工作的隐式 Ready 可省略应答。调用方应在发送 Ready 前注册回调，可在启动前通过 `atelier_on` 注册，回调由启动后的接收循环调度。普通接入和处理器注册不以等待该结果为条件。滚动更新发起方同时通过控制回执看到已有告警。
 
 ## 查询、写入和回收
 
-`kernel.storage` 的 `StorageAssociationQuery` 接受可选的 `params.group_id`，data 为空对象，默认 Ephemeral。任何已认证业务域均可查询。
+`kernel.storage` 的 `StorageAssociationQuery` 接受可选的 `params.group_id`，data 为空对象，始终使用 Ephemeral（不受调用者 delivery 意图影响）。任何已认证业务域均可查询。
 
 - `params={}` 返回 `{"groups":[...]}`，其中包含所有关联组及成员绑定概览。没有关联组时返回 `{"groups":[]}`。
 - `params={"group_id":"job-status"}` 直接返回该组的 `group_id`、`state`、不透明 `revision` 和 `members`。未知组返回 `association_not_found`。
@@ -35,17 +35,17 @@
 
 所有成员退出后内核保留最后提交的权威值。每次持久宿主启动对上一周期原子结算。有成员成功入组或恢复确认的周期清零连续计数，随后退出不改变这一事实。五个已结束的连续空周期销毁该组和保护元数据，业务记录保留。重新加入仍在保留期内的组会继承原权威值。
 
+绑定元数据与业务记录的生命周期独立。业务写入同步更新的 TMP 副本随此次写入续期，
+读取关联元数据和计算副本不续期。需要长期保留的成员记录可通过写入参数 `permanent: true`
+正式注册。已到期的 TMP 成员按缺失记录处理，依赖该副本的同步写入会拒绝整次写入。
+
 有关定向变更和首次快照，见[域事件](domain-events.md#storage-associations)。
 
-## SDK
+## 统一客户端
 
-| 操作 | Python | Node.js | Rust |
-| --- | --- | --- | --- |
-| 声明本域位置 | `run_async(storage_associations=...)` | `runAsync({ storageAssociations })` | `run_with_associations` 的 `StorageAssociationDeclaration` 列表 |
-| 原 Ready 结果 | `on_ready_result` | `onReadyResult` | `on_ready_result` |
-| 发现全部关联组 | `storage_association_query()` | `storageAssociationQuery()` | `storage_association_query(None)` |
-| 查询指定组 | `storage_association_query(group_id)` | `storageAssociationQuery(groupId)` | `storage_association_query(Some(group_id))` |
-| 条件写入 | `storage_insert/storage_update` 的 `expected_revision` | `storageInsert/storageUpdate` 的 options | `StorageAssociationWriteOptions` |
+通过 `atelier_on` 监听 `ready_result`，在 `atelier_run` 的选项 `storage_associations` 传入声明数组。
+通过 `atelier_storage` 调用 `StorageAssociationQuery`。省略输入可发现全部关联组，在 `params.group_id` 填入组名可查询指定组。
+条件写入使用 `StorageInsert` 或 `StorageUpdate` 的 `params.expected_revision`。
 
 ## 数据库维护
 

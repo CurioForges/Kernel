@@ -1,0 +1,22 @@
+test supervisor::transaction_cutover::tx06_delayed_observation_cannot_overwrite_a_committed_process_exit ... FAILED
+test supervisor::transaction_cutover::issue72_crash_restores_only_the_durable_decision ... FAILED
+test supervisor::transaction_cutover::issue72_uncertain_commit_and_unpublished_commit_stop_only_the_affected_domain ... FAILED
+test supervisor::transaction_cutover::tx06_fault_matrix_restores_only_the_published_generation ... FAILED
+test supervisor::transaction_cutover::tx06_final_publish_does_not_wait_for_sqlite_or_observer_history ... FAILED
+test supervisor::transaction_cutover::tx06_prepared_ingress_does_not_serialize_other_domain_operations ... FAILED
+17:55:44 [33mWARNING [0m [SUBPROCESS/service] FileNotFoundError: Could not find module 'G:\Development\Kernel-109-Language-Bindings-20261230\target\debug\atelier_client.dll' (or one of its dependencies). Try using the full path with constructor syntax.
+17:55:44 [33mWARNING [0m [SUBPROCESS/service] FileNotFoundError: Could not find module 'G:\Development\Kernel-109-Language-Bindings-20261230\target\debug\atelier_client.dll' (or one of its dependencies). Try using the full path with constructor syntax.
+17:55:52 [33mWARNING [0m [SUBPROCESS/service] FileNotFoundError: Could not find module 'G:\Development\Kernel-109-Language-Bindings-20261230\target\debug\atelier_client.dll' (or one of its dependencies). Try using the full path with constructor syntax.
+17:56:00 [33mWARNING [0m [SUBPROCESS/service] FileNotFoundError: Could not find module 'G:\Development\Kernel-109-Language-Bindings-20261230\target\debug\atelier_client.dll' (or one of its dependencies). Try using the full path with constructor syntax.
+17:56:09 [33mWARNING [0m [SUBPROCESS/service] FileNotFoundError: Could not find module 'G:\Development\Kernel-109-Language-Bindings-20261230\target\debug\atelier_client.dll' (or one of its dependencies). Try using the full path with constructor syntax.
+17:56:09 [33mWARNING [0m [SUBPROCESS/independent] FileNotFoundError: Could not find module 'G:\Development\Kernel-109-Language-Bindings-20261230\target\debug\atelier_client.dll' (or one of its dependencies). Try using the full path with constructor syntax.
+test result: FAILED. 110 passed; 6 failed; 5 ignored; 0 measured; 0 filtered out; finished in 41.11s
+test multi_process::c4_multi_process_object_round_trip ... FAILED
+test file_object::c4_file_object_round_trip ... FAILED
+test storage_file_object::c4_storage_file_object_round_trip ... FAILED
+17:56:19 [33mWARNING [0m [SUBPROCESS/producer] FileNotFoundError: Could not find module 'G:\Development\Kernel-109-Language-Bindings-20261230\target\debug\atelier_client.dll' (or one of its dependencies). Try using the full path with constructor syntax.
+17:56:19 [33mWARNING [0m [SUBPROCESS/consumer] FileNotFoundError: Could not find module 'G:\Development\Kernel-109-Language-Bindings-20261230\target\debug\atelier_client.dll' (or one of its dependencies). Try using the full path with constructor syntax.
+17:56:19 [33mWARNING [0m [SUBPROCESS/producer] FileNotFoundError: Could not find module 'G:\Development\Kernel-109-Language-Bindings-20261230\target\debug\atelier_client.dll' (or one of its dependencies). Try using the full path with constructor syntax.
+17:56:19 [33mWARNING [0m [SUBPROCESS/consumer] FileNotFoundError: Could not find module 'G:\Development\Kernel-109-Language-Bindings-20261230\target\debug\atelier_client.dll' (or one of its dependencies). Try using the full path with constructor syntax.
+17:56:23 [33mWARNING [0m [SUBPROCESS/store] FileNotFoundError: Could not find module 'G:\Development\Kernel-109-Language-Bindings-20261230\target\debug\atelier_client.dll' (or one of its dependencies). Try using the full path with constructor syntax.
+test result: FAILED. 6 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.67s

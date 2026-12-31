@@ -3,8 +3,11 @@
 //! database owns settled submission identities without storing their outcomes.
 
 mod causal;
-use super::database::{DatabaseOwner, acquire_database_owner, acquire_writer};
-use crate::services::logs::causal::{Node, Parent};
+mod history;
+mod persistence;
+use super::database::{DatabaseOwner, acquire_database_owner};
+use persistence::{Persistence, Write};
+use crate::services::logs::causal::Node;
 
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::path::Path;
@@ -19,7 +22,7 @@ use serde_json::{Value, json};
 use crate::core::packet::Payload;
 use crate::core::nucleus::{AuditRecord, Message, Nucleus, SubmissionEntry};
 use crate::core::protocol::{
-    ContractStatus, DeliveryPolicy, InboundReceipt, KernelMessage, KernelToDomainFrame,
+    ContractStatus, DeliveryPolicy, InboundReceipt, KernelMessage,
     MessageReceipt, SessionContext, StreamChunk, StreamPosition, now_millis, parse_target_address,
 };
 use crate::services::logs::logging::KernelLogHub;
@@ -62,8 +65,9 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS messages(
   target TEXT NOT NULL,message_type TEXT NOT NULL,policy TEXT NOT NULL DEFAULT 'durable',status TEXT NOT NULL,
   data TEXT,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL);
   CREATE INDEX IF NOT EXISTS idx_messages_logical ON messages(logical_id);
-  CREATE INDEX IF NOT EXISTS idx_messages_status ON messages(status);
-  CREATE TABLE IF NOT EXISTS audit(
+  CREATE INDEX IF NOT EXISTS idx_messages_status ON messages(status);";
+
+const AUDIT_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS audit(
     id INTEGER PRIMARY KEY AUTOINCREMENT,message_id TEXT NOT NULL,logical_id TEXT NOT NULL,seq INTEGER NOT NULL,
     source_domain TEXT NOT NULL,target TEXT NOT NULL,message_type TEXT NOT NULL,policy TEXT NOT NULL,
     status TEXT NOT NULL,data TEXT,created_at INTEGER NOT NULL);
@@ -80,6 +84,7 @@ fn policy_str(p: DeliveryPolicy) -> &'static str {
 
 fn status_str(s: ContractStatus) -> &'static str {
     match s {
+        ContractStatus::AwaitingTarget => "awaiting_target",
         ContractStatus::Sent => "sent",
         ContractStatus::Received => "received",
         ContractStatus::Started => "started",
@@ -204,7 +209,8 @@ pub struct KernelLedger {
     logger: OnceLock<Weak<KernelLogHub>>,
     bindings: Mutex<HashMap<String, Binding>>,
     scopes: Mutex<HashMap<String, causal::HandlerScope>>,
-    recovery_facts: Mutex<Vec<crate::core::protocol::LogRecord>>,
+    persistence: Persistence,
+    history: Option<Arc<Mutex<crate::services::daily::Files>>>,
     pub(crate) db_conn: Option<Arc<Mutex<Connection>>>,
     gates: Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
     evicted: AtomicU64,
@@ -269,12 +275,27 @@ impl KernelLedger {
     }
 
     pub fn open_with_db(path: Option<&Path>) -> Result<Self, StorageError> {
+        Self::open(path, false)
+    }
+
+    pub(crate) fn open_sharded(path: &Path) -> Result<Self, StorageError> {
+        Self::open(Some(path), true)
+    }
+
+    fn open(path: Option<&Path>, sharded: bool) -> Result<Self, StorageError> {
         let prepared = path.map(acquire_database_owner).transpose()?;
 
         if let Some((path, _)) = &prepared {
-            let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let flags = if sharded { rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE } else { rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY };
+            let db = Connection::open_with_flags(path, flags)?;
             crate::diag::discipline::check_existing_sqlite_structure(&db, |_, result| result)?;
             crate::services::logs::log_spool::check_existing_structure(path)?;
+            if sharded && ["hub_logs", "audit", "storage_associations"].iter().any(|table| table_present(&db, table)) {
+                return Err(std::io::Error::other("existing database uses the previous layout; select a new database path").into());
+            }
+            if sharded {
+                crate::diag::discipline::check_sharded_sqlite(path, false)?;
+            }
         }
         let mut db = match prepared.as_ref().map(|(path, _)| path) {
             Some(p) => {
@@ -285,10 +306,15 @@ impl KernelLedger {
             }
             None => Connection::open_in_memory()?,
         };
-        db.execute_batch(
-            "PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;PRAGMA busy_timeout=5000;",
-        )?;
+        db.execute_batch(if sharded {
+            "PRAGMA journal_mode=DELETE;PRAGMA synchronous=FULL;PRAGMA busy_timeout=5000;"
+        } else {
+            "PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;PRAGMA busy_timeout=5000;"
+        })?;
         db.execute_batch(SCHEMA)?;
+        if !sharded {
+            db.execute_batch(AUDIT_SCHEMA)?;
+        }
         crate::services::storage::associations::register_writer_function(&db)?;
         crate::services::outbox::initialize(&db)?;
 
@@ -302,17 +328,14 @@ impl KernelLedger {
                 let delivery: Option<String> = row.get(1)?;
                 let priority: i64 = row.get(2)?;
                 let raw: String = row.get(3)?;
-                let valid = crate::core::packet::Packet::recovery_frame(&raw).is_ok_and(
-                    |frame| match frame {
-                        KernelToDomainFrame::Deliver(message) => {
-                            priority == 1
-                                && delivery.as_deref() == Some(message.message_id.as_str())
-                        }
-                        KernelToDomainFrame::Receipt(_) => priority == 0 && delivery.is_none(),
-                        _ => false,
-                    },
-                );
-                if !valid {
+                let frame = crate::core::packet::Packet::recovery_frame(&raw).and_then(|frame| {
+                    crate::services::outbox::check_persistent_frame(
+                        &frame,
+                        delivery.as_deref(),
+                        priority,
+                    )
+                });
+                if frame.is_err() {
                     return Err(StorageError::CorruptLedgerRecord(format!("outbox:{id}")));
                 }
             }
@@ -329,44 +352,50 @@ impl KernelLedger {
         // 启动恢复（旧出口 5 坍缩为一个事务）：活消息按终态/非终态收敛进 audit，messages 清空。
         // "留日志不留状态"——历史终态结果保留于 audit，非终态明确终结为 ExecutionFailed。
         let kernel_instance = uuid::Uuid::new_v4().simple().to_string();
-        let mut recovery_facts = Vec::new();
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        {
-            let mut stmt = tx.prepare(
+        let now = now_millis();
+        let rows = {
+            let mut stmt = db.prepare(
                 "SELECT message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at,updated_at FROM messages",
             )?;
-            let rows = stmt
+            stmt
                 .query_map([], messages_row_to_record)?
-                .collect::<Result<Vec<_>, _>>()?;
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let mut history = if let Some((path, _)) = prepared.as_ref().filter(|_| sharded) {
+            Some(crate::services::daily::Files::open(crate::services::daily::service_dir(path, "receipts"))?)
+        } else {
+            None
+        };
+        let days = rows.iter().map(|record| {
+            if record.status.is_terminal() { record.updated_at } else { now }
+        }).filter(|time| *time > now - crate::services::daily::RETENTION_MS).collect::<Vec<_>>();
+        history::with_days(&mut db, history.as_mut(), days, |db, daily, attached| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            history::initialize(&tx, attached)?;
             for mut rec in rows {
                 if !rec.status.is_terminal() {
                     rec.status = ContractStatus::ExecutionFailed;
-                    rec.updated_at = now_millis();
+                    rec.updated_at = now;
                     rec.data = Some(json!({
                         "error": "kernel_restarted_with_inflight_delivery",
                         "execution_outcome": "unknown",
                         "reason": "previous process generation disconnected; no automatic replay"
                     }));
-                    let node = Node {
-                        id: rec.message_id.clone(), logical: rec.logical_id.clone(),
-                        source: rec.source_domain.clone(), source_generation: None,
-                        target: rec.target.clone(), kernel: kernel_instance.clone(),
-                        parent: Arc::new(Parent::unresolved(&Value::Null)),
-                    };
-                    recovery_facts.push(Self::transition_fact(&node, &rec, "kernel", None));
                 }
                 tx.execute("DELETE FROM messages WHERE message_id=?1", [&rec.message_id])?;
-                insert_audit_tx(&tx, &rec, None)?;
+                if !daily || rec.updated_at > now - crate::services::daily::RETENTION_MS {
+                    insert_audit_tx(&tx, &rec, None, daily)?;
+                }
             }
-        }
-        // These deliveries belong to disconnected generations, including historical orphans.
-        tx.execute("DELETE FROM kernel_outbox WHERE delivery_id IS NOT NULL", [])?;
-        tx.commit()?;
-        let observed_at = crate::core::protocol::now_secs_f64();
-        for record in &mut recovery_facts {
-            record.ts = observed_at;
-        }
-
+            // These deliveries belong to disconnected generations, including historical orphans.
+            tx.execute("DELETE FROM kernel_outbox WHERE delivery_id IS NOT NULL", [])?;
+            tx.commit()?;
+            Ok(())
+        })?;
+        let db_conn = Arc::new(Mutex::new(db));
+        let owner = prepared.map(|(_, owner)| Arc::new(owner));
+        let history = history.map(|files| Arc::new(Mutex::new(files)));
+        let persistence = Persistence::start(db_conn.clone(), owner.clone(), history.clone())?;
         Ok(Self {
             next_id_seq: AtomicU64::new(1),
             instance_id: kernel_instance,
@@ -374,18 +403,27 @@ impl KernelLedger {
             logger: OnceLock::new(),
             bindings: Mutex::new(HashMap::new()),
             scopes: Mutex::new(HashMap::new()),
-            recovery_facts: Mutex::new(recovery_facts),
-            db_conn: Some(Arc::new(Mutex::new(db))),
+            persistence,
+            history,
+            db_conn: Some(db_conn),
             gates: Mutex::new(HashMap::new()),
             evicted: AtomicU64::new(0),
             sent_total: AtomicU64::new(0),
             terminal_total: AtomicU64::new(0),
-            owner: prepared.map(|(_, owner)| Arc::new(owner)),
+            owner,
         })
     }
 
-    pub(crate) fn take_recovery_facts(&self) -> Vec<crate::core::protocol::LogRecord> {
-        std::mem::take(&mut *self.recovery_facts.lock())
+    pub(crate) fn finish_persistence(&self) {
+        self.persistence.finish();
+    }
+
+    pub(crate) fn collect_expired(&self, now: i64) -> Result<(), StorageError> {
+        if let Some(history) = &self.history {
+            let _db = self.db_conn.as_ref().unwrap().lock();
+            history::sweep(&mut history.lock(), now)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn set_logger(&self, logger: &Arc<KernelLogHub>) {
@@ -672,7 +710,7 @@ impl KernelLedger {
             (binding.target_instance, binding.channel_seq, binding.stream.is_some(), binding.session.is_some())
         };
         let record = message_metadata(self.state.lock().nucleus.get(id)?);
-        let terminal = self.commit_advance(id, &record, ContractStatus::ExecutionFailed, Some(data), "kernel", &mut None);
+        let terminal = self.commit_advance(id, &record, ContractStatus::ExecutionFailed, Some(data), &mut None);
         Some(CancelledDelivery {
             source: terminal.source_domain.clone(),
             receipt: terminal.to_receipt(),
@@ -807,7 +845,13 @@ impl KernelLedger {
         // 同 `record_delivery`：新建态只可能是新 id，因此用 O(1) 的 active 守卫，
         // 不扫描审计历史（这条路径上 kernel.registry/kernel.storage/kernel.logger
         // 等内核内部目标每个消息都会走到，扫历史会直接拖垮日志与存储吞吐）。
-        if let Some(existing) = self.state.lock().nucleus.get(id).cloned() {
+        let existing = self.state.lock().nucleus.get(id).cloned();
+        if let Some(existing) = existing {
+            if existing.status == ContractStatus::AwaitingTarget && status.is_terminal() {
+                let old = message_metadata(&existing);
+                let record = self.commit_advance(id, &old, status, data, &mut None);
+                return (record, true);
+            }
             return (record_from_message(&existing), false);
         }
         let now = now_millis();
@@ -835,16 +879,14 @@ impl KernelLedger {
         if r.status.is_terminal() {
             // 入口即终态（TargetInvalid / ContractInvalid）：不建活跃行，只在盘上留历史。
             if r.policy == DeliveryPolicy::Durable {
-                if let Err(e) = self.append_audit_disk(&r) {
+                if let Err(e) = self.persistence.commit(Write::Rejected(r.clone())) {
                     self.set_persistence_failed(id);
                     let failed = Self::failure(&r, e);
                     self.finish_submission_child(&failed);
-                    self.capture_transition(&failed, "kernel");
                     return (failed, false);
                 }
             }
             self.finish_submission_child(&r);
-            self.capture_transition(&r, "kernel");
             self.maybe_retire_binding(id);
             return (r, true);
         }
@@ -861,11 +903,10 @@ impl KernelLedger {
             data.as_ref().map(live_data),
         );
         if r.policy == DeliveryPolicy::Durable {
-            if let Err(e) = self.persist_live(&r) {
+            if let Err(e) = self.persistence.commit(Write::Live(r.clone())) {
                 return (self.mark_unpersisted_failure(&r, e), false);
             }
         }
-        self.capture_transition(&r, "kernel");
         (r, true)
     }
 
@@ -880,7 +921,7 @@ impl KernelLedger {
         frame: &crate::core::packet::Packet,
     ) -> (DeliveryRecord, bool) {
         let now = now_millis();
-        let r = DeliveryRecord {
+        let mut r = DeliveryRecord {
             logical_id: msg.logical_id.clone(),
             message_id: msg.message_id.clone(),
             seq,
@@ -892,6 +933,16 @@ impl KernelLedger {
             data: None,
             created_at: now,
             updated_at: now,
+        };
+        let existing = self.state.lock().nucleus.get(&msg.message_id).map(message_metadata);
+        let staged = if let Some(existing) = existing {
+            if existing.status != ContractStatus::AwaitingTarget {
+                return (existing, false);
+            }
+            r.created_at = existing.created_at;
+            true
+        } else {
+            false
         };
         let streaming = contract.chunk.is_some();
         {
@@ -908,11 +959,16 @@ impl KernelLedger {
             binding.contract = Some(contract);
             binding.logical_id = msg.logical_id.clone();
         }
-        // 每个 message_id 只会被 accept 一次：id 由提交分配当场生成、fanout 目标已去重、
-        // outbox 重放走自己的表不经过 accept。所以这里只需要 O(1) 的 active 守卫，
-        // 不再扫描审计历史——真正的重复写入由 messages 主键冲突显式失败。
-        if let Some(existing) = self.state.lock().nucleus.get(&msg.message_id).cloned() {
-            return (record_from_message(&existing), false);
+        if staged {
+            let result = self.persistence.commit(Write::Admit {
+                record: r.clone(), channel: channel.to_owned(), seq: channel_seq,
+                frame: frame.clone(), staged: true,
+            });
+            if let Err(e) = result {
+                return (self.mark_unpersisted_failure(&r, e), false);
+            }
+            self.state.lock().nucleus.advance_message(&msg.message_id, ContractStatus::Sent, None);
+            return (r, true);
         }
         self.state.lock().nucleus.put(
             msg.message_id.clone(),
@@ -929,25 +985,25 @@ impl KernelLedger {
             #[cfg(test)]
             let _persist = crate::payload_tests::sample("admit");
             // 持久化成功先于投递（C3）：账本行与完整信封同一事务落盘。
-            let result = (|| -> Result<(), StorageError> {
-                let mut db = self.db_conn.as_ref().unwrap().lock();
-                let _writer = acquire_writer(self.owner.as_deref());
-                let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                write_messages_tx(&tx, &r)?;
-                crate::services::outbox::insert_frame(
-                    &tx,
-                    channel,
-                    channel_seq,
-                    frame,
-                )?;
-                tx.commit()?;
-                Ok(())
-            })();
+            let result = self.persistence.commit(Write::Admit {
+                record: r.clone(), channel: channel.to_owned(), seq: channel_seq,
+                frame: frame.clone(), staged: false,
+            });
             if let Err(e) = result {
                 return (self.mark_unpersisted_failure(&r, e), false);
             }
         }
         (r, true)
+    }
+
+    pub(crate) fn fail_waiting_locked(
+        &self, id: &str, status: ContractStatus, details: Value,
+    ) -> Option<DeliveryRecord> {
+        let old = self.state.lock().nucleus.get(id).map(message_metadata)?;
+        if old.status != ContractStatus::AwaitingTarget {
+            return None;
+        }
+        Some(self.commit_advance(id, &old, status, Some(details), &mut None))
     }
 
     pub fn advance_status(
@@ -961,7 +1017,7 @@ impl KernelLedger {
         let gate = self.message_gate(id);
         let _mutation = gate.lock();
         let mut inherited = None;
-        let mut transition = self.advance_status_locked(domain, id, target, status, data, domain, &mut inherited);
+        let mut transition = self.advance_status_locked(domain, id, target, status, data, &mut inherited);
         if let (ReceiptTransition::Advanced { receipt, .. }, Some(body)) = (&mut transition, inherited) {
             receipt.data = serde_json::from_str(&body).expect("live JSON");
         }
@@ -975,7 +1031,6 @@ impl KernelLedger {
         target: &str,
         status: ContractStatus,
         data: Option<Value>,
-        producer: &str,
         raw: &mut Option<Payload>,
     ) -> ReceiptTransition {
         let live = self.state.lock().nucleus.get(id).cloned();
@@ -1033,14 +1088,13 @@ impl KernelLedger {
         } else {
             (status, data)
         };
-        let producer = if reported_status == status { producer } else { "kernel" };
         if data.is_none() {
             // Absent data (including JSON null on intermediate receipts) retains the live value.
             *raw = live.and_then(|message| message.data);
         } else if reported_status != status {
             *raw = None;
         }
-        let r = self.commit_advance(id, &old, status, data, producer, raw);
+        let r = self.commit_advance(id, &old, status, data, raw);
         ReceiptTransition::Advanced {
             source_domain: r.source_domain.clone(),
             receipt: r.to_receipt(),
@@ -1054,7 +1108,6 @@ impl KernelLedger {
         old: &DeliveryRecord,
         status: ContractStatus,
         data: Option<Value>,
-        producer: &str,
         raw: &mut Option<Payload>,
     ) -> DeliveryRecord {
         let mut r = old.clone();
@@ -1068,7 +1121,12 @@ impl KernelLedger {
         if old.policy == DeliveryPolicy::Durable {
             #[cfg(test)]
             let _persist = crate::payload_tests::sample("advance");
-            if let Err(e) = self.persist_advance(&r, raw.as_ref()) {
+            let result = if status.is_terminal() {
+                self.persistence.commit(Write::Terminal(r.clone(), raw.clone()))
+            } else {
+                self.persistence.project(&r, raw.as_ref())
+            };
+            if let Err(e) = result {
                 *raw = None;
                 return self.mark_unpersisted_failure(&r, e);
             }
@@ -1077,7 +1135,6 @@ impl KernelLedger {
             raw.clone().or_else(|| r.data.as_ref().map(live_data))
         };
         self.state.lock().nucleus.advance_message(id, r.status, live);
-        self.capture_transition(&r, producer);
         if r.status.is_terminal() {
             self.finish_submission_child(&r);
             // 终态已提交：写入时就地打标记，代际退役时零回查（历史在盘上，不该为清理去翻它）。
@@ -1092,6 +1149,7 @@ impl KernelLedger {
     fn mark_binding_terminal(&self, id: &str) {
         if let Some(b) = self.bindings.lock().get_mut(id) {
             b.terminal = true;
+            b.node = None;
             b.contract = None;
             b.stream = None;
             b.session = None;
@@ -1117,14 +1175,21 @@ impl KernelLedger {
         let messages: i64 = db
             .query_row("SELECT count(*) FROM messages", [], |r| r.get(0))
             .unwrap_or(0);
-        let audit: i64 = db
-            .query_row("SELECT count(*) FROM audit", [], |r| r.get(0))
-            .unwrap_or(0);
+        let mut audit: i64 = 0;
+        if let Some(files) = &self.history {
+            let _ = history::visit::<()>(&files.lock(), now_millis(), |db, cutoff| {
+                audit += db.query_row("SELECT count(*) FROM audit WHERE settled_at>?1", [cutoff], |row| row.get::<_, i64>(0))?;
+                Ok(None)
+            });
+        } else {
+            audit = db.query_row("SELECT count(*) FROM audit", [], |r| r.get(0)).unwrap_or(0);
+        }
         (messages + audit) as usize
     }
 
     pub fn receipts_for_message(&self, id: &str) -> Vec<MessageReceipt> {
         self.record_for_message(id)
+            .filter(|record| record.status != ContractStatus::AwaitingTarget)
             .map(|r| vec![r.to_receipt()])
             .unwrap_or_default()
     }
@@ -1140,6 +1205,9 @@ impl KernelLedger {
         if let Some((record, raw)) = live.map(|m| (message_metadata(&m), m.data))
             .or_else(|| self.read_audit_payload(id))
         {
+            if record.status == ContractStatus::AwaitingTarget {
+                return None;
+            }
             return Some(vec![(record.to_receipt(), raw)]);
         }
         if self.state.lock().nucleus.pending_child(logical_id, id) {
@@ -1155,17 +1223,18 @@ impl KernelLedger {
         {
             let state = self.state.lock();
             for m in state.nucleus.active_snapshot() {
-                if m.logical_id == logical && seen.insert(m.message_id.clone()) {
+                if m.logical_id == logical && m.status != ContractStatus::AwaitingTarget
+                    && seen.insert(m.message_id.clone()) {
                     out.push(record_from_message(&m).to_receipt());
                 }
             }
         }
         if let Some(db) = self.db_conn.as_ref() {
             let db = db.lock();
-            for table in ["messages", "audit"] {
+            for table in ["messages", "audit"].into_iter().filter(|&table| table == "messages" || self.history.is_none()) {
                 let mut stmt = db
                     .prepare(&format!(
-                        "SELECT message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at,{} FROM {table} WHERE logical_id=?1",
+                        "SELECT message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at,{} FROM {table} WHERE logical_id=?1 AND status!='awaiting_target'",
                         if table == "messages" { "updated_at" } else { "created_at" }
                     ))
                     .ok();
@@ -1187,6 +1256,17 @@ impl KernelLedger {
                         }
                     }
                 }
+            }
+            if let Some(files) = &self.history {
+                let _ = history::visit::<()>(&files.lock(), now_millis(), |db, cutoff| {
+                    let mut stmt = db.prepare("SELECT message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at FROM audit WHERE logical_id=?1 AND settled_at>?2")?;
+                    for item in stmt.query_map(params![logical, cutoff], audit_row_to_record)?.flatten() {
+                        if seen.insert(item.message_id.clone()) {
+                            out.push(record_from_audit(&item).to_receipt());
+                        }
+                    }
+                    Ok(None)
+                });
             }
         }
         out
@@ -1248,7 +1328,7 @@ impl KernelLedger {
             let Some(old) = self.state.lock().nucleus.get(&id).map(message_metadata) else {
                 continue;
             };
-            if old.status.is_terminal() {
+            if old.status.is_terminal() || old.status == ContractStatus::AwaitingTarget {
                 continue;
             }
             if !self.delivery_owned_by(&old, domain) {
@@ -1260,7 +1340,7 @@ impl KernelLedger {
                 "reason": reason,
                 "execution_outcome": "unknown"
             }));
-            let r = self.commit_advance(&id, &old, ContractStatus::ExecutionFailed, data, "kernel", &mut None);
+            let r = self.commit_advance(&id, &old, ContractStatus::ExecutionFailed, data, &mut None);
             notifications.push((r.source_domain.clone(), r.to_receipt()));
         }
         notifications
@@ -1295,10 +1375,23 @@ impl KernelLedger {
 
     fn read_audit_payload(&self, id: &str) -> Option<(DeliveryRecord, Option<Payload>)> {
         let db = self.db_conn.as_ref()?.lock();
+        self.read_audit_under_lock(&db, id)
+    }
+
+    fn read_audit_under_lock(&self, db: &Connection, id: &str) -> Option<(DeliveryRecord, Option<Payload>)> {
+        let decode = |row: &rusqlite::Row<'_>| Ok((record_from_audit(&audit_metadata(row)?), row.get::<_, Option<String>>(8)?.map(Arc::new)));
+        if let Some(files) = &self.history {
+            return history::visit(&files.lock(), now_millis(), |db, cutoff| {
+                Ok(db.query_row(
+                    "SELECT message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at FROM audit WHERE message_id=?1 AND settled_at>?2 LIMIT 1",
+                    params![id, cutoff], decode,
+                ).optional()?)
+            }).ok().flatten();
+        }
         db.query_row(
             "SELECT message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at FROM audit WHERE message_id=?1 LIMIT 1",
             [id],
-            |row| Ok((record_from_audit(&audit_metadata(row)?), row.get::<_, Option<String>>(8)?.map(Arc::new))),
+            decode,
         )
         .optional()
         .ok()
@@ -1319,55 +1412,15 @@ impl KernelLedger {
         if msg.is_some() {
             return msg;
         }
-        db.query_row(
-            "SELECT message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at FROM audit WHERE message_id=?1",
-            [id],
-            audit_row_to_record,
-        )
-        .optional()
-        .ok()
-        .flatten()
-        .map(|a| record_from_audit(&a))
-    }
-
-    fn persist_live(&self, r: &DeliveryRecord) -> Result<(), StorageError> {
-        let db = self.db_conn.as_ref().unwrap().lock();
-        let _writer = acquire_writer(self.owner.as_deref());
-        write_messages_tx(&db, r)
-    }
-
-    fn persist_advance(&self, r: &DeliveryRecord, raw: Option<&Payload>) -> Result<(), StorageError> {
-        let mut db = self.db_conn.as_ref().unwrap().lock();
-        let _writer = acquire_writer(self.owner.as_deref());
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if r.status.is_terminal() {
-            tx.execute("DELETE FROM messages WHERE message_id=?1", [&r.message_id])?;
-            tx.execute("DELETE FROM kernel_outbox WHERE delivery_id=?1", [&r.message_id])?;
-            insert_audit_tx(&tx, r, raw)?;
-        } else {
-            tx.execute(
-                "UPDATE messages SET status=?1,data=?2,updated_at=?3 WHERE message_id=?4",
-                params![
-                    status_str(r.status),
-                    encoded_data(r, raw)?,
-                    r.updated_at,
-                    r.message_id
-                ],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    fn append_audit_disk(&self, r: &DeliveryRecord) -> Result<(), StorageError> {
-        let db = self.db_conn.as_ref().unwrap().lock();
-        let _writer = acquire_writer(self.owner.as_deref());
-        insert_audit_tx(&db, r, None)
+        let (mut record, body) = self.read_audit_under_lock(&db, id)?;
+        record.data = body.map(|raw| serde_json::from_str(&raw)).transpose().ok()?;
+        Some(record)
     }
 
     fn set_persistence_failed(&self, id: &str) {
         if let Some(b) = self.bindings.lock().get_mut(id) {
             b.persistence_failed = true;
+            b.node = None;
             b.stream = None;
             b.session = None;
         }
@@ -1380,7 +1433,6 @@ impl KernelLedger {
         // 但仍须可读，否则来源域连这次失败都无法重放。
         self.state.lock().nucleus.mark_live_failure(&r.message_id, failed.data.as_ref().map(live_data));
         self.finish_submission_child(&failed);
-        self.capture_transition(&failed, "kernel");
         failed
     }
 
@@ -1446,7 +1498,7 @@ fn live_row_violation(db: &Connection) -> Result<Option<String>, StorageError> {
     Ok(db
         .query_row(
             "SELECT message_id FROM messages WHERE (data IS NOT NULL AND NOT json_valid(data)) \
-             OR status NOT IN ('sent','received','started','completed','target_invalid','contract_invalid','response_contract_invalid','execution_failed') LIMIT 1",
+             OR status NOT IN ('awaiting_target','sent','received','started','completed','target_invalid','contract_invalid','response_contract_invalid','execution_failed') LIMIT 1",
             [],
             |r| r.get(0),
         )
@@ -1539,7 +1591,7 @@ fn to_sql_json_error(e: serde_json::Error) -> rusqlite::Error {
 fn write_messages_tx(db: &Connection, r: &DeliveryRecord) -> Result<(), StorageError> {
     // 只用于**首次**落盘。同一 message_id 重复写入必须显式失败（主键冲突），
     // 不允许用 upsert 静默覆盖一条已经存在的账本行：那会掩盖重复投递。
-    // 后续状态推进走 `persist_advance` 的 UPDATE。
+    // 后续在途状态由回执写入线程批量 UPDATE。
     db.execute(
         "INSERT INTO messages(message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at,updated_at) \
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
@@ -1567,29 +1619,35 @@ fn encoded_data<'a>(r: &DeliveryRecord, raw: Option<&'a Payload>) -> serde_json:
     }
 }
 
-fn insert_audit_tx(db: &Connection, r: &DeliveryRecord, raw: Option<&Payload>) -> Result<(), StorageError> {
-    db.execute(
-        "INSERT INTO audit(message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at) \
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-        params![
-            r.message_id,
-            r.logical_id,
-            r.seq as i64,
-            r.source_domain,
-            r.target,
-            r.message_type,
-            policy_str(r.policy),
-            status_str(r.status),
-            encoded_data(r, raw)?,
-            r.created_at
-        ],
-    )?;
+fn insert_audit_tx(db: &Connection, r: &DeliveryRecord, raw: Option<&Payload>, daily: bool) -> Result<(), StorageError> {
+    let schema = if daily { crate::services::daily::Day::at(r.updated_at).schema() } else { "main".into() };
+    let columns = if daily { ", settled_at" } else { "" };
+    let placeholder = if daily { ", ?11" } else { "" };
+    let mut stmt = db.prepare_cached(&format!(
+        "INSERT INTO {schema}.audit(message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at{columns})
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10{placeholder})"
+    ))?;
+    let encoded = encoded_data(r, raw)?;
+    let seq = r.seq as i64;
+    let policy = policy_str(r.policy);
+    let status = status_str(r.status);
+    let mut values: Vec<&dyn rusqlite::ToSql> = Vec::from(params![r.message_id,r.logical_id,seq,r.source_domain,r.target,r.message_type,
+        policy,status,encoded,r.created_at]);
+    if daily {
+        values.push(&r.updated_at);
+    }
+    stmt.execute(values.as_slice())?;
     Ok(())
 }
 
 #[cfg(test)]
+#[path = "../../tests/cases/reliability/receipt_generation.rs"]
+mod receipt_generation;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::protocol::KernelToDomainFrame;
 
     #[test]
     fn live_ledger_crosses_the_old_admission_limit_and_reclaims_terminal_rows() {

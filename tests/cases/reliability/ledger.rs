@@ -75,6 +75,32 @@ fn crash_after_physical_write_fixture() {
         retained, 3,
         "physical acknowledgement must not delete unconfirmed business envelopes"
     );
+    // Block only SQLite writes so this exit deterministically cuts off the
+    // intermediate projection, even if the periodic writer wakes before exit.
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let id = &ids[0];
+    worker.report_receipt(id, "worker.run", ContractStatus::Received, None);
+    worker.report_receipt(id, "worker.run", ContractStatus::Started, None);
+    let stages: Vec<_> = sender
+        .drain_frames()
+        .into_iter()
+        .filter_map(|frame| match frame {
+            Frame::Receipt(receipt) if receipt.message_id == *id => Some(receipt.status),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        stages,
+        [ContractStatus::Sent, ContractStatus::Received, ContractStatus::Started]
+    );
+    assert_eq!(
+        k.ledger().receipts_for_message(id)[0].status,
+        ContractStatus::Started
+    );
+    let disk: String = db
+        .query_row("SELECT status FROM messages WHERE message_id=?1", [id], |r| r.get(0))
+        .unwrap();
+    assert_eq!(disk, "sent");
     std::fs::write(format!("{path}.ids"), serde_json::to_vec(&ids).unwrap()).unwrap();
     std::process::exit(0);
 }
@@ -206,8 +232,10 @@ fn completed_durable_history_keeps_results_on_disk_without_live_identity_growth(
     let k = AtelierKernel::new_in_memory().unwrap();
     let sender = k.attach_domain("sender");
     let worker = k.attach_domain("worker");
-    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
+    // Registration publishes Completed before its live binding is retired.
+    // Take the idle baseline before submitting that registration, not between those events.
     let before = k.ledger().retention_counts();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
     let payload = json!({"result":"x".repeat(65536)});
     let mut last = String::new();
     for _ in 0..256 {
@@ -335,7 +363,7 @@ fn malformed_frame_terminates_only_its_owner() {
 #[test]
 fn concurrent_stop_and_failed_update_reclaim_both_children_without_global_query_lock() {
     let k = Arc::new(AtelierKernel::new_in_memory().unwrap());
-    let old_spec:DomainProcessSpec=serde_json::from_value(json!({"domain_id":"managed","command":"python3","args":["-c",concat!(include_str!("../../../sdk/python/atelier_sdk/_ipc.py"), "import os,json,time,socket; s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ['ATELIER_IPC_OUT']); s.sendall(b''.join(_encode_frame({'frame_type':'send','seq':1,'targets':['kernel.registry'],'message_type':'RegisterHandlers','params':{'handlers':[dict(name='run',purpose='Test process transport',version=1,messages=[dict(message_type='Durable',params_schema=dict(type='object'),data_schema=True,result_schema=True,example=dict(params=dict(),data=dict(),result=dict()))])]},'data':{}}))); time.sleep(30)")],"auto_restart":false})).unwrap();
+    let old_spec:DomainProcessSpec=serde_json::from_value(json!({"domain_id":"managed","command":"python3","args":["-c",concat!(include_str!("../../../tests/ffi/raw_frames.py"), "import os,json,time,socket; s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ['ATELIER_IPC_OUT']); s.sendall(b''.join(_encode_frame({'frame_type':'send','seq':1,'targets':['kernel.registry'],'message_type':'RegisterHandlers','params':{'handlers':[dict(name='run',purpose='Test process transport',version=1,messages=[dict(message_type='Durable',params_schema=dict(type='object'),data_schema=True,result_schema=True,example=dict(params=dict(),data=dict(),result=dict()))])]},'data':{}}))); time.sleep(30)")],"auto_restart":false})).unwrap();
     let old_pid = k.spawn_process_domain(old_spec).unwrap();
     let deadline = Instant::now() + Duration::from_secs(2);
     while k.router().domain_status("managed") != Some(DomainStatus::Active)

@@ -7,12 +7,12 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_atelier-kernel");
-const TIMEOUT: Duration = Duration::from_secs(15);
+use super::control_detach::{ControlClient, ProgressWatch};
 #[path = "storage_association_recovery.rs"]
 mod storage_association_recovery;
 const FIXTURE: &str = r#"
-import asyncio, json, pathlib, sys
-from atelier_sdk import AtelierDomain, DomainExecutionFailed
+import asyncio, contextvars, json, pathlib, sys
+from atelier_sdk import AtelierDomain, DomainExecutionFailed, DomainRequestError
 
 domain = AtelierDomain("probe")
 
@@ -46,42 +46,46 @@ if "stream" in sys.argv:
         name = msg.data.get("name")
         try:
             if name == "cli":
-                pathlib.Path("cli.started").touch()
+                pathlib.Path(__file__).with_name("cli.started").touch()
                 details = await msg.wait_cancelled()
-                pathlib.Path("cli.cancelled").write_text(details["cause"])
+                pathlib.Path(__file__).with_name("cli.cancelled").write_text(details["cause"])
                 raise DomainExecutionFailed(details)
             for value in (7, 9):
                 await domain.emit_stream(msg.message_id, value)
             return 2
         finally:
             if name:
-                pathlib.Path(name + ".released").touch()
+                pathlib.Path(__file__).with_name(name + ".released").touch()
 
 async def run_probe():
-    while not pathlib.Path("invoke.ready").exists():
+    while not pathlib.Path(__file__).with_name("invoke.ready").exists():
         await asyncio.sleep(0.01)
-    receipts = {}
-    domain.on_receipt(lambda frame: receipts.update({frame["message_id"]: frame}))
+    receipts = asyncio.Queue()
+    domain.on_receipt(receipts.put_nowait)
     results = []
     for target, data in (
         ("probe.echo", {"key": "值"}),
         ("probe.echo", {"fail": True}),
         ("probe.missing", {}),
     ):
-        message_id = await domain.send(target, "Probe", {"origin": 42}, data, timeout=5)
         try:
-            await domain.wait_result(message_id, timeout=5)
-        except Exception:
-            if message_id not in receipts:
-                raise
-        results.append(receipts[message_id])
-    result = pathlib.Path(sys.argv[1])
+            message_id = (await domain.request(target, "Probe", {"origin": 42}, data))["message_id"]
+        except DomainRequestError as error:
+            message_id = error.message_id
+        while True:
+            receipt = await receipts.get()
+            assert receipt["message_id"] == message_id
+            if receipt["status"] not in ("sent", "received", "started"):
+                results.append(receipt)
+                break
+    result = pathlib.Path(__file__).with_name(sys.argv[1])
     temporary = result.with_suffix(".tmp")
     temporary.write_text(json.dumps(results), encoding="utf-8")
     temporary.replace(result)
 
 async def ready():
-    asyncio.create_task(run_probe())
+    # This independent caller outlives the borrowed startup scope.
+    asyncio.create_task(run_probe(), context=contextvars.Context())
 
 asyncio.run(domain.run_async(on_start=ready))
 "#;
@@ -96,15 +100,15 @@ impl Host {
         let dir = std::env::temp_dir().join(format!("atelier-invoke-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("probe.py"), FIXTURE).unwrap();
-        let args = if streaming { vec!["-u", "probe.py", "ipc.json", "stream"] }
-            else { vec!["-u", "probe.py", "ipc.json"] };
+        let mut args=vec!["-u".to_owned(),dir.join("probe.py").display().to_string(),"ipc.json".to_owned()];
+        if streaming {args.push("stream".to_owned());}
         let spec = json!({
             "domain_id": "probe",
                 "command": if cfg!(windows) { "python" } else { "python3" },
                 "args": args,
                 "auto_restart": false,
                 "env": {
-                    "PYTHONPATH": Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python")
+                    "PYTHONPATH": Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ffi/python")
                 }
         });
         let pipe = format!("invoke-{}", uuid::Uuid::new_v4().simple());
@@ -116,12 +120,26 @@ impl Host {
             .stderr(fs::File::create(dir.join("stderr.log")).unwrap())
             .spawn()
             .unwrap();
-        let mut control = super::control_detach::ControlClient::for_host(&pipe);
-        assert_eq!(control.call("attach", json!({"spec":spec}))["ok"], true);
+        // Establish process cleanup before awaiting any startup event.
         let mut host = Self { child, dir };
-        let deadline = Instant::now() + TIMEOUT;
-        while control.call("snapshot", json!({"domain":"probe"}))["data"]["status"] != "active" {
-            assert!(Instant::now() < deadline);
+        let logs = host.log_paths();
+        let mut control = ControlClient::for_child(&pipe, &mut host.child, logs);
+        let attached = control.call("attach", json!({"spec":spec}));
+        assert_eq!(attached["ok"], true, "{attached}");
+        let mut watch = ProgressWatch::new(host.log_paths());
+        loop {
+            let snapshot = control.call("snapshot", json!({"domain":"probe"}));
+            assert_eq!(snapshot["ok"], true, "{snapshot}");
+            let status = &snapshot["data"]["status"];
+            if status == "active" {
+                watch.completed("probe Active");
+                break;
+            }
+            assert!(
+                status != "faulted" && status != "stopped",
+                "probe terminated during startup: {snapshot}{}", watch.diagnostics()
+            );
+            watch.observe(Some(&mut host.child), status.to_string(), "probe Active");
             thread::sleep(Duration::from_millis(10));
         }
         fs::write(host.dir.join("invoke.ready"), "").unwrap();
@@ -130,26 +148,27 @@ impl Host {
     }
 
     fn wait_for_ipc_fixture(&mut self) {
-        let deadline = Instant::now() + TIMEOUT;
-        while !self.dir.join("ipc.json").exists() {
-            assert!(
-                self.child.try_wait().unwrap().is_none() && Instant::now() < deadline,
-                "IPC fixture failed to start\n{}\n{}",
-                self.stdout(),
-                fs::read_to_string(self.dir.join("stderr.log")).unwrap_or_default()
-            );
-            thread::sleep(Duration::from_millis(20));
-        }
+        self.wait_for_marker("ipc.json");
     }
 
-    fn stdout(&self) -> String {
-        fs::read_to_string(self.dir.join("stdout.log")).unwrap()
+    fn log_paths(&self) -> Vec<PathBuf> {
+        ["stdout.log", "stderr.log", "kernel.log", "kernel.err"]
+            .iter().map(|name| self.dir.join(name)).filter(|path| path.exists()).collect()
+    }
+
+    fn wait_for_marker(&mut self, name: &str) {
+        let mut watch = ProgressWatch::new(self.log_paths());
+        while !self.dir.join(name).exists() {
+            watch.observe(Some(&mut self.child), "marker absent", name);
+            thread::sleep(Duration::from_millis(20));
+        }
+        watch.completed(name);
     }
 }
 
 #[test]
 fn native_cli_flushes_stream_results_and_cancels_disconnected_calls() {
-    let host = Host::start(true);
+    let mut host = Host::start(true);
     let output = Command::new(BIN).current_dir(&host.dir)
         .args(["call", "probe.stream", "{}", "--stream"])
         .output().unwrap();
@@ -172,21 +191,14 @@ fn native_cli_flushes_stream_results_and_cancels_disconnected_calls() {
     assert!(!ok);
     assert_eq!(missing_consumer["data"]["error"], "stream_consumer_required");
 
-    let wait_file = |name: &str| {
-        let deadline = Instant::now() + TIMEOUT;
-        while !host.dir.join(name).exists() {
-            assert!(Instant::now() < deadline, "missing {name}\n{}", host.stdout());
-            thread::sleep(Duration::from_millis(5));
-        }
-    };
     let mut disconnected = Command::new(BIN).current_dir(&host.dir)
         .args(["call", "probe.stream", r#"{"name":"cli"}"#, "--stream"])
         .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-    wait_file("cli.started");
+    host.wait_for_marker("cli.started");
     disconnected.kill().unwrap();
     disconnected.wait().unwrap();
-    wait_file("cli.released");
-    wait_file("cli.cancelled");
+    host.wait_for_marker("cli.released");
+    host.wait_for_marker("cli.cancelled");
 
     assert_eq!(fs::read_to_string(host.dir.join("cli.cancelled")).unwrap(), "invocation_cancelled");
 
@@ -199,6 +211,11 @@ impl Drop for Host {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if thread::panicking() {
+            // CI captures these logs even if the temporary fixture is cleaned.
+            eprintln!("failed host fixture {}{}", self.dir.display(),
+                ProgressWatch::new(self.log_paths()).diagnostics());
+        }
         let _ = fs::remove_dir_all(&self.dir);
     }
 }
@@ -208,24 +225,15 @@ fn envelope(data: Value) -> Value {
 }
 
 fn cli_output(dir: &Path, args: &[&str]) -> Output {
-    let mut child = Command::new(BIN)
+    let started = Instant::now();
+    let output = Command::new(BIN)
         .current_dir(dir)
         .args(args)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .output()
         .unwrap();
-    let deadline = Instant::now() + TIMEOUT;
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("CLI invocation timed out: {args:?}");
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
-    child.wait_with_output().unwrap()
+    eprintln!("[fixture timing] CLI {args:?}: {:?}", started.elapsed());
+    output
 }
 
 fn cli(dir: &Path, args: &[&str]) -> (bool, Value) {

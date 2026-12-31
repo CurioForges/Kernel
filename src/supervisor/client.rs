@@ -90,6 +90,14 @@ impl DomainPipeClient {
         params: Value,
         data: Value,
     ) -> Vec<String> {
+        self.send_with_seq_and_delivery(seq, targets, message_type, params, data, Default::default())
+    }
+
+    /// Submits with an explicit business delivery intent.
+    pub fn send_with_seq_and_delivery(
+        &self, seq: u64, targets: Vec<String>, message_type: impl Into<String>, params: Value,
+        data: Value, delivery: crate::MessageDelivery,
+    ) -> Vec<String> {
         let context = HANDLER_CONTEXT.with_borrow(|active| {
             active.as_ref().filter(|(client, _)| std::ptr::eq(*client, self))
                 .map_or_else(|| json!({"root":true}), |(_, id)| json!({"message_id": id}))
@@ -101,7 +109,7 @@ impl DomainPipeClient {
             seq,
             targets,
             message_type: message_type.into(),
-            delivery: None,
+            delivery: Some(delivery),
             params,
             data,
         };
@@ -142,6 +150,19 @@ impl DomainPipeClient {
     ) -> String {
         assert_eq!(targets.len(), 1, "send_one_with_seq requires one target");
         self.send_with_seq(seq, targets, message_type, params, data)
+            .into_iter()
+            .next()
+            .unwrap_or_default()
+    }
+
+    /// Submits to one target with an explicit business delivery intent.
+    pub fn send_one_with_delivery(
+        &self, targets: Vec<String>, message_type: impl Into<String>, params: Value,
+        data: Value, delivery: crate::MessageDelivery,
+    ) -> String {
+        assert_eq!(targets.len(), 1, "send_one_with_delivery requires one target");
+        let _submission = self.submit.lock();
+        self.send_with_seq_and_delivery(self.next_seq(), targets, message_type, params, data, delivery)
             .into_iter()
             .next()
             .unwrap_or_default()

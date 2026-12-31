@@ -1,5 +1,4 @@
 use super::{Invocation, KernelHandlers, Outcome};
-use crate::StorageError;
 use crate::core::protocol::*;
 use crate::router::LogSubscriptionFilter;
 use crate::services::logs::logging::LogQuery;
@@ -56,20 +55,6 @@ impl KernelHandlers {
                 );
             }
             MSG_QUERY_LOGS => {
-                if msg.params.get("relation").is_some() {
-                    let (status, result) = match self.router.logger().query_relations(&msg.params) {
-                        Ok(result) => (ContractStatus::Completed, result),
-                        Err(error @ StorageError::InvalidLogQuery(_)) => (
-                            ContractStatus::ContractInvalid,
-                            json!({"error":"invalid_log_query","reason":error.to_string()}),
-                        ),
-                        Err(error) => (
-                            ContractStatus::ExecutionFailed,
-                            json!({"error":"query_logs_failed","reason":error.to_string()}),
-                        ),
-                    };
-                    return (status, Some(result));
-                }
                 let query = match LogQuery::from_params(&msg.params) {
                     Ok(query) => query,
                     Err(error) => {

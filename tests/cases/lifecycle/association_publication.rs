@@ -576,7 +576,7 @@ fn a_successful_transient_binding_resets_the_completed_empty_cycle_count() {
         drop(AtelierKernel::open_with_db_and_root(&path, dir.path()).unwrap());
     }
     let kernel = AtelierKernel::open_with_db_and_root(&path, dir.path()).unwrap();
-    let db = rusqlite::Connection::open(&path).unwrap();
+    let db = rusqlite::Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
     let count = || {
         db.query_row(
             "SELECT empty_restart_count, empty_cycle FROM storage_associations",

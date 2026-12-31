@@ -1,5 +1,5 @@
 use atelier_kernel::{
-    AtelierKernel, ContractStatus, DomainProcessSpec, DomainStatus, KernelToDomainFrame as Frame,
+    AtelierKernel, ContractStatus, DomainProcessSpec, DomainStatus, KernelToDomainFrame as Frame, MessageDelivery,
 };
 use serde_json::json;
 use std::time::{Duration, Instant};
@@ -47,12 +47,12 @@ fn business_read_fault_endpoint_fixture() {
         std::env::var("ATELIER_IPC_IN").unwrap(),
     )
     .unwrap();
-    atelier_sdk::wire::Parts::encode(json!({"frame_type":"send","seq":1,"targets":["kernel.registry"],
+    atelier_client::wire::Parts::encode(json!({"frame_type":"send","seq":1,"targets":["kernel.registry"],
             "message_type":"RegisterHandlers","params":{
                 "handlers":[crate::handler_fixture::handler("run", &["Durable", "Volatile"])]
             },"data":{}})
     ).unwrap().write(&mut output).unwrap();
-    atelier_sdk::wire::Parts::encode(json!({"frame_type":"ready"})).unwrap().write(&mut output).unwrap();
+    atelier_client::wire::Parts::encode(json!({"frame_type":"ready"})).unwrap().write(&mut output).unwrap();
     output.flush().unwrap();
     std::thread::sleep(Duration::from_secs(60));
 }
@@ -82,7 +82,7 @@ fn business_read_fault_ends_only_the_affected_real_transport() {
     crate::receipt_fixture::registered(&healthy, &healthy.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
 
     let durable = sender.send_one(vec!["broken.run".into()], "Durable", json!({}), json!({}));
-    let fallback = sender.send_one(vec!["broken.run".into()], "Volatile", json!({}), json!({}));
+    let fallback = sender.send_one_with_delivery(vec!["broken.run".into()], "Volatile", json!({}), json!({}), MessageDelivery::Volatile);
     assert!(sender.drain_frames().iter().any(|frame| {
         matches!(frame, Frame::Receipt(r) if r.message_id == fallback && r.status == ContractStatus::Sent)
     }));
@@ -143,7 +143,7 @@ fn business_read_fault_ends_only_the_affected_real_transport() {
     }));
     let mut input = input;
     loop {
-        match atelier_sdk::wire::read(&mut input) {
+        match atelier_client::wire::read(&mut input) {
             Ok(Some(parts)) => assert!(!matches!(
                 serde_json::from_value::<Frame>(parts.decode().unwrap()).unwrap(), Frame::Deliver(_)
             )),
@@ -170,7 +170,7 @@ fn slow_domain(k: &AtelierKernel, id: &str, message_type: &str, endpoint_file: O
         "message_type":"RegisterHandlers","params":{"handlers":[crate::handler_fixture::handler("run", &[message_type])]},"data":{}}),
     )
     .unwrap();
-    let script = concat!(include_str!("../../../sdk/python/atelier_sdk/_ipc.py"), r#"
+    let script = concat!(include_str!("../../../tests/ffi/raw_frames.py"), r#"
 import os,sys,socket,time
 from pathlib import Path
 s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ['ATELIER_IPC_OUT'])
@@ -231,11 +231,12 @@ fn unread_real_process_spools_durable_work_without_blocking_other_domains() {
     let db = rusqlite::Connection::open(&path).unwrap();
     let bytes:i64=db.query_row("SELECT coalesce(sum(length(frame)),0) FROM kernel_outbox WHERE delivery_id IS NOT NULL",[],|r|r.get(0)).unwrap();
     assert!(bytes > 30 * 1024 * 1024, "payload not spooled: {bytes}");
-    sender.send(
+    sender.send_one_with_delivery(
         vec!["fast.run".into()],
         "Ephemeral",
         json!({}),
         json!({"responsive":true}),
+        MessageDelivery::Volatile,
     );
     assert!(
         fast.drain_frames()
@@ -264,12 +265,15 @@ fn unread_real_process_spools_durable_work_without_blocking_other_domains() {
         )
         .unwrap();
     assert_eq!(pending, 0);
-    sender.send(vec!["slow.run".into()], "Durable", json!({}), json!({}));
+    // A stopped but still assembled target accepts durable waiting; only volatile fails immediately.
+    let rejected = sender.send_one_with_delivery(
+        vec!["slow.run".into()], "Durable", json!({}), json!({}), MessageDelivery::Volatile,
+    );
     assert!(
         sender
             .drain_frames()
             .iter()
-            .any(|f| matches!(f,Frame::Receipt(r) if r.status==ContractStatus::TargetInvalid))
+            .any(|f| matches!(f,Frame::Receipt(r) if r.message_id == rejected && r.status==ContractStatus::TargetInvalid))
     );
 }
 
@@ -281,11 +285,12 @@ fn transient_backlog_preserves_delivery_without_persistent_ledger_upgrade() {
     crate::receipt_fixture::registered(&slow, &slow.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile"])]));
     let mut ids = Vec::new();
     for _ in 0..100 {
-        ids.extend(sender.send(
+        ids.push(sender.send_one_with_delivery(
             vec!["slow.run".into()],
             "Volatile",
             json!({}),
             json!({"payload":"x".repeat(65536)}),
+            MessageDelivery::Volatile,
         ));
         sender.drain_frames();
     }
@@ -319,11 +324,12 @@ fn real_transient_backlog_keeps_generation_alive() {
     let pid = k.supervisor().get_pid("slow_budget").unwrap();
     let sender = k.attach_domain("sender");
     for _ in 0..128 {
-        sender.send(
+        sender.send_one_with_delivery(
             vec!["slow_budget.run".into()],
             "Volatile",
             json!({}),
             json!({"payload":"x".repeat(65536)}),
+            MessageDelivery::Volatile,
         );
         sender.drain_frames();
     }
@@ -335,7 +341,7 @@ fn real_transient_backlog_keeps_generation_alive() {
     );
     let fast = k.attach_domain("fast");
     crate::receipt_fixture::registered(&fast, &fast.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]));
-    sender.send(vec!["fast.run".into()], "Ephemeral", json!({}), json!({}));
+    sender.send_one_with_delivery(vec!["fast.run".into()], "Ephemeral", json!({}), json!({}), MessageDelivery::Volatile);
     assert!(
         fast.drain_frames()
             .iter()
@@ -376,7 +382,7 @@ fn abrupt_exit_fixture() {
         k.ledger()
             .advance_status("worker", id, "worker.run", ContractStatus::Started, None);
         assert_eq!(
-            k.ledger().get_persisted_record(id).unwrap().status,
+            k.ledger().get_record(id, "worker.run").unwrap().status,
             ContractStatus::Started
         );
     }
@@ -421,11 +427,12 @@ fn actual_host_restart_preserves_failure_record_without_replaying_old_generation
     );
 
     // Model a historical orphan left by an earlier version's restart recovery.
+    crate::receipt_fixture::attach_audit(&db, &path);
     db.execute(
-        "INSERT INTO audit(message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at)
-         SELECT message_id,logical_id,seq,source_domain,target,message_type,policy,'execution_failed',?2,created_at
+        "INSERT INTO audit(message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at,settled_at)
+         SELECT message_id,logical_id,seq,source_domain,target,message_type,policy,'execution_failed',?2,created_at,?3
          FROM messages WHERE message_id=?1",
-        rusqlite::params![orphan, "{}"],
+        rusqlite::params![orphan, "{}", atelier_kernel::core::protocol::now_millis()],
     ).unwrap();
     assert_eq!(
         db.execute("DELETE FROM messages WHERE message_id=?1", [orphan])
@@ -433,7 +440,14 @@ fn actual_host_restart_preserves_failure_record_without_replaying_old_generation
         1
     );
 
-    // A failed cleanup must roll back terminalization as well.
+    // A failed cleanup must preserve whichever projection survived the exit.
+    let persisted_status = || {
+        db.query_row("SELECT status FROM messages WHERE message_id=?1", [id], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+    let before_cleanup = persisted_status();
     db.execute_batch(
         "CREATE TRIGGER refuse_outbox_delete BEFORE DELETE ON kernel_outbox
          WHEN OLD.priority = 1 BEGIN SELECT RAISE(ABORT, 'outbox cleanup fault'); END;",
@@ -446,10 +460,7 @@ fn actual_host_restart_preserves_failure_record_without_replaying_old_generation
         error.to_string().contains("outbox cleanup fault"),
         "{error}"
     );
-    assert_eq!(
-        count("SELECT count(*) FROM messages WHERE status='started'"),
-        1
-    );
+    assert_eq!(persisted_status(), before_cleanup);
     assert_eq!(
         count("SELECT count(*) FROM audit WHERE status='execution_failed'"),
         1
@@ -473,26 +484,12 @@ fn actual_host_restart_preserves_failure_record_without_replaying_old_generation
     let data = record.data.unwrap();
     assert_eq!(data["error"], "kernel_restarted_with_inflight_delivery");
     assert_eq!(data["execution_outcome"], "unknown");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
+    for recovered in [id, orphan] {
         let page = k.logger().query_logs_page(&atelier_kernel::LogQuery {
-            message_id: Some(id), ..Default::default()
+            message_id: Some(recovered), ..Default::default()
         }).unwrap();
-        if page.logs.iter().any(|log| log.causal.as_ref().is_some_and(|fact| {
-            fact["status"] == "execution_failed"
-                && fact["cause"] == "kernel_restarted_with_inflight_delivery"
-        })) {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "committed recovery was not recorded");
-        std::thread::sleep(std::time::Duration::from_millis(15));
+        assert!(page.logs.is_empty(), "recovery must not manufacture log entries");
     }
-    let orphan_logs = k.logger().query_logs_page(&atelier_kernel::LogQuery {
-        message_id: Some(orphan), ..Default::default()
-    }).unwrap();
-    assert!(!orphan_logs.logs.iter().any(|log| log.causal.as_ref().is_some_and(|fact| {
-        fact["cause"] == "kernel_restarted_with_inflight_delivery"
-    })), "orphan cleanup does not transition an already terminal message");
     let count_old = || db.query_row(
         "SELECT count(*) FROM kernel_outbox WHERE delivery_id IN (?1, ?2)",
         rusqlite::params![id, orphan],
@@ -518,7 +515,7 @@ fn actual_host_restart_preserves_failure_record_without_replaying_old_generation
         let fresh = sender.send_one(vec!["worker.run".into()], "Durable", json!({}), json!({}));
         let mut receive = receive;
         let first = loop {
-            let parts = atelier_sdk::wire::read(&mut receive).unwrap().unwrap();
+            let parts = atelier_client::wire::read(&mut receive).unwrap().unwrap();
             if let Frame::Deliver(delivery) = serde_json::from_value(parts.decode().unwrap()).unwrap() {
                 break delivery.message_id;
             }

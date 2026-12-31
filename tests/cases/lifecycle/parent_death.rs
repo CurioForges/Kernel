@@ -82,6 +82,7 @@ fn assert_group_reclaimed(stop_group_first: bool) {
 import os, pathlib, subprocess
 
 def record(name, pid):
+    name = str(pathlib.Path(os.environ['PROBE_DIR']) / name)
     temporary = pathlib.Path(name + '.tmp')
     temporary.write_text(str(pid))
     temporary.replace(name + '.pid')
@@ -97,7 +98,7 @@ record('new_session', subprocess.Popen(['/bin/sleep', '120'], start_new_session=
 record('domain', os.getpid())
 os.execl('/bin/sleep', 'sleep', '120')
 "#],
-                "working_dir": root,
+                "env":{"PROBE_DIR":root},
                 "auto_restart": false
     });
     let mut host = Host(
@@ -106,12 +107,14 @@ os.execl('/bin/sleep', 'sleep', '120')
             .current_dir(&root)
             .env_remove("ATELIER_CONTROL_TOKEN")
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(std::fs::File::create(root.join("control.stdout.log")).unwrap())
+            .stderr(std::fs::File::create(root.join("control.stderr.log")).unwrap())
             .spawn()
             .unwrap(),
     );
-    let mut control = super::control_detach::ControlClient::for_host(&pipe);
+    let mut control = super::control_detach::ControlClient::for_child(
+        &pipe, &mut host.0, vec![root.join("control.stdout.log"), root.join("control.stderr.log")]
+    );
     assert_eq!(control.call("attach", json!({"spec":spec}))["ok"], true);
     let unrelated = Host(Command::new("/bin/sleep").arg("120").spawn().unwrap());
     let probes = ["domain", "same_group", "reparented"]

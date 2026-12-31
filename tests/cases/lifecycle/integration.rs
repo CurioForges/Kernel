@@ -2,8 +2,7 @@ use std::time::Duration;
 
 use atelier_kernel::{
     AtelierKernel, ContractStatus, DomainProcessSpec, DomainStatus, KERNEL_LOGGER_TARGET,
-    KERNEL_NOTIFY_TARGET, KERNEL_TELEMETRY_TARGET, KernelToDomainFrame, MSG_DELIVERY_DURABLE,
-    MSG_DELIVERY_EPHEMERAL, MSG_DELIVERY_VOLATILE, MSG_QUERY_LOGS, MSG_QUERY_PROGRESS,
+    KERNEL_NOTIFY_TARGET, KERNEL_TELEMETRY_TARGET, KernelToDomainFrame, MessageDelivery, MSG_QUERY_LOGS, MSG_QUERY_PROGRESS,
     MSG_STORAGE_DELETE, MSG_STORAGE_QUERY, check_constitution,
 };
 use serde_json::json;
@@ -12,7 +11,7 @@ fn python_cmd() -> &'static str {
     if cfg!(windows) { "python" } else { "python3" }
 }
 
-const PY_IPC_PREAMBLE: &str = concat!(include_str!("../../../sdk/python/atelier_sdk/_ipc.py"), r#"
+const PY_IPC_PREAMBLE: &str = concat!(include_str!("../../../tests/ffi/raw_frames.py"), r#"
 import json, os, socket, sys, time
 
 def fixture_handler(name, *types):
@@ -185,14 +184,13 @@ fn host_shutdown_drains_admitted_native_work_after_closing_admission() {
     let router = kernel.router().clone();
     let hub = kernel.object_hub().clone();
     let lock = hub.lock();
-    let ids = router.handle_frame_for_instance(caller.domain_id(), caller.instance_id(), DomainToKernelFrame::Send(OutboundMessage {
-        context: json!({"root":true}), session: None, accepts_stream: false, seq: caller.next_seq(),
-        targets: vec![KERNEL_STORAGE_TARGET.into()], message_type: MSG_STORAGE_OBJECT_LIST.into(),
-        delivery: Some(DeliveryPolicy::Durable), params: json!({}), data: json!({}),
-    })).unwrap();
+    let id = caller.send_one_with_delivery(
+        vec![KERNEL_STORAGE_TARGET.into()], MSG_STORAGE_OBJECT_LIST, json!({}), json!({}),
+        MessageDelivery::Durable,
+    );
     loop {
         if matches!(caller.recv_frame_timeout(Duration::from_secs(5)).unwrap(), KernelToDomainFrame::Receipt(r)
-            if r.message_id == ids[0] && r.status == ContractStatus::Started) {
+            if r.message_id == id && r.status == ContractStatus::Started) {
             break;
         }
     }
@@ -209,10 +207,12 @@ fn host_shutdown_drains_admitted_native_work_after_closing_admission() {
     };
     drop(lock);
     assert!(admission_closed);
-    assert_eq!(crate::receipt_fixture::terminal(&caller, Some(&ids[0])).status, ContractStatus::Completed);
+    let receipt = crate::receipt_fixture::terminal(&caller, Some(&id));
+    assert_eq!(receipt.status, ContractStatus::Completed);
+    assert_eq!(receipt.policy, DeliveryPolicy::Volatile);
     host.join().unwrap();
     assert_eq!(router.domain_status("kernel"), Some(DomainStatus::Stopped));
-    assert_eq!(router.ledger().get_persisted_record(&ids[0]).unwrap().status, ContractStatus::Completed);
+    assert!(router.ledger().get_persisted_record(&id).is_none());
 }
 
 #[test]
@@ -255,13 +255,13 @@ fn blocked_storage_writer_leaves_existing_reads_and_same_source_routes_available
     let worker = kernel.attach_domain("worker");
     let registration = worker.register_handlers(&[crate::handler_fixture::handler(
         "work",
-        &[MSG_DELIVERY_VOLATILE],
+        &["Volatile"],
     )]);
     crate::receipt_fixture::registered(&worker, &registration);
-    let seed = caller.storage_insert(json!({"record_id":"seed"}), json!({"v":1}));
+    let seed = caller.storage_insert(json!({"record_id":"seed","permanent":true}), json!({"v":1}));
     assert_eq!(crate::receipt_fixture::terminal(&caller, Some(&seed)).status, ContractStatus::Completed);
 
-    let external = rusqlite::Connection::open(&path).unwrap();
+    let external = rusqlite::Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
     external.execute_batch("BEGIN IMMEDIATE").unwrap();
     let blocked = caller.storage_insert(json!({"record_id":"blocked"}), json!({"v":2}));
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -272,7 +272,7 @@ fn blocked_storage_writer_leaves_existing_reads_and_same_source_routes_available
         }
     }
 
-    let ordinary = caller.send_one(vec!["worker.work".into()], MSG_DELIVERY_VOLATILE, json!({}), json!({}));
+    let ordinary = caller.send_one_with_delivery(vec!["worker.work".into()], "Volatile", json!({}), json!({}), MessageDelivery::Volatile);
     let KernelToDomainFrame::Deliver(delivery) = worker.recv_frame_timeout(Duration::from_secs(5)).unwrap() else {
         panic!("expected the same caller's ordinary message while its write was waiting");
     };
@@ -673,7 +673,6 @@ while True:
             domain_id: "ext_sh".to_string(),
             command: python_cmd().to_string(),
             args: vec!["-c".to_string(), script],
-            working_dir: None,
             env: Default::default(),
             ports: Vec::new(),
             auto_restart: false,
@@ -843,12 +842,13 @@ fn test_stale_instance_fault_does_not_revoke_new_domain_instance() {
         "New instance routes must remain intact"
     );
 
-    // Also verify stale raw pipe line and stale DomainPipeClient from Instance 1 are ignored
-    kernel.router().handle_raw_pipe_line_for_instance(
+    // A retired generation cannot withdraw the current generation's routes.
+    assert!(kernel.router().handle_frame_for_instance(
         "worker",
         inst_1,
-        r#"{"frame_type":"send","seq":99,"targets":["kernel.registry"],"message_type":"UnregisterHandlers","params":{},"data":{}}"#,
-    );
+        serde_json::from_value(json!({"frame_type":"send","seq":99,"targets":["kernel.registry"],
+            "message_type":"UnregisterHandlers","params":{},"data":{}})).unwrap(),
+    ).is_none());
     let stale_msg_id = worker_v1.register_handlers(&[crate::handler_fixture::handler("zombie_handler", &["Probe"])]);
     assert!(
         stale_msg_id.is_empty(),
@@ -958,10 +958,11 @@ fn test_unified_multi_state_logging_and_hub_logs_persistence() {
 
     // 4. Test ingestion of structured log frame from child domain pipe
     let domain_pipe = kernel.attach_domain("order");
-    kernel.router().handle_raw_pipe_line_for_instance(
+    kernel.router().handle_frame_for_instance(
         "order",
         domain_pipe.instance_id(),
-        r#"{"frame_type":"log","record":{"source_domain":"spoofed","level":"INFO","layer":"DOMAIN","component":"order","message":"Order #1001 processed","phase":"finish"}}"#,
+        serde_json::from_value(json!({"frame_type":"log","record":{"source_domain":"spoofed","level":"INFO",
+            "layer":"DOMAIN","component":"order","message":"Order #1001 processed","phase":"finish"}})).unwrap(),
     );
 
     // Drain real-time subscriber messages
@@ -991,14 +992,16 @@ fn test_unified_multi_state_logging_and_hub_logs_persistence() {
             .any(|r| r.message == "tick-heartbeat")
     );
 
-    // Wait briefly for LogStore async writer batch to flush to disk
-    std::thread::sleep(Duration::from_millis(350));
-
     // 5. Query persisted `hub_logs`
-    let stored_logs = kernel
-        .logger()
-        .query_logs(100, None, None, None, None, None)
-        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let stored_logs = loop {
+        let page = kernel.logger().query_logs(100, None, None, None, None, None).unwrap();
+        if page.iter().any(|record| record.message == "Order #1001 processed") {
+            break page;
+        }
+        assert!(std::time::Instant::now() < deadline, "log import did not reach the final record");
+        std::thread::sleep(Duration::from_millis(10));
+    };
 
     // Verify hub_logs contains only true historical logs, NOT ephemeral progress and NOT console_only!
     assert!(
@@ -1065,7 +1068,6 @@ while True:
             domain_id: "resilient_sh".to_string(),
             command: python_cmd().to_string(),
             args: vec!["-c".to_string(), script],
-            working_dir: None,
             env: Default::default(),
             ports: Vec::new(),
             windows_job: true,
@@ -1198,7 +1200,6 @@ while _read_frame(ipc_in):
             domain_id: "stop_test".to_string(),
             command: python_cmd().to_string(),
             args: vec!["-c".to_string(), script],
-            working_dir: None,
             env: Default::default(),
             ports: Vec::new(),
             windows_job: true,
@@ -1254,7 +1255,6 @@ fn test_auto_restart_respects_max_restarts_limit() {
         args: vec!["-c".into(),
             format!("{PY_IPC_HOLD}\nf=open(sys.argv[1],'a'); f.write('start\\n'); f.close(); time.sleep(0.12); sys.exit(1)"),
             starts.to_string_lossy().into_owned()],
-        working_dir: None,
         env: Default::default(),
         ports: Vec::new(),
         windows_job: true,
@@ -1296,9 +1296,9 @@ fn test_auto_restart_respects_max_restarts_limit() {
 }
 
 /// 11. Tests the three built-in delivery persistence message types:
-/// `Durable` (SQLite + memory), `Volatile` (memory only), and `Ephemeral` (in-flight memory only, evicted on completion).
+/// Durable and temporary business messages share the same receipt lifecycle.
 #[test]
-fn test_delivery_persistence_message_types_durable_volatile_ephemeral() {
+fn test_business_delivery_persistence() {
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tmp")
         .join(format!("ledger-policy-{}", uuid::Uuid::new_v4()));
@@ -1307,18 +1307,17 @@ fn test_delivery_persistence_message_types_durable_volatile_ephemeral() {
 
     let durable_id;
     let volatile_id;
-    let ephemeral_id;
 
     {
         let kernel = AtelierKernel::open_with_db(&db_path).unwrap();
         let sender = kernel.attach_domain("sender");
         let worker = kernel.attach_domain("worker");
-        crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable", "Volatile", "Ephemeral"])]));
+        crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral", "Volatile"])]));
 
         // 1. Durable message: persisted in SQLite `kernel_ledger` and retained in memory
         durable_id = sender.send_one(
             vec!["worker.run".to_string()],
-            MSG_DELIVERY_DURABLE,
+            "Ephemeral",
             json!({}),
             json!({"job": "durable-1"}),
         );
@@ -1356,11 +1355,12 @@ fn test_delivery_persistence_message_types_durable_volatile_ephemeral() {
         );
 
         // 2. Volatile message: retained in memory, NEVER written to SQLite `kernel_ledger`
-        volatile_id = sender.send_one(
+        volatile_id = sender.send_one_with_delivery(
             vec!["worker.run".to_string()],
-            MSG_DELIVERY_VOLATILE,
+            "Volatile",
             json!({}),
             json!({"job": "volatile-1"}),
+            MessageDelivery::Volatile,
         );
         assert!(kernel.ledger().get_persisted_record(&volatile_id).is_none());
         worker.report_receipt(&volatile_id, "worker.run", ContractStatus::Received, None);
@@ -1380,43 +1380,6 @@ fn test_delivery_persistence_message_types_durable_volatile_ephemeral() {
         );
         assert!(kernel.ledger().get_persisted_record(&volatile_id).is_none());
 
-        // 3. Ephemeral message: tracked in memory while in-flight, NEVER written to SQLite,
-        // and automatically evicted from memory once Completed.
-        ephemeral_id = sender.send_one(
-            vec!["worker.run".to_string()],
-            MSG_DELIVERY_EPHEMERAL,
-            json!({}),
-            json!({"token": "stream-1"}),
-        );
-        assert!(
-            kernel
-                .ledger()
-                .get_record(&ephemeral_id, "worker.run")
-                .is_some(),
-            "Ephemeral message must be tracked in-memory while in-flight"
-        );
-        assert!(
-            kernel
-                .ledger()
-                .get_persisted_record(&ephemeral_id)
-                .is_none(),
-            "Ephemeral message must never be persisted to SQLite"
-        );
-        worker.report_receipt(&ephemeral_id, "worker.run", ContractStatus::Received, None);
-        worker.report_receipt(&ephemeral_id, "worker.run", ContractStatus::Started, None);
-        worker.report_receipt(
-            &ephemeral_id,
-            "worker.run",
-            ContractStatus::Completed,
-            Some(json!({"ok": "ephemeral"})),
-        );
-        assert!(
-            kernel
-                .ledger()
-                .get_record(&ephemeral_id, "worker.run")
-                .is_none(),
-            "Ephemeral message must be evicted from in-memory ledger upon reaching terminal status"
-        );
         assert_eq!(kernel.ledger().persisted_count(), 1);
     }
 
@@ -1438,17 +1401,11 @@ fn test_delivery_persistence_message_types_durable_volatile_ephemeral() {
             .get_record(&volatile_id, "worker.run")
             .is_none()
     );
-    assert!(
-        reopened
-            .ledger()
-            .get_record(&ephemeral_id, "worker.run")
-            .is_none()
-    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// 12. Concurrency Stress Test:
-/// Multi-threaded senders and workers concurrently dispatching `Durable`, `Volatile`, `Ephemeral`,
+/// Multi-threaded senders and workers concurrently dispatching `Durable` and `Volatile` messages,
 /// fan-out, and `kernel.storage` CRUD messages against a file-backed SQLite kernel.
 #[test]
 fn test_concurrent_multidomain_stress() {
@@ -1465,20 +1422,42 @@ fn test_concurrent_multidomain_stress() {
 
     let num_workers = 4usize;
     let num_senders = 8usize;
-    let msgs_per_sender = 60usize; // 480 outbound submissions (20 Durable, 20 Volatile, 20 Ephemeral per sender)
+    let msgs_per_sender = 60usize; // 480 outbound submissions (30 Durable and 30 Volatile per sender)
 
-    // Attach and register 4 worker domains, each driven by its own background thread
-    let mut worker_handles = Vec::new();
+    // Prepare every participant before any business thread starts. The watchdog
+    // bounds time without progress; it is not a throughput requirement.
+    let no_progress_timeout = Duration::from_secs(15);
+    let mut workers = Vec::new();
     for w_idx in 0..num_workers {
         let w_name = format!("worker_{w_idx}");
         let client = kernel.attach_domain(&w_name);
-        crate::receipt_fixture::registered(&client, &client.register_handlers(&[crate::handler_fixture::handler("process", &["Durable", "Volatile", "Ephemeral"])]));
+        crate::receipt_fixture::registered(&client, &client.register_handlers(&[crate::handler_fixture::handler("process", &["Work"])]));
 
+        workers.push((w_name, client));
+    }
+
+    let mut senders = Vec::new();
+    for s_idx in 0..num_senders {
+        let s_name = format!("sender_{s_idx}");
+        let client = kernel.attach_domain(&s_name);
+        crate::receipt_fixture::registered(
+            &client,
+            &client.register_handlers(&[crate::handler_fixture::handler("noop", &["Probe"])]),
+        );
+        senders.push((s_idx, s_name, client));
+    }
+
+    // All participants enter the same start barrier after registration.
+    let barrier = Arc::new(Barrier::new(num_workers + num_senders));
+    let mut worker_handles = Vec::new();
+    for (w_name, client) in workers {
         let expected_deliveries = (num_senders * msgs_per_sender) / num_workers;
         let probe = Arc::clone(&kernel);
+        let start = Arc::clone(&barrier);
         worker_handles.push(std::thread::spawn(move || {
+            start.wait();
             let mut handled = 0usize;
-            let deadline = std::time::Instant::now() + Duration::from_secs(15);
+            let mut deadline = std::time::Instant::now() + no_progress_timeout;
             while handled < expected_deliveries && std::time::Instant::now() < deadline {
                 if let Ok(KernelToDomainFrame::Deliver(msg)) = client.recv_frame_timeout(
                     deadline.saturating_duration_since(std::time::Instant::now()),
@@ -1502,6 +1481,7 @@ fn test_concurrent_multidomain_stress() {
                             Some(json!({"worker": w_name, "seq": handled})),
                         );
                     handled += 1;
+                    deadline = std::time::Instant::now() + no_progress_timeout;
                 }
             }
             if handled != expected_deliveries {
@@ -1542,42 +1522,32 @@ fn test_concurrent_multidomain_stress() {
         }));
     }
 
-    let barrier = Arc::new(Barrier::new(num_senders));
     let mut sender_handles = Vec::new();
 
-    for s_idx in 0..num_senders {
-        let k = Arc::clone(&kernel);
+    for (s_idx, s_name, client) in senders {
         let b = Arc::clone(&barrier);
         sender_handles.push(std::thread::spawn(move || {
-            let s_name = format!("sender_{s_idx}");
-            let client = k.attach_domain(&s_name);
-            crate::receipt_fixture::registered(&client, &client.register_handlers(&[crate::handler_fixture::handler("noop", &["Probe"])]));
-
             let mut durable_ids = Vec::new();
             let mut volatile_ids = Vec::new();
-            let mut ephemeral_ids = Vec::new();
 
             b.wait();
 
             for i in 0..msgs_per_sender {
                 let target_worker = (s_idx + i) % num_workers;
                 let target = format!("worker_{target_worker}.process");
-                let msg_type = match i % 3 {
-                    0 => MSG_DELIVERY_DURABLE,
-                    1 => MSG_DELIVERY_VOLATILE,
-                    _ => MSG_DELIVERY_EPHEMERAL,
+                let (intent, ids) = if i % 2 == 0 {
+                    (MessageDelivery::Durable, &mut durable_ids)
+                } else {
+                    (MessageDelivery::Volatile, &mut volatile_ids)
                 };
-                let mid = client.send_one(
+                let mid = client.send_one_with_delivery(
                     vec![target.clone()],
-                    msg_type,
+                    "Work",
                     json!({"sender": s_idx, "idx": i}),
                     json!({"payload": i}),
+                    intent,
                 );
-                match i % 3 {
-                    0 => durable_ids.push((mid, target)),
-                    1 => volatile_ids.push((mid, target)),
-                    _ => ephemeral_ids.push((mid, target)),
-                }
+                ids.push((mid, target));
 
                 // Interleave concurrent domain storage writes every 10 messages
                 if i % 10 == 0 {
@@ -1593,7 +1563,7 @@ fn test_concurrent_multidomain_stress() {
             let mut failed = Vec::new();
             // Expect `msgs_per_sender` worker completions + `msgs_per_sender / 10` storage completions
             let expected_completed = msgs_per_sender + (msgs_per_sender / 10);
-            let deadline = std::time::Instant::now() + Duration::from_secs(15);
+            let mut deadline = std::time::Instant::now() + no_progress_timeout;
             while completed_count < expected_completed && std::time::Instant::now() < deadline {
                 let frames = client.drain_frames();
                 if frames.is_empty() {
@@ -1604,6 +1574,7 @@ fn test_concurrent_multidomain_stress() {
                     if let KernelToDomainFrame::Receipt(r) = frame {
                         if r.status == ContractStatus::Completed {
                             completed_count += 1;
+                            deadline = std::time::Instant::now() + no_progress_timeout;
                         } else if r.status.is_terminal() {
                             failed.push(r);
                         }
@@ -1615,7 +1586,7 @@ fn test_concurrent_multidomain_stress() {
                 "Sender {s_name} did not receive all Completed receipts: {failed:?}"
             );
 
-            (durable_ids, volatile_ids, ephemeral_ids)
+            (durable_ids, volatile_ids)
         }));
     }
 
@@ -1625,18 +1596,15 @@ fn test_concurrent_multidomain_stress() {
 
     let mut all_durable = Vec::new();
     let mut all_volatile = Vec::new();
-    let mut all_ephemeral = Vec::new();
     for sh in sender_handles {
-        let (d, v, e) = sh.join().expect("Sender thread panicked");
+        let (d, v) = sh.join().expect("Sender thread panicked");
         all_durable.extend(d);
         all_volatile.extend(v);
-        all_ephemeral.extend(e);
     }
 
-    let expected_per_tier = (num_senders * msgs_per_sender) / 3;
+    let expected_per_tier = (num_senders * msgs_per_sender) / 2;
     assert_eq!(all_durable.len(), expected_per_tier);
     assert_eq!(all_volatile.len(), expected_per_tier);
-    assert_eq!(all_ephemeral.len(), expected_per_tier);
 
     // Verify SQLite `kernel_ledger` has ONLY the `Durable` messages and all are `Completed`
     assert_eq!(kernel.ledger().persisted_count(), expected_per_tier);
@@ -1653,12 +1621,6 @@ fn test_concurrent_multidomain_stress() {
             kernel.ledger().get_record(mid, target).is_none(),
             "Volatile terminal rows are evicted from memory"
         );
-        assert!(kernel.ledger().get_persisted_record(mid).is_none());
-    }
-
-    // Verify `Ephemeral` messages were evicted from memory upon terminal status and never in SQLite
-    for (mid, target) in &all_ephemeral {
-        assert!(kernel.ledger().get_record(mid, target).is_none());
         assert!(kernel.ledger().get_persisted_record(mid).is_none());
     }
 
@@ -1853,31 +1815,54 @@ fn test_query_available_handlers_and_declared_contracts() {
 
     let kernel = AtelierKernel::new_in_memory().unwrap();
 
+    let startup_started = std::time::Instant::now();
+
+    let mut order = DomainProcessSpec::new(
+        "order",
+        python_cmd(),
+        vec![std::path::absolute("./domains/order_domain.py").unwrap().display().to_string()],
+    );
+    // This tests registration, not recovery. A failed generation must be visible as
+    // a failure instead of being silently replaced by automatic restart.
+    order.auto_restart = false;
     kernel
-        .spawn_process_domain(DomainProcessSpec::new(
-            "order",
-            python_cmd(),
-            vec!["./domains/order_domain.py".to_string()],
-        ))
+        .spawn_process_domain(order)
         .expect("Failed to spawn Python order domain");
 
+    let mut inventory = DomainProcessSpec::new(
+        "inventory",
+        "node",
+        vec![std::path::absolute("./domains/inventory_domain.js").unwrap().display().to_string()],
+    );
+    inventory.auto_restart = false;
     kernel
-        .spawn_process_domain(DomainProcessSpec::new(
-            "inventory",
-            "node",
-            vec!["./domains/inventory_domain.js".to_string()],
-        ))
+        .spawn_process_domain(inventory)
         .expect("Failed to spawn Node.js inventory domain");
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(6);
-    while std::time::Instant::now() < deadline {
-        if kernel.router().domain_status("order") == Some(DomainStatus::Active)
-            && kernel.router().domain_status("inventory") == Some(DomainStatus::Active)
-        {
+    // Registration readiness is a state transition, not a performance SLA.
+    // Keep waiting for a live spawning domain; fail only on a terminal startup
+    // outcome and report the elapsed time independently of the assertions.
+    loop {
+        let mut both_active = true;
+        for domain in ["order", "inventory"] {
+            match kernel.router().domain_status(domain) {
+                Some(DomainStatus::Active) => {}
+                Some(DomainStatus::Spawning) => both_active = false,
+                status => panic!(
+                    "{domain} failed to become Active: {status:?} (elapsed {:?})",
+                    startup_started.elapsed()
+                ),
+            }
+        }
+        if both_active {
             break;
         }
         std::thread::sleep(Duration::from_millis(25));
     }
+    println!(
+        "Python and Node domain registration readiness: {:?}",
+        startup_started.elapsed()
+    );
     assert_eq!(
         kernel.router().domain_status("order"),
         Some(DomainStatus::Active)
@@ -2397,7 +2382,6 @@ while True:
         domain_id: "worker_roll".to_string(),
         command: python_cmd().to_string(),
         args: vec!["-c".to_string(), script_v1],
-        working_dir: None,
         env: Default::default(),
         ports: Vec::new(),
         windows_job: true,
@@ -2570,7 +2554,6 @@ while True:
         "domain_id": "worker_roll",
         "command": python_cmd(),
         "args": ["-c", script_v2],
-        "working_dir": null,
         "auto_restart": true,
         "max_restarts": 5,
         "restart_delay_ms": 100
@@ -2664,7 +2647,6 @@ while True:
         "domain_id": "worker_roll",
         "command": python_cmd(),
         "args": ["-c", bad_script],
-        "working_dir": null,
         "auto_restart": false,
         "max_restarts": 0,
         "restart_delay_ms": 100

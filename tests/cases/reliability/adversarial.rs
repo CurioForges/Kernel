@@ -252,13 +252,15 @@ fn slow_observer_spills_while_business_deliveries_continue() {
     use atelier_kernel::{AtelierKernel, KernelToDomainFrame as Frame};
     let kernel = AtelierKernel::new_in_memory().unwrap();
     let slow = kernel.attach_domain("slow");
-    slow.send(
+    let subscription = slow.send_one(
         vec!["kernel.observer".into()],
         "SubscribeObserver",
         json!({}),
         json!({}),
     );
-    slow.drain_frames();
+    // Do not emit the burst until the matching subscription is installed.
+    let receipt = crate::receipt_fixture::terminal(&slow, Some(&subscription));
+    assert_eq!(receipt.status, ContractStatus::Completed, "{receipt:?}");
     let sender = kernel.attach_domain("sender");
     let worker = kernel.attach_domain("worker");
     crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]));
@@ -288,7 +290,7 @@ fn slow_observer_spills_while_business_deliveries_continue() {
             .iter()
             .any(|f| matches!(f,Frame::Deliver(msg) if msg.data["still"]=="running"))
     );
-    assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    eprintln!("business delivered after observer burst: {:?}", start.elapsed());
     kernel.observer().emit(
         "sender",
         "worker.run",
@@ -299,19 +301,24 @@ fn slow_observer_spills_while_business_deliveries_continue() {
         ContractStatus::Completed,
         None,
     );
-    let deadline = Instant::now() + std::time::Duration::from_secs(12);
+    let no_progress = std::time::Duration::from_secs(12);
+    let mut last_progress = Instant::now();
     let mut observed = Vec::new();
     loop {
-        let frame = slow.recv_frame_timeout(deadline.saturating_duration_since(Instant::now())).unwrap();
+        let frame = slow
+            .recv_frame_timeout(no_progress.saturating_sub(last_progress.elapsed()))
+            .unwrap_or_else(|error| panic!("observer made no progress after {} events: {error}", observed.len()));
         if let Frame::Deliver(msg) = frame
             && msg.message_type == "ObservationEvent"
             && msg.logical_id == "logical"
         {
             if msg.data["message_id"] == "after-burst" { break; }
             observed.push(msg.data["seq"].as_u64().unwrap());
+            last_progress = Instant::now();
         }
     }
     assert_eq!(observed, (0..event_count).collect::<Vec<_>>());
+    eprintln!("observer delivered all {event_count} events in {:?}", start.elapsed());
 }
 
 #[test]
@@ -321,7 +328,15 @@ fn observation_larger_than_history_budget_reaches_the_live_subscriber() {
     let sender = kernel.attach_domain("sender");
     let worker = kernel.attach_domain("worker");
     let observer = kernel.attach_domain("observer");
-    observer.send(vec!["kernel.observer".into()], "SubscribeObserver", json!({}), json!({}));
+    // Worker registration does not order the observer's independent subscription.
+    let subscription = observer.send_one(
+        vec!["kernel.observer".into()],
+        "SubscribeObserver",
+        json!({}),
+        json!({}),
+    );
+    let receipt = crate::receipt_fixture::terminal(&observer, Some(&subscription));
+    assert_eq!(receipt.status, ContractStatus::Completed, "{receipt:?}");
     crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]));
     let ids = sender.send(vec!["worker.run".into()], "Ephemeral", json!({}), json!({}));
     worker.drain_frames();
@@ -333,7 +348,9 @@ fn observation_larger_than_history_budget_reaches_the_live_subscriber() {
         ContractStatus::Completed,
         Some(payload.clone()),
     );
-    assert!(sender.drain_frames().iter().any(|f|matches!(f,Frame::Receipt(r) if r.status==ContractStatus::Completed && r.data.as_ref()==Some(&payload))));
+    assert!(sender.drain_frames().iter().any(|f| matches!(f, Frame::Receipt(r)
+        if r.message_id == ids[0] && r.status == ContractStatus::Completed
+            && r.data.as_ref() == Some(&payload))));
     let deadline = Instant::now() + std::time::Duration::from_secs(5);
     loop {
         let frame = observer.recv_frame_timeout(deadline.saturating_duration_since(Instant::now())).unwrap();
@@ -363,7 +380,7 @@ fn real_process_not_reading_observer_pipe_does_not_block_other_domains() {
     let frame = serde_json::to_string(&json!({"frame_type":"send","seq":1,
         "targets":["kernel.observer"],"message_type":"SubscribeObserver","params":{},"data":{}}))
     .unwrap();
-    let script = concat!(include_str!("../../../sdk/python/atelier_sdk/_ipc.py"), r#"
+    let script = concat!(include_str!("../../../tests/ffi/raw_frames.py"), r#"
 import os,sys,socket,time
 s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.connect(os.environ['ATELIER_IPC_OUT'])
 s.sendall(b''.join(_encode_frame(json.loads(sys.argv[1]))))

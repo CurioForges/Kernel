@@ -1,4 +1,4 @@
-//! C4 文件对象 ↔ 本域存储表 e2e：insert 存入文件对象，query 读回仍是原生文件对象。
+//! C4 文件对象 ↔ 本域存储表 e2e：insert 存入文件对象，query 读回相对路径后直接打开。
 
 use atelier_kernel::{AtelierKernel, DomainProcessSpec, KernelToDomainFrame as F};
 use serde_json::json;
@@ -28,6 +28,7 @@ from atelier_sdk import AtelierDomain
 domain = AtelierDomain("c4")
 
 def find_file(value):
+    if isinstance(value,dict) and "access_path" in value:return value
     if isinstance(value, dict):
         for item in value.values():
             found = find_file(item)
@@ -38,8 +39,6 @@ def find_file(value):
             found = find_file(item)
             if found is not None:
                 return found
-    elif hasattr(value, "read"):
-        return value
     return None
 
 
@@ -52,14 +51,13 @@ def contract(*types):
 
 @domain.handler("check", contract("Check"))
 async def check(msg):
-    domain.enable_file_interception()
-    with open("vfs://out/payload.bin", "wb") as f:
+    with open("payload.bin", "wb") as f:
         f.write(b"stored-file-object")
-    with open("vfs://out/payload.bin", "rb") as f:
-        await domain.storage_insert("rec-1", "evidence", {"file": f})
+    report=(await domain.request("kernel.storage","StorageObjectPut",dict(virtual_path="out/payload.bin",staging_path="payload.bin")))["data"]
+    await domain.storage_insert("rec-1", "evidence", {"file":report})
     rows = await domain.storage_query(record_id="rec-1")
     handle = find_file(rows)
-    content = handle.read().decode() if handle is not None else None
+    with open(handle["access_path"],"rb") as f: content=f.read().decode()
     return {"content": content, "has_file_object": handle is not None}
 
 import asyncio
@@ -68,7 +66,7 @@ asyncio.run(domain.run_async())
 
 #[test]
 fn c4_storage_file_object_round_trip() {
-    let sdk = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("sdk/python");
+    let sdk = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/ffi/python");
     let tmp = std::env::temp_dir().join(format!("c4-store-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&tmp).unwrap();
     let db = tmp.join("kernel.db");

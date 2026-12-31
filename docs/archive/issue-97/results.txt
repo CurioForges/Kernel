@@ -1,0 +1,428 @@
+--- wfinal ---
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.63s
+test result: ok. 114 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 24.03s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.30s
+test result: ok. 74 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 39.73s
+test result: ok. 12 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 11.55s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 51 filtered out; finished in 0.30s
+test result: ok. 45 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 42.06s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 9 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 3.71s
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 2.85s
+test result: ok. 6 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 2.05s
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.67s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+--- dist ---
+Windows-11-10.0.26300-SP0 AMD64 Atelier-Kernel-runtime-windows-x86_64-v0.0.10.zip 645ec05839d15899745015977a5ac0c57222b3b938ba30d28e70589127393378
+DIRECT python: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT c: 64 four-stage nested calls over four generations passed
+DIRECT c: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT go: 64 four-stage nested calls over four generations passed
+DIRECT go: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT rust: 64 four-stage nested calls over four generations passed
+DIRECT rust: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: cooperative shutdown, close hook and release passed
+DIRECT c: cooperative shutdown, close hook and release passed
+DIRECT go: cooperative shutdown, close hook and release passed
+DIRECT rust: cooperative shutdown, close hook and release passed
+DIRECT python: cooperative shutdown, close hook and release passed
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 20.17s
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 142.67s
+
+--- w-tests ---
+03:31:26 ERROR    [SUPERVISOR/producer] {"after_cleanup_request":false,"code":42,"signal":null,"success":false}
+test services::objects::native::tests::mounted_versions ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 116 filtered out; finished in 3.76s
+
+--- mixed ---
+test node::sdk_v2_node_round_trip ... FAILED
+test python::sdk_v2_round_trip ... FAILED
+thread 'node::sdk_v2_node_round_trip' (96792) panicked at tests\cases\sdk\node.rs:205:5:
+EBUSY: resource busy or locked, open [path omitted]
+thread 'python::sdk_v2_round_trip' (228440) panicked at tests\cases\sdk\python.rs:243:5:
+in mode 'rb+': PermissionError: Permission denied: [path omitted]
+test result: FAILED. 0 passed; 2 failed; 1 ignored; 0 measured; 0 filtered out; finished in 2.76s
+
+--- windows-release ---
+03:45:06 ERROR    [SUPERVISOR/producer] {"after_cleanup_request":false,"code":42,"signal":null,"success":false}
+test services::objects::native::tests::mounted_versions ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 115 filtered out; finished in 51.64s
+
+--- debian-logs/all ---
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.70s
+test result: ok. 119 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 46.41s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.29s
+test environment::stale_parent_ipc_mode_is_not_inherited_by_unix_domain ... FAILED
+thread 'environment::stale_parent_ipc_mode_is_not_inherited_by_unix_domain' (608596) panicked at tests/cases/lifecycle/control_detach.rs:58:29:
+failed to connect control pipe /tmp/probe-672754523bf54153852d9005513d2956.sock: No such file or directory (os error 2)
+test result: FAILED. 77 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 98.52s
+test result: ok. 12 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 322.37s
+test ledger::completed_durable_history_keeps_results_on_disk_without_live_identity_growth ... FAILED
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.05s
+thread 'ledger::completed_durable_history_keeps_results_on_disk_without_live_identity_growth' (636667) panicked at tests/cases/reliability/ledger.rs:226:5:
+  left: Number(0)
+ right: Number(1)
+test result: FAILED. 50 passed; 1 failed; 7 ignored; 0 measured; 0 filtered out; finished in 101.72s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 9 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 11.48s
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 9.41s
+test result: ok. 8 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 28.61s
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 41.76s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+--- debian-logs/rerun ---
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 77 filtered out; finished in 4.37s
+
+--- debian-logs/rerun-ledger ---
+test ledger::completed_durable_history_keeps_results_on_disk_without_live_identity_growth ... FAILED
+thread 'ledger::completed_durable_history_keeps_results_on_disk_without_live_identity_growth' (648668) panicked at tests/cases/reliability/ledger.rs:226:5:
+  left: Number(0)
+ right: Number(1)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 57 filtered out; finished in 3.66s
+
+--- debian-logs/baseline ---
+ebb5c516c8ef8b88417be000c241f1564f060d04
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.38s
+
+--- debian-logs/dist ---
+Linux-6.1.0-28-amd64-x86_64-with-glibc2.36 x86_64 Atelier-Kernel-runtime-linux-x86_64-v0.0.10.tar.gz 557e70763044bcf8736a08353ea47cbbca9fce69b20f7120ad1d3dded597c799
+DIRECT python: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT c: 64 four-stage nested calls over four generations passed
+DIRECT c: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT go: 64 four-stage nested calls over four generations passed
+DIRECT go: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT rust: 64 four-stage nested calls over four generations passed
+DIRECT rust: nine methods, live catalog equality, event, four modes, nested causality passed
+DIRECT node: cooperative shutdown, close hook and release passed
+DIRECT c: cooperative shutdown, close hook and release passed
+DIRECT go: cooperative shutdown, close hook and release passed
+DIRECT rust: cooperative shutdown, close hook and release passed
+DIRECT python: cooperative shutdown, close hook and release passed
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 114.08s
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 294.64s
+
+--- debian-logs/d-tests ---
+C4 INIT capable=InitFlags(FUSE_ASYNC_READ | FUSE_POSIX_LOCKS | FUSE_ATOMIC_O_TRUNC | FUSE_EXPORT_SUPPORT | FUSE_BIG_WRITES | FUSE_DONT_MASK | FUSE_SPLICE_WRITE | FUSE_SPLICE_MOVE | FUSE_SPLICE_READ | FUSE_FLOCK_LOCKS | FUSE_HAS_IOCTL_DIR | FUSE_AUTO_INVAL_DATA | FUSE_DO_READDIRPLUS | FUSE_READDIRPLUS_AUTO | FUSE_ASYNC_DIO | FUSE_WRITEBACK_CACHE | FUSE_NO_OPEN_SUPPORT | FUSE_PARALLEL_DIROPS | FUSE_HANDLE_KILLPRIV | FUSE_POSIX_ACL | FUSE_ABORT_ERROR | FUSE_MAX_PAGES | FUSE_CACHE_SYMLINKS | FUSE_NO_OPENDIR_SUPPORT | FUSE_EXPLICIT_INVAL_DATA | FUSE_HANDLE_KILLPRIV_V2 | FUSE_SETXATTR_EXT | FUSE_SECURITY_CTX | FUSE_HAS_INODE_DAX | FUSE_HAS_EXPIRE_ONLY) passthrough=false
+C4 INIT capable=InitFlags(FUSE_ASYNC_READ | FUSE_POSIX_LOCKS | FUSE_ATOMIC_O_TRUNC | FUSE_EXPORT_SUPPORT | FUSE_BIG_WRITES | FUSE_DONT_MASK | FUSE_SPLICE_WRITE | FUSE_SPLICE_MOVE | FUSE_SPLICE_READ | FUSE_FLOCK_LOCKS | FUSE_HAS_IOCTL_DIR | FUSE_AUTO_INVAL_DATA | FUSE_DO_READDIRPLUS | FUSE_READDIRPLUS_AUTO | FUSE_ASYNC_DIO | FUSE_WRITEBACK_CACHE | FUSE_NO_OPEN_SUPPORT | FUSE_PARALLEL_DIROPS | FUSE_HANDLE_KILLPRIV | FUSE_POSIX_ACL | FUSE_ABORT_ERROR | FUSE_MAX_PAGES | FUSE_CACHE_SYMLINKS | FUSE_NO_OPENDIR_SUPPORT | FUSE_EXPLICIT_INVAL_DATA | FUSE_HANDLE_KILLPRIV_V2 | FUSE_SETXATTR_EXT | FUSE_SECURITY_CTX | FUSE_HAS_INODE_DAX | FUSE_HAS_EXPIRE_ONLY) passthrough=false
+C4 destroy direct=false READ=2 WRITE=1
+03:31:45 ERROR    [SUPERVISOR/producer] {"after_cleanup_request":false,"code":42,"signal":null,"success":false}
+C4 destroy direct=false READ=2 WRITE=2
+C4 INIT capable=InitFlags(FUSE_ASYNC_READ | FUSE_POSIX_LOCKS | FUSE_ATOMIC_O_TRUNC | FUSE_EXPORT_SUPPORT | FUSE_BIG_WRITES | FUSE_DONT_MASK | FUSE_SPLICE_WRITE | FUSE_SPLICE_MOVE | FUSE_SPLICE_READ | FUSE_FLOCK_LOCKS | FUSE_HAS_IOCTL_DIR | FUSE_AUTO_INVAL_DATA | FUSE_DO_READDIRPLUS | FUSE_READDIRPLUS_AUTO | FUSE_ASYNC_DIO | FUSE_WRITEBACK_CACHE | FUSE_NO_OPEN_SUPPORT | FUSE_PARALLEL_DIROPS | FUSE_HANDLE_KILLPRIV | FUSE_POSIX_ACL | FUSE_ABORT_ERROR | FUSE_MAX_PAGES | FUSE_CACHE_SYMLINKS | FUSE_NO_OPENDIR_SUPPORT | FUSE_EXPLICIT_INVAL_DATA | FUSE_HANDLE_KILLPRIV_V2 | FUSE_SETXATTR_EXT | FUSE_SECURITY_CTX | FUSE_HAS_INODE_DAX | FUSE_HAS_EXPIRE_ONLY) passthrough=false
+C4 destroy direct=false READ=22 WRITE=0
+C4 destroy direct=false READ=18 WRITE=12
+C4 INIT capable=InitFlags(FUSE_ASYNC_READ | FUSE_POSIX_LOCKS | FUSE_ATOMIC_O_TRUNC | FUSE_EXPORT_SUPPORT | FUSE_BIG_WRITES | FUSE_DONT_MASK | FUSE_SPLICE_WRITE | FUSE_SPLICE_MOVE | FUSE_SPLICE_READ | FUSE_FLOCK_LOCKS | FUSE_HAS_IOCTL_DIR | FUSE_AUTO_INVAL_DATA | FUSE_DO_READDIRPLUS | FUSE_READDIRPLUS_AUTO | FUSE_ASYNC_DIO | FUSE_WRITEBACK_CACHE | FUSE_NO_OPEN_SUPPORT | FUSE_PARALLEL_DIROPS | FUSE_HANDLE_KILLPRIV | FUSE_POSIX_ACL | FUSE_ABORT_ERROR | FUSE_MAX_PAGES | FUSE_CACHE_SYMLINKS | FUSE_NO_OPENDIR_SUPPORT | FUSE_EXPLICIT_INVAL_DATA | FUSE_HANDLE_KILLPRIV_V2 | FUSE_SETXATTR_EXT | FUSE_SECURITY_CTX | FUSE_HAS_INODE_DAX | FUSE_HAS_EXPIRE_ONLY) passthrough=false
+C4 destroy direct=false READ=2 WRITE=0
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 121 filtered out; finished in 9.48s
+
+--- debian-logs/unavailable ---
+C4 destroy direct=true READ=0 WRITE=0
+called `Result::unwrap()` on an `Err` value: Custom { kind: Unsupported, error: "C4 FUSE_PASSTHROUGH unavailable" }
+test services::objects::native::tests::mounted_versions ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 121 filtered out; finished in 0.03s
+
+--- debian-logs/mixed ---
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 22.96s
+
+--- debian-logs/deb-release-media ---
+C4 INIT capable=InitFlags(FUSE_ASYNC_READ | FUSE_POSIX_LOCKS | FUSE_ATOMIC_O_TRUNC | FUSE_EXPORT_SUPPORT | FUSE_BIG_WRITES | FUSE_DONT_MASK | FUSE_SPLICE_WRITE | FUSE_SPLICE_MOVE | FUSE_SPLICE_READ | FUSE_FLOCK_LOCKS | FUSE_HAS_IOCTL_DIR | FUSE_AUTO_INVAL_DATA | FUSE_DO_READDIRPLUS | FUSE_READDIRPLUS_AUTO | FUSE_ASYNC_DIO | FUSE_WRITEBACK_CACHE | FUSE_NO_OPEN_SUPPORT | FUSE_PARALLEL_DIROPS | FUSE_HANDLE_KILLPRIV | FUSE_POSIX_ACL | FUSE_ABORT_ERROR | FUSE_MAX_PAGES | FUSE_CACHE_SYMLINKS | FUSE_NO_OPENDIR_SUPPORT | FUSE_EXPLICIT_INVAL_DATA | FUSE_HANDLE_KILLPRIV_V2 | FUSE_SETXATTR_EXT | FUSE_SECURITY_CTX | FUSE_HAS_INODE_DAX | FUSE_HAS_EXPIRE_ONLY) passthrough=false
+C4 destroy direct=false READ=23412 WRITE=1526
+test services::objects::native::tests::mounted_media ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 95.46s
+
+--- wsl-release-tests ---
+C4 INIT capable=InitFlags(FUSE_ASYNC_READ | FUSE_POSIX_LOCKS | FUSE_ATOMIC_O_TRUNC | FUSE_EXPORT_SUPPORT | FUSE_BIG_WRITES | FUSE_DONT_MASK | FUSE_SPLICE_WRITE | FUSE_SPLICE_MOVE | FUSE_SPLICE_READ | FUSE_FLOCK_LOCKS | FUSE_HAS_IOCTL_DIR | FUSE_AUTO_INVAL_DATA | FUSE_DO_READDIRPLUS | FUSE_READDIRPLUS_AUTO | FUSE_ASYNC_DIO | FUSE_WRITEBACK_CACHE | FUSE_NO_OPEN_SUPPORT | FUSE_PARALLEL_DIROPS | FUSE_HANDLE_KILLPRIV | FUSE_POSIX_ACL | FUSE_ABORT_ERROR | FUSE_MAX_PAGES | FUSE_CACHE_SYMLINKS | FUSE_NO_OPENDIR_SUPPORT | FUSE_EXPLICIT_INVAL_DATA | FUSE_HANDLE_KILLPRIV_V2 | FUSE_SETXATTR_EXT | FUSE_SECURITY_CTX | FUSE_HAS_INODE_DAX | FUSE_CREATE_SUPP_GROUP | FUSE_HAS_EXPIRE_ONLY | FUSE_DIRECT_IO_ALLOW_MMAP | FUSE_PASSTHROUGH | FUSE_NO_EXPORT_SUPPORT | FUSE_HAS_RESEND | FUSE_ALLOW_IDMAP | FUSE_REQUEST_TIMEOUT) passthrough=true
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 1 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 1 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 2 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 2 })
+C4 INIT capable=InitFlags(FUSE_ASYNC_READ | FUSE_POSIX_LOCKS | FUSE_ATOMIC_O_TRUNC | FUSE_EXPORT_SUPPORT | FUSE_BIG_WRITES | FUSE_DONT_MASK | FUSE_SPLICE_WRITE | FUSE_SPLICE_MOVE | FUSE_SPLICE_READ | FUSE_FLOCK_LOCKS | FUSE_HAS_IOCTL_DIR | FUSE_AUTO_INVAL_DATA | FUSE_DO_READDIRPLUS | FUSE_READDIRPLUS_AUTO | FUSE_ASYNC_DIO | FUSE_WRITEBACK_CACHE | FUSE_NO_OPEN_SUPPORT | FUSE_PARALLEL_DIROPS | FUSE_HANDLE_KILLPRIV | FUSE_POSIX_ACL | FUSE_ABORT_ERROR | FUSE_MAX_PAGES | FUSE_CACHE_SYMLINKS | FUSE_NO_OPENDIR_SUPPORT | FUSE_EXPLICIT_INVAL_DATA | FUSE_HANDLE_KILLPRIV_V2 | FUSE_SETXATTR_EXT | FUSE_SECURITY_CTX | FUSE_HAS_INODE_DAX | FUSE_CREATE_SUPP_GROUP | FUSE_HAS_EXPIRE_ONLY | FUSE_DIRECT_IO_ALLOW_MMAP | FUSE_PASSTHROUGH | FUSE_NO_EXPORT_SUPPORT | FUSE_HAS_RESEND | FUSE_ALLOW_IDMAP | FUSE_REQUEST_TIMEOUT) passthrough=true
+C4 destroy direct=true READ=0 WRITE=0
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 1 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 1 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 2 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 2 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 3 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 3 })
+03:36:50 ERROR    [SUPERVISOR/producer] {"after_cleanup_request":false,"code":42,"signal":null,"success":false}
+C4 destroy direct=true READ=0 WRITE=0
+C4 INIT capable=InitFlags(FUSE_ASYNC_READ | FUSE_POSIX_LOCKS | FUSE_ATOMIC_O_TRUNC | FUSE_EXPORT_SUPPORT | FUSE_BIG_WRITES | FUSE_DONT_MASK | FUSE_SPLICE_WRITE | FUSE_SPLICE_MOVE | FUSE_SPLICE_READ | FUSE_FLOCK_LOCKS | FUSE_HAS_IOCTL_DIR | FUSE_AUTO_INVAL_DATA | FUSE_DO_READDIRPLUS | FUSE_READDIRPLUS_AUTO | FUSE_ASYNC_DIO | FUSE_WRITEBACK_CACHE | FUSE_NO_OPEN_SUPPORT | FUSE_PARALLEL_DIROPS | FUSE_HANDLE_KILLPRIV | FUSE_POSIX_ACL | FUSE_ABORT_ERROR | FUSE_MAX_PAGES | FUSE_CACHE_SYMLINKS | FUSE_NO_OPENDIR_SUPPORT | FUSE_EXPLICIT_INVAL_DATA | FUSE_HANDLE_KILLPRIV_V2 | FUSE_SETXATTR_EXT | FUSE_SECURITY_CTX | FUSE_HAS_INODE_DAX | FUSE_CREATE_SUPP_GROUP | FUSE_HAS_EXPIRE_ONLY | FUSE_DIRECT_IO_ALLOW_MMAP | FUSE_PASSTHROUGH | FUSE_NO_EXPORT_SUPPORT | FUSE_HAS_RESEND | FUSE_ALLOW_IDMAP | FUSE_REQUEST_TIMEOUT) passthrough=true
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 1 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 1 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 2 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 2 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 1 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 1 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 2 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 3 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 3 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 3 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 3 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 2 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 4 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 5 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 4 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 5 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 4 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 4 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 5 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 6 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 5 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 6 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 6 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 7 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 6 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 8 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 7 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 8 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 7 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 8 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 7 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 8 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 9 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 9 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 10 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 10 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 9 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 11 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 9 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 10 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 11 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 11 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 10 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 11 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 12 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 12 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 13 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 13 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 14 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 14 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 15 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 15 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 16 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 16 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 17 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 17 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 18 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 18 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 19 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 19 })
+C4 destroy direct=true READ=0 WRITE=0
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 20 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 20 })
+C4 destroy direct=true READ=0 WRITE=0
+C4 INIT capable=InitFlags(FUSE_ASYNC_READ | FUSE_POSIX_LOCKS | FUSE_ATOMIC_O_TRUNC | FUSE_EXPORT_SUPPORT | FUSE_BIG_WRITES | FUSE_DONT_MASK | FUSE_SPLICE_WRITE | FUSE_SPLICE_MOVE | FUSE_SPLICE_READ | FUSE_FLOCK_LOCKS | FUSE_HAS_IOCTL_DIR | FUSE_AUTO_INVAL_DATA | FUSE_DO_READDIRPLUS | FUSE_READDIRPLUS_AUTO | FUSE_ASYNC_DIO | FUSE_WRITEBACK_CACHE | FUSE_NO_OPEN_SUPPORT | FUSE_PARALLEL_DIROPS | FUSE_HANDLE_KILLPRIV | FUSE_POSIX_ACL | FUSE_ABORT_ERROR | FUSE_MAX_PAGES | FUSE_CACHE_SYMLINKS | FUSE_NO_OPENDIR_SUPPORT | FUSE_EXPLICIT_INVAL_DATA | FUSE_HANDLE_KILLPRIV_V2 | FUSE_SETXATTR_EXT | FUSE_SECURITY_CTX | FUSE_HAS_INODE_DAX | FUSE_CREATE_SUPP_GROUP | FUSE_HAS_EXPIRE_ONLY | FUSE_DIRECT_IO_ALLOW_MMAP | FUSE_PASSTHROUGH | FUSE_NO_EXPORT_SUPPORT | FUSE_HAS_RESEND | FUSE_ALLOW_IDMAP | FUSE_REQUEST_TIMEOUT) passthrough=true
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 1 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 1 })
+C4 destroy direct=true READ=0 WRITE=0
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 121 filtered out; finished in 1.88s
+
+--- wsl-release-media ---
+C4 INIT capable=InitFlags(FUSE_ASYNC_READ | FUSE_POSIX_LOCKS | FUSE_ATOMIC_O_TRUNC | FUSE_EXPORT_SUPPORT | FUSE_BIG_WRITES | FUSE_DONT_MASK | FUSE_SPLICE_WRITE | FUSE_SPLICE_MOVE | FUSE_SPLICE_READ | FUSE_FLOCK_LOCKS | FUSE_HAS_IOCTL_DIR | FUSE_AUTO_INVAL_DATA | FUSE_DO_READDIRPLUS | FUSE_READDIRPLUS_AUTO | FUSE_ASYNC_DIO | FUSE_WRITEBACK_CACHE | FUSE_NO_OPEN_SUPPORT | FUSE_PARALLEL_DIROPS | FUSE_HANDLE_KILLPRIV | FUSE_POSIX_ACL | FUSE_ABORT_ERROR | FUSE_MAX_PAGES | FUSE_CACHE_SYMLINKS | FUSE_NO_OPENDIR_SUPPORT | FUSE_EXPLICIT_INVAL_DATA | FUSE_HANDLE_KILLPRIV_V2 | FUSE_SETXATTR_EXT | FUSE_SECURITY_CTX | FUSE_HAS_INODE_DAX | FUSE_CREATE_SUPP_GROUP | FUSE_HAS_EXPIRE_ONLY | FUSE_DIRECT_IO_ALLOW_MMAP | FUSE_PASSTHROUGH | FUSE_NO_EXPORT_SUPPORT | FUSE_HAS_RESEND | FUSE_ALLOW_IDMAP | FUSE_REQUEST_TIMEOUT) passthrough=true
+C4 INIT capable=InitFlags(FUSE_ASYNC_READ | FUSE_POSIX_LOCKS | FUSE_ATOMIC_O_TRUNC | FUSE_EXPORT_SUPPORT | FUSE_BIG_WRITES | FUSE_DONT_MASK | FUSE_SPLICE_WRITE | FUSE_SPLICE_MOVE | FUSE_SPLICE_READ | FUSE_FLOCK_LOCKS | FUSE_HAS_IOCTL_DIR | FUSE_AUTO_INVAL_DATA | FUSE_DO_READDIRPLUS | FUSE_READDIRPLUS_AUTO | FUSE_ASYNC_DIO | FUSE_WRITEBACK_CACHE | FUSE_NO_OPEN_SUPPORT | FUSE_PARALLEL_DIROPS | FUSE_HANDLE_KILLPRIV | FUSE_POSIX_ACL | FUSE_ABORT_ERROR | FUSE_MAX_PAGES | FUSE_CACHE_SYMLINKS | FUSE_NO_OPENDIR_SUPPORT | FUSE_EXPLICIT_INVAL_DATA | FUSE_HANDLE_KILLPRIV_V2 | FUSE_SETXATTR_EXT | FUSE_SECURITY_CTX | FUSE_HAS_INODE_DAX | FUSE_CREATE_SUPP_GROUP | FUSE_HAS_EXPIRE_ONLY | FUSE_DIRECT_IO_ALLOW_MMAP | FUSE_PASSTHROUGH | FUSE_NO_EXPORT_SUPPORT | FUSE_HAS_RESEND | FUSE_ALLOW_IDMAP | FUSE_REQUEST_TIMEOUT) passthrough=false
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 1 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 1 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 2 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 2 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 3 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 3 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 4 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 4 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 5 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 5 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 6 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 6 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 7 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 7 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 8 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 8 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 9 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 9 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 10 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 10 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 11 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 11 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 12 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 12 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 13 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 13 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 14 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 14 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 15 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 15 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 16 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 16 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 17 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 17 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 18 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 18 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 19 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 19 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 20 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 20 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 21 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 21 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 22 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 22 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 23 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 23 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 24 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 24 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 25 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 25 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 26 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 26 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 27 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 27 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 28 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 28 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 29 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 29 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 30 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 30 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 31 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 31 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 32 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 32 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 33 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 34 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 35 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 35 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 34 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 33 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 36 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 36 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 37 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 37 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 38 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 39 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 40 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 40 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 39 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 38 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 41 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 41 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 42 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 42 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 43 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 44 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 45 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 45 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 44 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 43 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 46 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 46 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 47 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 47 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 48 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 49 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 50 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 50 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 49 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 48 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 51 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 51 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 52 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 52 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 53 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 54 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 55 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 55 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 54 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 53 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 56 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 56 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 57 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 57 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 58 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 59 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 60 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 60 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 59 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 58 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 61 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 61 })
+C4 BACKING_OPEN Some(BackingId { channel: (Weak), backing_id: 62 })
+C4 BACKING_DROP Some(BackingId { channel: (Weak), backing_id: 62 })
+C4 destroy direct=false READ=23412 WRITE=1302
+C4 destroy direct=true READ=0 WRITE=0
+test services::objects::native::tests::mounted_media ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 52.63s
+
+--- trace-release ---
+test services::objects::native::tests::mounted_versions ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 0.25s
+
+--- Debian pairs ---
+round 1 reliability-f2f5f2c7e60eeb5b
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.03s
+round 1 reliability-885421be7057ea91
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.30s
+round 2 reliability-885421be7057ea91
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.08s
+round 2 reliability-f2f5f2c7e60eeb5b
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.27s
+round 3 reliability-f2f5f2c7e60eeb5b
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.26s
+round 3 reliability-885421be7057ea91
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.32s
+round 4 reliability-885421be7057ea91
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.10s
+round 4 reliability-f2f5f2c7e60eeb5b
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.33s
+round 5 reliability-f2f5f2c7e60eeb5b
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.11s
+round 5 reliability-885421be7057ea91
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.11s
+round 6 reliability-885421be7057ea91
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.16s
+round 6 reliability-f2f5f2c7e60eeb5b
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.19s
+round 7 reliability-f2f5f2c7e60eeb5b
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.08s
+round 7 reliability-885421be7057ea91
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.13s
+round 8 reliability-885421be7057ea91
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.23s
+round 8 reliability-f2f5f2c7e60eeb5b
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.13s
+round 9 reliability-f2f5f2c7e60eeb5b
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.25s
+round 9 reliability-885421be7057ea91
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.04s
+round 10 reliability-885421be7057ea91
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.10s
+round 10 reliability-f2f5f2c7e60eeb5b
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.26s
+round 11 reliability-f2f5f2c7e60eeb5b
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.13s
+round 11 reliability-885421be7057ea91
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.16s
+round 12 reliability-885421be7057ea91
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.20s
+round 12 reliability-f2f5f2c7e60eeb5b
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.24s
+round 13 reliability-f2f5f2c7e60eeb5b
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.38s
+round 13 reliability-885421be7057ea91
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.28s
+round 14 reliability-885421be7057ea91
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.20s
+round 14 reliability-f2f5f2c7e60eeb5b
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.35s
+round 15 reliability-f2f5f2c7e60eeb5b
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.37s
+round 15 reliability-885421be7057ea91
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.10s
+round 16 reliability-885421be7057ea91
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.19s
+round 16 reliability-f2f5f2c7e60eeb5b
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.25s

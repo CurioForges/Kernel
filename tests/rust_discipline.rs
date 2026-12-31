@@ -13,12 +13,12 @@ impl Fixture{
 }
 impl Drop for Fixture{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
 #[test]
-fn valid_sdk_and_native_calls(){
+fn valid_native_client_and_standard_file_calls(){
  let f=Fixture::new();f.source(r#"use atelier_sdk::AtelierDomain;
 use std::fs;
 async fn run(d:AtelierDomain){
  let _=d.write_vfs("vfs://out/a",b"hi").await;
- let _=fs::read("config.json"); // native-file: static config
+ let _=fs::read("config.json");
  // rusqlite::Connection::open("kernel.db");
  let text="ordinary rusqlite documentation";
 }"#);
@@ -38,15 +38,9 @@ fn run(){
  let _=std::fs::OpenOptions::new().write(true).open("bad");
  let _=include_str!("../../other/config");
 }"#);
- let r=check_constitution(f.domain());for rule in ["M4","M5","C4"]{assert!(r.violations.iter().any(|v|v.rule==rule),"{rule}: {:?}",r.violations);}
- assert!(r.violations.iter().filter(|v|v.rule=="C4").count()>=3,"{:?}",r.violations);
+ let r=check_constitution(f.domain());for rule in ["M4","M5"]{assert!(r.violations.iter().any(|v|v.rule==rule),"{rule}: {:?}",r.violations);}
+ assert!(!r.violations.iter().any(|v|v.rule=="C4"),"{:?}",r.violations);
  assert!(r.violations.iter().any(|v|v.detail.contains("escapes domain root")));
-}
-#[test]
-fn native_exemption_does_not_bypass_m4_m5(){
- let f=Fixture::new();fs::write(f.domain().join(".atelier-c4-native"),"src/**\n").unwrap();
- f.source(r#"use rusqlite::Connection;fn main(){let _=std::fs::read("model.bin");let _=std::env::var("ATELIER_IPC_OUT");}"#);
- let r=check_constitution(f.domain());assert!(r.violations.iter().any(|v|v.rule=="M4"));assert!(r.violations.iter().any(|v|v.rule=="M5"));assert!(!r.violations.iter().any(|v|v.rule=="C4"));
 }
 #[test]
 fn invalid_syntax_is_reported(){let f=Fixture::new();f.source("fn broken(");assert!(check_constitution(f.domain()).violations.iter().any(|v|v.rule=="M6"));}

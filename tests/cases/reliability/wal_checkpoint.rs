@@ -1,27 +1,10 @@
-use atelier_kernel::{
-    AtelierKernel, ContractStatus, DeliveryPolicy, DomainToKernelFrame, KERNEL_STORAGE_TARGET,
-    KernelToDomainFrame, MSG_STORAGE_INSERT, OutboundMessage,
-};
+use atelier_kernel::{AtelierKernel, ContractStatus, KernelToDomainFrame};
 use rusqlite::{Connection, params};
 use serde_json::json;
 use std::{path::Path, sync::Barrier, time::Duration};
 
 // PASSIVE is the SQLite observation used only by this isolated regression.
 // An oversized WAL file alone does not indicate stuck checkpointing.
-fn assert_checkpoint_drained(db: &Connection) {
-    let (busy, frames, backfilled): (i64, i64, i64) = db
-        .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })
-        .unwrap();
-    assert!(frames > 0, "fixture must have committed WAL frames");
-    assert_eq!(busy, 0);
-    assert_eq!(
-        backfilled, frames,
-        "idle WAL retained uncheckpointed frames: {backfilled}/{frames}"
-    );
-}
-
 fn open(db: &Path) -> Connection {
     let conn = Connection::open(db).unwrap();
     conn.busy_timeout(Duration::from_secs(5)).unwrap();
@@ -132,37 +115,28 @@ fn extended_local_wal_releases_overlapping_snapshots() {
     );
 }
 
-fn kernel_storage_checkpoint(path: &Path) {
+fn kernel_daily_storage_roundtrip(path: &Path) {
     let kernel = AtelierKernel::open_with_db(path).unwrap();
     kernel.logger().set_console_enabled(false);
     let domain = kernel.attach_domain("wal_probe");
-    domain.drain_frames();
+    let worker = kernel.attach_domain("wal_peer");
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[
+        crate::handler_fixture::handler("record", &["Record"]),
+    ]));
 
-    // Built-in StorageInsert defaults to Volatile. This regression explicitly
-    // requests the supported Durable policy so there is actual persisted
-    // terminal history for the concurrent Ledger reader to check.
+    // Exercise a real storage write and a separate durable business delivery
+    // while the other connection reads committed Ledger history.
     let insert = |params, data| {
-        kernel
-            .router()
-            .handle_frame_for_instance(
-                domain.domain_id(),
-                domain.instance_id(),
-                DomainToKernelFrame::Send(OutboundMessage {
-                    context: serde_json::Value::Null,
-                    session: None,
-                    accepts_stream: false,
-                    seq: domain.next_seq(),
-                    targets: vec![KERNEL_STORAGE_TARGET.into()],
-                    message_type: MSG_STORAGE_INSERT.into(),
-                    delivery: Some(DeliveryPolicy::Durable),
-                    params,
-                    data,
-                }),
-            )
-            .unwrap()
-            .into_iter()
-            .next()
-            .unwrap()
+        let insert_id = domain.storage_insert(params, data);
+        assert_eq!(
+            crate::receipt_fixture::terminal(&domain, Some(&insert_id)).status,
+            ContractStatus::Completed,
+        );
+        let message_id = domain.send_one(vec!["wal_peer.record".into()], "Record", json!({}), json!({}));
+        let frame = worker.recv_frame_timeout(Duration::from_secs(10)).unwrap();
+        assert!(matches!(frame, KernelToDomainFrame::Deliver(message) if message.message_id == message_id));
+        worker.report_receipt(&message_id, "wal_peer.record", ContractStatus::Completed, Some(json!({})));
+        message_id
     };
     let initial = insert(json!({"record_id":"baseline"}), json!({"value":-1}));
     assert!(crate::receipt_fixture::through_terminal(&domain, Some(&initial)).iter().any(|frame| matches!(
@@ -206,7 +180,7 @@ fn kernel_storage_checkpoint(path: &Path) {
         }
         (ids, ok, reader.join().unwrap())
     });
-    assert!(receipts_ok, "Durable storage receipts did not complete");
+    assert!(receipts_ok, "Durable business receipts did not complete");
     assert!(read_ok, "existing durable ledger reads differed");
     for id in ids.iter().chain(std::iter::once(&initial)) {
         assert_eq!(
@@ -214,7 +188,7 @@ fn kernel_storage_checkpoint(path: &Path) {
             ContractStatus::Completed
         );
     }
-    // Establish log import completion before sampling the idle checkpoint.
+    // Establish log import completion before inspecting the separate files.
     kernel
         .logger()
         .info("test", "wal_checkpoint", "final diagnostic marker");
@@ -233,11 +207,12 @@ fn kernel_storage_checkpoint(path: &Path) {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
-    let db = open(path);
-    let rows: i64 = db
+    let business = open(&crate::receipt_fixture::history_today(path, "business"));
+    let rows: i64 = business
         .query_row("SELECT count(*) FROM store_wal_probe", [], |r| r.get(0))
         .unwrap();
     assert_eq!(rows, rounds + 1);
+    let db = open(path);
     assert_eq!(
         db.query_row("SELECT count(*) FROM messages", [], |r| r.get::<_, i64>(0))
             .unwrap(),
@@ -257,8 +232,12 @@ fn kernel_storage_checkpoint(path: &Path) {
     // Storage, Ledger and Logger still exist. An owner-path alias must not
     // open another kernel while this host owns the database.
     assert!(AtelierKernel::open_with_db(path.canonicalize().unwrap()).is_err());
-    assert_checkpoint_drained(&db);
+    for db in [&db, &business] {
+        assert_eq!(db.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0)).unwrap(), "delete");
+    }
+    drop(business);
     drop(db);
+    drop(worker);
     drop(domain);
     drop(kernel);
     let reopened = AtelierKernel::open_with_db(path.canonicalize().unwrap()).unwrap();
@@ -273,14 +252,14 @@ fn kernel_storage_checkpoint(path: &Path) {
 }
 
 #[test]
-fn kernel_storage_and_ledger_wal_checkpoint_while_running() {
+fn kernel_daily_storage_and_ledger_roundtrip_while_running() {
     let temp = tempfile::tempdir().unwrap();
-    kernel_storage_checkpoint(&temp.path().join("kernel.db"));
+    kernel_daily_storage_roundtrip(&temp.path().join("kernel.db"));
 }
 
 #[cfg(windows)]
 #[test]
-fn kernel_storage_checkpoint_preserves_windows_long_path() {
+fn kernel_daily_storage_preserves_windows_long_path() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let long = root
@@ -290,5 +269,5 @@ fn kernel_storage_checkpoint_preserves_windows_long_path() {
     std::fs::create_dir_all(&long).unwrap();
     let path = long.join("kernel.db");
     assert!(path.as_os_str().to_string_lossy().len() > 260);
-    kernel_storage_checkpoint(&path);
+    kernel_daily_storage_roundtrip(&path);
 }

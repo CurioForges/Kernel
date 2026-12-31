@@ -24,23 +24,9 @@ def check(condition, message):
 
 cargo = re.search(r'^version = "([^"]+)"', read("Cargo.toml"), re.M).group(1)
 lock = re.search(r'name = "atelier_kernel"\nversion = "([^"]+)"', read("Cargo.lock")).group(1)
-node = re.search(r'"version": "([^"]+)"', read("sdk/nodejs/package.json")).group(1)
-py = re.search(r'^__version__ = "([^"]+)"', read("sdk/python/atelier_sdk/__init__.py"), re.M).group(1)
-
-for name, value in (("Cargo.lock", lock), ("sdk/nodejs/package.json", node),
-                    ("sdk/python/atelier_sdk/__init__.py", py)):
-    check(value == cargo, "版本不一致：Cargo.toml=%s 但 %s=%s" % (cargo, name, value))
-
-# Python 打包脚本不得再硬编码版本号，否则发出去的 wheel 与实际代码脱节。
-pyproject = read("sdk/python/pyproject.toml")
-check('dynamic = ["version"]' in pyproject and "atelier_sdk.__version__" in pyproject,
-      "pyproject.toml 必须从 atelier_sdk.__version__ 动态取版本")
-check(re.search(r'^version = "', pyproject, re.M) is None,
-      "pyproject.toml 不应再写死 version")
-
-for script in ("sdk/python/build_wheel.py", "sdk/python/setup.py"):
-    body = read(script)
-    check('__version__' in body, "%s 必须从 __init__.py 读取版本号" % script)
+client = re.search(r'^version = "([^"]+)"', read("client/Cargo.toml"), re.M).group(1)
+for name, value in (("Cargo.lock", lock), ("client/Cargo.toml", client)):
+    check(value == cargo, f"{name} version {value} differs from kernel {cargo}")
 
 notes = "docs/releases/RELEASE_%s.md" % cargo
 if not os.path.exists(os.path.join(ROOT, notes)):
@@ -56,4 +42,4 @@ if problems:
         print("  - " + p)
     sys.exit(1)
 
-print("发版检查通过：版本号 %s 在 4 处声明一致，打包脚本动态取版本，发版说明就位。" % cargo)
+print("发版检查通过：版本号 %s 在内核、客户端及锁文件中一致，发版说明就位。" % cargo)

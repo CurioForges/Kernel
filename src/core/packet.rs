@@ -1,7 +1,7 @@
 //! Encoded packets keep typed metadata separate from business values. A local
 //! consumer may take an already parsed request directly from the memory queue.
 use super::protocol::{DomainToKernelFrame, KernelToDomainFrame as Frame};
-use atelier_sdk::wire;
+use atelier_client::wire;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{io, sync::Arc};
@@ -54,7 +54,7 @@ pub(crate) fn inbound(parts: wire::Parts) -> io::Result<(DomainToKernelFrame, Op
     Ok((frame, Some(Arc::new(body))))
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Packet {
     pub frame: Frame,
     pub envelope: String,
@@ -158,6 +158,13 @@ impl Packet {
             _ => {}
         }
         let frame = serde_json::from_value(meta).map_err(wire::invalid)?;
+        match (&frame, body) {
+            (Frame::Deliver(_) | Frame::StreamChunk(_), None) | (_, Some("")) => {
+                return Err(wire::invalid("missing outbox payload"));
+            }
+            (Frame::Deliver(_) | Frame::StreamChunk(_) | Frame::Receipt(_), _) | (_, None) => {}
+            (_, Some(_)) => return Err(wire::invalid("unexpected outbox payload")),
+        }
         Ok((frame, envelope, body))
     }
 
@@ -178,16 +185,12 @@ impl Packet {
             return serde_json::from_str(row).map_err(wire::invalid);
         }
         let (frame, _, body) = Self::split(row)?;
-        match frame {
-            Frame::Deliver(_) => {
-                serde_json::from_str::<Request<serde::de::IgnoredAny>>(body.unwrap_or_default())
-                    .map_err(wire::invalid)?;
+        if let Some(body) = body {
+            if matches!(frame, Frame::Deliver(_)) {
+                serde_json::from_str::<Request<serde::de::IgnoredAny>>(body).map_err(wire::invalid)?;
+            } else {
+                serde_json::from_str::<serde::de::IgnoredAny>(body).map_err(wire::invalid)?;
             }
-            Frame::Receipt(_) if body.is_some() => {
-                serde_json::from_str::<serde::de::IgnoredAny>(body.unwrap_or_default())
-                    .map_err(wire::invalid)?;
-            }
-            _ => {}
         }
         Ok(frame)
     }

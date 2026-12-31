@@ -4,9 +4,7 @@ use serde_json::json;
 use std::time::{Duration, Instant};
 
 fn sidecar(path: &std::path::Path) -> std::path::PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(".log-spool.sqlite");
-    name.into()
+    crate::receipt_fixture::service_path(path, "logs/history.sqlite.log-spool.sqlite")
 }
 
 #[test]
@@ -94,243 +92,214 @@ fn verified_log_sidecar_startup_io_failure_leaves_business_available() {
 #[path = "../handler_fixture.rs"]
 mod fixture;
 
-#[test]
-fn verified_parent_edges_survive_parent_terminal_and_page_past_the_row_limit() {
-    use atelier_kernel::{DomainToKernelFrame, LogQuery, OutboundMessage};
-    use serde_json::Value;
-    let kernel = AtelierKernel::new_in_memory().unwrap();
-    let worker = kernel.attach_domain("parent_worker");
-    let caller = kernel.attach_domain("parent_caller");
-    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[fixture::handler("hold", &["Run"])]));
-    let parent = caller.send_one(
-        vec!["parent_worker.hold".into()],
-        "Run",
-        json!({}),
-        json!({}),
-    );
-    worker.drain_frames();
-    for state in [ContractStatus::Received, ContractStatus::Started] {
-        worker.report_receipt(&parent, "parent_worker.hold", state, None);
-    }
-    let control = |event: &str, fields: Value| {
-        let mut context = fields;
-        context["event"] = json!(event);
-        context["message_id"] = json!(parent);
-        kernel.router().handle_raw_pipe_line_for_instance(
-            worker.domain_id(),
-            worker.instance_id(),
-            &json!({"frame_type":"log","record":{},"context":context}).to_string(),
-        );
-    };
-    control("handler_enter", json!({}));
-    control("period_start", json!({"period_instance":1,"name":"same"}));
-    let send = |domain: &atelier_kernel::DomainPipeClient, seq, targets, period| {
-        kernel
-            .router()
-            .handle_frame_for_instance(
-                domain.domain_id(),
-                domain.instance_id(),
-                DomainToKernelFrame::Send(OutboundMessage {
-                    context: json!({"message_id":parent,"period_instance":period}),
-                    session: None,
-                    accepts_stream: false,
-                    seq,
-                    targets,
-                    message_type: "Run".into(),
-                    delivery: None,
-                    params: json!({}),
-                    data: json!({}),
-                }),
-            )
-            .unwrap()
-    };
-    let foreign = send(&caller, caller.next_seq(), vec!["missing.hold".into()], 1);
-    let count = 2104;
-    let submit_started = Instant::now();
-    let mut children = Vec::new();
-    for index in 0..count {
-        let seq = worker.next_seq();
-        let addresses = vec![format!("missing{index}.hold")];
-        let child = send(&worker, seq, addresses.clone(), 1);
-        if index == 0 {
-            assert_eq!(send(&worker, seq, addresses, 1), child);
-        }
-        children.extend(child);
-        worker.drain_frames();
-    }
-    let child = send(
-        &worker,
-        worker.next_seq(),
-        vec!["parent_worker.hold".into()],
-        1,
-    )
-    .pop()
-    .unwrap();
-    children.push(child.clone());
-    worker.drain_frames();
-    worker.report_receipt(
-        &parent,
-        "parent_worker.hold",
-        ContractStatus::Completed,
-        Some(json!({})),
-    );
-    control(
-        "period_finish",
-        json!({"period_instance":1,"status":"completed"}),
-    );
-    control("handler_exit", json!({"status":"completed"}));
-    worker.report_receipt(
-        &child,
-        "parent_worker.hold",
-        ContractStatus::Completed,
-        Some(json!({})),
-    );
-    let late = send(&worker, worker.next_seq(), vec!["missing.hold".into()], 1);
-    caller.drain_frames();
-    let submission_time = submit_started.elapsed();
+use atelier_kernel::{DomainPipeClient, DomainToKernelFrame, OutboundMessage};
+use serde_json::Value;
 
-    let deadline = Instant::now() + Duration::from_secs(25);
-    loop {
-        let page = kernel
-            .logger()
-            .query_logs_page(&LogQuery {
-                message_id: Some(&late[0]),
-                ..Default::default()
-            })
-            .unwrap();
-        if !page.logs.is_empty() {
-            break;
-        }
-        assert!(Instant::now() < deadline, "Logger backlog did not import");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let query = |params| {
-        let id = caller.send_one(vec!["kernel.logger".into()], "QueryLogs", params, json!({}));
-        crate::receipt_fixture::through_terminal(&caller, Some(&id))
-            .into_iter()
-            .find_map(|f| match f {
-                KernelToDomainFrame::Receipt(r)
-                    if r.message_id == id && r.status == ContractStatus::Completed =>
-                {
-                    r.data
-                }
-                _ => None,
-            })
-            .unwrap()
-    };
-    let traversal_started = Instant::now();
-    let mut cursor = Value::Null;
-    let mut ids = Vec::new();
-    loop {
-        let result = query(
-            json!({"message_id":parent,"relation":"children","limit":117,"relation_cursor":cursor}),
-        );
-        let nodes = result["nodes"].as_array().unwrap();
-        for node in nodes {
-            assert_eq!(node["source_message_id"], parent);
-            assert_eq!(node["source_period_instance"], 1);
-            assert_eq!(node["attribution"], "verified");
-            ids.push(node["message_id"].as_str().unwrap().to_owned());
-        }
-        if result["has_more"] == false {
-            break;
-        }
-        cursor = result["next_relation_cursor"].clone();
-    }
-    assert_eq!(ids, children);
-    eprintln!(
-        "causal children={} submit={submission_time:?} page_traversal={:?}",
-        ids.len(),
-        traversal_started.elapsed()
-    );
-    for id in foreign.into_iter().chain(late) {
-        let detail = query(json!({"message_id":id}));
-        assert!(detail["logs"].as_array().unwrap().iter().any(|log| {
-            log["causal"]["event"] == "submission" && log["causal"]["attribution"] == "unverified"
-        }));
-    }
-    let period = query(json!({"message_id":parent,"period_instance":1}));
-    assert!(
-        period["logs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|log| log["causal"]["event"] == "period_finish")
+fn frame(
+    host: &AtelierKernel,
+    worker: &DomainPipeClient,
+    id: &str,
+    mut context: Value,
+    record: Value,
+) {
+    context["message_id"] = json!(id);
+    host.router().handle_frame_for_instance(
+        worker.domain_id(),
+        worker.instance_id(),
+        serde_json::from_value(json!({"frame_type":"log","record":record,"context":context}))
+            .unwrap(),
     );
 }
 
-#[test]
-fn relation_displays_a_recorded_ingress_rejection_as_a_known_node() {
-    use atelier_kernel::LogQuery;
-    use serde_json::Value;
-
-    let kernel = AtelierKernel::new_in_memory().unwrap();
-    let client = kernel.attach_domain("rejection_test");
-    kernel.router().handle_raw_pipe_line_for_instance(
-        client.domain_id(),
-        client.instance_id(),
-        "{",
+fn start(
+    host: &AtelierKernel,
+    source: &DomainPipeClient,
+    worker: &DomainPipeClient,
+    context: Value,
+) -> String {
+    let target = format!("{}.run", worker.domain_id());
+    let id = host
+        .router()
+        .handle_frame_for_instance(
+            source.domain_id(),
+            source.instance_id(),
+            DomainToKernelFrame::Send(OutboundMessage {
+                context,
+                session: None,
+                accepts_stream: false,
+                seq: source.next_seq(),
+                targets: vec![target.clone()],
+                message_type: "Run".into(),
+                delivery: None,
+                params: json!({}),
+                data: json!({}),
+            }),
+        )
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert!(
+        worker
+            .drain_frames()
+            .iter()
+            .any(|f| matches!(f,KernelToDomainFrame::Deliver(m) if m.message_id==id))
     );
-    let rejected = client
-        .drain_frames()
+    for state in [ContractStatus::Received, ContractStatus::Started] {
+        worker.report_receipt(&id, &target, state, None);
+    }
+    frame(
+        host,
+        worker,
+        &id,
+        json!({"event":"handler_enter"}),
+        json!({}),
+    );
+    id
+}
+
+fn finish(host: &AtelierKernel, worker: &DomainPipeClient, id: &str) {
+    worker.report_receipt(
+        id,
+        &format!("{}.run", worker.domain_id()),
+        ContractStatus::Completed,
+        Some(json!({})),
+    );
+    frame(
+        host,
+        worker,
+        id,
+        json!({"event":"handler_exit","status":"completed"}),
+        json!({}),
+    );
+}
+
+fn query(caller: &DomainPipeClient, params: Value) -> Value {
+    let id = caller.send_one(vec!["kernel.logger".into()], "QueryLogs", params, json!({}));
+    let receipt = crate::receipt_fixture::terminal(caller, Some(&id));
+    assert_eq!(receipt.status, ContractStatus::Completed, "{receipt:?}");
+    receipt.data.unwrap()
+}
+
+#[test]
+fn silent_chains_parent_retirement_and_late_ancestor_groups() {
+    let host = AtelierKernel::new_in_memory().unwrap();
+    host.logger().set_console_enabled(false);
+    let caller = host.attach_domain("caller");
+    let [a, b, c, d] = ["first", "second", "third", "last"].map(|name| {
+        let worker = host.attach_domain(name);
+        crate::receipt_fixture::registered(
+            &worker,
+            &worker.register_handlers(&[fixture::handler("run", &["Run"])]),
+        );
+        worker
+    });
+    let live = host.logger().subscribe();
+    let chain = || {
+        let first = start(&host, &caller, &a, json!({"root":true}));
+        let second = start(&host, &a, &b, json!({"message_id":first}));
+        let third = start(&host, &b, &c, json!({"message_id":second}));
+        let last = start(&host, &c, &d, json!({"message_id":third}));
+        [first, second, third, last]
+    };
+    let silent = chain();
+    for (worker, id) in [&a, &b, &c, &d].into_iter().zip(&silent) {
+        finish(&host, worker, id);
+    }
+    let receipts = crate::receipt_fixture::through_terminal(&caller, Some(&silent[0]));
+    let stages: Vec<_> = receipts
         .into_iter()
-        .find_map(|frame| match frame {
-            KernelToDomainFrame::Receipt(receipt) => Some(receipt),
+        .filter_map(|f| match f {
+            KernelToDomainFrame::Receipt(r) if r.message_id == silent[0] => Some(r.status),
             _ => None,
         })
-        .unwrap();
-    assert_eq!(rejected.status, ContractStatus::ContractInvalid);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while kernel
-        .logger()
-        .query_logs_page(&LogQuery {
-            message_id: Some(&rejected.message_id),
-            ..LogQuery::default()
-        })
-        .unwrap()
-        .logs
-        .is_empty()
-    {
-        assert!(Instant::now() < deadline, "rejection was not imported");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let query = |id: &str, relation: &str| -> Value {
-        let query_id = client.send_one(
-            vec!["kernel.logger".into()],
-            "QueryLogs",
-            json!({"message_id":id,"relation":relation}),
+        .collect();
+    assert_eq!(
+        stages,
+        [
+            ContractStatus::Sent,
+            ContractStatus::Received,
+            ContractStatus::Started,
+            ContractStatus::Completed
+        ]
+    );
+    assert!(live.try_iter().all(|r| r.causal.is_none()));
+    let [first, second, third, last] = chain();
+    let output = |worker, id, text| {
+        frame(
+            &host,
+            worker,
+            id,
             json!({}),
-        );
-        crate::receipt_fixture::through_terminal(&client, Some(&query_id))
-            .into_iter()
-            .find_map(|frame| match frame {
-                KernelToDomainFrame::Receipt(receipt)
-                    if receipt.message_id == query_id
-                        && receipt.status == ContractStatus::Completed =>
-                {
-                    receipt.data
-                }
-                _ => None,
-            })
-            .unwrap()
+            json!({"level":"warn","message":text,"component":"test","phase":"start"}),
+        )
     };
-    let known = query(&rejected.message_id, "subtree");
-    assert_eq!(known["anchor_missing"], false);
-    assert_eq!(known["evidence_incomplete"], false);
-    let node = &known["nodes"][0];
-    assert_eq!(node["message_id"], rejected.message_id);
-    assert_eq!(node["event"], "submission_rejected");
-    assert_eq!(node["status"], "contract_invalid");
-    assert_eq!(node["cause"], "invalid_json_frame");
-    assert!(node["source_message_id"].is_null() && node["lifecycle"].is_null());
-
-    for relation in ["parent", "ancestors", "children"] {
-        let related = query(&rejected.message_id, relation);
-        assert_eq!(related["anchor_missing"], false);
-        assert_eq!(related["nodes"], json!([]));
+    output(&a, &first, "root");
+    finish(&host, &a, &first);
+    finish(&host, &c, &third);
+    let original = "  原文 🧵\nline two  ";
+    output(&d, &last, original);
+    output(&d, &last, original);
+    output(&b, &second, "late");
+    finish(&host, &b, &second);
+    output(&d, &last, "after");
+    finish(&host, &d, &last);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let page = loop {
+        let page = query(&caller, json!({"message_id":last}));
+        if page["total"] == 3 {
+            break page;
+        }
+        assert!(Instant::now() < deadline, "{page}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    for id in silent.iter().chain([&third]) {
+        assert_eq!(query(&caller, json!({"message_id":id}))["total"], 0);
     }
-    let missing = query("not-observed", "subtree");
-    assert_eq!(missing["anchor_missing"], true);
-    assert_eq!(missing["nodes"][0]["missing"], true);
-    assert_eq!(missing["nodes"][0]["evidence_incomplete"], true);
+    let root = query(&caller, json!({"message_id":first}));
+    let late = query(&caller, json!({"message_id":second}));
+    assert_eq!(root["total"], 1);
+    assert_eq!(late["total"], 1);
+    let root_group = &root["logs"][0]["causal"]["group_id"];
+    let late_group = &late["logs"][0]["causal"]["group_id"];
+    assert!(root_group.is_string());
+    assert!(late_group.is_string());
+    let logs = page["logs"].as_array().unwrap();
+    for row in &logs[1..] {
+        assert_eq!(row["message"], original);
+        assert_eq!(row["component"], "test");
+        assert_eq!(row["phase"], "start");
+        assert_eq!(row["level"], "WARN");
+        assert_eq!(row["causal"]["source_message_id"], third);
+        assert_eq!(row["causal"]["parent_period_id"], first);
+        assert_eq!(&row["causal"]["parent_group_id"], root_group);
+    }
+    assert_eq!(logs[0]["causal"]["parent_period_id"], second);
+    assert_eq!(logs[0]["causal"]["source_message_id"], third);
+    assert_eq!(&logs[0]["causal"]["parent_group_id"], late_group);
+    assert_eq!(logs[1]["causal"]["group_id"], logs[2]["causal"]["group_id"]);
+    assert_ne!(logs[0]["causal"]["group_id"], logs[1]["causal"]["group_id"]);
+    let live_child: Vec<_> = live
+        .try_iter()
+        .filter_map(|record| record.causal)
+        .filter(|fact| fact["message_id"] == last)
+        .collect();
+    let historical_child: Vec<_> = logs.iter().rev().map(|row| row["causal"].clone()).collect();
+    assert_eq!(live_child, historical_child);
+}
+
+#[test]
+fn rejection_keeps_its_receipt_without_creating_a_log() {
+    let host = AtelierKernel::new_in_memory().unwrap();
+    let client = host.attach_domain("rejection_test");
+    let targets = vec!["unregistered.run".into()];
+    let seq = client.next_seq();
+    let accepted = client.send_one(targets.clone(), "Durable", json!({}), json!({}));
+    crate::receipt_fixture::through_terminal(&client, Some(&accepted));
+    let stale = client.send_one_with_seq(seq, targets, "Durable", json!({}), json!({}));
+    let rejected = crate::receipt_fixture::terminal(&client, Some(&stale));
+    assert_eq!(rejected.status, ContractStatus::ContractInvalid);
+    assert_eq!(
+        query(&client, json!({"message_id":stale}))["logs"],
+        json!([])
+    );
 }

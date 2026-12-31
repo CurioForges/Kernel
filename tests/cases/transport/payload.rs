@@ -3,7 +3,7 @@ use crate::core::packet::{Packet, Payload, inbound};
 use crate::{
     AtelierKernel, ContractStatus as Status, DomainPipeClient, KernelToDomainFrame as Frame,
 };
-use atelier_sdk::wire;
+use atelier_client::wire;
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
@@ -139,7 +139,7 @@ fn exercise(size: usize, kind: &str, n: usize, stream: bool) {
     let targets = &["worker.left", "worker.right"][..n];
     let request = |seq| {
         json!({"frame_type":"send","seq":seq,"message_type":kind,"targets":targets,
-        "context":{"root":true},"accepts_stream":stream})
+        "context":{"root":true},"accepts_stream":stream,"delivery":kind.to_ascii_lowercase()})
     };
     let value = format!(" \"{}\\u96ea\" \n", "x".repeat(size));
     let payload = format!("{{ \"data\":{value}, \"params\": {{\"n\":1e0}} }}");
@@ -241,7 +241,7 @@ fn exercise(size: usize, kind: &str, n: usize, stream: bool) {
 fn shared_payload() {
     exercise(256, "Volatile", 2, false);
     exercise(256, "Durable", 1, true);
-    exercise(3 << 20, "Ephemeral", 1, true);
+    exercise(3 << 20, "Volatile", 1, true);
     exercise(3 << 20, "Durable", 2, false);
 }
 
@@ -281,11 +281,18 @@ fn recovery_rejects_mismatched_pending_rows_before_cleanup() {
         None,
     )
     .unwrap();
+    let missing_payload = format!("[{}]", packet.envelope);
+    let unexpected_payload = format!("[{},\nnull]", wrong_type.envelope);
+    for row in [&missing_payload, &unexpected_payload] {
+        assert!(Packet::restore(row).is_err());
+        assert!(Packet::recovery_frame(row).is_err());
+    }
     let db = rusqlite::Connection::open(&path).unwrap();
     for (priority, id, frame) in [
         (0, "child", packet.stored()),
         (1, "other", packet.stored()),
         (1, "child", wrong_type.stored()),
+        (1, "child", missing_payload),
         (
             1,
             "child",

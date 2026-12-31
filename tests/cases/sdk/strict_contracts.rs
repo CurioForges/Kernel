@@ -80,7 +80,7 @@ def terminal_encoding(msg):
 
 async def sized_response(msg):
     if msg.data.get("disconnect"):
-        domain._write_pipe.close()
+        domain.shutdown()
         await asyncio.sleep(60)
     failure = msg.data.get("failure", False)
     size = msg.data["wire_bytes"]
@@ -288,7 +288,8 @@ async function discover(msg) {
 }
 function terminalEncoding(msg) {
     const { kind, failure } = msg.data;
-    if (kind === "exit") process.exit(17);
+    // A crash interrupts the active FFI call without running JS shutdown hooks.
+    if (kind === "exit") process.kill(process.pid, "SIGKILL");
     if (kind === "legal") {
         throw new DomainExecutionFailed({ code: "expected", details: [null, false, 4] });
     }
@@ -412,7 +413,7 @@ async function streamBridge(msg) {
 async function sessionWork(msg) {
     if (msg.session.opening) sessionResources.add(msg.session.session_id);
     if (!sessionResources.has(msg.session.session_id)) throw new DomainExecutionFailed({ error: "fixture_resource_missing" });
-    if (msg.data?.exit) process.exit(17);
+    if (msg.data?.exit) process.kill(process.pid, "SIGKILL");
     if (msg.message_type === "SessionValues") {
         try {
             for (const value of [7, 9]) await domain.emitStream(msg.message_id, value);
@@ -552,9 +553,9 @@ fn spec(sdk: Sdk, dir: &Path, tag: &str, handlers: Value, gate_start: bool) -> D
         json!({"handlers": handlers, "gate_start": gate_start}).to_string(),
     )
     .unwrap();
-    let sdk_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk");
+    let sdk_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ffi");
     let executable = sdk_path
-        .join("rust/target/debug/examples")
+        .join("../../target/debug/examples")
         .join(if cfg!(windows) {
             "domain.exe"
         } else {
@@ -635,7 +636,7 @@ fn relay_wire_fixture() -> bool {
     fn relay(input: impl Read, mut output: impl Write, file: PathBuf) -> std::io::Result<()> {
         let mut trace = std::fs::File::create(file)?;
         let mut reader = input;
-        while let Some(parts) = atelier_sdk::wire::read(&mut reader)? {
+        while let Some(parts) = atelier_client::wire::read(&mut reader)? {
             parts.write(&mut trace)?;
             parts.write(&mut output)?;
         }
@@ -659,7 +660,7 @@ fn assert_business_wire(dir: &Path, expected: &[(&str, Option<&str>, bool)]) {
     let read = |name| {
         let mut file = std::fs::File::open(dir.join(name)).unwrap();
         let mut frames = Vec::new();
-        while let Some(parts) = atelier_sdk::wire::read(&mut file).unwrap() {
+        while let Some(parts) = atelier_client::wire::read(&mut file).unwrap() {
             frames.push(parts.decode().unwrap());
         }
         frames
@@ -899,7 +900,7 @@ fn a_session_bound_to_an_application_route_keeps_its_actual_receipt_owner() {
 #[test]
 fn native_sessions_require_both_subscriptions_and_cancel_only_the_closed_session() {
     use atelier_kernel::core::protocol::{SessionOperation};
-    use atelier_kernel::{DeliveryPolicy, DomainToKernelFrame, OutboundMessage};
+    use atelier_kernel::{DomainToKernelFrame, OutboundMessage};
 
     let root = tempfile::tempdir().unwrap();
     let db_path = root.path().join("kernel.db");
@@ -925,7 +926,7 @@ fn native_sessions_require_both_subscriptions_and_cancel_only_the_closed_session
                     session: Some(operation),
                     accepts_stream: false,
                     seq, targets: vec!["worker.work".into()],
-                    message_type: "Work".into(), delivery: Some(DeliveryPolicy::Volatile),
+                    message_type: "Work".into(), delivery: Some(atelier_kernel::MessageDelivery::Volatile),
                     params: json!({}), data: json!({}),
             }),
         ).unwrap().remove(0)
@@ -1038,7 +1039,7 @@ fn native_sessions_require_both_subscriptions_and_cancel_only_the_closed_session
                     session: None,
                     accepts_stream: false,
                     seq, targets: vec![target.into()], message_type: kind.into(),
-                    delivery: Some(DeliveryPolicy::Volatile), params, data: json!({}),
+                    delivery: Some(atelier_kernel::MessageDelivery::Volatile), params, data: json!({}),
                 }),
             ).unwrap();
             loop {
@@ -1281,7 +1282,7 @@ fn stream_increments_are_consumed_before_the_durable_terminal_receipt() {
     route_frame(&caller, DomainToKernelFrame::StreamCredit(position));
     assert!(producer.drain_frames().is_empty());
 
-    let (seq, queued) = open(Some(atelier_kernel::DeliveryPolicy::Volatile));
+    let (seq, queued) = open(Some(atelier_kernel::MessageDelivery::Volatile));
     route_frame(&caller, DomainToKernelFrame::CancelInvocation { seq });
     let cancelled = receipt(&caller, &queued, None);
     assert_eq!(cancelled.status, Status::ExecutionFailed);
@@ -2586,7 +2587,7 @@ fn sdk_payload_matrix() {
         let db = dir.path().join("matrix.db");
         let k = AtelierKernel::open_with_db_and_root(&db, dir.path().join("files")).unwrap();
         k.logger().set_console_enabled(false);
-        let messages: Vec<_> = ["Durable", "Volatile", "Ephemeral"].into_iter().map(|kind| json!({
+        let messages: Vec<_> = ["Durable", "Volatile"].into_iter().map(|kind| json!({
             "message_type":kind, "params_schema": {"type":"object"},
             "data_schema": {"type":"object"}, "result_schema": {"type":"object"},
             "example":{"params":{}, "data":{}, "result":{}}
@@ -2597,7 +2598,7 @@ fn sdk_payload_matrix() {
         let target = k.spawn_process_domain(spec(sdk, dir.path(), "matrix", json!(handlers), false)).unwrap();
         let mut driver = DomainProcessSpec::new("source", if cfg!(windows) {"python"} else {"python3"},
             vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases/sdk/fixtures/payload_probe.py").to_string_lossy().into_owned()]);
-        driver.env.insert("PYTHONPATH".into(), Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python").to_string_lossy().into_owned());
+        driver.env.insert("PYTHONPATH".into(), Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ffi/python").to_string_lossy().into_owned());
         driver.auto_restart = false;
         let source = k.spawn_process_domain(driver).unwrap();
         wait(|| ["source.probe","fixture.scalar","fixture.collision"].iter()
@@ -2605,11 +2606,10 @@ fn sdk_payload_matrix() {
         let client = k.attach_domain("client");
         let sql = rusqlite::Connection::open(&db).unwrap();
         if matches!(sdk, Sdk::Python | Sdk::Node) {
-            let failed = call(&client, "fixture.scalar", "Durable",
-                json!({"__atelier_file__":{"virtual_path":"vfs://missing-file.bin"}}));
-            assert_eq!(failed.status, Status::ExecutionFailed);
-            let details = failed.data.unwrap();
-            assert_eq!(details["cause"]["error"], "object_not_found", "{sdk:?} {details}");
+            let payload=json!({"__atelier_file__":{"virtual_path":"vfs://missing-file.bin"}});
+            let echoed=call(&client,"fixture.scalar","Durable",payload.clone());
+            assert_eq!(echoed.status,Status::Completed);
+            assert_eq!(echoed.data,Some(payload));
         } else {
             let failed = call(&client, "fixture.convert", "Durable", json!({}));
             assert_eq!(failed.status, Status::ExecutionFailed);
@@ -2619,7 +2619,7 @@ fn sdk_payload_matrix() {
         }
         let mut cases = vec![(65536, "Volatile", 2, 1), (17*mib, "Durable", 1, 1)];
         if full {
-            cases.extend([(32*mib, "Volatile", 1, 1), (64*mib, "Ephemeral", 1, 1),
+            cases.extend([(32*mib, "Volatile", 1, 1), (64*mib, "Volatile", 1, 1),
                 (96*mib, "Durable", 1, 1), (17*mib, "Durable", 2, 1)]);
             cases.extend([(17*mib, "Durable", 1, 2); 3]);
         }
@@ -2635,9 +2635,8 @@ fn sdk_payload_matrix() {
             assert_eq!(result.as_array().unwrap().len(), concurrent);
             for group in result.as_array().unwrap() {
                 for id in group["ids"].as_array().unwrap() {
-                    let rows: i64 = sql.query_row("SELECT count(*) FROM audit WHERE message_id=? AND status='completed'",
-                        [id.as_str().unwrap()], |r| r.get(0)).unwrap();
-                    assert_eq!(rows, i64::from(kind == "Durable"));
+                    let persisted = k.ledger().get_persisted_record(id.as_str().unwrap()).map(|record| record.status);
+                    assert_eq!(persisted, (kind == "Durable").then_some(Status::Completed));
                 }
             }
             let pending: i64 = sql.query_row("SELECT (SELECT count(*) FROM messages)+(SELECT count(*) FROM kernel_outbox)", [], |r|r.get(0)).unwrap();

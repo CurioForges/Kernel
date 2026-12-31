@@ -228,9 +228,7 @@ pub const MSG_STORAGE_OBJECT_DELETE: &str = "StorageObjectDelete";
 pub const MSG_STORAGE_OBJECT_LIST: &str = "StorageObjectList";
 
 /// Built-in domain message delivery persistence / QoS types.
-pub const MSG_DELIVERY_DURABLE: &str = "Durable";
-pub const MSG_DELIVERY_VOLATILE: &str = "Volatile";
-pub const MSG_DELIVERY_EPHEMERAL: &str = "Ephemeral";
+pub use atelier_client::MessageDelivery;
 
 /// Metadata descriptor for a registered domain handler (`<domain>.<handler>`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,7 +247,7 @@ pub struct HandlerDescriptor {
     pub status: DomainStatus,
 }
 
-/// Delivery persistence policy resolved from `message_type` for domain messages.
+/// Kernel ledger and outbox policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum DeliveryPolicy {
@@ -279,8 +277,12 @@ impl DeliveryPolicy {
         }
     }
 
-    /// Resolves the delivery persistence policy from `target` and `message_type`.
+    /// Resolves the kernel policy for a request with the default business intent.
     pub fn resolve(target: &str, message_type: &str) -> Self {
+        Self::for_request(target, message_type, MessageDelivery::default())
+    }
+
+    pub(crate) fn for_request(target: &str, message_type: &str, delivery: MessageDelivery) -> Self {
         if Self::is_infrastructure_query(target, message_type) {
             return Self::Ephemeral;
         }
@@ -294,18 +296,12 @@ impl DeliveryPolicy {
         if target == KERNEL_TELEMETRY_TARGET {
             return Self::Ephemeral;
         }
-        Self::from_message_type(message_type)
-    }
-
-    /// Maps a `message_type` string to its `DeliveryPolicy`.
-    /// Defaults custom business message types to `Durable` for backwards compatibility.
-    pub fn from_message_type(message_type: &str) -> Self {
-        if message_type.eq_ignore_ascii_case(MSG_DELIVERY_VOLATILE) {
-            Self::Volatile
-        } else if message_type.eq_ignore_ascii_case(MSG_DELIVERY_EPHEMERAL) {
-            Self::Ephemeral
-        } else {
-            Self::Durable
+        if matches!(target, KERNEL_RUNTIME_TARGET | KERNEL_OBSERVER_TARGET | KERNEL_EVENTS_TARGET | KERNEL_SUPERVISOR_TARGET) {
+            return Self::Durable;
+        }
+        match delivery {
+            MessageDelivery::Durable => Self::Durable,
+            MessageDelivery::Volatile => Self::Volatile,
         }
     }
 }
@@ -328,6 +324,9 @@ pub enum DomainStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContractStatus {
+    /// Ledger-only state before any target has accepted a staged message.
+    #[doc(hidden)]
+    AwaitingTarget,
     // --- Standard 4-Stage Lifecycle Receipts ---
     /// Stage 1: The target outbox accepted the message (or the kernel accepted it for direct handling).
     /// This does not require a physical pipe write. See Constitution C3.
@@ -354,6 +353,7 @@ impl ContractStatus {
     /// Monotonic stage rank used by the kernel ledger to reject duplicate or out-of-order regressions.
     pub fn stage_rank(self) -> u8 {
         match self {
+            ContractStatus::AwaitingTarget => 0,
             ContractStatus::Sent => 1,
             ContractStatus::Received => 2,
             ContractStatus::Started => 3,
@@ -511,9 +511,9 @@ pub struct OutboundMessage {
     pub targets: Vec<String>,
     /// Message type (business message type or kernel storage CRUD type).
     pub message_type: String,
-    /// Delivery policy declared by the SDK (business domains do not set this).
+    /// Business delivery intent. Kernel infrastructure selects its own policy.
     #[serde(default)]
-    pub delivery: Option<DeliveryPolicy>,
+    pub delivery: Option<MessageDelivery>,
     /// Upper-layer contract parameter list (JSON Object).
     #[serde(default = "default_empty_object")]
     pub params: Value,

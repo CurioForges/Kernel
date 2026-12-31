@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 
-use ruff_python_ast::token::TokenKind;
 use ruff_python_ast::visitor::source_order::{SourceOrderVisitor, walk_expr, walk_stmt};
 use ruff_python_ast::{
     Comprehension, ExceptHandler, Expr, ExprCall, ExprContext, Parameters, Pattern, Stmt,
@@ -212,7 +211,7 @@ impl<'ast> Check<'_, '_, 'ast> {
         if let Some(id) = name(expr) {
             return match self.binding(id) {
                 Some(Binding::Member(module, member)) => Some((module, member)),
-                None if matches!(id, "open" | "__import__") => Some(("builtins", id)),
+                None if id == "__import__" => Some(("builtins", id)),
                 _ => None,
             };
         }
@@ -250,19 +249,6 @@ impl<'ast> Check<'_, '_, 'ast> {
         }
     }
 
-    fn path_argument(&mut self, call: &ExprCall, arg: Option<&Expr>, operation: &str) {
-        if let Some(arg) = arg {
-            if let Some(path) = text(arg) {
-                self.source.file_operation(
-                    call.start().into(),
-                    arg.start().into(),
-                    operation,
-                    path,
-                );
-            }
-        }
-    }
-
     fn call(&mut self, call: &'ast ExprCall) {
         let args = &call.arguments;
         match self.qualified(&call.func) {
@@ -280,16 +266,6 @@ impl<'ast> Check<'_, '_, 'ast> {
                     self.ipc_argument(key);
                 }
             }
-            Some(("os", method @ ("open" | "unlink" | "remove"))) => {
-                self.path_argument(call, args.find_argument_value("path", 0), method);
-            }
-            Some(("os", method @ ("rename" | "replace"))) => {
-                self.path_argument(call, args.find_argument_value("src", 0), method);
-                self.path_argument(call, args.find_argument_value("dst", 1), method);
-            }
-            Some(("builtins" | "io", "open")) => {
-                self.path_argument(call, args.find_argument_value("file", 0), "open");
-            }
             _ => {}
         }
         let Some((base, method)) = attribute(&call.func) else {
@@ -299,13 +275,6 @@ impl<'ast> Check<'_, '_, 'ast> {
             "get" | "pop" | "setdefault" if self.os_environ(base) => {
                 if let Some(key) = args.find_argument_value("key", 0) {
                     self.ipc_argument(key);
-                }
-            }
-            "open" | "read_text" | "write_text" | "read_bytes" | "write_bytes" => {
-                if let Some(path) = base.as_call_expr() {
-                    if self.qualified(&path.func) == Some(("pathlib", "Path")) {
-                        self.path_argument(call, path.arguments.args.first(), method);
-                    }
                 }
             }
             _ => {}
@@ -441,13 +410,6 @@ pub(super) fn scan(source: &mut SourceCheck<'_>, depth: usize) {
             return;
         }
     };
-    for token in parsed
-        .tokens()
-        .iter()
-        .filter(|token| token.kind() == TokenKind::Comment)
-    {
-        source.native_comment(token.start().into(), token.end().into());
-    }
     let mut check = Check {
         source,
         depth,

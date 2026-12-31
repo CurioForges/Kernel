@@ -23,6 +23,8 @@ use crate::{
 #[derive(Deserialize)]
 struct Envelope {
     message_type: String,
+    #[serde(default)]
+    delivery: Option<crate::MessageDelivery>,
     #[serde(default = "empty_object")]
     params: Value,
     #[serde(default = "empty_object")]
@@ -41,6 +43,7 @@ fn outbound(
 ) -> serde_json::Result<OutboundMessage> {
     let Envelope {
         message_type,
+        delivery,
         params,
         data,
     } = if envelope {
@@ -48,6 +51,7 @@ fn outbound(
     } else {
         Envelope {
             message_type: handler.to_owned(),
+            delivery: None,
             params: empty_object(),
             data: serde_json::from_slice(body)?,
         }
@@ -58,7 +62,7 @@ fn outbound(
         accepts_stream: false,
         seq: 0,
         targets: vec![target],
-        delivery: None,
+        delivery,
         message_type,
         params,
         data,
@@ -242,16 +246,16 @@ impl Drop for InvocationHost {
 }
 
 fn read_frame<T: serde::de::DeserializeOwned>(stream: &mut impl Read) -> io::Result<T> {
-    let parts = atelier_sdk::wire::read(stream)?.ok_or(io::ErrorKind::UnexpectedEof)?;
+    let parts = atelier_client::wire::read(stream)?.ok_or(io::ErrorKind::UnexpectedEof)?;
     Ok(serde_json::from_value(parts.decode()?)?)
 }
 
 fn write_frame<T: serde::Serialize>(stream: &mut impl Write, frame: &T) -> io::Result<()> {
-    atelier_sdk::wire::Parts::encode(serde_json::to_value(frame)?)?.write(stream)
+    atelier_client::wire::Parts::encode(serde_json::to_value(frame)?)?.write(stream)
 }
 
 fn serve_ipc(invocation: &Invocation, mut stream: EndpointStream) -> io::Result<()> {
-    let parts = atelier_sdk::wire::read(&mut stream)?.ok_or(io::ErrorKind::UnexpectedEof)?;
+    let parts = atelier_client::wire::read(&mut stream)?.ok_or(io::ErrorKind::UnexpectedEof)?;
     let (DomainToKernelFrame::Send(message), payload) = inbound(parts)? else {
         return Err(io::ErrorKind::InvalidData.into());
     };

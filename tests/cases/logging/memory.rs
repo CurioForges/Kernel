@@ -1,96 +1,91 @@
 use super::*;
-use crate::services::storage::DomainStorageEngine;
-use crate::{AtelierKernel, ContractStatus, KernelLedger, KernelToDomainFrame, ObjectHub};
+use crate::services::logs::causal::Period;
 use serde_json::json;
 
-#[test]
-fn logger_memory_pressure_and_journal_fault_leave_business_running() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("logger.db");
-    let logger = Arc::new(KernelLogHub::new(Some(&path)).unwrap());
-    let headroom = Arc::new(AtomicUsize::new(0));
-    let simulated = Arc::clone(&headroom);
-    logger.start_causal_worker_with_probe(move || Some(simulated.load(Ordering::Relaxed)));
-    let host = AtelierKernel::from_components(
-        Arc::new(KernelLedger::open_with_db(None).unwrap()),
-        Arc::new(DomainStorageEngine::new_in_memory().unwrap()),
-        Arc::clone(&logger),
-        Arc::new(Mutex::new(ObjectHub::new(root.path().join("objects")))),
-        root.path().to_owned(),
-        None,
-    ).unwrap();
-    let caller = host.attach_domain("logger_memory_probe");
-    let submit = |record_id: &str| {
-        let id = caller.send_one(
-            vec!["kernel.storage".into()],
-            "StorageInsert",
-            json!({"record_id": record_id, "category": "probe"}),
-            json!({"value": 18}),
-        );
-        assert!(crate::receipt_fixture::through_terminal(&caller, Some(&id)).into_iter().any(|frame| matches!(frame,
-            KernelToDomainFrame::Receipt(receipt) if receipt.message_id == id && receipt.status == ContractStatus::Completed
-        )));
-        id
-    };
-    let observations = |id: &str| {
-        logger
-            .query_logs_page(&LogQuery {
-                message_id: Some(id),
-                ..LogQuery::default()
-            })
-            .unwrap()
-            .logs
-    };
-
-    let limited = submit("complete_under_simulated_pressure");
-    assert!(logger.missed() > 0);
-    assert!(observations(&limited).is_empty());
-
-    headroom.store(1024 * 1024, Ordering::Relaxed);
-    let deadline = Instant::now() + Duration::from_secs(6);
-    while logger.memory_limit.load(Ordering::Acquire) <= 1 {
-        assert!(
-            Instant::now() < deadline,
-            "the worker did not refresh the sampled headroom"
-        );
-        thread::sleep(Duration::from_millis(10));
+fn log(period: &Period) -> LogRecord {
+    LogRecord {
+        causal: Some(
+            json!({"event":"log","kernel_instance":"test","message_id":period.id,"period_id":period.id,"attribution":"verified"}),
+        ),
+        ..Default::default()
     }
-    logger.flush(Duration::from_secs(6)).unwrap();
-    let simulated_misses = logger.missed();
-    let accepted = submit("complete_after_resource_recovery");
-    logger.flush(Duration::from_secs(6)).unwrap();
-    assert!(!observations(&accepted).is_empty());
-    assert_eq!(logger.missed(), simulated_misses);
+}
 
-    let spool = Connection::open(root.path().join("logger.db.log-spool.sqlite")).unwrap();
-    spool.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let (done, wait) = mpsc::channel();
-    thread::scope(|scope| {
-        scope.spawn(|| {
-            let _ = done.send(submit("complete_under_journal_lock"));
-        });
-        let result = wait.recv_timeout(Duration::from_secs(4));
-        assert!(
-            result.is_ok(),
-            "business waited for a locked Logger journal"
+#[test]
+fn filtered_and_failed_outputs_cannot_become_parents() {
+    let root = tempfile::tempdir().unwrap();
+    let logger = KernelLogHub::new(Some(&root.path().join("logger.db"))).unwrap();
+    logger.set_console_enabled(false);
+    let parent = Period::new("a".into(), None);
+    let child = Period::new("b".into(), Some(parent.clone()));
+    for ephemeral in [false, true] {
+        logger.reinject_scoped(
+            LogRecord {
+                ephemeral,
+                console_only: !ephemeral,
+                ..log(&parent)
+            },
+            None,
+            Some(&parent),
         );
-        let blocked = result.unwrap();
-        let deadline = Instant::now() + Duration::from_secs(9);
-        while logger.missed() == simulated_misses {
-            assert!(
-                Instant::now() < deadline,
-                "the real journal write fault was not diagnosed"
-            );
-            thread::sleep(Duration::from_millis(10));
+    }
+    let spool = Connection::open(root.path().join("logger.db.log-spool.sqlite")).unwrap();
+    spool.execute_batch("CREATE TRIGGER fail BEFORE INSERT ON pending_logs BEGIN SELECT RAISE(FAIL,'fault'); END;").unwrap();
+    logger.reinject_scoped(log(&parent), None, Some(&parent));
+    assert_eq!(logger.missed(), 1);
+    assert!(logger.persistence_error().is_some());
+    spool.execute_batch("DROP TRIGGER fail").unwrap();
+    let live = logger.subscribe();
+    logger.reinject_scoped(log(&child), None, Some(&child));
+    assert!(live.recv().unwrap().causal.unwrap()["parent_period_id"].is_null());
+    logger.reinject_scoped(log(&parent), None, Some(&parent));
+    logger.reinject_scoped(log(&child), None, Some(&child));
+    assert_eq!(
+        live.try_iter().last().unwrap().causal.unwrap()["parent_period_id"],
+        "a"
+    );
+}
+
+#[test]
+fn concurrent_outputs_follow_the_journal_and_release_the_last_ancestor() {
+    let logger = KernelLogHub::new(None).unwrap();
+    logger.set_console_enabled(false);
+    let parent = Period::new("a".into(), None);
+    let weak = Arc::downgrade(&parent);
+    let child = Period::new("b".into(), Some(parent.clone()));
+    let start = std::sync::Barrier::new(16);
+    thread::scope(|scope| {
+        for index in 0..16 {
+            let period = if index % 3 == 0 { &parent } else { &child };
+            let (logger, start) = (&logger, &start);
+            scope.spawn(move || {
+                start.wait();
+                logger.reinject_scoped(log(period), None, Some(period));
+            });
         }
-        assert!(logger.persistence_error().is_some());
-        assert!(observations(&blocked).is_empty());
     });
-    spool.execute_batch("ROLLBACK").unwrap();
-    let recovered = submit("complete_after_journal_recovery");
-    logger.flush(Duration::from_secs(6)).unwrap();
-    assert!(!observations(&recovered).is_empty());
-    assert!(logger.persistence_error().is_none());
-    assert!(!observations(&accepted).is_empty());
-    assert!(observations(&limited).is_empty());
+    logger.flush(Duration::from_secs(10)).unwrap();
+    let logs = logger.query_logs(20, None, None, None, None, None).unwrap();
+    assert_eq!(logs.len(), 16);
+    let mut previous = 0;
+    let mut seen = false;
+    for row in logs.iter().rev() {
+        let meta = row.causal.as_ref().unwrap();
+        let sequence = meta["sequence"].as_u64().unwrap();
+        assert!(sequence > previous);
+        previous = sequence;
+        if meta["message_id"] == "a" {
+            seen = true;
+        } else {
+            assert_eq!(meta["parent_period_id"].as_str(), seen.then_some("a"));
+        }
+    }
+    drop(parent);
+    let mut tail = child;
+    for i in 0..50000 {
+        tail = Period::new(i.to_string(), Some(tail));
+    }
+    assert!(weak.upgrade().is_some());
+    drop(tail);
+    assert!(weak.upgrade().is_none());
 }

@@ -1,7 +1,7 @@
 name: Kernel release
 
 # 仅从 master 手动发版：
-# 1. prepare：从已合并的版本提交打包 SDK，创建 Tag 和草稿 Release
+# 1. prepare：从已合并的版本提交创建 Tag 和草稿 Release
 # 2. build-runtime：编译 Gitea 支持的运行时，上传产物到草稿
 # 3. publish：核对产物清单并公开 Release
 # 4. notify-domains：按 topic 通知域仓库重建
@@ -36,26 +36,6 @@ jobs:
       GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
       GITEA_URL: ${{ github.server_url }}
     steps:
-      - name: Make Node.js and npm available on the runner
-        shell: bash
-        run: |
-          set -euo pipefail
-          if command -v node >/dev/null && command -v npm >/dev/null; then
-            exit 0
-          fi
-          version=22.23.5
-          distribution="node-v${version}-linux-x64"
-          archive="${distribution}.tar.gz"
-          node_dir=$(mktemp -d)
-          curl --fail --silent --show-error --location --retry 3 \
-            "https://nodejs.org/dist/v${version}/${archive}" -o "${node_dir}/${archive}"
-          printf '%s  %s\n' \
-            c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1 \
-            "${node_dir}/${archive}" | sha256sum --check
-          tar -xzf "${node_dir}/${archive}" -C "$node_dir"
-          rm -- "${node_dir}/${archive}"
-          printf '%s\n' "${node_dir}/${distribution}/bin" >> "$GITHUB_PATH"
-
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -98,7 +78,7 @@ jobs:
           subject = git("log", "-1", "--pretty=%s", notes_head)
           body = git("log", "-1", "--pretty=%b", notes_head)
           changes = git("log", "--pretty=- %s (%h)", f"{latest}..{notes_head}") if tags else ""
-          platform_note = "The macOS ARM64 runtime is built and published by GitHub Actions. Get it from the matching GitHub Release: https://github.com/CurioForges/Kernel/releases/tag/" + tag
+          platform_note = "Formal release targets: Windows x86_64 and Linux x86_64. Linux ARM64 is supplemental, not a release requirement."
           notes = "\n".join([subject, "", body, "", platform_note, "", f"### Changes since {latest}", changes]).strip()
           with open("release-notes.md", "w", encoding="utf-8") as f:
               f.write(notes + "\n")
@@ -121,25 +101,7 @@ jobs:
           cp ci/kernel_release.py "$RUNNER_TEMP/kernel_release.py"
           git checkout --detach "$COMMIT_SHA"
 
-      - name: Package three-language SDKs
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p dist/sdk
-          python3 sdk/python/build_wheel.py dist/sdk
-          (cd sdk/nodejs && npm pack --pack-destination ../../dist/sdk)
-          cargo package --manifest-path sdk/rust/Cargo.toml --allow-dirty
-          cp "sdk/rust/target/package/atelier-sdk-${{ steps.ver.outputs.version }}.crate" dist/sdk/
-          python3 - <<'PY'
-          import hashlib, pathlib
-          for p in sorted(pathlib.Path("dist/sdk").iterdir()):
-              if p.suffix in (".whl", ".tgz", ".crate"):
-                  h = hashlib.sha256(p.read_bytes()).hexdigest()
-                  p.with_name(p.name + ".sha256").write_text(f"{h}  {p.name}\n", encoding="ascii")
-                  print(f"  {p.name} ({p.stat().st_size} bytes)")
-          PY
-
-      - name: Create draft and upload SDK assets
+      - name: Create draft
         id: rel
         shell: bash
         env:
@@ -158,10 +120,6 @@ jobs:
         include:
           - runner: linux-x64
             platform: linux-x86_64
-            python_shell: "python3 {0}"
-            ext: tar.gz
-          - runner: linux-arm64
-            platform: linux-aarch64
             python_shell: "python3 {0}"
             ext: tar.gz
           - runner: windows-x64
@@ -242,27 +200,15 @@ jobs:
           rt = pathlib.Path(f"dist/kernel-runtime-{platform}")
           if rt.exists():
               shutil.rmtree(rt)
-          for sub in ["sdk/python", "sdk/nodejs", "sdk/rust"]:
-              (rt / sub).mkdir(parents=True, exist_ok=True)
-
+          rt.mkdir(parents=True)
           shutil.copy2(bin_path, rt / exe)
           for name in ("README.md", "README.zh-CN.md", "SHOWCASE.md", "CONTRIBUTING.md", "SECURITY.md",
                        "CODE_OF_CONDUCT.md", "CHANGELOG.md", "LICENSE", "THIRD_PARTY_NOTICES.md",
                        "THIRD_PARTY_LICENSES.txt"):
               shutil.copy2(name, rt / name)
           shutil.copytree("docs", rt / "docs", dirs_exist_ok=True)
-          for lang in ("python", "nodejs", "rust"):
-              readme = pathlib.Path("sdk") / lang / "README.md"
-              if readme.exists():
-                  shutil.copy2(readme, rt / "sdk" / lang / "README.md")
-
-          # Download already-packaged SDK artifacts from this release so runtime bundle stays self-contained
+          runpy.run_path("ci/github_distribution.py")["stage_client"](rt, platform)
           release = release_api["request"]("GET", f"/releases/{rel_id}")
-          for asset in release["assets"]:
-              name = asset.get("name", "")
-              if name.endswith((".whl", ".tgz", ".crate")):
-                  dl = urllib.request.Request(asset["browser_download_url"], headers={"Authorization": f"token {tok}"})
-                  (rt / "sdk" / name).write_bytes(urllib.request.urlopen(dl, timeout=300).read())
 
           archive_name = f"Atelier-Kernel-runtime-{platform}-{tag}.{ext}"
           archive_path = pathlib.Path("dist") / archive_name
@@ -303,38 +249,6 @@ jobs:
           import runpy, sys
           sys.argv = ['ci/kernel_release.py', 'publish']
           runpy.run_path('ci/kernel_release.py', run_name='__main__')
-
-  sdk-packages:
-    needs: [prepare, publish]
-    runs-on: local
-    timeout-minutes: 5
-    env:
-      GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
-      GITEA_URL: ${{ github.server_url }}
-      TAG: ${{ needs.prepare.outputs.tag }}
-    steps:
-      - name: Queue native SDK package publishing
-        shell: ${{ runner.os == 'Windows' && 'python {0}' || 'python3 {0}' }}
-        run: |
-          import json, os, urllib.request
-
-          base = "https://git.curioforge.top"
-          if os.environ["GITEA_URL"].rstrip("/") != base or os.environ["GITHUB_REPOSITORY"].lower() != "atelier/core-kernel":
-              raise SystemExit("Not the official Kernel release repository")
-          payload = json.dumps({"ref": "master", "inputs": {"release_tag": os.environ["TAG"]}}).encode()
-          req = urllib.request.Request(
-              f"{base}/api/v1/repos/Atelier/core-kernel/actions/workflows/publish-sdk-packages.yml/dispatches",
-              data=payload,
-              headers={"Authorization": "token " + os.environ["GITEA_TOKEN"], "Content-Type": "application/json"},
-              method="POST",
-          )
-          class NoRedirect(urllib.request.HTTPRedirectHandler):
-              def redirect_request(self, *args):
-                  return None
-
-          with urllib.request.build_opener(NoRedirect).open(req, timeout=20) as res:
-              if res.status != 204:
-                  raise SystemExit(f"Unexpected package dispatch status: {res.status}")
 
   notify-domains:
     needs: [prepare, publish]

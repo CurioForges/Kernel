@@ -179,7 +179,7 @@ fn protect_table(conn: &Connection, table: &str) -> Result<(), StorageError> {
     Ok(())
 }
 
-fn protect_host(conn: &Connection) -> Result<(), StorageError> {
+pub(crate) fn protect_host(conn: &Connection) -> Result<(), StorageError> {
     if table_exists(conn, "objects")? {
         // The legacy host always prepares an updated_at migration while opening
         // its object catalog, even for an empty catalog. Reject that host before
@@ -637,6 +637,8 @@ impl DomainStorageEngine {
         }
 
         let (_publication, mut writer) = self.association_write();
+        let now = self.now();
+        self.attach_today(conn, now)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut warnings = Vec::new();
         if affected.values().any(Option::is_none) {
@@ -720,7 +722,7 @@ impl DomainStorageEngine {
                         "the domain table is missing",
                     ));
                 }
-                let data = replica_data(&tx, &mut replicas, &mut lookup_bytes, member).map_err(
+                let data = replica_data(&tx, &mut replicas, &mut lookup_bytes, member, now).map_err(
                     |error| match error {
                         StorageError::AssociationRejected {
                             code: "association_inactive",
@@ -809,7 +811,7 @@ impl DomainStorageEngine {
         }
 
         replicas.retain(|key, _| changed_records.contains(key));
-        write_replicas(&tx, replicas, now_millis(), expansion_bytes)?;
+        write_replicas(&tx, replicas, now, expansion_bytes)?;
         if protected_groups(&tx, domain)?.is_empty() {
             drop_table_protection(&tx, &table)?;
         } else {
@@ -944,6 +946,7 @@ fn replica_data<'a>(
     replicas: &'a mut BTreeMap<(String, String), Value>,
     loaded: &mut usize,
     member: &Member,
+    now: i64,
 ) -> Result<&'a mut Value, StorageError> {
     let key = (
         DomainStorageEngine::table_name(&member.domain)?,
@@ -953,7 +956,11 @@ fn replica_data<'a>(
         std::collections::btree_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
         std::collections::btree_map::Entry::Vacant(entry) => {
             let (table, id) = entry.key();
-            let raw = read_data(tx, table, id)?
+            let physical = lifecycle::record_table(tx, table, id, now)?;
+            let raw = match physical {
+                Some(physical) => read_data(tx, &physical, id)?,
+                None => None,
+            }
                 .ok_or_else(|| rejected("association_inactive", "replica record is missing"))?;
             *loaded = loaded.saturating_add(raw.len());
             if *loaded > MAX_WRITE_BYTES {
@@ -977,8 +984,11 @@ fn write_replicas(
         if bytes > MAX_WRITE_BYTES {
             return Err(limit("expanded association write exceeds byte budget"));
         }
+        let physical = lifecycle::record_table(tx, &table, &id, now)?
+            .ok_or_else(|| rejected("association_inactive", "replica record is missing"))?;
+        let physical = lifecycle::write_table(tx, &table, &id, now, Some(&physical), false)?;
         tx.execute(
-            &format!("UPDATE {table} SET data=?1, updated_at=?2 WHERE record_id=?3"),
+            &format!("UPDATE {physical} SET data=?1, updated_at=?2 WHERE record_id=?3"),
             params![encoded, now, id],
         )?;
         indexes::discover_write(tx, &table, &data, None)?;
@@ -1224,7 +1234,7 @@ pub(super) fn synchronize(
             let data = if m.domain == *source && m.record_id == record_id {
                 &mut *proposed
             } else {
-                replica_data(tx, &mut replicas, &mut loaded_bytes, m)?
+                replica_data(tx, &mut replicas, &mut loaded_bytes, m, now)?
             };
             *with_path_mut(data, &m.path)
                 .ok_or_else(|| rejected("association_inactive", "replica path is missing"))? =

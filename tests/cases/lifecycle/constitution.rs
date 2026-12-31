@@ -131,7 +131,6 @@ loaded = __import__("sqlite3")
     for (rule, lines) in [
         ("M4", &[10, 11, 25][..]),
         ("M5", &[13]),
-        ("C4", &[8, 9, 12, 14, 16, 22, 24]),
     ] {
         for &line in lines {
             location(&stderr, rule, "storage.py", line);
@@ -142,7 +141,7 @@ loaded = __import__("sqlite3")
             .lines()
             .filter(|line| line.starts_with("  - ["))
             .count(),
-        11,
+        4,
         "{stderr}"
     );
 }
@@ -205,7 +204,7 @@ fn nested() {
     variant.write(
         "orders/storage.cjs",
         r#"let disk = require('node:fs');
-disk.readFileSync('report.txt');
+disk.readFileSync('vfs://report.txt');
 const source = require('node:process').env;
 source.ATELIER_IPC_OUT;
 "#,
@@ -218,150 +217,20 @@ fn panel() {
     use crate::dashboard as disk;
     disk::read("archive_card");
 }
-fn report() { let _ = disk::read("report.txt"); }
+fn report() { let _ = disk::read("vfs://report.txt"); }
 "#,
     );
     let output = variant.check("orders");
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    location(&stderr, "C4", "storage.cjs", 2);
     location(&stderr, "M5", "storage.cjs", 4);
-    location(&stderr, "C4", "storage.rs", 7);
+    assert!(!stderr.contains("[C4]"), "{stderr}");
     assert_eq!(
         stderr
             .lines()
             .filter(|line| line.starts_with("  - ["))
             .count(),
-        3,
-        "{stderr}"
-    );
-}
-
-#[test]
-fn source_check_resolves_rust_pattern_bindings_only_where_visible() {
-    let variant = Variant::new();
-    let dashboard = r#"#![allow(dead_code, unused_imports, non_upper_case_globals)]
-use std::fs::remove_file as erase;
-
-type Callback = fn(&str) -> bool;
-fn confirm(card: &str) -> bool { !card.is_empty() }
-
-fn dashboard(callback: Option<Callback>) {
-    let on_click = |erase: fn(&str)| erase("archive-card");
-    let _ = on_click;
-
-    match callback {
-        Some(erase) if erase("guard-card") => { erase("selected-card"); }
-        _ => {}
-    }
-
-    for (erase, name) in callback.into_iter().map(|handler| (handler, "list-card")) {
-        erase(name);
-        erase("list-card");
-    }
-
-    if let Some(erase) = callback && erase("confirm-card") {
-        erase("confirmed-card");
-    }
-    let mut pending = callback;
-    while let Some(erase) = pending.take() && erase("pending-card") {
-        erase("updated-card");
-    }
-
-    {
-        const erase: Callback = confirm;
-        erase("saved-card");
-    }
-    {
-        static erase: Callback = confirm;
-        erase("quick-action-card");
-    }
-}
-
-struct Dashboard;
-impl Dashboard {
-    fn click(&self, (erase,): (Callback,)) { erase("archive-card"); }
-}
-trait DashboardEvents {
-    fn click(&self, erase: Callback) { erase("menu-card"); }
-}
-"#;
-
-    variant.write("orders/dashboard.rs", dashboard);
-    let output = variant.check("orders/dashboard.rs");
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let native = r#"#![allow(dead_code)]
-use std::fs::remove_file as erase;
-type Callback = fn(&str) -> bool;
-
-fn report(callback: Option<Callback>) {
-    let _ = |erase: Callback| erase("closure-action");
-    let _ = erase("after-closure");
-
-    match { let _ = erase("match-scrutinee"); callback } {
-        Some(erase) if erase("match-guard") => { erase("match-action"); }
-        _ => { let _ = erase("other-arm"); }
-    }
-
-    for erase in { let _ = erase("for-iterator"); callback.into_iter() } {
-        erase("for-action");
-    }
-    if let Some(erase) = { let _ = erase("if-scrutinee"); callback } && erase("if-guard") {
-        erase("if-action");
-    } else {
-        let _ = erase("else-action");
-    }
-    while let Some(erase) = { let _ = erase("while-scrutinee"); callback } && erase("while-guard") {
-        erase("while-action");
-        break;
-    }
-    let _ = erase("after-while");
-
-    let Some(erase) = callback else { let _ = erase("let-else"); return; };
-    erase("let-action");
-    let _ = std::fs::remove_file("explicit-path");
-}
-
-struct Report;
-impl Report {
-    fn action(&self, erase: Callback) { erase("method-action"); }
-    fn clean(&self) { let _ = erase("other-method"); }
-}
-"#;
-
-    variant.write("orders/native.rs", native);
-    let output = variant.check("orders/native.rs");
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let expected = [
-        "after-closure",
-        "match-scrutinee",
-        "other-arm",
-        "for-iterator",
-        "if-scrutinee",
-        "else-action",
-        "while-scrutinee",
-        "after-while",
-        "let-else",
-        "explicit-path",
-        "other-method",
-    ];
-    for path in expected {
-        let line = native.lines().position(|line| line.contains(path)).unwrap() + 1;
-        location(&stderr, "C4", "native.rs", line);
-    }
-    assert_eq!(
-        stderr
-            .lines()
-            .filter(|line| line.starts_with("  - ["))
-            .count(),
-        expected.len(),
+        1,
         "{stderr}"
     );
 }
@@ -377,9 +246,8 @@ import { AtelierDomain } from '../atelier_sdk.js';
 const docs = "fs.openSync('scratch'); process.env.ATELIER_IPC_OUT";
 const matcher = /fs\.openSync\('scratch'\)/;
 const domain = new AtelierDomain('catalog');
-domain.enableFileInterception();
-await disk.promises.writeFile(`vfs://items/report`, docs);
-disk.readFileSync('settings.json'); // native-file: packaged static config
+await disk.promises.writeFile(`items/report`, docs);
+disk.readFileSync('settings.json');
 function profile(disk, process, require) {
   return [disk.readFileSync('label'), process.env.ATELIER_IPC_IN, require('sqlite3')];
 }
@@ -400,18 +268,14 @@ function profile(disk, process, require) {
         "const { readFileSync } = require('fs'); readFileSync('logo.png');\n",
     );
     variant.write(
-        "domains/catalog/.atelier-c4-native",
-        "# packaged resources\nassets/**\n",
-    );
-    variant.write(
         "domains/order/worker.py",
         r#"from atelier_sdk import AtelierDomain
 from pathlib import Path
 # os.getenv("ATELIER_IPC_IN")
 docs = '''open("scratch"); os.environ["ATELIER_IPC_OUT"]'''
-with open(file="vfs://orders/report", mode="w") as report:
+with open(file="orders/report", mode="w") as report:
     report.write(docs)
-with open("settings.json") as config:  # native-file: packaged static config
+with open("settings.json") as config:
     settings = config.read()
 text = load_path().read_text("utf-8")
 "#,
@@ -422,8 +286,8 @@ text = load_path().read_text("utf-8")
         r#"use std::fs;
 use atelier_sdk::AtelierDomain;
 async fn record(domain: AtelierDomain) {
-    let _ = domain.write_vfs("vfs://billing/report", b"data").await;
-    let config = fs::read("settings.json"); // native-file: packaged static config
+    let _ = domain.write_vfs("billing/report", b"data").await;
+    let config = fs::read("settings.json");
     let _ = billing::File::open("monthly report");
 }
 "#,
@@ -457,7 +321,7 @@ async fn record(domain: AtelierDomain) {
 }
 
 #[test]
-fn source_check_reports_rules_and_literal_lines_in_all_three_languages() {
+fn source_check_reports_preserved_rules_and_literal_lines() {
     let variant = Variant::new();
     variant.write(
         "domains/catalog/handler.mjs",
@@ -467,7 +331,7 @@ export * from './local/../../other/private.js';
 const later = import(`../other/lazy.js`);
 import { rename as move, writeFile } from 'node:fs/promises';
 await writeFile(
-  'orders.json', 'native-file: this is data');
+  'orders.json', 'ordinary business data');
 await move('vfs://incoming/order.json', 'orders.json');
 const pipe = process.env['ATELIER_IPC_' + 'IN']; // computed at runtime
 const source = process.env.ATELIER_IPC_OUT;
@@ -481,13 +345,12 @@ delete process.env['ATELIER_IPC_PIPE'];
  'better-sqlite3'
 );
 const env = require('node:process').env;
-const source = env['ATELIER_IPC_READ_FD']; // native-file: unrelated C4 declaration
+const source = env['ATELIER_IPC_READ_FD'];
 const fs = require('node:fs');
 const asset = fs.readFileSync('logo.png');
 const internal = module.require('../other/private.cjs');
 "#,
     );
-    variant.write("domains/catalog/.atelier-c4-native", "native.cjs\n");
     variant.write(
         "domains/order/worker.py",
         r#"from ..billing import private
@@ -499,7 +362,7 @@ os.putenv("ATELIER_IPC_HANDLE_MODE", "0")
 with open(
     file="orders.json", mode="w"
 ) as report:
-    report.write("native-file: order")
+    report.write("order data")
 Path("orders.json").read_text(encoding="utf-8")
 os.rename("vfs://incoming/order.json", "orders.json")
 from os import environ as settings, getenv as setting
@@ -511,7 +374,6 @@ out = setting("ATELIER_IPC_READ_FD")
         "domains/order/asset.py",
         "import sqlite3\nopen('logo.png')\n",
     );
-    variant.write("domains/order/.atelier-c4-native", "asset.py\n");
     variant.write(
         "domains/billing/src/main.rs",
         r#"use std::fs::{self as disk, File};
@@ -530,23 +392,21 @@ fn record() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let expected = [
         ("handler.mjs", "M4", &[1, 2, 3, 4][..]),
-        ("handler.mjs", "C4", &[7, 8]),
         ("handler.mjs", "M5", &[10, 11, 12]),
         ("native.cjs", "M4", &[2, 8]),
         ("native.cjs", "M5", &[5]),
         ("worker.py", "M4", &[1, 2]),
         ("worker.py", "M5", &[5, 6, 14, 15]),
-        ("worker.py", "C4", &[8, 11, 12]),
         ("asset.py", "M4", &[1]),
         ("main.rs", "M4", &[2, 5]),
         ("main.rs", "M5", &[4]),
-        ("main.rs", "C4", &[6, 7]),
     ];
     for (file, rule, lines) in expected {
         for line in lines {
             location(&stderr, rule, file, *line);
         }
     }
+    assert!(!stderr.contains("[C4]"), "{stderr}");
     // Rust de-duplicates the two literal arguments on the same line.
     assert_eq!(
         stderr
@@ -562,12 +422,8 @@ fn record() {
 }
 
 #[test]
-fn source_check_reports_parse_errors_even_in_declared_native_files() {
+fn source_check_reports_parse_errors_in_all_supported_languages() {
     let variant = Variant::new();
-    variant.write(
-        "domains/orders/.atelier-c4-native",
-        "broken.mjs\nbroken.py\n",
-    );
     variant.write("domains/orders/broken.mjs", "// α\r\nconst value = ;\r\n");
     variant.write("domains/orders/broken.py", "# α\nreturn = 2\n");
     variant.write("domains/orders/broken.rs", "// α\nfn broken(\n");
@@ -576,6 +432,8 @@ fn source_check_reports_parse_errors_even_in_declared_native_files() {
         "export const result = 2;\n",
     );
 
+    variant.write("domains/orders/broken.go", "package orders\nfunc broken(\n");
+    variant.write("domains/orders/broken.c", "int broken( {\n");
     let output = variant.check("domains/orders");
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -584,13 +442,150 @@ fn source_check_reports_parse_errors_even_in_declared_native_files() {
         ("broken.py", 2),
         ("broken.rs", 2),
         ("wrong_mode.cjs", 1),
+        ("broken.go", 2),
+        ("broken.c", 1),
     ] {
         location(&stderr, "M6", file, line);
     }
-    for language in ["JavaScript", "Python", "Rust"] {
+    for language in ["JavaScript", "Python", "Rust", "Go", "C"] {
         assert!(
             stderr.contains(&format!("{language} parse error")),
             "{stderr}"
         );
     }
+}
+
+#[test]
+fn source_check_go_c_uses_real_trees_and_domain_source_roots() {
+    let variant = Variant::new();
+    variant.write("domains/orders/go.mod", r#"module example.com/orders
+go 1.23
+require example.com/public v1.0.0
+replace example.com/public => ../../shared
+"#);
+    variant.write("domains/other/go.mod", "module example.com/other\ngo 1.23\n");
+    variant.write("domains/orders/internal/local.h", "int local(void);\n");
+    variant.write("domains/other/private.h", "int private(void);\n");
+    variant.write("shared/atelier.h", "int atelier_version(void);\n");
+    variant.write("domains/orders/src/worker.go", r#"package worker
+import (
+    system "os"
+    _ "example.com/orders/internal"
+    _ "example.com/public"
+)
+func worker() {
+    _ = system.Getenv("PATH")
+    // system.Getenv("ATELIER_IPC_IN")
+    _ = "ATELIER_IPC_OUT"
+    _, _ = system.Open("relative/file")
+}
+func display(system interface{ Getenv(string) string }) {
+    _ = system.Getenv("ATELIER_IPC_IN")
+}
+"#);
+    variant.write("domains/orders/src/native.c", r#"#include "../internal/local.h"
+#include "../../../shared/atelier.h"
+#include <stdlib.h>
+#include <stdio.h>
+/* #include "../other/private.h" */
+void process(void) {
+    const char *text = "getenv(\"ATELIER_IPC_OUT\")";
+    getenv("PATH");
+    fopen("relative/file", "rb");
+}
+"#);
+    variant.write("domains/orders/src/ignore_test.go", "not Go source");
+    variant.write("domains/orders/tests/broken.c", "not C source");
+    let output = variant.check("domains/orders");
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("files=4"));
+
+    variant.write("domains/orders/go.mod", r#"module example.com/orders
+go 1.23
+require example.com/other v1.0.0
+replace example.com/alias => ../other
+"#);
+    variant.write("domains/orders/src/worker.go", r#"package worker
+import (
+    system "os"
+    db "database/sql"
+    _ "modernc.org/sqlite"
+    _ "example.com/other/private"
+    _ "example.com/alias/private"
+)
+func worker() {
+    _ = system.Getenv(`ATELIER_IPC_OUT`)
+    _, _ = db.Open("sqlite3", "kernel.db")
+}
+"#);
+    variant.write("domains/orders/src/native.c", r#"#include "../../other/private.h"
+#include <sqlite3.h>
+#include <stdlib.h>
+void process(void) {
+    getenv("ATELIER_IPC_IN");
+    sqlite3_open("kernel.db", 0);
+    GetEnvironmentVariableW(L"ATELIER_IPC_OUT", 0, 0);
+}
+"#);
+    variant.write("domains/orders/internal/private_access.h", "#include \"../../other/private.h\"\n");
+    let output = variant.check("domains/orders");
+    assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for (file, rule, lines) in [
+        ("go.mod", "M4", &[3, 4][..]),
+        ("worker.go", "M4", &[5, 6, 7, 11]),
+        ("worker.go", "M5", &[10]),
+        ("native.c", "M4", &[1, 2, 6]),
+        ("native.c", "M5", &[5, 7]),
+        ("private_access.h", "M4", &[1]),
+    ] {
+        for line in lines { location(&stderr, rule, file, *line); }
+    }
+    assert!(!stderr.contains("[C4]"), "{stderr}");
+    assert_eq!(stderr.lines().filter(|line| line.starts_with("  - [")).count(), 13, "{stderr}");
+}
+
+#[test]
+fn source_check_file_apis_have_no_c4_source_gate_in_five_languages() {
+    let variant = Variant::new();
+    variant.write("domains/demo/demo.py", "with open('vfs://file') as f: pass\n");
+    variant.write("domains/demo/demo.mjs", "import fs from 'node:fs'; fs.readFileSync('vfs://file');\n");
+    variant.write("domains/demo/demo.rs", "fn main(){ let _=std::fs::read(\"vfs://file\"); }");
+    variant.write("domains/demo/demo.go", "package demo\nimport \"os\"\nfunc read(){ _,_ = os.Open(\"vfs://file\") }\n");
+    variant.write("domains/demo/demo.c", "#include <stdio.h>\nvoid read(void) { fopen(\"vfs://file\", \"rb\"); }\n");
+    let output = variant.check("domains/demo");
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("files=5"));
+}
+
+#[test]
+fn source_check_recognizes_current_public_abi_header_and_cgo_preamble() {
+    let variant = Variant::new();
+    variant.write("domains/orders/atelier.h", include_str!("../../../client/include/atelier.h"));
+    variant.write("domains/other/private.h", "int private(void);\n");
+    variant.write("domains/orders/native.go", r#"package orders
+/*
+#cgo CFLAGS: -I.
+#include "atelier.h"
+#include <stdlib.h>
+*/
+import "C"
+func open() { _ = C.atelier_version() }
+"#);
+    let output = variant.check("domains/orders");
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    variant.write("domains/orders/native.go", r#"package orders
+/*
+#cgo CFLAGS: -I.
+#include "../other/private.h"
+#include <sqlite3.h>
+*/
+import "C"
+func open() {}
+"#);
+    let output = variant.check("domains/orders");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    location(&stderr, "M4", "native.go", 4);
+    location(&stderr, "M4", "native.go", 5);
 }

@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 /**
- * Node.js Domain (`risk`) for Atelier Kernel — powered by `atelier_sdk.js`.
+ * Node.js Domain (`risk`) for Atelier Kernel.
  */
-const { AtelierDomain } = require("./atelier_sdk");
-
-const domain = new AtelierDomain("risk");
+const { open, handler, run, take, close, storage, fanout, log, retain } = require("./demo");
+const client = take(open(JSON.stringify({abi:2, domain:"risk"})));
 let autoTrafficEnabled = true;
 let evaluatedCount = 0;
 
@@ -15,7 +14,7 @@ function contract(purpose, message_type, params_schema, data_schema, result_sche
 }
 
 // 评估订单或传感器遥测数据的安全风险等级与得分
-domain.handler("evaluate", () => {
+handler(client, "evaluate", () => {
   const score = Math.floor(Math.random() * 35) + 65;
   return {
     ok: true,
@@ -37,7 +36,7 @@ domain.handler("evaluate", () => {
 /**
  * 查询风控域累计审计次数与合规状态
  */
-domain.handler("audit", () => ({
+handler(client, "audit", () => ({
   audited: true,
   total_evaluated: evaluatedCount,
 }), contract("查询风控域累计审计次数与合规状态", "audit", empty, empty,
@@ -45,7 +44,7 @@ domain.handler("audit", () => ({
   { params: {}, data: {}, result: { audited: true, total_evaluated: 0 } },
 ));
 
-domain.handler("set_auto_traffic", async (msg) => {
+handler(client, "set_auto_traffic", (msg) => {
   // 动态开启或关闭风控域自动心跳与审计任务
   if (typeof msg.data.enabled === "boolean") {
     autoTrafficEnabled = msg.data.enabled;
@@ -61,29 +60,41 @@ domain.handler("set_auto_traffic", async (msg) => {
 ));
 
 let timer;
-async function tick() {
-  if (!autoTrafficEnabled) return;
-  evaluatedCount++;
-  if (Math.random() < 0.6) {
-    await submit(
-      ["order.echo"],
-      "RiskHeartbeatPing",
-      { audit_round: evaluatedCount },
-      { auditor: "risk (Node.js)", check: "ok" }
-    );
-  } else {
-    await domain.storageInsertAsync(`audit_${evaluatedCount % 8}`, "risk_audit", {
-      audit_round: evaluatedCount,
-      status: "clean",
-      ts: Date.now(),
-    });
+function recorded(error, reply) {
+  try {
+    if (error) throw error;
+    take(reply);
+  } catch (e) {
+    take(log(client, "error", String(e), null));
   }
 }
 
-async function submit(...args) { return domain.waitResults(await domain.send(...args)); }
-domain.runAsync({
-  onStart: () => { timer = setInterval(() => {
-    void tick().catch(error => domain.logger.error(String(error)));
-  }, 3400); },
-  onClose: () => clearInterval(timer),
-}).catch(error=>{process.stderr.write(String(error));process.exitCode=1;});
+function tick() {
+  if (!autoTrafficEnabled) return;
+  evaluatedCount++;
+  if (Math.random() < 0.6) {
+    fanout.async(client, '["order.echo"]', "RiskHeartbeatPing", JSON.stringify({
+      params:{audit_round:evaluatedCount}, data:{auditor:"risk (Node.js)",check:"ok"}}), recorded);
+  } else {
+    storage.async(client,"StorageInsert",JSON.stringify({
+      params:{record_id:"audit_"+(evaluatedCount % 8),category:"risk_audit"},
+      data:{audit_round:evaluatedCount,status:"clean",ts:Date.now()}}), recorded);
+  }
+}
+
+const start = retain(() => {
+  timer = setInterval(tick, 3400);
+  return null;
+});
+const stop = retain(() => {
+  clearInterval(timer);
+  return null;
+});
+run.async(client, null, start, stop, (error, result) => {
+  close.async(client, (closeError, released) => {
+    if (closeError) throw closeError;
+    take(released);
+    if (error) throw error;
+    take(result);
+  });
+});

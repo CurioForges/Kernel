@@ -33,21 +33,24 @@ async def storage(msg):
     if req["op"] == "read":
         return await domain.storage_query(domain=req["domain"], record_id="row")
     if req["op"] == "hold-before":
-        pathlib.Path("ready-before").touch()
-        while not pathlib.Path("go").exists():
+        pathlib.Path(__file__).with_name("ready-before").touch()
+        while not pathlib.Path(__file__).with_name("go").exists():
             await asyncio.sleep(0.01)
-        pathlib.Path("submitting").touch()
+        pathlib.Path(__file__).with_name("submitting").touch()
     try:
         result = await domain.storage_update("row", {"value":req["value"]}, expected_revision={"group":req["revision"]})
     except DomainRequestError as error:
         raise DomainExecutionFailed(error.data)
     if req["op"] == "hold-after":
-        pathlib.Path("committed").touch()
+        pathlib.Path(__file__).with_name("committed").touch()
         await asyncio.Event().wait()
     return result
 
 def bound(result):
-    pathlib.Path(name + ".binding").write_text(json.dumps(result))
+    binding = pathlib.Path(__file__).with_name(name + ".binding")
+    pending = binding.with_suffix(".binding.tmp")
+    pending.write_text(json.dumps(result))
+    pending.replace(binding)
 
 domain.on_ready_result(bound)
 
@@ -56,8 +59,8 @@ async def ready():
         return
     if not (await domain.storage_query(record_id="row"))["items"]:
         await domain.storage_insert("row", "test", {"value": 1})
-    pathlib.Path(name + ".ready").touch()
-    while name == "replica" and pathlib.Path("delay-replica").exists():
+    pathlib.Path(__file__).with_name(name + ".ready").touch()
+    while name == "replica" and pathlib.Path(__file__).with_name("delay-replica").exists():
         await asyncio.sleep(0.01)
 
 bindings = [] if name == "observer" else [{"group_id":"group","record_id":"row","path":"/value"}]
@@ -95,17 +98,14 @@ fn start(dir: &Path, pipe: Option<&str>) -> Child {
 }
 
 fn wait_empty_host(host: &mut Host) {
-    let deadline = Instant::now() + TIMEOUT;
+    let mut watch = ProgressWatch::new(host.log_paths());
     loop {
         let log = fs::read_to_string(host.dir.join("kernel.log")).unwrap_or_default();
         if log.contains("Microkernel runtime active (0 domain(s) supervised)") {
+            watch.completed("empty host ready");
             return;
         }
-        assert!(
-            host.child.try_wait().unwrap().is_none() && Instant::now() < deadline,
-            "{log}\n{}",
-            fs::read_to_string(host.dir.join("kernel.err")).unwrap_or_default()
-        );
+        watch.observe(Some(&mut host.child), "empty host not ready", "empty host ready");
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -117,7 +117,7 @@ fn wait_start_hooks(host: &mut Host) {
 }
 
 fn wait_published(host: &mut Host, expected: &[&str]) -> Vec<Value> {
-    let deadline = Instant::now() + TIMEOUT;
+    let mut watch = ProgressWatch::new(host.log_paths());
     loop {
         let (ok, reply) = cli(
             &host.dir,
@@ -134,29 +134,25 @@ fn wait_published(host: &mut Host, expected: &[&str]) -> Vec<Value> {
             .iter()
             .all(|target| routes.contains(&json!(target)))
         {
+            watch.completed(&format!("publication of {expected:?}"));
             return routes.clone();
         }
-        assert!(
-            host.child.try_wait().unwrap().is_none() && Instant::now() < deadline,
-            "waiting for publication of {expected:?}: {reply}\n{}\n{}",
-            fs::read_to_string(host.dir.join("kernel.log")).unwrap_or_default(),
-            fs::read_to_string(host.dir.join("kernel.err")).unwrap_or_default(),
+        watch.observe(
+            Some(&mut host.child),
+            json!(routes).to_string(),
+            &format!("publication of {expected:?}")
         );
         thread::sleep(Duration::from_millis(20));
     }
 }
 
 fn wait_file(dir: &Path, host: &mut Child, file: &str) {
-    let deadline = Instant::now() + TIMEOUT;
+    let mut watch = ProgressWatch::new(vec![dir.join("kernel.log"), dir.join("kernel.err")]);
     while !dir.join(file).exists() {
-        assert!(
-            host.try_wait().unwrap().is_none() && Instant::now() < deadline,
-            "{file} missing\n{}\n{}",
-            fs::read_to_string(dir.join("kernel.log")).unwrap_or_default(),
-            fs::read_to_string(dir.join("kernel.err")).unwrap_or_default(),
-        );
+        watch.observe(Some(&mut *host), "marker absent", file);
         thread::sleep(Duration::from_millis(20));
     }
+    watch.completed(file);
 }
 
 fn body(data: Value) -> String {
@@ -209,8 +205,8 @@ fn boot_associations_recover_across_native_process_exit() {
     let domains = ["observer", "origin", "replica"].map(|name| {
         json!({
             "domain_id":name, "command":if cfg!(windows) {"python"} else {"python3"},
-            "args":["-u", "recovery.py", name],
-            "env":{"PYTHONPATH":Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python")},
+            "args":["-u", dir.join("recovery.py"), name],
+            "env":{"PYTHONPATH":Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ffi/python")},
             "auto_restart":false
         })
     });
@@ -222,9 +218,12 @@ fn boot_associations_recover_across_native_process_exit() {
     assert!(catalog.status.success());
     assert!(discovery.contains("StorageAssociationQuery"));
 
-    let db = rusqlite::Connection::open(dir.join("kernel.db")).unwrap();
+    let host_path = dir.join("kernel.db");
+    let db = rusqlite::Connection::open(&host_path).unwrap();
+    let business = crate::receipt_fixture::business_path(&host_path);
+    db.execute("ATTACH DATABASE ?1 AS business_fixture", [business.to_str().unwrap()]).unwrap();
     db.execute_batch(
-        "CREATE TABLE store_origin (record_id TEXT PRIMARY KEY, message_id TEXT NOT NULL,
+        "CREATE TABLE business_fixture.store_origin (record_id TEXT PRIMARY KEY, message_id TEXT NOT NULL,
             category TEXT NOT NULL, message_type TEXT NOT NULL, params TEXT NOT NULL,
             data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);",
     )
@@ -234,7 +233,8 @@ fn boot_associations_recover_across_native_process_exit() {
         child: start(&dir, Some(&pipe)),
         dir,
     };
-    let mut control = super::super::control_detach::ControlClient::for_host(&pipe);
+    let logs = host.log_paths();
+    let mut control = ControlClient::for_child(&pipe, &mut host.child, logs);
     assert_eq!(control.call("attach", json!({"spec":domains[0]}))["ok"], true);
     wait_published(&mut host, &["observer.storage"]);
     assert_eq!(request(&host.dir, "observer", json!({"op":"discover"})), json!({"groups":[]}));
@@ -268,12 +268,13 @@ fn boot_associations_recover_across_native_process_exit() {
         json!({"op":"hold-before","value":2,"revision":group["revision"]}),
     );
     wait_file(&host.dir, &mut host.child, "ready-before");
-    db.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    let business_db = rusqlite::Connection::open(&business).unwrap();
+    business_db.execute_batch("BEGIN IMMEDIATE;").unwrap();
     fs::write(host.dir.join("go"), "").unwrap();
     wait_file(&host.dir, &mut host.child, "submitting");
     kill_process(&mut host.child);
     kill_process(&mut before);
-    db.execute_batch("ROLLBACK;").unwrap();
+    business_db.execute_batch("ROLLBACK;").unwrap();
     fs::write(host.dir.join("delay-replica"), "").unwrap();
     host.child = start(&host.dir, None);
     // The replica has entered on_start, but the gate still holds back its Ready.
@@ -317,13 +318,15 @@ fn boot_associations_recover_across_native_process_exit() {
     );
     fs::remove_file(host.dir.join("delay-replica")).unwrap();
     wait_file(&host.dir, &mut host.child, "replica.binding");
-    let deadline = Instant::now() + TIMEOUT;
+    let mut watch = ProgressWatch::new(host.log_paths());
     let active = loop {
         let group = request(&host.dir, "origin", json!({"op":"query"}));
         if group["state"] == "active" {
+            watch.completed("replica re-declared");
             break group;
         }
-        assert!(Instant::now() < deadline, "replica did not re-declare");
+        watch.observe(Some(&mut host.child), json!([group["state"], group["revision"]]).to_string(), "replica re-declaration");
+        thread::sleep(Duration::from_millis(20));
     };
     assert_ne!(active["revision"], group["revision"]);
     let mut after = hold(
@@ -336,17 +339,16 @@ fn boot_associations_recover_across_native_process_exit() {
     host.child = start(&host.dir, None);
     wait_start_hooks(&mut host);
     wait_published(&mut host, &["origin.storage", "replica.storage"]);
-    let deadline = Instant::now() + TIMEOUT;
     wait_file(&host.dir, &mut host.child, "replica.binding");
+    let mut watch = ProgressWatch::new(host.log_paths());
     let latest = loop {
         let group = request(&host.dir, "replica", json!({"op":"query"}));
         if group["state"] == "active" {
+            watch.completed("startup declarations rebuilt");
             break group;
         }
-        assert!(
-            Instant::now() < deadline,
-            "startup declarations were not rebuilt"
-        );
+        watch.observe(Some(&mut host.child), json!([group["state"], group["revision"]]).to_string(), "startup declarations rebuilt");
+        thread::sleep(Duration::from_millis(20));
     };
     assert_ne!(latest["revision"], group["revision"]);
     assert_eq!(
@@ -409,10 +411,13 @@ fn incompatible_association_schema_rejects_before_recovery_or_ddl() {
     let path = dir.path().join("kernel.db");
     drop(AtelierKernel::open_with_db_and_root(&path, dir.path()).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
+    let business = crate::receipt_fixture::business_path(&path);
+    db.execute("ATTACH DATABASE ?1 AS business_fixture", [business.to_str().unwrap()]).unwrap();
+    crate::receipt_fixture::attach_audit(&db, &path);
     db.execute_batch(
         "INSERT INTO messages VALUES ('live','logical',7,'origin','replica.echo','Echo','durable','sent',NULL,11,12);
-         INSERT INTO audit(message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at)
-           VALUES ('historical','history',1,'origin','replica.echo','Echo','durable','completed','{}',9);
+         INSERT INTO audit(message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at,settled_at)
+           VALUES ('historical','history',1,'origin','replica.echo','Echo','durable','completed','{}',9,unixepoch()*1000);
          DROP INDEX idx_messages_logical;
          ALTER TABLE storage_associations RENAME COLUMN authority_json TO legacy_value;"
     ).unwrap();
@@ -430,7 +435,7 @@ fn incompatible_association_schema_rejects_before_recovery_or_ddl() {
 
     let snapshot = || -> Vec<String> {
         [
-            "SELECT json_group_array(json_array(type,name,sql)) FROM (SELECT * FROM sqlite_schema ORDER BY name)",
+            "SELECT json_group_array(json_array(type,name,sql)) FROM (SELECT * FROM sqlite_schema UNION ALL SELECT * FROM business_fixture.sqlite_schema ORDER BY name)",
             "SELECT json_group_array(json_array(message_id,updated_at,status)) FROM (SELECT * FROM messages ORDER BY message_id)",
             "SELECT json_group_array(json_array(id,message_id,created_at,status,data)) FROM (SELECT * FROM audit ORDER BY id)",
             "SELECT json_group_array(json_array(id,channel,delivery_id,priority,seq,frame)) FROM (SELECT * FROM kernel_outbox ORDER BY id)",
@@ -494,7 +499,7 @@ fn five_completed_empty_host_cycles_destroy_only_association_metadata() {
     let kernel = AtelierKernel::open_with_db_and_root(&path, dir.path()).unwrap();
     kernel.storage().ensure_domain_table("origin").unwrap();
     drop(kernel);
-    let db = rusqlite::Connection::open(&path).unwrap();
+    let db = rusqlite::Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
     db.execute_batch(
         r#"INSERT INTO store_origin VALUES ('row','seed','fixture','Insert','{}','{"value":7}',1,1);
          INSERT INTO storage_associations VALUES ('group','active','revision','7',0,0);

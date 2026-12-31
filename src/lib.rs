@@ -35,8 +35,8 @@ pub use core::protocol::{
     ContractStatus, DeliveryPolicy, DomainStatus, DomainToKernelFrame, HandlerDescriptor,
     InboundReceipt, KERNEL_EVENTS_TARGET, KERNEL_LOGGER_TARGET, KERNEL_NOTIFY_TARGET, KERNEL_OBSERVER_TARGET,
     KERNEL_REGISTRY_TARGET, KERNEL_RUNTIME_TARGET, KERNEL_STORAGE_TARGET, KERNEL_SUPERVISOR_TARGET,
-    KERNEL_TELEMETRY_TARGET, KernelMessage, KernelToDomainFrame, MSG_DELIVERY_DURABLE,
-    MSG_DELIVERY_EPHEMERAL, MSG_DELIVERY_VOLATILE, MSG_QUERY_DOMAIN_ASSEMBLY, MSG_QUERY_HANDLERS,
+    KERNEL_TELEMETRY_TARGET, KernelMessage, KernelToDomainFrame, MessageDelivery,
+    MSG_QUERY_DOMAIN_ASSEMBLY, MSG_QUERY_HANDLERS,
     MSG_QUERY_LOGS, MSG_QUERY_OBSERVER, MSG_QUERY_PROGRESS, MSG_QUERY_RUNTIME,
     MSG_REGISTER_HANDLERS, MSG_RESTART_DOMAIN, MSG_START_DOMAIN, MSG_STOP_DOMAIN,
     MSG_SUBSCRIBE_DOMAIN_EVENTS, MSG_SYSTEM_DOMAIN_EVENT, MSG_UNSUBSCRIBE_DOMAIN_EVENTS,
@@ -67,6 +67,7 @@ pub use supervisor::config::{
 /// 5. Domain Storage Engine (Per-domain SQLite table creation & message-driven CRUD)
 /// 6. Kernel Logger & LogStore (Structured multi-state logging, ephemeral progress & SQLite hub_logs)
 pub struct AtelierKernel {
+    _tmp: services::objects::native::tmp::Collector,
     kernel_domain: kernel_domain::KernelDomain,
     observer: Arc<KernelObserver>,
     storage: Arc<DomainStorageEngine>,
@@ -87,7 +88,7 @@ impl AtelierKernel {
         let project_root = std::env::temp_dir()
             .join(format!("atelier-files-{}", uuid::Uuid::new_v4()));
         let object_hub = Arc::new(Mutex::new(ObjectHub::new(project_root.clone())));
-        Self::from_components(ledger, storage, logger, object_hub, project_root, None)
+        Self::from_components(ledger, storage, logger, object_hub, None)
     }
 
     /// Creates a new Atelier Kernel backed by a persistent SQLite database file.
@@ -142,6 +143,7 @@ impl AtelierKernel {
     ) -> Result<Self, StorageError> {
         preflight::prerequisites(db_path, project_root.as_deref(), fixture_program)?;
         let kernel = Self::open_file_components(db_path, project_root.clone(), true)?;
+        kernel.object_hub.lock().configure_native()?;
         let db = kernel
             .ledger
             .database_path()
@@ -157,7 +159,7 @@ impl AtelierKernel {
         project_root: Option<std::path::PathBuf>,
         live: bool,
     ) -> Result<Self, StorageError> {
-        let open = || KernelLedger::open_with_db(Some(db_path));
+        let open = || KernelLedger::open_sharded(db_path);
         let ledger = Arc::new(preflight::initialize(live, "ledger", db_path, open)?);
         let path = ledger.database_path().expect("file-backed database path");
         let storage = Arc::new(preflight::initialize(live, "storage", &path, || {
@@ -179,10 +181,16 @@ impl AtelierKernel {
                 ledger.database_owner(),
             )
         })?));
+        {
+            let conn = ledger.db_conn.as_ref().unwrap().lock();
+            let owner = ledger.database_owner();
+            let _writer = services::database::acquire_writer(owner.as_deref());
+            services::storage::associations::protect_host(&conn)?;
+        }
         let assembly = preflight::initialize(live, "assembly", &path, || {
             supervisor::assembly::AssemblyStore::open(&path, ledger.database_owner())
         })?;
-        Self::from_components(ledger, storage, logger, object_hub, project_root, Some(assembly))
+        Self::from_components(ledger, storage, logger, object_hub, Some(assembly))
     }
 
     fn from_components(
@@ -190,7 +198,6 @@ impl AtelierKernel {
         storage: Arc<DomainStorageEngine>,
         logger: Arc<KernelLogHub>,
         object_hub: Arc<Mutex<ObjectHub>>,
-        project_root: std::path::PathBuf,
         assembly: Option<supervisor::assembly::AssemblyStore>,
     ) -> Result<Self, StorageError> {
         let observer = Arc::new(KernelObserver::default());
@@ -203,10 +210,21 @@ impl AtelierKernel {
         ));
         storage.attach_association_router(Arc::downgrade(&router));
         let kernel_domain = kernel_domain::KernelDomain::assemble(router.clone(), object_hub.clone())?;
-        let supervisor = Arc::new(DomainSupervisor::with_assembly(Arc::clone(&router), Some(project_root), assembly));
+        let supervisor = Arc::new(DomainSupervisor::with_assembly(Arc::clone(&router), assembly));
         router.set_supervisor(Arc::downgrade(&supervisor));
 
+        let storage_gc = Arc::downgrade(&storage);
+        let ledger_gc = Arc::downgrade(&ledger);
         Ok(Self {
+            _tmp: services::objects::native::tmp::Collector::start_with(&object_hub, move || {
+                let now = core::protocol::now_millis();
+                if let Some(storage) = storage_gc.upgrade() && let Err(error) = storage.collect_expired(now) {
+                    eprintln!("business TMP collection: {error}");
+                }
+                if let Some(ledger) = ledger_gc.upgrade() && let Err(error) = ledger.collect_expired(now) {
+                    eprintln!("receipt history collection: {error}");
+                }
+            })?,
             kernel_domain,
             observer,
             storage,
@@ -263,7 +281,7 @@ impl Drop for AtelierKernel {
         self.supervisor.shutdown();
         self.router.finish_shutdown();
         self.kernel_domain.finish();
-        self.logger.finish_acceptance();
+        self.ledger.finish_persistence();
     }
 }
 

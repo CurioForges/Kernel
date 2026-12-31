@@ -11,6 +11,8 @@ use crate::services::ledger::{
 use crate::services::storage::{DOMAIN_TABLE_COLUMNS, verify_sqlite_table_columns};
 use crate::supervisor::{assembly, DomainProcessSpec};
 
+#[path = "go_c_discipline.rs"]
+mod go_c_discipline;
 #[path = "js_discipline.rs"]
 mod js_discipline;
 #[path = "python_discipline.rs"]
@@ -92,8 +94,9 @@ pub fn check_constitution_with_db(
         collect_domain_source_files(target_path, &mut files_to_scan);
     }
 
+    let native_sources = go_c_discipline::Sources::new(target_path, &files_to_scan);
     for file_path in files_to_scan {
-        scan_domain_source_file(&file_path, &mut report);
+        scan_domain_source_file(&file_path, &native_sources, &mut report);
     }
 
     if let Some(db) = db.filter(|db| db.exists()) {
@@ -122,7 +125,7 @@ fn check_spec_file(
         report.violations.push(ConstitutionViolation { rule: rule.into(), location, detail });
         return;
     }
-    let work_dir = spec.working_dir.as_deref().map(Path::new).unwrap_or_else(|| Path::new("."));
+    let work_dir = Path::new(".");
 
         let mut skip_next = false;
         for arg in &spec.args {
@@ -142,6 +145,7 @@ fn check_spec_file(
                 || arg.ends_with(".js")
                 || arg.ends_with(".mjs")
                 || arg.ends_with(".cjs")
+                || arg.ends_with(".go")
                 || arg.ends_with(".sh");
             if is_script {
                 let script_path = if Path::new(arg).is_absolute() {
@@ -198,6 +202,59 @@ fn check_sqlite_schema_drift(db_path: &Path, report: &mut ConstitutionReport) {
             detail: err.to_string(),
         });
     }
+    if let Err(error) = check_sharded_sqlite(db_path, true) {
+        report.violations.push(ConstitutionViolation {
+            rule: "M7".into(), location: db_path.display().to_string(), detail: error.to_string(),
+        });
+    }
+}
+
+pub(crate) fn check_sharded_sqlite(db_path: &Path, rows: bool) -> Result<(), crate::StorageError> {
+    use crate::services::daily::{Files, service_dir};
+
+    let inspect = |path: &Path, receipts: bool| -> Result<(), crate::StorageError> {
+        let flags = if rows { OpenFlags::SQLITE_OPEN_READ_ONLY } else { OpenFlags::SQLITE_OPEN_READ_WRITE };
+        let db = Connection::open_with_flags(path, flags)?;
+        if receipts {
+            let present: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='audit')", [], |row| row.get(0),
+            )?;
+            if present {
+                let mut columns = AUDIT_COLUMNS.to_vec();
+                columns.push("settled_at");
+                verify_sqlite_table_columns(&db, AUDIT_TABLE, &columns)?;
+            }
+        } else {
+            check_existing_sqlite_structure(&db, |_, result| result)?;
+        }
+        if rows && receipts {
+            crate::services::ledger::verify_row_integrity(&db)?;
+        }
+        Ok(())
+    };
+
+    for service in ["business", "logs", "receipts"] {
+        let directory = service_dir(db_path, service);
+        if !directory.try_exists()? {
+            continue;
+        }
+        let files = Files::open(directory.clone())?;
+        for &day in &files.days {
+            inspect(&files.path(day)?, service == "receipts")?;
+        }
+        let catalog = match service {
+            "business" => directory.join("permanent.sqlite"),
+            "logs" => directory.join("history.sqlite"),
+            _ => continue,
+        };
+        if catalog.try_exists()? {
+            inspect(&catalog, false)?;
+        }
+        if service == "logs" {
+            crate::services::logs::log_spool::check_existing_structure(&catalog)?;
+        }
+    }
+    Ok(())
 }
 
 /// Shared M7 structure checks. Inspecting existing tables makes no logical writes.
@@ -218,6 +275,7 @@ pub(crate) fn check_existing_sqlite_structure(
         ("kernel_log_import", crate::services::logs::log_spool::CURSOR_COLUMNS),
         (crate::services::logs::logging::LOGS_TABLE, crate::services::logs::logging::LOG_COLUMNS),
         (KERNEL_LEDGER_TABLE, KERNEL_LEDGER_COLUMNS),
+        ("storage_tmp", &["table_name", "record_id", "day", "activity"]),
     ];
     for (table, columns) in known_tables {
         if exists(table)? {
@@ -263,21 +321,22 @@ fn collect_domain_source_files(dir: &Path, out: &mut BTreeSet<PathBuf>) {
             if matches!(name, "atelier_sdk.py" | "atelier_sdk.js") {
                 continue;
             }
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if matches!(ext, "py" | "js" | "mjs" | "cjs" | "rs") {
+            if source_kind(&path).is_some() {
                 out.insert(path);
             }
         }
     }
 }
 
+fn variant_domain_root(file_path: &Path) -> Option<&Path> {
+    file_path.ancestors().find(|ancestor| {
+        ancestor.parent().and_then(Path::file_name).and_then(|n| n.to_str()) == Some("domains")
+    })
+}
+
 fn find_domain_root(file_path: &Path) -> PathBuf {
-    for ancestor in file_path.ancestors() {
-        if let Some(parent) = ancestor.parent() {
-            if parent.file_name().and_then(|n| n.to_str()) == Some("domains") {
-                return ancestor.to_path_buf();
-            }
-        }
+    if let Some(root) = variant_domain_root(file_path) {
+        return root.to_path_buf();
     }
     // A standalone Rust domain can be checked outside a variant's domains/ tree.
     if file_path.extension().is_some_and(|ext| ext == "rs") {
@@ -308,11 +367,12 @@ fn compute_directory_depth(file_path: &Path, domain_root: &Path) -> usize {
     }
 }
 
-/// 测试夹具 / 引擎内部工具：不是业务文件操作，不参与 C4 门禁。
+/// Test fixture source exclusions for the existing domain scan.
 fn is_test_source(path: &Path, file_name: &str) -> bool {
     let lower = file_name.to_ascii_lowercase();
     if lower.starts_with("test_")
         || lower.ends_with("_test.py")
+        || lower.ends_with("_test.go")
         || lower.ends_with(".test.mjs")
         || lower.ends_with(".test.js")
         || lower.ends_with(".spec.mjs")
@@ -326,57 +386,28 @@ fn is_test_source(path: &Path, file_name: &str) -> bool {
     })
 }
 
-/// 读取域根下的 `.atelier-c4-native` 声明式豁免清单（每行一个路径模式，`#` 注释）。
-fn native_manifest(domain_root: &Path) -> Vec<String> {
-    let Ok(text) = fs::read_to_string(domain_root.join(".atelier-c4-native")) else {
-        return Vec::new();
-    };
-    text.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(|line| line.trim_start_matches("./").to_string())
-        .collect()
+fn source_kind(path: &Path) -> Option<&str> {
+    if path.file_name().and_then(|n| n.to_str()) == Some("go.mod") {
+        return Some("gomod");
+    }
+    match path.extension().and_then(|e| e.to_str())? {
+        ext @ ("py" | "js" | "mjs" | "cjs" | "rs" | "go" | "c" | "h") => Some(ext),
+        _ => None,
+    }
 }
 
-/// 支持 `dir/**`（目录前缀）、`*`（子串通配）与精确相对路径。
-fn matches_native(pattern: &str, relative: &str) -> bool {
-    if let Some(dir) = pattern.strip_suffix("/**") {
-        return relative == dir || relative.starts_with(&format!("{dir}/"));
-    }
-    if pattern.contains('*') {
-        let mut cursor = 0;
-        for (index, part) in pattern.split('*').enumerate() {
-            if part.is_empty() {
-                continue;
-            }
-            let Some(found) = relative[cursor..].find(part) else {
-                return false;
-            };
-            if index == 0 && found != 0 {
-                return false;
-            }
-            cursor += found + part.len();
-        }
-        return true;
-    }
-    relative == pattern
-}
-
-fn scan_domain_source_file(path: &Path, report: &mut ConstitutionReport) {
+fn scan_domain_source_file(path: &Path, native_sources: &go_c_discipline::Sources, report: &mut ConstitutionReport) {
     let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
         return;
     };
     if matches!(file_name, "atelier_sdk.py" | "atelier_sdk.js") {
         return;
     }
-    // 测试夹具与引擎内部工具不是业务文件操作，不纳入 C4 静态门禁。
+    // Retain the existing test-fixture scan exclusions.
     if is_test_source(path, file_name) {
         return;
     }
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    if !matches!(ext, "py" | "js" | "mjs" | "cjs" | "rs") {
-        return;
-    }
+    let Some(ext) = source_kind(path) else { return; };
     report.checked_files += 1;
     let source = match fs::read_to_string(path) {
         Ok(source) => source,
@@ -391,22 +422,19 @@ fn scan_domain_source_file(path: &Path, report: &mut ConstitutionReport) {
         }
     };
 
+    if matches!(ext, "go" | "gomod" | "c" | "h") {
+        let mut check = SourceCheck::new(path, &source, report);
+        native_sources.scan(&mut check, ext);
+        return;
+    }
     let domain_root = find_domain_root(path);
-    let relative = path
-        .strip_prefix(&domain_root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/");
-    let native = native_manifest(&domain_root)
-        .iter()
-        .any(|pattern| matches_native(pattern, &relative));
     if ext == "rs" {
-        rust_discipline::scan(path, &domain_root, &source, native, report);
+        rust_discipline::scan(path, &domain_root, &source, report);
         return;
     }
 
     let depth = compute_directory_depth(path, &domain_root);
-    let mut check = SourceCheck::new(path, &source, native, report);
+    let mut check = SourceCheck::new(path, &source, report);
     match ext {
         "py" => python_discipline::scan(&mut check, depth),
         _ => js_discipline::scan(&mut check, depth, ext),
@@ -429,26 +457,23 @@ fn private_ipc_key(key: &str) -> bool {
 
 const IPC_KEY_PREFIX: &str = "ATELIER_IPC_";
 const PRIVATE_IPC_DETAIL: &str =
-    "dedicated IPC environment is SDK-private; use the AtelierDomain SDK";
+    "dedicated IPC environment belongs to the unified native client; use the public ABI/bindings";
 
 struct SourceCheck<'a> {
     path: &'a Path,
     source: &'a str,
     report: &'a mut ConstitutionReport,
     line_starts: Vec<usize>,
-    native_file: bool,
-    native_lines: BTreeSet<usize>,
 }
 
 impl<'a> SourceCheck<'a> {
     fn new(
         path: &'a Path,
         source: &'a str,
-        native_file: bool,
         report: &'a mut ConstitutionReport,
     ) -> Self {
         let bytes = source.as_bytes();
-        let is_js = path.extension().is_some_and(|ext| ext != "py");
+        let is_js = path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| matches!(ext, "js" | "mjs" | "cjs"));
         let line_starts = std::iter::once(0)
             .chain(source.char_indices().filter_map(|(i, ch)| match ch {
                 '\n' => Some(i + 1),
@@ -462,8 +487,6 @@ impl<'a> SourceCheck<'a> {
             source,
             report,
             line_starts,
-            native_file,
-            native_lines: BTreeSet::new(),
         }
     }
 
@@ -472,37 +495,9 @@ impl<'a> SourceCheck<'a> {
             .partition_point(|&start| start <= offset as usize)
     }
 
-    fn native_comment(&mut self, start: u32, end: u32) {
-        let first = self.line(start);
-        let last = self.line(end);
-        for line in first..=last {
-            let from = self.line_starts[line - 1].max(start as usize);
-            let to = self
-                .line_starts
-                .get(line)
-                .copied()
-                .unwrap_or(self.source.len())
-                .min(end as usize);
-            if self.source[from..to].contains("native-file:") {
-                self.native_lines.insert(line);
-            }
-        }
-    }
-
     fn issue(&mut self, offset: u32, rule: &str, detail: impl Into<String>) {
         self.report
             .source_issue(self.path, self.line(offset), rule, detail);
     }
 
-    fn file_operation(&mut self, call: u32, argument: u32, operation: &str, path: &str) {
-        if !self.native_file
-            && !self.native_lines.contains(&self.line(call))
-            && !self.native_lines.contains(&self.line(argument))
-            && !path.starts_with("vfs://")
-        {
-            self.issue(argument, "C4", format!(
-                "file operation `{operation}` must use the vfs:// virtual namespace (e.g. vfs://users/a.png) so the kernel storage hub can index it"
-            ));
-        }
-    }
 }

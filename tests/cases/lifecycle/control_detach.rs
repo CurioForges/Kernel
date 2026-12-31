@@ -4,6 +4,8 @@ use atelier_kernel::frontend::control;
 use atelier_kernel::AtelierKernel;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::Child;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -31,6 +33,72 @@ impl Drop for Cleanup {
     }
 }
 
+/// Observe actual fixture-child exit and report elapsed time separately from
+/// successful completion. Periodic diagnostics never determine test success.
+pub(super) struct ProgressWatch {
+    started: Instant,
+    last_report: Instant,
+    logs: Vec<PathBuf>,
+}
+
+impl ProgressWatch {
+    pub(super) fn new(logs: Vec<PathBuf>) -> Self {
+        let now = Instant::now();
+        Self { started: now, last_report: now, logs }
+    }
+
+    pub(super) fn diagnostics(&self) -> String {
+        self.logs.iter().map(|path| format!(
+            "\n{}:\n{}",
+            path.display(),
+            std::fs::read_to_string(path).unwrap_or_else(|error| format!("log unavailable: {error}"))
+        )).collect::<Vec<_>>().join("")
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        child: Option<&mut Child>,
+        state: impl Into<String>,
+        waiting_for: &str,
+    ) {
+        if let Some(child) = child {
+            if let Some(status) = child.try_wait().expect("inspect fixture child") {
+                panic!(
+                    "fixture child exited ({status}) while waiting for {waiting_for} after {:?}{}",
+                    self.started.elapsed(), self.diagnostics()
+                );
+            }
+        }
+        if self.last_report.elapsed() >= Duration::from_secs(30) {
+            self.last_report = Instant::now();
+            eprintln!(
+                "[fixture waiting] {waiting_for}; last observed state: {}; elapsed {:?}",
+                state.into(), self.started.elapsed()
+            );
+        }
+    }
+
+    pub(super) fn completed(&self, what: &str) {
+        eprintln!("[fixture timing] {what}: {:?}", self.started.elapsed());
+    }
+}
+
+fn transient_connect_error(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    if matches!(
+        error.kind(),
+        ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::WouldBlock | ErrorKind::Interrupted
+    ) {
+        return true;
+    }
+    // A named-pipe server may be installing the next listening instance.
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(231 | 232 | 233)) {
+        return true;
+    }
+    false
+}
+
 pub(super) struct ControlClient {
     reader: BufReader<PipeConn>,
     writer: PipeConn,
@@ -38,30 +106,54 @@ pub(super) struct ControlClient {
 }
 
 impl ControlClient {
-    pub(super) fn for_host(name: &str) -> Self {
-        let path = if cfg!(windows) {
+    fn host_path(name: &str) -> String {
+        if cfg!(windows) {
             format!(r"\\.\pipe\{name}")
         } else {
             format!("/tmp/{name}.sock")
-        };
-        let mut client = Self::connect(&path);
+        }
+    }
+
+    pub(super) fn for_host(name: &str) -> Self {
+        let mut client = Self::connect(&Self::host_path(name));
         assert_eq!(client.call("hello", json!({}))["ok"], true);
         client
     }
 
+    pub(super) fn for_child(name: &str, child: &mut Child, logs: Vec<PathBuf>) -> Self {
+        let ready = Instant::now();
+        let path = Self::host_path(name);
+        let mut client = Self::connect_child(&path, child, logs);
+        let hello = client.call("hello", json!({}));
+        assert_eq!(hello["ok"], true, "control handshake rejected: {hello}");
+        assert_eq!(hello["data"]["pid"], json!(child.id()), "wrong fixture host");
+        eprintln!("[fixture timing] control handshake with {path}: {:?}", ready.elapsed());
+        client
+    }
+
+    fn connect_child(path: &str, child: &mut Child, logs: Vec<PathBuf>) -> Self {
+        Self::connect_with(path, Some(child), logs)
+    }
+
     fn connect(path: &str) -> Self {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        Self::connect_with(path, None, Vec::new())
+    }
+
+    fn connect_with(path: &str, mut child: Option<&mut Child>, logs: Vec<PathBuf>) -> Self {
+        let mut watch = ProgressWatch::new(logs);
         let stream = loop {
             match open_pipe(path) {
-                Ok(s) => break s,
-                Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
-                Err(err) => panic!("failed to connect control pipe {path}: {err}"),
+                Ok(stream) => {
+                    watch.completed(&format!("control endpoint {path}"));
+                    break stream;
+                }
+                Err(error) if transient_connect_error(&error) => {
+                    watch.observe(child.as_deref_mut(), error.to_string(), &format!("control pipe {path}"));
+                    thread::sleep(Duration::from_millis(25));
+                }
+                Err(error) => panic!("control pipe {path} rejected connection: {error}{}", watch.diagnostics()),
             }
         };
-        #[cfg(unix)]
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
         let writer = stream.try_clone().expect("clone control pipe");
         Self {
             reader: BufReader::new(stream),
@@ -115,8 +207,8 @@ d = AtelierDomain("assembly")
 def read(msg):
     return os.environ["ASSEMBLY_PROBE_VERSION"]
 async def start():
-    Path("entered").touch()
-    while not Path("ready").exists():
+    Path(__file__).with_name("entered").touch()
+    while not Path(__file__).with_name("ready").exists():
         await asyncio.sleep(0.01)
     if os.environ.get("ASSEMBLY_STARTUP_ERROR"):
         raise RuntimeError("fixture startup failed")
@@ -135,9 +227,9 @@ asyncio.run(d.run_async(on_start=start))
         ).ok()
     };
     let spec = |v: &str| json!({
-        "domain_id":"assembly", "command":"python3", "args":[script], "working_dir":root,
+        "domain_id":"assembly", "command":"python3", "args":[script],
         "auto_restart":false,
-        "env":{"PYTHONPATH":format!("{}/sdk/python", env!("CARGO_MANIFEST_DIR")),
+        "env":{"PYTHONPATH":format!("{}/tests/ffi/python", env!("CARGO_MANIFEST_DIR")),
                "ASSEMBLY_PROBE_VERSION":v, "PRIVATE_ENV_FIXTURE":"unpublished-fixture-secret"}
     });
     let until = |predicate: &dyn Fn() -> bool| {
@@ -356,11 +448,14 @@ fn control_host_stop_closes_sessions_and_reaps_attached_domain() {
                 "data",
             ])
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(std::fs::File::create(dir.0.join("stdout.log")).unwrap())
+            .stderr(std::fs::File::create(dir.0.join("stderr.log")).unwrap())
             .spawn()
             .unwrap(),
     );
-    let mut client = ControlClient::connect(&path);
+    let mut client = ControlClient::connect_child(
+        &path, &mut host.0, vec![dir.0.join("stdout.log"), dir.0.join("stderr.log")]
+    );
     assert_eq!(
         client.call("hello", json!({"token": "fixture"}))["ok"],
         true
@@ -396,8 +491,8 @@ fn control_host_stop_closes_sessions_and_reaps_attached_domain() {
         json!({
             "domain": "fixture", "timeout_ms": 60000, "spec": {
                 "domain_id": "fixture", "command": if cfg!(windows) { "python" } else { "python3" },
-                "args": ["-c", "import os,time; from pathlib import Path; p=Path('candidate.tmp'); p.write_text(str(os.getpid())); p.replace('candidate.pid'); time.sleep(60)"],
-                "working_dir": &dir.0, "auto_restart": false,
+                "args": ["-c", "import os,time; from pathlib import Path; p=Path(os.environ['PROBE_DIR'])/'candidate.tmp'; p.write_text(str(os.getpid())); p.replace(p.with_suffix('.pid')); time.sleep(60)"],
+                "env":{"PROBE_DIR": &dir.0}, "auto_restart": false,
             },
         }),
     );
@@ -624,6 +719,18 @@ fn control_cli_help_prints_valid_process_spec_and_current_defaults() {
 }
 
 #[test]
+fn control_accepts_a_large_valid_hello_through_the_local_client() {
+    let kernel = Arc::new(AtelierKernel::new_in_memory().unwrap());
+    let name = format!("atelier-control-large-{}", uuid::Uuid::new_v4().simple());
+    let token = "x".repeat((4 << 20) + 1);
+    let _channel = control::spawn(&kernel, &name, Some(token.clone())).unwrap();
+
+    let reply = control::client::request(&name, Some(&token), json!({"op":"ping"})).unwrap();
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["data"]["pong"], true);
+}
+
+#[test]
 fn control_cli_translates_authenticated_domain_lifecycle() {
     let kernel = Arc::new(AtelierKernel::new_in_memory().unwrap());
     kernel.logger().set_console_enabled(false);
@@ -698,7 +805,7 @@ async def start():
         return
     mode = sys.argv[1]
     await domain.query_handlers()  # Its receipt follows candidate handler registration.
-    marker = Path(mode + ".pid")
+    marker = Path(__file__).with_name(mode + ".pid")
     temporary = marker.with_suffix(".tmp")
     temporary.write_text(str(os.getpid()))
     temporary.replace(marker)
@@ -706,7 +813,7 @@ async def start():
         raise RuntimeError("candidate startup rejected")
     if mode == "exit":
         os._exit(23)
-    while not Path(mode + ".release").exists():
+    while not Path(__file__).with_name(mode + ".release").exists():
         await asyncio.sleep(0.01)
 
 asyncio.run(domain.run_async(on_start=start))
@@ -716,10 +823,11 @@ asyncio.run(domain.run_async(on_start=start))
     let spec = dir.0.join("worker.json");
     let initial_spec = json!({
         "domain_id":"worker", "command": if cfg!(windows) { "python" } else { "python3" },
-        "args":["-u", "worker.py"], "working_dir": &dir.0, "auto_restart":false,
-        "env":{"PYTHONPATH": std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/python")}
+        "args":["-u", dir.0.join("worker.py")], "auto_restart":false,
+        "env":{"PYTHONPATH": std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ffi/python")}
     });
-    std::fs::write(&spec, initial_spec.to_string()).unwrap();
+    let padded = initial_spec.to_string() + &" ".repeat(4 << 20);
+    std::fs::write(&spec, padded).unwrap();
     let attach = ["attach", "--spec", spec.to_str().unwrap()];
     let attached = cli(&attach, Some(&token));
     assert_eq!(attached["ok"], true, "{attached}");
@@ -766,7 +874,7 @@ asyncio.run(domain.run_async(on_start=start))
     };
     let start_candidate = |mode: &str| {
         let mut candidate: Value = serde_json::from_slice(&std::fs::read(&spec).unwrap()).unwrap();
-        candidate["args"] = json!(["-u", "worker.py", mode]);
+        candidate["args"] = json!(["-u", dir.0.join("worker.py"), mode]);
         std::fs::write(&spec, candidate.to_string()).unwrap();
     };
     let candidate_pid = |mode: &str| {
@@ -887,8 +995,7 @@ asyncio.run(domain.run_async(on_start=start))
         &spec,
         json!({
             "domain_id": "worker",
-            "command": dir.0.join("nonexistent-candidate"),
-            "working_dir": &dir.0
+            "command": dir.0.join("nonexistent-candidate")
         })
         .to_string(),
     )
@@ -1116,7 +1223,16 @@ fn discovery_cli_projects_the_same_contracts_offline_and_through_control() {
     });
     contract["messages"][0]["example"]["params"] = json!({"limit":5});
     contract["messages"][0]["example"]["data"] = json!("fixture");
-    worker.register_handlers(&[contract.clone()]);
+    let registration = worker.register_handlers(std::slice::from_ref(&contract));
+    loop {
+        if let atelier_kernel::KernelToDomainFrame::Receipt(receipt) =
+            worker.recv_frame_timeout(Duration::from_secs(5)).unwrap()
+            && receipt.message_id == registration && receipt.status.is_terminal()
+        {
+            assert_eq!(receipt.status, atelier_kernel::ContractStatus::Completed);
+            break;
+        }
+    }
 
     let text = cli(&["--target", "schema_fixture.read"], Some(token));
     assert!(text.status.success());
@@ -1153,9 +1269,7 @@ fn raw_discovery_is_read_only_and_builtin_write_contracts_match_the_dispatchers(
     let mut seq = 0;
     let mut call = |target: &str, message: &str, params: Value, data: Value| {
         seq += 1;
-        let line = json!({"frame_type":"send","seq":seq,"targets":[target],
-            "message_type":message,"params":params,"data":data});
-        k.router().handle_raw_pipe_line("catalog_check", &line.to_string());
+        client.send_one_with_seq(seq, vec![target.into()], message, params, data);
         loop {
             if let KernelToDomainFrame::Receipt(receipt) =
                 client.recv_frame_timeout(Duration::from_secs(5)).unwrap()
@@ -1310,7 +1424,8 @@ fn raw_discovery_is_read_only_and_builtin_write_contracts_match_the_dispatchers(
     let file = result(call("kernel.storage", "StorageObjectPut", put, json!({})));
     assert!(schema(&storage, "StorageObjectPut", "result_schema", &file));
     assert_eq!(file["file_type"], "application/octet-stream");
-    assert_eq!(std::fs::read(file["physical_path"].as_str().unwrap()).unwrap(), b"discovery-review");
+    assert_eq!(file["access_path"],"objects/catalog_check/out/native-fixture.bin");
+    assert!(file.get("physical_path").is_none());
     let got = result(call("kernel.storage", "StorageObjectGet", path.clone(), json!({})));
     assert!(schema(&storage, "StorageObjectGet", "result_schema", &got));
     assert_eq!(got, file);
@@ -1322,7 +1437,7 @@ fn raw_discovery_is_read_only_and_builtin_write_contracts_match_the_dispatchers(
         assert!(schema(&storage, "StorageObjectDelete", "result_schema", &deleted));
         assert_eq!(deleted, expected);
     }
-    assert!(!std::path::Path::new(file["physical_path"].as_str().unwrap()).exists());
+    assert_eq!(std::fs::read_dir(root.join("catalog_check")).unwrap().count(),0);
 
     let (command,args) = sleeper_cmd();
     let params = json!({"domain_id":"sandbox_worker","spec":{"domain_id":"sandbox_worker","command":command,

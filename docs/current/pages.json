@@ -37,6 +37,12 @@
   ],
   [
     "Guides",
+    "native-c4",
+    "Native C4 files",
+    "capabilities/native-c4.md"
+  ],
+  [
+    "Guides",
     "atomic-data-associations",
     "Atomic data associations",
     "capabilities/atomic-data-associations.md"
@@ -60,27 +66,21 @@
     "operations/control-plane.md"
   ],
   [
-    "Reference",
-    "python",
-    "Python SDK",
-    "sdk/python.md"
+    "Guides",
+    "preflight",
+    "Startup preflight",
+    "operations/preflight.md"
   ],
   [
     "Reference",
-    "node",
-    "Node.js SDK",
-    "sdk/nodejs.md"
-  ],
-  [
-    "Reference",
-    "rust",
-    "Rust SDK",
-    "sdk/rust.md"
+    "client",
+    "Native client ABI",
+    "protocol/CLIENT_ABI.md"
   ],
   [
     "Reference",
     "contract",
-    "SDK and message contract",
+    "Domain message contract",
     "protocol/SDK_CONTRACT.md"
   ],
   [

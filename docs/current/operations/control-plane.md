@@ -3,7 +3,7 @@
 新实例以零域启动。内核从该实例数据库恢复先前装配成功的域，安装方使用现有生命周期操作接入和更新业务域。控制通道可以在业务域尚未就绪时使用。
 
 - 实现：`src/frontend/control.rs`
-- 传输：复用 `src/edge/endpoint.rs` 的命名端点（Windows 命名管道 / Unix `AF_UNIX`），**不开放任何 TCP 端口**
+- 传输：复用 `src/edge/endpoint.rs` 的命名端点（Windows 命名管道 / Unix `AF_UNIX`），**控制通道不开放任何 TCP 端口**（对外网络由业务域、托管端口转发负责；内核不内置 HTTP 服务）
 - 定位：控制平面**不属于域**。它不经过消息面、不占账本、不产生四阶段回执，直接调用 supervisor / router / observer
 
 ---
@@ -49,7 +49,7 @@ UTF-8、一行一个 JSON、`\n` 分隔（`\r\n` 也接受）。
 ```
 
 - 空行被忽略。
-- 单帧上限 **4 MiB**。超过上限（且始终没有换行）会被当作坏帧，回一帧 `invalid_frame` 后断开连接，避免无限输入吃光内核内存。
+- 单条管理请求和 CLI 提交的规格文件需要实际可用的内存和 I/O 资源，无固定帧字节上限。处理器声明、Ready 元数据与发现投影等特定契约仍有各自的边界，不能与传输帧上限混淆。
 - 无法解析的行回 `invalid_frame` 后**继续服务**，不因此断开。
 
 ---
@@ -69,7 +69,7 @@ UTF-8、一行一个 JSON、`\n` 分隔（`\r\n` 也接受）。
 
 ### 3.1 `attach` 的 `spec`
 
-使用 `DomainProcessSpec`（：`domain_id` / `command` / `args` / `env` / `ports` / `working_dir` / `windows_job` / `auto_restart` / `max_restarts` / `restart_delay_ms`），并复用同一套校验：M1（`domain_id` 为 ASCII 字母数字下划线）、C1（`env` 不得含 `ATELIER_IPC_*` 等保留键）、M6（`ports` 名字唯一且端口非零、`working_dir` 必须真实存在）。
+使用 `DomainProcessSpec`（`domain_id` / `command` / `args` / `env` / `ports` / `windows_job` / `auto_restart` / `max_restarts` / `restart_delay_ms`），并复用同一套校验：M1（`domain_id` 为 ASCII 字母数字下划线）、C1（`env` 不得含 `ATELIER_IPC_*` 等保留键）、M6（`ports` 名字唯一且端口非零）。工作目录固定在该域的 C4 根。入口脚本和外部运行环境使用绝对路径。
 
 Windows 默认尝试把域及其后代纳入独立 Job Object。需要退出该管理的域可在自己的启动或 attach/update 规格顶层设置 `"windows_job": false`。设置随新进程代际生效。主动停域时内核按快照尽力清理后代，已脱离父子链的进程可能遗漏，内核崩溃时也无法保证自动回收。该选项不修改外层 Job 或系统设置，Unix 忽略此字段。
 
@@ -83,7 +83,7 @@ Windows 默认尝试把域及其后代纳入独立 Job Object。需要退出该�
 
 ### 3.3 `update` 不带 `spec`
 
-滚动更新期间旧代际继续服务。候选完成契约注册并报告应用启动成功后，内核切换业务路由、契约及已配置的端口。候选启动报错、退出或未能在期限内就绪时，更新失败并保留原服务代际。被拒绝的注册可在期限内重新提交。详见 [SDK 启动握手](../protocol/SDK_CONTRACT.md#application-startup-handshake)。
+滚动更新期间旧代际继续服务。候选完成契约注册并报告应用启动成功后，内核切换业务路由、契约及已配置的端口。候选启动报错、退出或未能在期限内就绪时，更新失败并保留原服务代际。被拒绝的注册可在期限内重新提交。详见 [原生客户端启动握手](../protocol/SDK_CONTRACT.md#application-startup-handshake)。
 
 目标没有活进程时，`update` 也要等注册、应用就绪和持久提交，成功时仍返回 `status:"started"` 和 `old_pid:null`。省略 `spec` 时采用上次提交的规格；首次失败且从未装配的域需要重新提交显式规格。
 
@@ -108,11 +108,11 @@ atelier-kernel control handlers --pipe NAME --scope all --view directory --json
 atelier-kernel handlers --builtin --target kernel.storage --message-type StorageQuery --json
 ```
 
-`control handlers` 现在默认向 stdout 写文本。无 `--target` 返回目录，有 `--target` 返回详情。用 `--view directory|full` 覆盖粒度，用 `--json` 输出原有控制回包。服务端错误（包括鉴权失败）使用 JSON 错误回包和非零退出码；本地参数或连接错误写 stderr。控制协议本身及 SDK 缺省仍为完整业务契约。
+`control handlers` 现在默认向 stdout 写文本。无 `--target` 返回目录，有 `--target` 返回详情。用 `--view directory|full` 覆盖粒度，用 `--json` 输出原有控制回包。服务端错误（包括鉴权失败）使用 JSON 错误回包和非零退出码；本地参数或连接错误写 stderr。控制协议本身及原生客户端缺省仍为完整业务契约。
 
 离线 `handlers --builtin` 无需实例或令牌。它支持相同的粒度、格式和 `--domain`、`--target`、`--handler`、`--message-type`。结果只包含内置描述，其 JSON envelope 的 `id` 为 null。运行实例上的内置发现沿用 Control Pipe 鉴权。详细文本将简单 Schema 显示为字段、类型、必填项和约束。组合、引用、条件等复杂 Schema 以 JSON 片段显示。查看帮助不会执行示例。
 
-Both discovery CLIs use an exact, case-sensitive `--message-type` filter. On matching targets, the directory lists only the selected literal type and the full view shows only that literal operation alongside any non-literal native frames or caller-defined operations. Directory capability flags remain visible. Other types do not select a target through a dispatcher fallback. Direct Control Pipe and SDK queries still return all operations of a matching contract.
+Both discovery CLIs use an exact, case-sensitive `--message-type` filter. On matching targets, the directory lists only the selected literal type and the full view shows only that literal operation alongside any non-literal native frames or caller-defined operations. Directory capability flags remain visible. Other types do not select a target through a dispatcher fallback. Direct Control Pipe and native registry queries still return all operations of a matching contract.
 
 Full business text includes a request envelope built from the registered example and a command template for POSIX shells and PowerShell 7.3+ with Standard or Windows native argument passing. Replace `KERNEL_DB` with the selected running kernel's database path. The same request can be built in JSON tools from the selected `contract.messages[]` entry's `message_type`, `example.params` and `example.data`. Review the operation before running the template. Built-in protocols have examples but have no business CLI invocation template.
 
@@ -120,14 +120,14 @@ Full business text includes a request envelope built from the registered example
 
 - 解析 `control handlers` stdout 的脚本、CI 检查和服务封装追加 `--view full --json --scope business`，并保留现有域或目标过滤器。
 - 只需要地址或状态的 JSON 消费者可显式选择 `--view directory --json`。读取 `handlers[].contract` 的消费者需保留 `--view full`。
-- 直接发送控制面 JSON 或调用 SDK 的消费者保留现有参数即可。仓库内没有依赖旧 stdout 的脚本，控制 CLI 的集成测试已显式选择 JSON。
+- 直接发送控制面 JSON 或通过当前 ABI 调用的消费者按公开契约传递参数。仓库内没有依赖旧 stdout 的脚本，控制 CLI 的集成测试已显式选择 JSON。
 
 ## 4. 错误码
 
 | code | 含义 | 调用方动作 |
 | :--- | :--- | :--- |
 | `unauthorized` | 令牌不符，或没先 `hello` 就发别的 op | 终止，不重试；随后内核会关闭连接 |
-| `invalid_frame` | JSON 解析失败 / 缺 `id` 或 `op` / 单帧超限 | 报告并跳过；超长帧会断开连接 |
+| `invalid_frame` | JSON 解析失败 / 缺 `id` 或 `op` | 报告并跳过 |
 | `unknown_op` | 不认识的 op | 报告并跳过 |
 | `invalid_spec` | `spec` 反序列化或校验失败 | 报告，**不重试**（改配置才有意义） |
 | `spawn_failed` | 进程启动失败 | 报告；是否重试由调用方决定 |
@@ -165,7 +165,7 @@ Full business text includes a request envelope built from the registered example
 | C1 端点身份 | 不变。域仍各自持有自己的端点 |
 | C2 两层消息 | 不变。控制平面不属于域，不产生消息 |
 | C3 四阶段回执 | 不变。控制命令走 supervisor API，不进账本 |
-| C4 `files_root` | 不变，但依赖"空域启动也必须完成 C4 根登记"（见 §1 第 3 点） |
+| C4 挂载根 | 不变，但依赖"空域启动也必须完成 C4 根登记"（见 §1 第 3 点） |
 | M6 显式配置 | 不变。动态 `spec` 走同一套校验 |
 | B2 认知隔离 | 不破坏：控制平面按 `domain_id` 操作，不读域实现 |
 

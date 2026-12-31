@@ -1,16 +1,22 @@
 # Install and extend
 
-Use a runtime and SDK built or released together. Select the matching platform and CPU architecture from the [actual release assets](https://github.com/CurioForges/Kernel/releases), and verify the archive using the checksum from that release. For a development checkout, build the binary with `cargo build --locked --release --bin atelier-kernel` using that checkout's toolchain requirements, and use the SDK from the same revision. A preview release uses its own versioned documentation and installed help. If the required feature is absent, select an available build with that capability.
+Use an executable and native library from the same archive. Select Windows x86_64 or Linux x86_64; Linux ARM64 is optional where a compatible native build exists. Other architectures and macOS are not current targets. Verify the archive against its release checksum. [Release assets](https://github.com/CurioForges/Kernel/releases) and the matching versioned docs are authoritative; older previews do not implement the current ABI. An unreleased source checkout can run `cargo build --locked --release` and `python client/bindings/generate.py OUTPUT`.
 
-For the public walkthrough, open `docs/current/operations/agent-skill.md` in the matching source checkout. It sets up an isolated instance and shows a real invocation and extension. For the existing installation, static checks and smoke probes, read the matching Quickstart (`docs/current/operations/QUICKSTART.md`).
+Windows initialization checks WinFsp, can install the bundled signed installer with administrator authorization, and verifies an actual mount. Linux requires /dev/fuse and mount permissions (fusermount3 for unprivileged mounts); ordinary FUSE is supported. No symbolic-link substitute. Use a fresh isolated directory for experiments.
 
-## Initialize and check
+```text
+atelier-kernel --init ./demo
+atelier-kernel --check ./demo/sample_py.json
+atelier-kernel --db ./demo/kernel.db --root ./demo/data --control-pipe demo-kernel
+```
 
-- `--init DIR` creates a sample domain and process spec. Use a fresh directory. `--check SPEC` checks source and configuration. Start the host with explicit `--db DATABASE --root FILE_ROOT --control-pipe NAME` and attach the spec from a second shell. A fresh database starts with no assembled business domains. An existing instance restores its saved assembly.
-- Wait for readiness and registration on the intended instance. With the isolated host stopped, use `--db DATABASE --root FILE_ROOT --smoke-test` to verify the saved assembly. Adding `--smoke-probe TARGET TYPE EXPECTED_LOG` executes a real call. Select a known safe test operation in the demo instance.
+From a second terminal, attach the generated spec with `control attach --pipe demo-kernel --spec ./demo/sample_py.json`. The attach reply acknowledges process start; check the snapshot for active, then discover the live route. An existing instance restores previously assembled domains from its own ledger. To smoke-test an isolated stopped instance, see installed `--help` for `--smoke-test` and `--smoke-probe`.
 
-## Add a domain
+## Extend the application
 
-1. Check `atelier-kernel sdk --help`. A build with SDK project commands supports `sdk install python|node|rust --project DIR`, `sdk status LANGUAGE --project DIR` and `sdk LANGUAGE --help SYMBOL --project DIR`. Use the SDK assets next to the executable, or `--artifacts DIR` with matching package files and checksums. `--offline` uses local packages and toolchains. If your installed runtime lacks these commands, use its matching installation guide for the wheel, npm tarball or Rust crate.
-2. Follow the matching language guide (`docs/current/sdk/python.md`, `nodejs.md`, or `rust.md`). Declare each handler's purpose, version, message types, schemas and shareable examples. Register the declarations using the SDK and run the SDK application startup handshake. Let the host manage the domain's generation and IPC. Call neighbors by public contract, and keep persistence and C4 usage within the domain's assigned scope.
-3. Create one process spec. Use `control attach --help` for current fields and stable paths for the interpreter, working directory and script. Run `--check SPEC`, attach on the authorized instance and let the host finish readiness and assembly. Discover the live contract and use it for a safe call. New routes require no Skill changes.
+1. Use matching `include/atelier.h`, `include/atelier-abi.json`, shared library and generated `bindings/` with its README/examples. Use ABI major 2. Python uses ctypes via Binding, Node uses Koffi, Go uses cgo and libffi, Rust uses the generated crate, C uses the header. The native library manages IPC and scope; don't construct wire envelopes manually.
+2. Open the client, register each complete handler definition using `atelier_handler` (generated `handler`), and run using `atelier_run` (`run`). Register needed event listeners before startup completes. Use the callback's scope for nested calls, logger writes and facilities. Separate callback interaction and result modes. Choose durable or volatile per business request. Inspect `describe(scope)` for nine live facility contracts. No separate public SDK installation is needed.
+3. Use an absolute interpreter/executable and entry script in the process spec. Kernel sets the C4 generation working directory. Use `--check SPEC` then authorized `control attach`; discover the new handler after readiness. See the matching [public example](https://github.com/CurioForges/Kernel/blob/master/docs/current/operations/agent-skill.md).
+4. Keep callbacks alive until outstanding work settles and the native run/close lifecycle ends. For event-loop languages use their generated asynchronous methods for waits requiring callbacks. Do not close from a native callback.
+
+The current source includes [Quickstart](https://github.com/CurioForges/Kernel/blob/master/docs/current/operations/QUICKSTART.md) and [ABI documentation](https://github.com/CurioForges/Kernel/blob/master/docs/current/protocol/CLIENT_ABI.md). For a release use its matching docs and artifacts instead.

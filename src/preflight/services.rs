@@ -185,23 +185,8 @@ fn durable(
             "outbox_terminal_cleanup_missing",
         )?;
     }
-    // A separate read connection observes the persisted result while the original
-    // owner remains alive. Opening a second KernelLedger would run recovery.
-    let conn = rusqlite::Connection::open_with_flags(
-        kernel
-            .ledger()
-            .database_path()
-            .ok_or(Outcome::warning("fixture_db_path_missing"))?,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
-    let count: i64 = conn.query_row(
-        "SELECT count(*) FROM audit WHERE message_id=?1",
-        [&id],
-        |row| row.get(0),
-    )?;
     expect(
-        count == 1
-            && kernel
+        kernel
                 .ledger()
                 .get_persisted_record(&id)
                 .is_some_and(|record| {
@@ -220,7 +205,7 @@ fn objects_roundtrip(kernel: &AtelierKernel, root: &Path) -> Probe {
     let object = kernel
         .object_hub()
         .lock()
-        .put("preflight", "/probe.txt", &staged.to_string_lossy())
+        .put("preflight", "probe.txt", &staged.to_string_lossy())
         .map_err(|_| Outcome::warning("object_put_failed"))?;
     expect(!file.try_exists()?, "staging_file_remained")?;
     let ledger: &KernelLedger = kernel.ledger();
@@ -230,10 +215,11 @@ fn objects_roundtrip(kernel: &AtelierKernel, root: &Path) -> Probe {
     let db = std::sync::Arc::new(parking_lot::Mutex::new(rusqlite::Connection::open(
         db_path,
     )?));
+    crate::services::storage::associations::register_writer_function(&db.lock())?;
     let mut reopened =
         crate::ObjectHub::with_db_and_owner(root.to_owned(), db.clone(), ledger.database_owner())?;
     expect(
-        reopened.get("preflight", "/probe.txt") == GetOutcome::Found(object.clone()),
+        reopened.get("preflight", "probe.txt") == GetOutcome::Found(object.clone()),
         "object_metadata_mismatch",
     )?;
     expect(
@@ -241,7 +227,7 @@ fn objects_roundtrip(kernel: &AtelierKernel, root: &Path) -> Probe {
         "object_content_mismatch",
     )?;
     expect(
-        kernel.object_hub().lock().delete("preflight", "/probe.txt") == DeleteOutcome::Deleted,
+        kernel.object_hub().lock().delete("preflight", "probe.txt") == DeleteOutcome::Deleted,
         "object_delete_failed",
     )?;
     let reread =

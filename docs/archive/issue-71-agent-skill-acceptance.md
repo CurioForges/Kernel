@@ -1,4 +1,6 @@
-# #71 · Atelier Kernel Agent Skill 候选验收
+# #71 · Atelier Kernel Agent Skill 历史候选验收
+
+> Historical SDK-based candidate only; see [final native ABI acceptance](issue-71/README.md).
 
 验收日期为 2026-12-29。施工沿用 [Issue #71](https://github.com/CurioForges/Kernel/issues/71) 的草稿 [PR #82](https://github.com/CurioForges/Kernel/pull/82)。交付一个符合 [Agent Skills 规范](https://agentskills.io/specification) 的 `atelier-kernel` 目录、三篇按任务读取的参考说明、公开安装入口和最小 Python SDK 示例。安装只需复制 Skill 目录。业务能力从已选实例实时发现。
 

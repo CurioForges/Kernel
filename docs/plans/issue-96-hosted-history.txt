@@ -1,0 +1,117 @@
+ABI 1.1 historical hosted runs (before scope correction). Selected runner lines only.
+
+https://github.com/CurioForges/Kernel/actions/runs/52602688591
+
+native (macos-15-intel, darwin-x86_64) failure job 162772377425
+b1618fc6adeb84e3a0194b4b85afaa7bdcc032c0
+b1618fc6adeb84e3a0194b4b85afaa7bdcc032c0
+test registration::runtime_queries_finish_while_handler_registration_writes_the_domain_table ... FAILED
+thread 'registration::runtime_queries_finish_while_handler_registration_writes_the_domain_table' (40567) panicked at tests/cases/lifecycle/registration.rs:240:14:
+test result: FAILED. 74 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 51.07s
+thread 'strict_contracts::sdk_stream_consumption_and_terminal_results' (127216) panicked at tests/cases/sdk/strict_contracts.rs:1848:13:
+20:28:05 WARNING  [SUBPROCESS/fixture]   data: { reason: 'inactive context' },
+20:28:05 INFO     [SUBPROCESS/fixture] test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.14s
+test result: FAILED. 10 passed; 1 failed; 0 ignored; 0 measured; 10 filtered out; finished in 245.89s
+##[error]Process completed with exit code 1.
+
+native (windows-11-arm, windows-aarch64) failure job 162772377890
+b1618fc6adeb84e3a0194b4b85afaa7bdcc032c0
+b1618fc6adeb84e3a0194b4b85afaa7bdcc032c0
+test process_tree::stopping_a_domain_takes_the_whole_tree_and_does_not_hang ... FAILED
+test process_tree::stopping_a_domain_without_a_job_reclaims_its_child_by_snapshot ... FAILED
+thread 'process_tree::stopping_a_domain_takes_the_whole_tree_and_does_not_hang' (9712) panicked at tests\cases\lifecycle\process_tree.rs:58:5:
+thread 'process_tree::stopping_a_domain_without_a_job_reclaims_its_child_by_snapshot' (2556) panicked at tests\cases\lifecycle\process_tree.rs:58:5:
+test result: FAILED. 72 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 67.95s
+D:\a\Kernel\Kernel\target\native-57iao319/atelier_client.dll: file not recognized: file format not recognized
+##[error]Process completed with exit code 1.
+
+native (ubuntu-24.04-arm, linux-aarch64) success job 162772377937
+b1618fc6adeb84e3a0194b4b85afaa7bdcc032c0
+b1618fc6adeb84e3a0194b4b85afaa7bdcc032c0
+
+native (macos-15, darwin-arm64) failure job 162772377953
+b1618fc6adeb84e3a0194b4b85afaa7bdcc032c0
+b1618fc6adeb84e3a0194b4b85afaa7bdcc032c0
+thread 'strict_contracts::sdk_stream_consumption_and_terminal_results' (116273) panicked at tests/cases/sdk/strict_contracts.rs:1848:13:
+20:24:40 WARNING  [SUBPROCESS/fixture]   data: { reason: 'inactive context' },
+20:24:40 INFO     [SUBPROCESS/fixture] test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.08s
+test result: FAILED. 10 passed; 1 failed; 0 ignored; 0 measured; 10 filtered out; finished in 242.34s
+##[error]Process completed with exit code 1.
+
+native (ubuntu-22.04, linux-x86_64) failure job 162772378004
+b1618fc6adeb84e3a0194b4b85afaa7bdcc032c0
+b1618fc6adeb84e3a0194b4b85afaa7bdcc032c0
+test control_detach::discovery_cli_projects_the_same_contracts_offline_and_through_control ... FAILED
+thread 'control_detach::discovery_cli_projects_the_same_contracts_offline_and_through_control' (8560) panicked at tests/cases/lifecycle/control_detach.rs:1142:9:
+test result: FAILED. 77 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.47s
+##[error]Process completed with exit code 101.
+
+native (windows-2022, windows-x86_64) failure job 162772379047
+b1618fc6adeb84e3a0194b4b85afaa7bdcc032c0
+b1618fc6adeb84e3a0194b4b85afaa7bdcc032c0
+test invocation::documented_envelope_example_and_defaults_match_the_running_kernel ... FAILED
+test invocation::explicit_call_and_legacy_cli_return_equivalent_receipts ... FAILED
+test invocation::local_call_routes_builtins_and_rejects_unregistered_targets ... FAILED
+test invocation::native_cli_flushes_stream_results_and_cancels_disconnected_calls ... FAILED
+test invocation::storage_association_recovery::boot_associations_recover_across_native_process_exit ... FAILED
+thread 'invocation::documented_envelope_example_and_defaults_match_the_running_kernel' (1348) panicked at tests\cases\lifecycle\control_detach.rs:58:29:
+thread 'invocation::explicit_call_and_legacy_cli_return_equivalent_receipts' (7852) panicked at tests\cases\lifecycle\control_detach.rs:58:29:
+thread 'invocation::local_call_routes_builtins_and_rejects_unregistered_targets' (7868) panicked at tests\cases\lifecycle\control_detach.rs:58:29:
+thread 'invocation::native_cli_flushes_stream_results_and_cancels_disconnected_calls' (2032) panicked at tests\cases\lifecycle\control_detach.rs:58:29:
+thread 'invocation::storage_association_recovery::boot_associations_recover_across_native_process_exit' (6500) panicked at tests\cases\lifecycle\control_detach.rs:58:29:
+test result: FAILED. 69 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 70.57s
+##[error]Process completed with exit code 101.
+
+https://github.com/CurioForges/Kernel/actions/runs/52604964417
+
+native (ubuntu-24.04-arm, linux-aarch64) success job 162780203233
+956be772dcfa8f90bc599e9e306e6a3d6ba5b380
+956be772dcfa8f90bc599e9e306e6a3d6ba5b380
+
+native (windows-2022, windows-x86_64) failure job 162780203579
+956be772dcfa8f90bc599e9e306e6a3d6ba5b380
+956be772dcfa8f90bc599e9e306e6a3d6ba5b380
+test invocation::documented_envelope_example_and_defaults_match_the_running_kernel ... FAILED
+test invocation::explicit_call_and_legacy_cli_return_equivalent_receipts ... FAILED
+test invocation::local_call_routes_builtins_and_rejects_unregistered_targets ... FAILED
+test invocation::native_cli_flushes_stream_results_and_cancels_disconnected_calls ... FAILED
+test invocation::storage_association_recovery::boot_associations_recover_across_native_process_exit ... FAILED
+thread 'invocation::documented_envelope_example_and_defaults_match_the_running_kernel' (2008) panicked at tests\cases\lifecycle\control_detach.rs:58:29:
+thread 'invocation::explicit_call_and_legacy_cli_return_equivalent_receipts' (6240) panicked at tests\cases\lifecycle\control_detach.rs:58:29:
+thread 'invocation::local_call_routes_builtins_and_rejects_unregistered_targets' (2956) panicked at tests\cases\lifecycle\control_detach.rs:58:29:
+thread 'invocation::native_cli_flushes_stream_results_and_cancels_disconnected_calls' (6452) panicked at tests\cases\lifecycle\control_detach.rs:58:29:
+thread 'invocation::storage_association_recovery::boot_associations_recover_across_native_process_exit' (2636) panicked at tests\cases\lifecycle\control_detach.rs:58:29:
+test result: FAILED. 69 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 69.94s
+  = note: liblibsqlite3_sys-78f61507035b5ce6.rlib(c877a2978823c39d-sqlite3.o) : error LNK2019: unresolved external symbol ___chkstk_ms referenced in function sqlite3_win32_write_debug
+          liblibsqlite3_sys-78f61507035b5ce6.rlib(c877a2978823c39d-sqlite3.o) : error LNK2019: unresolved external symbol __isnan referenced in function sqlite3IsNaN
+  = note: liblibsqlite3_sys-78f61507035b5ce6.rlib(c877a2978823c39d-sqlite3.o) : error LNK2019: unresolved external symbol ___chkstk_ms referenced in function sqlite3_win32_write_debug
+          liblibsqlite3_sys-78f61507035b5ce6.rlib(c877a2978823c39d-sqlite3.o) : error LNK2019: unresolved external symbol __isnan referenced in function sqlite3IsNaN
+##[error]Process completed with exit code 1.
+
+native (windows-11-arm, windows-aarch64) failure job 162780203703
+956be772dcfa8f90bc599e9e306e6a3d6ba5b380
+956be772dcfa8f90bc599e9e306e6a3d6ba5b380
+test process_tree::stopping_a_domain_takes_the_whole_tree_and_does_not_hang ... FAILED
+test process_tree::stopping_a_domain_without_a_job_reclaims_its_child_by_snapshot ... FAILED
+thread 'process_tree::stopping_a_domain_takes_the_whole_tree_and_does_not_hang' (9524) panicked at tests\cases\lifecycle\process_tree.rs:58:5:
+thread 'process_tree::stopping_a_domain_without_a_job_reclaims_its_child_by_snapshot' (2068) panicked at tests\cases\lifecycle\process_tree.rs:58:5:
+test result: FAILED. 72 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 64.31s
+warning: libsqlite3-sys@0.39.1: D:/a/_temp/llvm-mingw-20261215-ucrt-aarch64/lib/clang/23/include/intrin.h:39:10: fatal error: 'setjmp.h' file not found
+  cargo:warning=D:/a/_temp/llvm-mingw-20261215-ucrt-aarch64/lib/clang/23/include/intrin.h:39:10: fatal error: 'setjmp.h' file not found
+##[error]Process completed with exit code 1.
+
+native (macos-15, darwin-arm64) cancelled job 162780203742
+
+native (macos-15-intel, darwin-x86_64) failure job 162780203862
+956be772dcfa8f90bc599e9e306e6a3d6ba5b380
+956be772dcfa8f90bc599e9e306e6a3d6ba5b380
+test registration::runtime_queries_finish_while_handler_registration_writes_the_domain_table ... FAILED
+thread 'registration::runtime_queries_finish_while_handler_registration_writes_the_domain_table' (42864) panicked at tests/cases/lifecycle/registration.rs:240:14:
+test result: FAILED. 74 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 52.97s
+thread 'strict_contracts::sdk_stream_consumption_and_terminal_results' (109658) panicked at tests/cases/sdk/strict_contracts.rs:1848:13:
+20:38:17 WARNING  [SUBPROCESS/fixture]   data: { reason: 'inactive context' },
+20:38:17 INFO     [SUBPROCESS/fixture] test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.23s
+test result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 296.56s
+##[error]Process completed with exit code 1.
+
+native (ubuntu-22.04, linux-x86_64) success job 162780203991

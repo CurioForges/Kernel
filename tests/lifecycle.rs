@@ -23,6 +23,8 @@ mod process_tree;
 mod control_detach;
 #[path = "cases/lifecycle/registration.rs"]
 mod registration;
+#[path = "cases/lifecycle/message_waiting.rs"]
+mod message_waiting;
 #[cfg(windows)]
 #[path = "cases/lifecycle/shutdown.rs"]
 mod shutdown;
@@ -35,3 +37,10 @@ mod preflight;
 
 #[path = "cases/receipt_fixture.rs"]
 mod receipt_fixture;
+
+#[cfg(target_os = "linux")]
+#[path = "cases/lifecycle/native_resource_limit.rs"]
+mod native_resource_limit;
+#[cfg(windows)]
+#[path = "cases/lifecycle/native_windows_limits.rs"]
+mod native_windows_limits;

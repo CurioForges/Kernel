@@ -19,6 +19,7 @@ use parking_lot::Mutex;
 use rusqlite::{Connection, params};
 
 use super::database::{DatabaseOwner, acquire_writer};
+pub(crate) mod native;
 use crate::services::storage::StorageError;
 
 const OBJECTS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS objects(
@@ -34,7 +35,8 @@ const OBJECTS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS objects(
 pub struct FileObject {
     pub owner: String,
     pub virtual_path: String,
-    pub physical_path: String,
+    pub access_path: String,
+    pub(crate) physical_path: String,
     pub size: u64,
     pub file_type: String,
     pub created_at: u64,
@@ -59,6 +61,7 @@ impl Object {
         FileObject {
             owner: self.owner.clone(),
             virtual_path: self.virtual_path.clone(),
+            access_path: ObjectHub::access_path(&self.owner,&self.virtual_path),
             physical_path: self.physical_path.clone(),
             size: self.size,
             file_type: self.file_type.clone(),
@@ -86,6 +89,7 @@ pub enum DeleteOutcome {
 }
 
 pub struct ObjectHub {
+    pub(crate) native: Option<native::Root>,
     objects: BTreeMap<String, Object>,
     by_path: BTreeMap<(String, String), String>,
     root: PathBuf,
@@ -145,19 +149,16 @@ fn now_millis() -> u64 {
     crate::core::protocol::now_millis() as u64
 }
 
-fn mtime_millis(path: &Path) -> u64 {
-    std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+fn mtime_millis(meta: &std::fs::Metadata) -> u64 {
+    meta.modified().ok().and_then(|t|t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0,|d|d.as_millis() as u64)
 }
 
 impl ObjectHub {
     pub fn new(project_root: PathBuf) -> Self {
         let staging_root = project_root.join(".staging");
         ObjectHub {
+            native: None,
             objects: BTreeMap::new(),
             by_path: BTreeMap::new(),
             root: project_root,
@@ -228,6 +229,7 @@ impl ObjectHub {
             .collect::<Result<Vec<_>, _>>()?
         };
         let mut hub = ObjectHub {
+            native: None,
             objects: BTreeMap::new(),
             by_path: BTreeMap::new(),
             root: project_root,
@@ -255,7 +257,7 @@ impl ObjectHub {
     }
 
     /// 校验暂存文件：必须在 `<project_root>/.staging/<owner>/` 下且已存在。
-    fn checked_staging(&self, owner: &str, staging_path: &str) -> Result<PathBuf, String> {
+    fn checked_staging(expected_root: &Path, staging_path: &str, native: bool) -> Result<PathBuf, String> {
         let staging = Path::new(staging_path);
         if !staging.is_absolute() {
             return Err("object_invalid_staging: staging_path 必须是绝对路径".into());
@@ -265,10 +267,9 @@ impl ObjectHub {
         if !file.is_file() {
             return Err("object_source_missing: 暂存路径不是文件".into());
         }
-        let expected_root = self.staging_root.join(owner);
-        let expected = std::fs::canonicalize(&expected_root)
+        let expected = std::fs::canonicalize(expected_root)
             .map_err(|_| "object_invalid_staging: 暂存目录不存在".to_string())?;
-        if !file.starts_with(&expected) {
+        if !file.starts_with(&expected) || (native && file.starts_with(expected.join(".atelier-native"))) {
             return Err("object_invalid_staging: 暂存文件不在本域暂存目录".into());
         }
         Ok(file)
@@ -335,7 +336,12 @@ impl ObjectHub {
         virtual_path: &str,
         staging_path: &str,
     ) -> Result<FileObject, String> {
-        let staging = self.checked_staging(owner, staging_path)?;
+        let staging = Self::checked_staging(&self.staging_root.join(owner), staging_path, self.native.is_some())?;
+        self.put_checked(owner, virtual_path, staging)
+    }
+
+    fn put_checked(&mut self, owner: &str, virtual_path: &str, staging: PathBuf) -> Result<FileObject, String> {
+        Self::logical_key(owner,virtual_path)?;
         let key = (owner.to_string(), virtual_path.to_string());
         let existing = self.by_path.get(&key).cloned();
         let created = existing.is_none();
@@ -350,7 +356,7 @@ impl ObjectHub {
             .unwrap_or_else(|| self.physical_for(owner, &object_id));
         let now = now_millis();
         let file_type = file_type_for(virtual_path);
-        let location = || format!("owner={owner:?}, virtual_path={virtual_path:?}, physical_path={physical:?}");
+        let location = || format!("owner={owner:?}, virtual_path={virtual_path:?}");
         if created {
             let obj = Object {
                 object_id: object_id.clone(),
@@ -371,7 +377,7 @@ impl ObjectHub {
         }
         let moved = physical.parent().map_or(Ok(()), std::fs::create_dir_all)
             .map_err(|error| format!("create object directory: {error}"))
-            .and_then(|()| std::fs::rename(&staging, &physical)
+            .and_then(|()| Self::publish_file(&staging, &physical)
                 .map_err(|error| format!("object_rename_failed: {error}")));
         if let Err(error) = moved {
             let rollback = if created {
@@ -384,8 +390,7 @@ impl ObjectHub {
             };
             return Err(format!("{error} for {}; staged file was not moved; {rollback}", location()));
         }
-        let size = std::fs::metadata(&physical).map(|m| m.len()).unwrap_or(0);
-        let file_mtime = mtime_millis(&physical);
+        let (size,file_mtime) = std::fs::metadata(&physical).map(|m| (m.len(),mtime_millis(&m))).unwrap_or_default();
         let updated_at = now_millis();
         self.persist_meta(&object_id, size, file_mtime, updated_at).map_err(|error| {
             format!("persist object metadata for {}: {error}; file moved; index metadata was not updated", location())
@@ -419,12 +424,12 @@ impl ObjectHub {
             return GetOutcome::FileMissing;
         };
         let size = meta.len();
-        let file_mtime = mtime_millis(&physical);
+        let file_mtime = mtime_millis(&meta);
         if size != object.size || file_mtime != object.file_mtime {
             let updated_at = now_millis();
             if let Err(error) = self.persist_meta(&object_id, size, file_mtime, updated_at) {
                 return GetOutcome::IndexUpdateFailed(format!(
-                    "persist object metadata for owner={owner:?}, virtual_path={virtual_path:?}, physical_path={physical:?}: {error}; file was present at stat; index metadata was not updated"
+                    "persist object metadata for owner={owner:?}, virtual_path={virtual_path:?}: {error}; file was present at stat; index metadata was not updated"
                 ));
             }
             if let Some(object) = self.objects.get_mut(&object_id) {
@@ -462,16 +467,18 @@ impl ObjectHub {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return DeleteOutcome::UnlinkFailed(format!(
-                "unlink object for owner={owner:?}, virtual_path={virtual_path:?}, physical_path={physical:?}: {error}; index retained"
+                "unlink object for owner={owner:?}, virtual_path={virtual_path:?}: {error}; index retained"
             )),
         }
         if let Err(error) = self.remove_index(&key, &object_id) {
             return DeleteOutcome::IndexDeleteFailed(format!(
-                "delete persistent index for owner={owner:?}, virtual_path={virtual_path:?}, physical_path={physical:?}: {error}; file is absent; memory index retained"
+                "delete persistent index for owner={owner:?}, virtual_path={virtual_path:?}: {error}; file is absent; memory index retained"
             ));
         }
         DeleteOutcome::Deleted
     }
+
+    pub(crate) fn contains(&self, owner:&str,path:&str)->bool { self.by_path.contains_key(&(owner.into(),path.into())) }
 
     pub fn len(&self) -> usize {
         self.objects.len()

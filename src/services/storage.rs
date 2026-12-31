@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, OnceLock, Weak},
 };
 
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
     params_from_iter, types::Value as SqlValue,
@@ -19,9 +19,11 @@ use crate::core::protocol::{
 };
 use crate::router::KernelRouter;
 use super::database::{DatabaseOwner, WritePermit, acquire_database_owner, acquire_writer};
+use super::daily::{Day, RETENTION_MS, service_dir};
 use crate::transactions::commit_after;
 
 mod indexes;
+mod lifecycle;
 mod pagination;
 pub(crate) mod associations;
 
@@ -70,6 +72,8 @@ pub enum StorageError {
     MissingParameter(&'static str),
     #[error("StorageInsert upsert must be a boolean")]
     InvalidUpsert,
+    #[error("storage permanent must be a boolean")]
+    InvalidPermanent,
     #[error("record '{0}' already exists in domain '{1}'")]
     DuplicateRecord(String, String),
     #[error("cross-domain write forbidden: domain '{0}' cannot modify storage of domain '{1}'")]
@@ -178,53 +182,83 @@ impl Aggregate {
 pub struct DomainStorageEngine {
     conn: Mutex<Connection>,
     page_reader: Option<Mutex<Connection>>,
+    lifecycle: Option<Mutex<lifecycle::Lifecycle>>,
+    expiration: RwLock<()>,
+    renewal_writer: Mutex<()>,
+    pending_renewals: Mutex<Vec<lifecycle::Renewal>>,
     association_publication: Mutex<()>,
     association_router: OnceLock<Weak<KernelRouter>>,
     #[cfg(test)]
     pub(crate) association_hooks: Mutex<associations::AssociationTestHooks>,
+    #[cfg(test)]
+    clock: Mutex<Option<i64>>,
+    #[cfg(test)]
+    renewal_commits: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    query_plans: Mutex<Option<Vec<String>>>,
     cursor_signing_key: String,
     warned_missing_orders: Mutex<HashSet<String>>,
     // Drop both SQLite connections before releasing the database owner.
     _owner: Option<Arc<DatabaseOwner>>,
+    _host_owner: Option<Arc<DatabaseOwner>>,
 }
 
 impl DomainStorageEngine {
     /// Opens an in-memory SQLite storage engine.
     pub fn new_in_memory() -> Result<Self, StorageError> {
         let conn = Connection::open_in_memory()?;
-        Self::init_connection(conn, None, None)
+        Self::init_connection(conn, None, None, false)
     }
 
     /// Opens a file-backed SQLite storage engine at `db_path`.
     pub fn open_file(db_path: impl AsRef<Path>) -> Result<Self, StorageError> {
-        Self::open_file_with_owner(db_path.as_ref(), None)
+        Self::open_at(db_path.as_ref(), None, false)
     }
 
     pub(crate) fn open_file_with_owner(
         db_path: &Path,
-        owner: Option<Arc<DatabaseOwner>>,
+        host_owner: Option<Arc<DatabaseOwner>>,
     ) -> Result<Self, StorageError> {
+        let path = service_dir(db_path, "business").join("permanent.sqlite");
+        let (path, owner) = acquire_database_owner(&path)?;
+        let mut storage = Self::open_at(&path, Some(Arc::new(owner)), true)?;
+        storage._host_owner = host_owner;
+        Ok(storage)
+    }
+
+    fn open_at(db_path: &Path, owner: Option<Arc<DatabaseOwner>>, daily: bool) -> Result<Self, StorageError> {
         if let Some(parent) = db_path.parent()
             && !parent.as_os_str().is_empty()
         {
             let _ = std::fs::create_dir_all(parent);
         }
         let conn = Connection::open(db_path)?;
-        Self::init_connection(conn, Some(db_path), owner)
+        Self::init_connection(conn, Some(db_path), owner, daily)
     }
 
     fn init_connection(
         mut conn: Connection,
         path: Option<&Path>,
         owner: Option<Arc<DatabaseOwner>>,
+        daily: bool,
     ) -> Result<Self, StorageError> {
         let writer = acquire_writer(owner.as_deref());
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
-        )?;
+        conn.execute_batch(if daily {
+            "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;"
+        } else {
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;"
+        })?;
+        if daily {
+            crate::diag::discipline::check_existing_sqlite_structure(&conn, |_, result| result)?;
+        }
         conn.execute_batch(indexes::SCHEMA)?;
         associations::initialize(&mut conn, owner.is_some())?;
         let cursor_signing_key = pagination::signing_key(&mut conn)?;
+        let lifecycle = if daily {
+            Some(Mutex::new(lifecycle::Lifecycle::open(path.unwrap(), &conn, now_millis())?))
+        } else {
+            None
+        };
         drop(writer);
         let page_reader = path
             .map(|path| {
@@ -236,13 +270,24 @@ impl DomainStorageEngine {
         Ok(Self {
             conn: Mutex::new(conn),
             page_reader,
+            lifecycle,
+            expiration: RwLock::default(),
+            renewal_writer: Mutex::default(),
+            pending_renewals: Mutex::default(),
             association_publication: Mutex::new(()),
             association_router: OnceLock::new(),
             #[cfg(test)]
             association_hooks: Mutex::default(),
+            #[cfg(test)]
+            clock: Mutex::default(),
+            #[cfg(test)]
+            renewal_commits: std::sync::atomic::AtomicUsize::default(),
+            #[cfg(test)]
+            query_plans: Mutex::default(),
             cursor_signing_key,
             warned_missing_orders: Mutex::new(HashSet::new()),
             _owner: owner,
+            _host_owner: None,
         })
     }
 
@@ -252,9 +297,19 @@ impl DomainStorageEngine {
 
     /// Backfills field discovery and builds outstanding expression indexes during maintenance.
     pub fn rebuild_file_indexes(db_path: impl AsRef<Path>) -> Result<usize, StorageError> {
-        let (path, _owner) = acquire_database_owner(db_path.as_ref())?;
-        let engine = Self::open_file(path)?;
-        indexes::rebuild(&mut engine.conn.into_inner())
+        let (path, owner) = acquire_database_owner(db_path.as_ref())?;
+        let physical = service_dir(&path, "business").join("permanent.sqlite");
+        if !physical.try_exists()? {
+            let engine = Self::open_file(path)?;
+            return indexes::rebuild(&mut engine.conn.into_inner());
+        }
+        let engine = Self::open_file_with_owner(&path, Some(Arc::new(owner)))?;
+        let mut db = engine.conn.lock();
+        let mut created = indexes::rebuild(&mut db)?;
+        for (_, schema) in engine.lifecycle.as_ref().unwrap().lock().schemas() {
+            created += indexes::rebuild_in(&mut db, &schema)?;
+        }
+        Ok(created)
     }
 
     /// Ensures the dedicated storage table `store_<domain>` exists for `domain` and verifies M7 schema integrity.
@@ -298,6 +353,136 @@ impl DomainStorageEngine {
 
     fn read_connection(&self) -> &Mutex<Connection> {
         self.page_reader.as_ref().unwrap_or(&self.conn)
+    }
+
+    fn attach_today(&self, conn: &Connection, now: i64) -> Result<(), StorageError> {
+        if let Some(lifecycle) = &self.lifecycle {
+            lifecycle.lock().attach(conn, Day::at(now))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn collect_expired(&self, now: i64) -> Result<(), StorageError> {
+        if let Some(lifecycle) = &self.lifecycle {
+            let _expiration = self.expiration.write();
+            let reader = self.page_reader.as_ref().unwrap().lock();
+            let conn = self.conn.lock();
+            lifecycle.lock().sweep(&conn, Some(&reader), now)?;
+        }
+        Ok(())
+    }
+
+    fn renew_records(&self, table: &str, records: Vec<(String, String)>, now: i64) -> Result<(), StorageError> {
+        let (reply, outcome) = std::sync::mpsc::channel();
+        self.pending_renewals.lock().push(lifecycle::Renewal { table: table.to_owned(), records, now, reply });
+        // A caller already waiting on the business writer can commit the other
+        // finished reads in the same transaction. No extra loop or delay is needed.
+        let _group = self.renewal_writer.lock();
+        if let Ok(result) = outcome.try_recv() {
+            return result;
+        }
+        let mut writer = self.conn.lock();
+        let _permit = acquire_writer(self._owner.as_deref());
+        let group = std::mem::take(&mut *self.pending_renewals.lock());
+        match self.commit_renewals(&mut writer, &group) {
+            Ok(results) => {
+                for (renewal, result) in group.into_iter().zip(results) {
+                    let _ = renewal.reply.send(result);
+                }
+            }
+            Err(error) => {
+                let reason = error.to_string();
+                for renewal in group {
+                    let _ = renewal.reply.send(Err(std::io::Error::other(reason.clone()).into()));
+                }
+            }
+        }
+        outcome.recv().expect("renewal transaction always replies")
+    }
+
+    fn commit_renewals(&self, writer: &mut Connection, group: &[lifecycle::Renewal]) -> Result<Vec<Result<(), StorageError>>, StorageError> {
+        for renewal in group {
+            self.attach_today(writer, renewal.now)?;
+        }
+        let mut tx = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut results = Vec::with_capacity(group.len());
+        for renewal in group {
+            let savepoint = tx.savepoint()?;
+            let result = renewal.records.iter().try_for_each(|(id, message_id)| {
+                lifecycle::renew(&savepoint, &renewal.table, id, message_id, renewal.now)
+            });
+            if result.is_ok() {
+                savepoint.commit()?;
+            } else {
+                savepoint.finish()?;
+            }
+            results.push(result);
+        }
+        tx.commit()?;
+        #[cfg(test)]
+        self.renewal_commits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(results)
+    }
+
+    fn now(&self) -> i64 {
+        #[cfg(test)]
+        if let Some(now) = *self.clock.lock() {
+            return now;
+        }
+        now_millis()
+    }
+
+    fn permanent(msg: &KernelMessage) -> Result<bool, StorageError> {
+        msg.params.get("permanent").map_or(Ok(false), |value| {
+            value.as_bool().ok_or(StorageError::InvalidPermanent)
+        })
+    }
+
+    fn sources(db: &Connection, table: &str, now: i64, schemas: impl IntoIterator<Item = (Day, String)>) -> Result<Vec<(String, String)>, StorageError> {
+        let mut sources = vec![(format!("main.{table}"), String::new())];
+        for (day, schema) in schemas {
+                if lifecycle::has_table(db, &schema, table)? {
+                    let membership = format!(
+                        "EXISTS(SELECT 1 FROM main.storage_tmp AS loc WHERE loc.table_name='{table}' AND loc.record_id={schema}.{table}.record_id AND loc.day={} AND loc.activity>{})",
+                        day.start(), now - RETENTION_MS,
+                    );
+                    sources.push((format!("{schema}.{table}"), membership));
+                }
+        }
+        Ok(sources)
+    }
+
+    fn union_source(sources: &[(String, String)]) -> String {
+        if sources.len() == 1 {
+            return sources[0].0.clone();
+        }
+        let selects: Vec<_> = sources.iter().map(|(table, predicate)| {
+            if predicate.is_empty() {
+                format!("SELECT * FROM {table}")
+            } else {
+                format!("SELECT * FROM {table} WHERE {predicate}")
+            }
+        }).collect();
+        format!("({})", selects.join(" UNION ALL "))
+    }
+
+    fn filter_source(source: &mut String, predicate: &mut String, terms: Vec<(String, String)>, paged: bool) {
+        if paged && terms.len() > 1 {
+            // A key can match either JSON column. UNION returns each record once.
+            let ids = terms.iter().map(|(index, term)| {
+                format!("SELECT record_id FROM {source} INDEXED BY {index} WHERE {term}")
+            }).collect::<Vec<_>>().join(" UNION ");
+            *source = format!("({ids}) CROSS JOIN {source} USING (record_id)");
+            return;
+        }
+        if paged {
+            source.push_str(&format!(" INDEXED BY {}", terms[0].0));
+        }
+        let conditions: Vec<_> = terms.into_iter().map(|(_, condition)| condition).collect();
+        if !predicate.is_empty() {
+            predicate.push_str(" AND ");
+        }
+        predicate.push_str(&format!("({})", conditions.join(" OR ")));
     }
 
     /// Executes a CRUD message sent to `kernel.storage`.
@@ -397,20 +582,23 @@ impl DomainStorageEngine {
         };
 
         let params_str = serde_json::to_string(&msg.params)?;
-        let now = now_millis();
+        let permanent = Self::permanent(msg)?;
+        let now = self.now();
 
         let mut conn = self.conn.lock();
         let (_publication, mut writer) = self.association_write();
+        self.attach_today(&conn, now)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         // Check existing record for idempotency on `message_id` or `record_id`.
-        let existing: Option<(String, String)> = tx
+        let previous_table = lifecycle::record_table(&tx, table, record_id, now)?;
+        let existing: Option<(String, String)> = if let Some(previous_table) = &previous_table { tx
             .query_row(
-                &format!("SELECT message_id, data FROM {table} WHERE record_id = ?1"),
+                &format!("SELECT message_id, data FROM {previous_table} WHERE record_id = ?1"),
                 params![record_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .optional()?;
+            .optional()? } else { None };
 
         let previous_data = if let Some((prev_msg_id, previous_data)) = existing {
             if prev_msg_id == msg.message_id {
@@ -442,10 +630,12 @@ impl DomainStorageEngine {
             context,
         )?;
         let upserted = previous_data.is_some();
+        let destination = lifecycle::write_table(&tx, table, record_id, now,
+            previous_table.as_deref().filter(|_| upserted), permanent)?;
         if upserted {
             tx.execute(
                 &format!(
-                    "UPDATE {table}
+                    "UPDATE {destination}
                      SET message_id = ?1, category = ?2, message_type = ?3, params = ?4, data = ?5, updated_at = ?6
                      WHERE record_id = ?7"
                 ),
@@ -462,7 +652,7 @@ impl DomainStorageEngine {
         } else {
             tx.execute(
                 &format!(
-                    "INSERT INTO {table} (record_id, message_id, category, message_type, params, data, created_at, updated_at)
+                    "INSERT INTO {destination} (record_id, message_id, category, message_type, params, data, created_at, updated_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
                 ),
                 params![
@@ -532,19 +722,37 @@ impl DomainStorageEngine {
                 bindings.push(SqlValue::Text(value.to_owned()));
             }
         }
+        let _expiration = self.lifecycle.as_ref().map(|_| self.expiration.read());
         let conn = self.read_connection().lock();
-        // Index coverage and the candidate scan must see the same committed rows.
-        let tx = (snapshot || self.page_reader.is_some())
-            .then(|| conn.unchecked_transaction())
-            .transpose()?;
+        let now = self.now();
+        let renew = self.lifecycle.is_some() && aggregate.is_none();
+        let (tx, schemas) = if let Some(lifecycle) = &self.lifecycle {
+            let mut lifecycle = lifecycle.lock();
+            let schemas = lifecycle.sync_reader(&conn)?;
+            // Establish the catalog snapshot while the file directory is stable.
+            // A writer cannot publish a newly attached day's contents past this view.
+            let tx = conn.unchecked_transaction()?;
+            tx.query_row("SELECT count(*) FROM (SELECT 1 FROM main.storage_tmp LIMIT 1)", [], |_| Ok(()))?;
+            (Some(tx), schemas)
+        } else {
+            ((snapshot || self.page_reader.is_some()).then(|| conn.unchecked_transaction()).transpose()?, Vec::new())
+        };
         let db = tx.as_deref().unwrap_or(&conn);
         let mut sort_column = String::new();
-        let mut source = table.to_owned();
+        let mut sources = Self::sources(db, table, now, schemas)?;
+        let mut candidates = Vec::with_capacity(sources.len());
+        let mut next_binding = bindings.len() + 1;
+        for (source, _) in &sources {
+            let candidate = if record_id.is_none() && let Some(filter) = filter {
+                let (schema, _) = source.split_once('.').unwrap();
+                indexes::candidate_in(db, schema, table, filter, next_binding)?
+            } else {
+                None
+            };
+            next_binding += usize::from(candidate.is_some());
+            candidates.push(candidate);
+        }
         let mut ordered = false;
-        let candidate = match (record_id, filter) {
-            (None, Some(filter)) => indexes::candidate(db, table, filter, bindings.len() + 1)?,
-            _ => None,
-        };
         let mut missing_order = None;
         let mut pending_order = None;
         let ranges = if let Some(page) = &mut page {
@@ -555,12 +763,19 @@ impl DomainStorageEngine {
             sort_column = format!(", {expression}");
             if record_id.is_none() {
                 let name = page.index.name(table)?;
-                if indexes::exists(db, &name)? {
-                    if candidate.is_none() {
-                        source.push_str(&format!(" INDEXED BY {name}"));
-                        ordered = true;
+                let mut missing = false;
+                for ((source, _), candidate) in sources.iter_mut().zip(&candidates) {
+                    let (schema, _) = source.split_once('.').unwrap();
+                    if indexes::exists_in(db, schema, &name)? {
+                        if candidate.is_none() {
+                            source.push_str(&format!(" INDEXED BY {name}"));
+                        }
+                    } else {
+                        missing = true;
                     }
-                } else {
+                }
+                ordered = !missing && candidates.iter().all(Option::is_none);
+                if missing {
                     let key = page.index.registry_key()?;
                     if indexes::order_field_discovered(db, table, &page.index)? {
                         let registered = indexes::has_order(db, table, &key)?;
@@ -574,26 +789,16 @@ impl DomainStorageEngine {
         } else {
             None
         };
-        if let Some(indexes::Candidate { terms, binding }) = candidate {
-            if page.is_some() && terms.len() > 1 {
-                // A key can match either JSON column. UNION returns each record once.
-                let ids = terms
-                    .iter()
-                    .map(|(index, term)| {
-                        format!("SELECT record_id FROM {table} INDEXED BY {index} WHERE {term}")
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" UNION ");
-                source = format!("({ids}) CROSS JOIN {table} USING (record_id)");
-            } else {
-                if page.is_some() {
-                    source.push_str(&format!(" INDEXED BY {}", terms[0].0));
-                }
-                let predicates: Vec<_> = terms.into_iter().map(|(_, term)| term).collect();
-                conditions.push(format!("({})", predicates.join(" OR ")));
+        for ((source, predicate), candidate) in sources.iter_mut().zip(candidates) {
+            if let Some(indexes::Candidate { terms, binding }) = candidate {
+                Self::filter_source(source, predicate, terms, page.is_some());
+                bindings.push(binding);
             }
-            bindings.push(binding);
         }
+        if sources.len() == 1 && !sources[0].1.is_empty() {
+            conditions.push(std::mem::take(&mut sources[0].1));
+        }
+        let source = Self::union_source(&sources);
         let where_clause = |boundary: &str| {
             let conditions = conditions
                 .iter()
@@ -611,7 +816,7 @@ impl DomainStorageEngine {
             // Even an unfiltered count must diagnose corrupt stored JSON. Decode
             // only the two payloads and the identifier needed for diagnostics.
             let mut stmt = db.prepare(&format!(
-                "SELECT record_id, params, data FROM {table} {where_sql}"
+                "SELECT record_id, params, data FROM {source} {where_sql}"
             ))?;
             let mut rows = stmt.query(params_from_iter(&bindings))?;
             let mut count = 0_u64;
@@ -658,11 +863,18 @@ impl DomainStorageEngine {
         } in ranges
         {
             let where_sql = where_clause(&boundary);
-            let mut stmt = db.prepare(&format!(
+            let sql = format!(
                 "SELECT record_id, message_id, category, message_type, params, data, created_at, updated_at{sort_column}
                  FROM {source} {where_sql}
                  ORDER BY {order_by}"
-            ))?;
+            );
+            #[cfg(test)]
+            if let Some(plans) = self.query_plans.lock().as_mut() {
+                let mut plan = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                plans.extend(plan.query_map(params_from_iter(bindings.iter().chain(&values)), |row| row.get::<_, String>(3))?
+                    .collect::<Result<Vec<_>, _>>()?);
+            }
+            let mut stmt = db.prepare(&sql)?;
             let mut rows = stmt.query(params_from_iter(bindings.iter().chain(&values)))?;
             while let Some(row) = rows.next()? {
                 let record = Self::decode_record(table, row)?;
@@ -688,8 +900,20 @@ impl DomainStorageEngine {
             Some(result) => result.finish(has_more)?,
             None => json!({"domain": domain, "count": matched.len(), "items": matched}),
         };
+        let mut renewals = Vec::new();
+        if renew {
+            for item in payload["items"].as_array().unwrap() {
+                let id = item["record_id"].as_str().unwrap();
+                if lifecycle::needs_renewal(db, table, id, now)? {
+                    renewals.push((id.to_owned(), item["message_id"].as_str().unwrap().to_owned()));
+                }
+            }
+        }
         drop(tx);
         drop(conn);
+        if !renewals.is_empty() {
+            self.renew_records(table, renewals, now)?;
+        }
         if let Some((name, key)) = pending_order {
             let registration = {
                 let conn = self.conn.lock();
@@ -768,16 +992,21 @@ impl DomainStorageEngine {
             .and_then(Value::as_bool)
             .unwrap_or(true);
 
+        let permanent = Self::permanent(msg)?;
+        let now = self.now();
+
         let mut conn = self.conn.lock();
         let (_publication, mut writer) = self.association_write();
+        self.attach_today(&conn, now)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let existing_data: Option<String> = tx
+        let previous_table = lifecycle::record_table(&tx, table, record_id, now)?;
+        let existing_data: Option<String> = if let Some(previous_table) = &previous_table { tx
             .query_row(
-                &format!("SELECT data FROM {table} WHERE record_id = ?1"),
+                &format!("SELECT data FROM {previous_table} WHERE record_id = ?1"),
                 params![record_id],
                 |row| row.get(0),
             )
-            .optional()?;
+            .optional()? } else { None };
 
         let Some(existing_raw) = existing_data else {
             if msg.params.get("expected_revision").is_some() {
@@ -800,11 +1029,11 @@ impl DomainStorageEngine {
             msg.data.clone()
         };
 
-        let now = now_millis();
         let facts = associations::synchronize(&tx, msg, record_id, Some(&existing_raw), &mut final_data, now, context)?;
+        let destination = lifecycle::write_table(&tx, table, record_id, now, previous_table.as_deref(), permanent)?;
         let updated = tx.execute(
             &format!(
-                "UPDATE {table}
+                "UPDATE {destination}
                  SET message_id = ?1, data = ?2, updated_at = ?3
                  WHERE record_id = ?4"
             ),
@@ -848,20 +1077,32 @@ impl DomainStorageEngine {
         let mut conn = self.conn.lock();
         let _writer = acquire_writer(self._owner.as_deref());
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        associations::reject_delete(&tx, &msg.source_domain, table, record_id, category, declaration)?;
-        let deleted = if let Some(rid) = record_id {
-            tx.execute(
-                &format!("DELETE FROM {table} WHERE record_id = ?1"),
-                params![rid],
-            )?
+        let schemas = self.lifecycle.as_ref().map(|lifecycle| lifecycle.lock().schemas().collect::<Vec<_>>()).unwrap_or_default();
+        let sources = Self::sources(&tx, table, self.now(), schemas)?;
+        let source = Self::union_source(&sources);
+        associations::reject_delete(&tx, &msg.source_domain, &source, record_id, category, declaration)?;
+        let (column, value) = if let Some(rid) = record_id {
+            ("record_id", rid)
         } else if let Some(cat) = category {
-            tx.execute(
-                &format!("DELETE FROM {table} WHERE category = ?1"),
-                params![cat],
-            )?
+            ("category", cat)
         } else {
             return Err(StorageError::MissingParameter("record_id or category"));
         };
+        let mut deleted = 0;
+        for (physical, membership) in sources {
+            if membership.is_empty() {
+                deleted += tx.execute(&format!("DELETE FROM {physical} WHERE {column}=?1"), [value])?;
+            } else {
+                let mut delete = tx.prepare(&format!(
+                    "DELETE FROM {physical} WHERE {column}=?1 AND {membership} RETURNING record_id"
+                ))?;
+                let mut rows = delete.query([value])?;
+                while let Some(row) = rows.next()? {
+                    lifecycle::forget(&tx, table, &row.get::<_, String>(0)?)?;
+                    deleted += 1;
+                }
+            }
+        }
         tx.commit()?;
 
         Ok(json!({
@@ -898,6 +1139,10 @@ impl DomainStorageEngine {
         Ok(format!("store_{domain}"))
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/cases/reliability/storage_lifecycle.rs"]
+mod lifecycle_tests;
 
 fn validate_selectors(
     params: &Value,

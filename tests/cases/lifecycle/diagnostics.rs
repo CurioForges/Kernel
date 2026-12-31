@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const IPC_OPEN: &str = concat!(include_str!("../../../sdk/python/atelier_sdk/_ipc.py"), r#"import os, socket, sys
+const IPC_OPEN: &str = concat!(include_str!("../../../tests/ffi/raw_frames.py"), r#"import os, socket, sys
 def _ipc(name, mode):
     path = os.environ[name]
     if sys.platform == "win32":
@@ -361,12 +361,23 @@ sys.exit(31)
     fs::create_dir(&dir).unwrap();
     let mut restarting = spec(
         "restart_probe",
-        &format!("{IPC_OPEN}{READY}\nimport time,pathlib\nwhile not pathlib.Path('exit').exists(): time.sleep(.01)\nsys.exit(32)"),
+        &format!("{IPC_OPEN}{READY}\nimport time,pathlib\nwhile not (pathlib.Path(__import__('os').environ['PROBE_DIR'])/'exit').exists(): time.sleep(.01)\nsys.exit(32)"),
     );
     restarting["auto_restart"] = json!(true);
     restarting["restart_delay_ms"] = json!(2500);
     restarting["max_restarts"] = json!(1);
-    restarting["working_dir"] = json!(&dir);
+    restarting["env"]["PROBE_DIR"] = json!(&dir);
+    // Remove the interpreter alias to reproduce a spawn failure on restart.
+    let output=std::process::Command::new(restarting["command"].as_str().unwrap())
+        .args(["-c","import sys;print(sys.executable)"]).output().unwrap();
+    let python=String::from_utf8(output.stdout).unwrap();
+    let python=Path::new(python.trim());
+    let bin=dir.join("bin");
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(python.parent().unwrap(),&bin).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(python.parent().unwrap(),&bin).unwrap();
+    restarting["command"]=json!(bin.join(python.file_name().unwrap()));
     let started = attach(restarting);
     operation_row(&host, &started["data"]["operation_id"], "assembly_committed");
     fs::write(dir.join("exit"), "").unwrap();
@@ -377,6 +388,10 @@ sys.exit(31)
         thread::sleep(Duration::from_millis(20));
     }
     fs::remove_file(dir.join("exit")).unwrap();
+    #[cfg(windows)]
+    fs::remove_dir(bin).unwrap();
+    #[cfg(unix)]
+    fs::remove_file(bin).unwrap();
     fs::remove_dir(dir).unwrap();
     let is_restart_error = |row: &LogRecord| {
         row.lifecycle
@@ -400,14 +415,14 @@ sys.exit(31)
 
     let operator = host.attach_domain("diagnostic_operator");
     let imported = "ordinary domain output with a caller-supplied operation field";
-    host.router().handle_raw_pipe_line(
-        "diagnostic_operator",
-        &json!({
+    host.router().handle_frame_for_instance(
+        operator.domain_id(),
+        operator.instance_id(),
+        serde_json::from_value(json!({
             "frame_type":"log",
             "record":{"message":imported,"lifecycle":{"operation_id":dep_id,"operation":"attach",
                 "pid":null,"generation":null,"stage":"stderr"}}
-        })
-        .to_string(),
+        })).unwrap(),
     );
     let imported_rows = wait_logs(
         &host,
@@ -432,8 +447,8 @@ sys.exit(31)
         json!({"domain":"restart_probe"}),
     );
     assert_eq!(status, ContractStatus::ExecutionFailed);
-    assert_eq!(data["diagnostics"]["stage"], "validation");
-    operation_row(&host, &data["diagnostics"]["operation_id"], "validation");
+    assert_eq!(data["diagnostics"]["stage"], "process_spawn");
+    operation_row(&host, &data["diagnostics"]["operation_id"], "process_spawn");
     let (status, page) = send(
         &operator,
         "kernel.logger",
@@ -476,7 +491,7 @@ fn lifecycle_logger_write_failure_does_not_reject_attach_or_detach() {
         Arc::new(AtelierKernel::open_with_db_and_root(&db, root.path().join("objects")).unwrap());
     host.logger().set_console_enabled(false);
     let journal =
-        rusqlite::Connection::open(Path::new(&format!("{}.log-spool.sqlite", db.display())))
+        rusqlite::Connection::open(crate::receipt_fixture::service_path(&db,"logs/history.sqlite.log-spool.sqlite"))
             .unwrap();
     journal
         .execute_batch(
