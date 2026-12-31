@@ -897,13 +897,6 @@ impl KernelLogHub {
         Ok(unknown)
     }
 
-    pub(crate) fn query_relations(&self, params: &serde_json::Value) -> Result<serde_json::Value, StorageError> {
-        let store = self.store()?;
-        let _in_memory = store.query_gate.as_ref().map(|gate| gate.lock());
-        let db = store.query_conn.lock();
-        super::causal::query_relations(&db, params, self.missed())
-    }
-
     pub fn query_logs_page(&self, query: &LogQuery<'_>) -> Result<LogPage, StorageError> {
         self.store()?.query_page(query)
     }

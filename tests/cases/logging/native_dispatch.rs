@@ -90,11 +90,13 @@ fn a_child_message_submitted_by_the_native_endpoint_inherits_its_parent() {
         Some(json!({})),
     );
     logger.flush(Duration::from_secs(10)).unwrap();
-    let result = logger
-        .query_relations(&json!({"message_id":child,"relation":"parent"}))
-        .unwrap();
-    assert_eq!(result["total"], 1);
-    assert_eq!(result["nodes"][0]["message_id"], parent);
+    let params = json!({"message_id":child});
+    let query = crate::services::logs::logging::LogQuery::from_params(&params).unwrap();
+    let page = logger.query_logs_page(&query).unwrap();
+    assert_eq!(page.total, 1);
+    let causal = page.logs[0].causal.as_ref().unwrap();
+    assert_eq!(causal["parent_period_id"], parent);
+    assert_eq!(causal["source_message_id"], parent);
 }
 
 #[test]

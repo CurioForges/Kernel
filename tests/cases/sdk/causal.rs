@@ -219,12 +219,11 @@ d.run();
         assert_eq!(child_log["source_route"], route);
         assert_eq!(child_log["source_period_instance"], log["period_instance"]);
         assert_eq!(child_log["parent_period_id"], log["period_id"]);
-        let children = query(
-            json!({"message_id":parent,"period_instance":log["period_instance"],"relation":"children","limit":1}),
-        );
-        assert_eq!(children["nodes"][0]["message_id"], child);
-        let ancestor: Value = query(json!({"message_id":child,"relation":"ancestors","limit":1}));
-        assert_eq!(ancestor["nodes"][0]["message_id"], parent);
+        assert_eq!(child_log["parent_group_id"], log["group_id"]);
+        let period =
+            query(json!({"message_id":parent,"period_instance":log["period_instance"],"limit":1}));
+        assert_eq!(period["total"], 1);
+        assert_eq!(period["logs"][0]["causal"], log);
     }
     verify_scope_boundaries(&host, &query);
 }

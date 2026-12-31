@@ -145,12 +145,15 @@ def check(scope, data):
         assert child["data"]["echo_from"] == "order.echo", child
         deadline = time.monotonic() + 5
         while True:
-            parents = take(lib.atelier_logger(scope,b"QueryLogs",encode({"params":{
-                "message_id":plain["message_id"],"relation":"ancestors","limit":1}})))
-            if parents["nodes"] or time.monotonic() >= deadline:
+            history = take(lib.atelier_logger(scope,b"QueryLogs",encode({"params":{
+                "message_id":plain["message_id"],"limit":1}})))
+            if history["logs"] or time.monotonic() >= deadline:
                 break
             time.sleep(.02)
-        assert parents["nodes"] and parents["nodes"][0]["message_id"] == json.loads(data)["message_id"], parents
+        assert history["logs"], history
+        causal = history["logs"][0]["causal"]
+        assert causal["message_id"] == plain["message_id"], causal
+        assert causal["parent_period_id"] == causal["source_message_id"] == json.loads(data)["message_id"], causal
         silent = take(lib.atelier_logger(scope,b"QueryLogs",encode({"params":{"message_id":child["message_id"]}})))
         assert silent["logs"] == [], silent
         assert request(b"Flow",chunk=consume)["data"]["status"] == "completed"
