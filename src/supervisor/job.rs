@@ -18,6 +18,8 @@
 
 #[cfg(windows)]
 mod imp {
+    #[cfg(test)]
+    mod native_pid_reuse { include!("native_windows_pid_reuse.rs"); }
     use std::io;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::process::Child;

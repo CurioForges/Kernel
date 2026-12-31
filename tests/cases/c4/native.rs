@@ -524,3 +524,51 @@ fn mounted_retirement_detaches_a_pinned_mount() {
     );
     drop(handle);
 }
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+#[ignore = "requires a native C4 mount"]
+fn mounted_logical_names_keep_case_and_unicode_and_reject_invalid_keys() {
+    let dir=tempfile::tempdir().unwrap();
+    let hub=open(dir.path());
+    let writer=view(&hub,"producer",1);
+    let reader=view(&hub,"consumer",2);
+    let long="a".repeat(255);
+    let names=["Case.bin","case.bin","caf\u{e9}.bin","cafe\u{301}.bin","\u{6587}\u{4ef6}.bin",&long];
+    for (i,name) in names.iter().enumerate() {
+        fs::write(writer.stage.join("item"),[i as u8]).unwrap();
+        let file=ObjectHub::put_for_generation(&hub,"producer",1,"producer",name,"item").unwrap();
+        assert_eq!(file.virtual_path,*name);
+    }
+    let objects=reader.stage.join("objects/producer");
+    for (i,name) in names.iter().enumerate() {
+        assert_eq!(fs::read(objects.join(name)).unwrap(),[i as u8],"logical name changed: {name}");
+    }
+    assert_eq!(hub.lock().list("producer").len(),names.len());
+    fs::write(writer.stage.join("item"),b"temporary").unwrap();
+    for invalid in ["../bad","bad/","bad?name","bad:name","trailing.","trailing "] {
+        assert!(ObjectHub::put_for_generation(&hub,"producer",1,"producer",invalid,"item").is_err(),"accepted {invalid}");
+    }
+    assert_eq!(fs::read(writer.stage.join("item")).unwrap(),b"temporary");
+    assert_eq!(hub.lock().list("producer").len(),names.len());
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+#[ignore = "requires a native C4 mount"]
+fn mounted_delete_retains_already_open_handle_and_removes_name() {
+    let dir=tempfile::tempdir().unwrap();
+    let hub=open(dir.path());
+    let writer=view(&hub,"producer",1);
+    let reader=view(&hub,"consumer",2);
+    fs::write(writer.stage.join("item"),b"pinned").unwrap();
+    ObjectHub::put_for_generation(&hub,"producer",1,"producer","pinned.bin","item").unwrap();
+    let alias=reader.stage.join("objects/producer/pinned.bin");
+    let mut handle=fs::File::open(&alias).unwrap();
+    fs::remove_file(&alias).unwrap();
+    assert!(!hub.lock().contains("producer","pinned.bin"));
+    assert!(fs::File::open(&alias).is_err());
+    let mut bytes=Vec::new();
+    handle.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes,b"pinned");
+}

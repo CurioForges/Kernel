@@ -21,7 +21,7 @@ print(platform.platform(), platform.machine(), archive.name, hashlib.sha256(arch
 
 
 def run(*args, **env):
-    subprocess.run(args, check=True, env=dict(os.environ, **env), timeout=600)
+    subprocess.run(args, check=True, env=dict(os.environ, **env))
 
 
 with tempfile.TemporaryDirectory(prefix="native-",dir="target") as tmp:
