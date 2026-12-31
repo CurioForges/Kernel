@@ -37,10 +37,10 @@ async function exercise(s,msg){
     // Four requests are deliberately held at their first real stream chunk.
     // The native run loop and the unrelated logger/ordinary request must still
     // progress; release the held chunks only after these calls return.
-    let arrived=0,allArrived,releaseFlow;
+    let heldArrived=0,allArrived,releaseFlow;
     const ready=new Promise(resolve=>{allArrived=resolve;});
     const gate=new Promise(resolve=>{releaseFlow=resolve;});
-    const chunk=async (_,value)=>{if(value!==7)throw Error("held chunk");if(++arrived===4)allArrived();await gate;};
+    const chunk=async (_,value)=>{if(value!==7)throw Error("held chunk");if(++heldArrived===4)allArrived();await gate;};
     const held=Array.from({length:4},()=>api.requestAsync(s,"direct_python.exercise","Flow",null,chunk));
     try {
       await ready;
