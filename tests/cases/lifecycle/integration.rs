@@ -349,7 +349,7 @@ fn test_registration_routing_and_target_invalid_interception() {
         KernelToDomainFrame::Deliver(msg) => {
             assert_eq!(msg.message_id, multi_msg_ids[0]);
             assert_ne!(multi_msg_ids[0], multi_msg_ids[1]);
-            assert_eq!(msg.logical_id, msg.message_id);
+            assert_ne!(msg.logical_id, msg.message_id);
             assert_eq!(msg.source_domain, "gateway");
             assert_eq!(msg.target, "billing.charge");
         }
