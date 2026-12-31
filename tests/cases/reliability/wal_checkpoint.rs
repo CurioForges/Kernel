@@ -237,6 +237,7 @@ fn kernel_daily_storage_roundtrip(path: &Path) {
     }
     drop(business);
     drop(db);
+    drop(worker);
     drop(domain);
     drop(kernel);
     let reopened = AtelierKernel::open_with_db(path.canonicalize().unwrap()).unwrap();
