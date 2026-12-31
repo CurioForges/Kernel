@@ -118,7 +118,7 @@ fn storage_index_discovery_tracks_normal_writes_and_maintenance_respects_owner()
     let kernel = AtelierKernel::open_with_db(&path).unwrap();
     let domain = kernel.attach_domain("index_owner");
     domain.storage_insert(
-        json!({"record_id":"live","category":"work","params_only":true}),
+        json!({"permanent":true,"record_id":"live","category":"work","params_only":true}),
         json!({"first":1}),
     );
     completed(&domain);
@@ -133,14 +133,14 @@ fn storage_index_discovery_tracks_normal_writes_and_maintenance_respects_owner()
     );
     completed(&domain);
     domain.storage_insert(
-        json!({"record_id":"live","category":"work","upsert":true,"upsert_param":true}),
+        json!({"permanent":true,"record_id":"live","category":"work","upsert":true,"upsert_param":true}),
         json!({"upsert_data":4}),
     );
     assert_eq!(completed(&domain)["upserted"], true);
     domain.storage_update(json!({"record_id":"missing"}), json!({"ignored":1}));
     assert_eq!(completed(&domain)["updated_count"], 0);
 
-    let db = Connection::open(&path).unwrap();
+    let db = Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
     assert!(native_indexes(&db, "store_index_owner").is_empty());
     let keys = db.prepare("SELECT field_column || '.' || field_key FROM kernel_storage_index_fields WHERE table_name='store_index_owner' ORDER BY field_column, field_key").unwrap()
         .query_map([], |row| row.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
@@ -153,6 +153,7 @@ fn storage_index_discovery_tracks_normal_writes_and_maintenance_respects_owner()
             "data.upsert_data",
             "params.category",
             "params.params_only",
+            "params.permanent",
             "params.record_id",
             "params.upsert",
             "params.upsert_param"
@@ -169,14 +170,14 @@ fn storage_index_discovery_tracks_normal_writes_and_maintenance_respects_owner()
 
     let kernel = AtelierKernel::open_with_db(&path).unwrap();
     let domain = kernel.attach_domain("index_owner");
-    domain.storage_insert(json!({"record_id":"later"}), json!({"next_release":1}));
+    domain.storage_insert(json!({"permanent":true,"record_id":"later"}), json!({"next_release":1}));
     completed(&domain);
     domain.storage_delete(json!({"record_id":"live"}));
     assert_eq!(completed(&domain)["deleted_count"], 1);
     drop(domain);
     drop(kernel);
     assert_built(&config, 1);
-    let db = Connection::open(&path).unwrap();
+    let db = Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
     assert_eq!(
         native_indexes(&db, "store_index_owner").len(),
         keys.len() + 1
@@ -196,15 +197,15 @@ fn storage_index_discovery_and_record_changes_roll_back_together() {
     let (path, config) = fixture();
     let kernel = AtelierKernel::open_with_db(&path).unwrap();
     let domain = kernel.attach_domain("index_owner");
-    domain.storage_insert(json!({"record_id":"live"}), json!({"original":1}));
+    domain.storage_insert(json!({"permanent":true,"record_id":"live"}), json!({"original":1}));
     completed(&domain);
-    let db = Connection::open(&path).unwrap();
+    let db = Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
     db.execute_batch("CREATE TRIGGER reject_field BEFORE INSERT ON kernel_storage_index_fields
         WHEN NEW.field_key = 'zz_reject' BEGIN SELECT RAISE(ABORT, 'test persistence failure'); END").unwrap();
 
     for record_id in ["new", "live"] {
         domain.storage_insert(
-            json!({"record_id":record_id,"upsert":true}),
+            json!({"permanent":true,"record_id":record_id,"upsert":true}),
             json!({"aa_first":2,"zz_reject":3}),
         );
         assert_eq!(
@@ -258,7 +259,7 @@ fn storage_index_discovery_and_record_changes_roll_back_together() {
     drop(db);
     drop(domain);
     drop(kernel);
-    assert_built(&config, 3);
+    assert_built(&config, 4);
 }
 
 fn assert_aggregates(
@@ -392,7 +393,7 @@ fn query_ids(db: &Path, queries: &[Value]) -> Vec<Vec<String>> {
 #[test]
 fn storage_index_candidates_prefer_the_selective_key_in_a_multi_key_filter() {
     let (path, config) = fixture();
-    let db = Connection::open(&path).unwrap();
+    let db = Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
     create_legacy_table(
         &db,
         "store_filters",
@@ -411,7 +412,7 @@ fn storage_index_candidates_prefer_the_selective_key_in_a_multi_key_filter() {
     assert_built(&config, 2);
 
     // A broad candidate would decode the first row before applying the selective JSON key.
-    let db = Connection::open(&path).unwrap();
+    let db = Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
     db.execute_batch("UPDATE store_filters SET params='{' WHERE record_id='old'")
         .unwrap();
     drop(db);
@@ -462,11 +463,12 @@ fn storage_index_candidates_match_unindexed_queries_and_use_both_partial_indexes
             let mut params = extra;
             params["record_id"] = json!(id);
             params["category"] = json!(if id == "c" { "archive" } else { "work" });
+            params["permanent"] = json!(true);
             domain.storage_insert(params, data);
             completed(&domain);
         }
     }
-    let db = Connection::open(&path).unwrap();
+    let db = Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
     db.execute_batch("UPDATE store_filters SET created_at=0")
         .unwrap();
     drop(db);
@@ -521,7 +523,7 @@ fn storage_index_candidates_match_unindexed_queries_and_use_both_partial_indexes
     );
     assert_eq!(query_ids(&path, &queries), baseline);
 
-    let db = Connection::open(&path).unwrap();
+    let db = Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
     let plan = db.prepare(r#"
         EXPLAIN QUERY PLAN SELECT record_id FROM store_filters
         WHERE (json_type(data, '$."status"') IS NOT NULL AND json_extract(data, '$."status"') IS ?1)
@@ -541,7 +543,7 @@ fn storage_index_candidates_match_unindexed_queries_and_use_both_partial_indexes
 #[test]
 fn storage_index_candidates_fall_back_when_a_column_is_pending_or_an_index_is_missing() {
     let (path, config) = fixture();
-    let db = Connection::open(&path).unwrap();
+    let db = Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
     create_legacy_table(&db, "store_filters", r#"{"status":"ready"}"#, "{}");
     drop(db);
     assert_built(&config, 1);
@@ -554,14 +556,14 @@ fn storage_index_candidates_fall_back_when_a_column_is_pending_or_an_index_is_mi
     {
         let kernel = AtelierKernel::open_with_db(&path).unwrap();
         let domain = kernel.attach_domain("filters");
-        domain.storage_insert(json!({"record_id":"new","status":"ready"}), json!({}));
+        domain.storage_insert(json!({"permanent":true,"record_id":"new","status":"ready"}), json!({}));
         completed(&domain);
     }
     assert_eq!(
         query_ids(&path, std::slice::from_ref(&query)),
         [vec!["old", "new"]]
     );
-    assert_built(&config, 2);
+    assert_built(&config, 3);
     {
         let kernel = AtelierKernel::open_with_db(&path).unwrap();
         let domain = kernel.attach_domain("filters");
@@ -575,10 +577,10 @@ fn storage_index_candidates_fall_back_when_a_column_is_pending_or_an_index_is_mi
         completed(&domain);
         domain.storage_query(query.clone());
         assert_eq!(completed(&domain)["count"], 0);
-        domain.storage_insert(json!({"record_id":"second","status":"ready"}), json!({}));
+        domain.storage_insert(json!({"permanent":true,"record_id":"second","status":"ready"}), json!({}));
         completed(&domain);
     }
-    let db = Connection::open(&path).unwrap();
+    let db = Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
     let params_status: String = db.query_row(
         "SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='store_filters' AND sql LIKE '%json_extract(params,%status%'
          AND name LIKE 'idx_storage_json_%'", [], |row| row.get(0),
@@ -595,7 +597,7 @@ fn storage_index_candidates_fall_back_when_a_column_is_pending_or_an_index_is_mi
 }
 
 fn insert(domain: &atelier_kernel::DomainPipeClient, id: &str, category: &str, value: Value) {
-    domain.storage_insert(json!({"record_id": id, "category": category, "tag": "in_params"}), value);
+    domain.storage_insert(json!({"permanent":true,"record_id": id, "category": category, "tag": "in_params"}), value);
     completed(&domain);
 }
 
@@ -665,7 +667,7 @@ fn storage_pages_keep_exact_json_matches_and_ties_before_and_after_maintenance()
             insert(&writer, id, "work", json!({(key):rank,"flag":flag}));
         }
         insert(&writer, "missing", "work", json!({"flag":1}));
-        writer.storage_insert(json!({"record_id":"params_match","category":"work","flag":1}), json!({(key):"中文"}));
+        writer.storage_insert(json!({"permanent":true,"record_id":"params_match","category":"work","flag":1}), json!({(key):"中文"}));
         completed(&writer);
         let reader = kernel.attach_domain("reader");
         let mut legacy = query(&reader, &json!({"domain":"pages","record_id":"max","limit":0}));
@@ -701,7 +703,7 @@ fn storage_pages_keep_exact_json_matches_and_ties_before_and_after_maintenance()
         assert_eq!(empty, json!({"domain":"pages","count":0,"items":[],"has_more":false,"next_cursor":null}));
         let fallback = json!({"page":true,"limit":1, "domain":"pages","category":"work","filter":{"flag":1}});
         // The same equality candidates must work without the ordering index.
-        let db = Connection::open(&path).unwrap();
+        let db = Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
         let dropped: String = db.query_row(
             "SELECT name FROM sqlite_schema WHERE name GLOB 'idx_storage_order_*' AND sql LIKE '%(category, created_at,%'",
             [], |row| row.get(0),
@@ -731,7 +733,7 @@ fn storage_order_registry_tracks_only_discovered_fields_and_sort_shapes() {
             nonexistent["order_by"]["key"] = json!(format!("absent_{key}"));
             assert!(ids(&query(&writer, &nonexistent)).is_empty());
         }
-        let db = Connection::open(&path).unwrap();
+        let db = Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
         let count_orders = || db.query_row(
             "SELECT count(*) FROM kernel_storage_index_fields WHERE table_name='store_pages' AND field_column='page_order'",
             [], |row| row.get::<_, i64>(0),
@@ -743,7 +745,7 @@ fn storage_order_registry_tracks_only_discovered_fields_and_sort_shapes() {
         ).unwrap();
         assert_eq!(pending_orders, 65);
 
-        writer.storage_insert(json!({"record_id":"params","category":"work","new":7}), json!({}));
+        writer.storage_insert(json!({"permanent":true,"record_id":"params","category":"work","new":7}), json!({}));
         completed(&writer);
         assert!(ids(&query(&writer, &options)).is_empty());
         assert_eq!(count_orders(), 0, "params discovery must not register data ordering");
@@ -752,12 +754,12 @@ fn storage_order_registry_tracks_only_discovered_fields_and_sort_shapes() {
         insert(&writer, "previously-over-limit", "work", json!({"absent_63":1}));
     }
     // The first request is sufficient: discovery on write makes it buildable.
-    assert_built(&config, 8);
+    assert_built(&config, 9);
     assert_built(&config, 0);
     {
         let kernel = AtelierKernel::open_with_db(&path).unwrap();
         let writer = kernel.attach_domain("pages");
-        let db = Connection::open(&path).unwrap();
+        let db = Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
         assert_eq!(ids(&query(&writer, &options)), ["data"]);
         options["order_by"]["direction"] = json!("desc");
         assert_eq!(ids(&query(&writer, &options)), ["data"]);
@@ -781,7 +783,7 @@ fn storage_order_registry_tracks_only_discovered_fields_and_sort_shapes() {
     }
     assert_built(&config, 1);
     assert_built(&config, 0);
-    let db = Connection::open(&path).unwrap();
+    let db = Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
     let order_indexes: i64 = db.query_row(
         "SELECT count(*) FROM sqlite_schema WHERE name GLOB 'idx_storage_order_*'",
         [], |row| row.get(0),
@@ -799,8 +801,8 @@ fn storage_order_index_loss_warns_once_and_offline_rebuild_restores_it() {
         insert(&writer, "b", "work", json!({"rank":2}));
         assert_eq!(all_ids(&writer, diagnostic_page()), ["b", "a"]);
     }
-    assert_built(&config, 5);
-    let db = Connection::open(&path).unwrap();
+    assert_built(&config, 6);
+    let db = Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
     let index: String = db.query_row(
         "SELECT name FROM sqlite_schema WHERE name GLOB 'idx_storage_order_*'",
         [], |row| row.get(0),
@@ -995,7 +997,7 @@ fn storage_page_scope_with_extra_index_hits() {
 fn check_page_scope(rows: i64, samples_per_case: usize, without_rowid: bool) {
     let (path, config) = fixture();
     if without_rowid {
-        Connection::open(&path)
+        Connection::open(crate::receipt_fixture::business_path(&path))
             .unwrap()
             .execute_batch(
                 "CREATE TABLE store_bench (
@@ -1012,7 +1014,7 @@ fn check_page_scope(rows: i64, samples_per_case: usize, without_rowid: bool) {
         let kernel = AtelierKernel::open_with_db(&path).unwrap();
         query(&kernel.attach_domain("bench"), &base);
     }
-    let db = Connection::open(&path).unwrap();
+    let db = Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
     db.execute(
         "WITH RECURSIVE rows(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM rows WHERE i<?)
          INSERT INTO store_bench SELECT printf('%06d',i),'m','work','StorageInsert','{}',
@@ -1080,7 +1082,7 @@ fn check_page_scope(rows: i64, samples_per_case: usize, without_rowid: bool) {
             let kernel = AtelierKernel::open_with_db(&path).unwrap();
             let writer = kernel.attach_domain("bench");
             writer.storage_insert(
-                json!({"record_id":"seed","category":"other","state":0}),
+                json!({"permanent":true,"record_id":"seed","category":"other","state":0}),
                 json!({}),
             );
             assert_eq!(
@@ -1143,7 +1145,7 @@ fn storage_page_index_paths() {
         let kernel = AtelierKernel::open_with_db(&path).unwrap();
         query(&kernel.attach_domain("bench"), &base);
     }
-    let db = Connection::open(&path).unwrap();
+    let db = Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
     // All values share one field index and therefore the same sqlite_stat1 average.
     db.execute_batch(
         "WITH RECURSIVE rows(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM rows WHERE i<100000)
@@ -1303,7 +1305,7 @@ fn storage_page_benchmark() {
             let client = kernel.attach_domain("bench");
             query(&client, &base);
         }
-        let db = Connection::open(&path).unwrap();
+        let db = Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
         db.execute(
             "WITH RECURSIVE rows(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM rows WHERE i < ?1)
              INSERT INTO store_bench SELECT printf('%06d',i),'m','work','StorageInsert','{}',
@@ -1424,7 +1426,7 @@ fn storage_unindexed_concurrency_probe() {
     let fast_reader = kernel.attach_domain("fast_reader");
     let unrelated = kernel.attach_domain("unrelated");
     insert(&writer, "point", "control", json!({"rank":-1}));
-    let db = Connection::open(&path).unwrap();
+    let db = Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
     db.execute_batch(
         "WITH RECURSIVE rows(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM rows WHERE i < 500000)
          INSERT INTO store_stress SELECT 'stress' || i,'seed','stress','StorageInsert','{}',

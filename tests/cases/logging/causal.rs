@@ -4,9 +4,7 @@ use serde_json::json;
 use std::time::{Duration, Instant};
 
 fn sidecar(path: &std::path::Path) -> std::path::PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(".log-spool.sqlite");
-    name.into()
+    crate::receipt_fixture::service_path(path, "logs/history.sqlite.log-spool.sqlite")
 }
 
 #[test]

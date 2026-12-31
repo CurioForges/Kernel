@@ -83,6 +83,10 @@ Each exported facility takes `(scope, operation, input)`. Use the selected `doma
 | `atelier_events` | kernel.events | SubscribeDomainEvents | domain_event |
 | `atelier_supervisor` | kernel.supervisor | StopDomain with `params.domain` | — |
 
+For `StorageInsert` and `StorageUpdate`, `params.permanent: true` registers
+the record permanently in the same transaction as the write. The existing
+`atelier_storage` function forwards this parameter with the write request.
+
 ## Ownership and execution
 
 Strings are borrowed NUL-terminated UTF-8. Names, targets, levels and log messages are plain strings. Bodies and callback values are JSON. Pass a valid readable buffer through return. Escaped NUL is valid JSON content. Every non-null `char *` output is a distinct owned allocation, including errors and close results. Copy before calling `atelier_free` exactly once. Never modify, pass to the system allocator, or access after release. Null free is harmless. Null output denotes an internal panic. Invalid addresses and double free violate the C contract.

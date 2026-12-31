@@ -35,3 +35,33 @@ pub(crate) fn registered(client: &DomainPipeClient, id: &str) {
     let receipt = terminal(client, Some(id));
     assert_eq!(receipt.status, ContractStatus::Completed, "{receipt:?}");
 }
+#[allow(dead_code)]
+pub fn service_path(path: &std::path::Path, relative: &str) -> std::path::PathBuf {
+    let mut directory = path.as_os_str().to_os_string();
+    directory.push(".data");
+    let path = std::path::PathBuf::from(directory).join(relative);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    path
+}
+
+#[allow(dead_code)]
+pub fn business_path(path: &std::path::Path) -> std::path::PathBuf {
+    service_path(path, "business/permanent.sqlite")
+}
+
+#[allow(dead_code)]
+pub fn history_today(path: &std::path::Path, service: &str) -> std::path::PathBuf {
+    service_path(path, &format!("{service}/{}.sqlite", chrono::Utc::now().date_naive()))
+}
+
+#[allow(dead_code)]
+pub fn attach_audit(db: &rusqlite::Connection, path: &std::path::Path) {
+    let path = history_today(path, "receipts");
+    db.execute("ATTACH DATABASE ?1 AS receipt_fixture", [path.to_str().unwrap()]).unwrap();
+    db.execute_batch("CREATE TABLE IF NOT EXISTS receipt_fixture.audit(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,message_id TEXT NOT NULL,logical_id TEXT NOT NULL,seq INTEGER NOT NULL,
+        source_domain TEXT NOT NULL,target TEXT NOT NULL,message_type TEXT NOT NULL,policy TEXT NOT NULL,
+        status TEXT NOT NULL,data TEXT,created_at INTEGER NOT NULL,settled_at INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS receipt_fixture.idx_audit_message ON audit(message_id);
+        CREATE INDEX IF NOT EXISTS receipt_fixture.idx_audit_logical ON audit(logical_id);").unwrap();
+}

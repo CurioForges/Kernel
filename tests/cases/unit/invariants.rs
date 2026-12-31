@@ -234,6 +234,7 @@ fn i1_live_and_historical_rows_never_coexist_on_disk() {
     }
 
     let db = rusqlite::Connection::open(&path).unwrap();
+    crate::receipt_fixture::attach_audit(&db, &path);
     let overlap: i64 = db
         .query_row(
             "SELECT count(*) FROM messages WHERE message_id IN (SELECT message_id FROM audit)",
@@ -265,17 +266,19 @@ fn historical_results_stay_on_disk_and_are_read_by_id() {
     drop(AtelierKernel::open_with_db(&path).unwrap()); // 建表
     {
         let db = rusqlite::Connection::open(&path).unwrap();
+        crate::receipt_fixture::attach_audit(&db, &path);
         db.execute_batch("BEGIN IMMEDIATE").unwrap();
         {
             let mut stmt = db
                 .prepare(
-                    "INSERT INTO audit(message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at) \
-                     VALUES(?1,?2,?3,'d','w.run','Run','durable','completed',?4,0)",
+                    "INSERT INTO audit(message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at,settled_at) \
+                     VALUES(?1,?2,?3,'d','w.run','Run','durable','completed',?4,0,?5)",
                 )
                 .unwrap();
             let payload = "{\"payload\":\"x\"}";
+            let now = atelier_kernel::core::protocol::now_millis();
             for i in 0..50_000i64 {
-                stmt.execute(rusqlite::params![format!("m{i}"), format!("l{i}"), i, payload])
+                stmt.execute(rusqlite::params![format!("m{i}"), format!("l{i}"), i, payload, now])
                     .unwrap();
             }
         }

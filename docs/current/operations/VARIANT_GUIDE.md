@@ -108,6 +108,17 @@ CLI 等待内核的终态回执并将其以 JSON 写入标准输出。`completed
 | **删除** | `StorageDelete` | `storage_delete` | **仅限本域表**（按 `record_id` 或 `category` 删除） |
 | **查询** | `StorageQuery` | `storage_query` | **可查本域或跨域只读**：不传 `domain` 时查本域表；传 `domain="order"` 时只读查询 `store_order` 表 |
 
+持久宿主的新业务记录默认是 TMP。通过现有 `StorageInsert` 或 `StorageUpdate` 的
+`params.permanent: true` 正式注册。正式注册与写入、条件版本和关联传播一起提交，
+直到主动删除才结束保留。后续写入省略 `permanent` 或传 `false` 时沿用正式状态。
+临时记录在最后一次有效访问满 72 小时后过期。返回记录的列表和分页会续期。
+聚合、未匹配的候选、分页探测行和关联查询不续期。续期保留记录标识、内容和业务时间戳。
+
+持久宿主按 UTC 日期管理业务 TMP、日志和终态回执。`--db` 指定在途消息、
+传输、C4 索引及域装配的 SQLite 库。相邻的 `<db>.data` 包含 `business`、`logs` 和 `receipts`，
+业务正式库位于 `business/permanent.sqlite`。备份时保留同一实例的主库和完整数据目录。
+从旧布局启动时请选择新库路径，旧布局数据留在原路径。
+
 ---
 
 ## 五、内核统一接管的多语言日志体系（Unified Multi-State Logging）

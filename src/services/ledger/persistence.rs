@@ -11,6 +11,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use super::{DeliveryRecord, encoded_data, insert_audit_tx, status_str, write_messages_tx};
 use crate::core::packet::{Packet, Payload};
 use crate::services::database::{DatabaseOwner, acquire_writer};
+use crate::services::daily::Files;
 use crate::services::storage::StorageError;
 
 const HISTORY_INTERVAL: Duration = Duration::from_secs(1);
@@ -24,14 +25,21 @@ pub(super) enum Write {
 }
 
 impl Write {
-    fn apply(&self, db: &Connection) -> Result<(), StorageError> {
+    fn archived_at(&self) -> Option<i64> {
+        match self {
+            Self::Rejected(record) | Self::Terminal(record, _) => Some(record.updated_at),
+            _ => None,
+        }
+    }
+
+    fn apply(&self, db: &Connection, daily: bool) -> Result<(), StorageError> {
         match self {
             Self::Admit(record, channel, seq, frame) => {
                 write_messages_tx(db, record)?;
                 crate::services::outbox::insert_frame(db, channel, *seq, frame)
             }
             Self::Live(record) => write_messages_tx(db, record),
-            Self::Rejected(record) => insert_audit_tx(db, record, None),
+            Self::Rejected(record) => insert_audit_tx(db, record, None, daily),
             Self::Terminal(record, raw) => {
                 db.execute(
                     "DELETE FROM messages WHERE message_id=?1",
@@ -41,7 +49,7 @@ impl Write {
                     "DELETE FROM kernel_outbox WHERE delivery_id=?1",
                     [&record.message_id],
                 )?;
-                insert_audit_tx(db, record, raw.as_ref())
+                insert_audit_tx(db, record, raw.as_ref(), daily)
             }
         }
     }
@@ -79,12 +87,13 @@ impl Persistence {
     pub(super) fn start(
         db: Arc<Mutex<Connection>>,
         owner: Option<Arc<DatabaseOwner>>,
+        history: Option<Arc<Mutex<Files>>>,
     ) -> Result<Self, StorageError> {
         let queue = Arc::new(Queue::default());
         let input = queue.clone();
         let worker = thread::Builder::new()
             .name("receipt-persistence".into())
-            .spawn(move || run(&input, &db, owner.as_deref()))?;
+            .spawn(move || run(&input, &db, owner.as_deref(), history.as_deref()))?;
         Ok(Self {
             queue,
             worker: Mutex::new(Some(worker)),
@@ -143,7 +152,7 @@ fn closed() -> StorageError {
     std::io::Error::other("receipt persistence writer stopped").into()
 }
 
-fn run(queue: &Queue, db: &Mutex<Connection>, owner: Option<&DatabaseOwner>) -> Reply {
+fn run(queue: &Queue, db: &Mutex<Connection>, owner: Option<&DatabaseOwner>, archive: Option<&Mutex<Files>>) -> Reply {
     loop {
         let (requests, mut history, closing) = {
             let mut pending = queue.pending.lock();
@@ -179,7 +188,7 @@ fn run(queue: &Queue, db: &Mutex<Connection>, owner: Option<&DatabaseOwner>) -> 
             return Ok(());
         }
         if !requests.is_empty() {
-            let results = commit_group(db, owner, &requests).unwrap_or_else(|error| {
+            let results = commit_group(db, owner, archive, &requests).unwrap_or_else(|error| {
                 let message = error.to_string();
                 requests
                     .iter()
@@ -227,13 +236,22 @@ fn run(queue: &Queue, db: &Mutex<Connection>, owner: Option<&DatabaseOwner>) -> 
 fn commit_group(
     db: &Mutex<Connection>,
     owner: Option<&DatabaseOwner>,
+    archive: Option<&Mutex<Files>>,
     requests: &[Request],
 ) -> Result<Vec<Reply>, StorageError> {
-    transaction(db, owner, |tx| {
-        requests
+    let mut db = db.lock();
+    let _writer = acquire_writer(owner);
+    let mut files = archive.map(|files| files.lock());
+    let days = requests.iter().filter_map(|request| request.write.archived_at());
+    super::history::with_days(&mut db, files.as_deref_mut(), days, |db, daily, attached| {
+        let mut tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        super::history::initialize(&tx, attached)?;
+        let results = requests
             .iter()
-            .map(|request| isolated(tx, |db| request.write.apply(db)))
-            .collect()
+            .map(|request| isolated(&mut tx, |db| request.write.apply(db, daily)))
+            .collect::<Result<Vec<_>, _>>()?;
+        tx.commit()?;
+        Ok(results)
     })
 }
 

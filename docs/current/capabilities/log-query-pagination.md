@@ -28,6 +28,10 @@ Omit `before_id` (or use null) for the newest page. It must otherwise be a posit
 
 ## Consistency and resource ownership
 
+Persistent hosts place imported logs in the UTC day file for the log timestamp.
+Global cursor IDs continue across these files. Reads leave retention unchanged.
+Logs expire 72 hours after their timestamps, and a day file is collected after its last retained log expires.
+
 History reads only imported `hub_logs` rows. It never mixes pending journal or live-buffer records without database IDs, never deduplicates legitimate equal text/timestamps, and never forces a flush while holding a query lock. Accepted logs pending normal journal import become visible later; live subscriptions retain their existing behavior. The bounded `recent_logs()` snapshot used by the built-in Rust console remains compatible but does not participate in history selection.
 
 Page JSON has a 2 MiB budget including space for metadata. Reaching the byte budget can end a page before the row limit and returns a continuation cursor. A first record too large for the budget explicitly fails with its ID; it is never silently skipped. An invalid cursor or limit returns ContractInvalid; storage/resource failures return ExecutionFailed. Persistent log acceptance/import and real-time event loss policies are unchanged.

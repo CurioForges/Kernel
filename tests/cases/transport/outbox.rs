@@ -421,11 +421,12 @@ fn actual_host_restart_preserves_failure_record_without_replaying_old_generation
     );
 
     // Model a historical orphan left by an earlier version's restart recovery.
+    crate::receipt_fixture::attach_audit(&db, &path);
     db.execute(
-        "INSERT INTO audit(message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at)
-         SELECT message_id,logical_id,seq,source_domain,target,message_type,policy,'execution_failed',?2,created_at
+        "INSERT INTO audit(message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at,settled_at)
+         SELECT message_id,logical_id,seq,source_domain,target,message_type,policy,'execution_failed',?2,created_at,?3
          FROM messages WHERE message_id=?1",
-        rusqlite::params![orphan, "{}"],
+        rusqlite::params![orphan, "{}", atelier_kernel::core::protocol::now_millis()],
     ).unwrap();
     assert_eq!(
         db.execute("DELETE FROM messages WHERE message_id=?1", [orphan])

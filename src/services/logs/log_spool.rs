@@ -1,6 +1,7 @@
 //! Durable append buffer independent from the application's SQLite writer lock.
 use crate::{core::protocol::LogRecord, services::storage::StorageError};
 use crate::services::database::{DatabaseOwner, acquire_writer};
+use crate::services::daily::{Day, Files};
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
@@ -152,7 +153,12 @@ impl LogSpool {
         *self.append_failure.lock() = Some(error.to_string());
         self.diagnostic(error);
     }
+    #[cfg(test)]
     pub fn import_batch(&self, target: &mut Connection) -> Result<bool, StorageError> {
+        self.import_into(target, None)
+    }
+
+    pub fn import_into(&self, target: &mut Connection, daily: Option<&mut Files>) -> Result<bool, StorageError> {
         // At most 200 records / approximately 2 MiB, plus one possibly oversized record.
         let batch: Vec<(u64, LogRecord)> = {
             let db = self.db.lock();
@@ -165,7 +171,13 @@ impl LogSpool {
                 let seq = row.get::<_, i64>(0)? as u64;
                 let text: String = row.get(1)?;
                 bytes += text.len();
-                batch.push((seq, serde_json::from_str(&text)?));
+                let record: LogRecord = serde_json::from_str(&text)?;
+                if daily.is_some() && batch.first().is_some_and(|(_, first): &(u64, LogRecord)| {
+                    log_day(first) != log_day(&record)
+                }) {
+                    break;
+                }
+                batch.push((seq, record));
                 if bytes >= BATCH_BYTES {
                     break;
                 }
@@ -177,7 +189,33 @@ impl LogSpool {
         }
         let last = batch.last().unwrap().0;
         let writer = acquire_writer(self.owner.as_deref());
+        let committed = if let Some(files) = daily {
+            let day = log_day(&batch[0].1);
+            files.attach(target, day)?;
+            let schema = day.schema();
+            let committed = self.commit_batch(target, &schema, &batch, last);
+            let detached = Files::detach(target, day);
+            let committed = committed?;
+            detached?;
+            committed
+        } else {
+            self.commit_batch(target, "main", &batch, last)?
+        };
+        drop(writer);
+        // Publish actual hub_logs commit before cleanup. If cleanup fails, replay consults cursor.
+        self.imported.store(committed, Ordering::Release);
+        self.db
+            .lock()
+            .execute("DELETE FROM pending_logs WHERE seq<=?1", [committed as i64])?;
+        *self.error.lock() = None;
+        Ok(true)
+    }
+
+    fn commit_batch(&self, target: &mut Connection, schema: &str, batch: &[(u64, LogRecord)], last: u64) -> Result<u64, StorageError> {
         let tx = target.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if schema != "main" {
+            super::logging::LogStore::create_history(&tx, schema)?;
+        }
         let cursor: u64 = tx
             .query_row(
                 "SELECT last_seq FROM kernel_log_import WHERE source_id=?1",
@@ -187,10 +225,17 @@ impl LogSpool {
             .optional()?
             .unwrap_or(0);
         {
-            let mut insert=tx.prepare_cached("INSERT INTO hub_logs(ts,level,layer,component,message,phase,source_domain,lifecycle,causal) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)")?;
-            for (seq, r) in &batch {
+            let mut insert=tx.prepare_cached(&format!("INSERT INTO {schema}.hub_logs(id,ts,level,layer,component,message,phase,source_domain,lifecycle,causal) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)"))?;
+            let count = batch.iter().filter(|(seq, _)| *seq > cursor).count() as i64;
+            let mut id = if schema == "main" || count == 0 { None } else {
+                let end: i64 = tx.prepare_cached("UPDATE kernel_log_sequence SET last_id=last_id+?1 WHERE id=1 RETURNING last_id")?
+                    .query_row([count], |row| row.get(0))?;
+                Some(end - count + 1)
+            };
+            for (seq, r) in batch {
                 if *seq > cursor {
                     insert.execute(params![
+                        id,
                         r.ts,
                         r.level,
                         r.layer,
@@ -201,20 +246,14 @@ impl LogSpool {
                         r.lifecycle.as_ref().map(serde_json::to_string).transpose()?,
                         r.causal.as_ref().map(serde_json::to_string).transpose()?
                     ])?;
+                    id = id.map(|id| id + 1);
                 }
             }
         }
         let committed = last.max(cursor);
         tx.execute("INSERT INTO kernel_log_import(source_id,last_seq) VALUES(?1,?2) ON CONFLICT(source_id) DO UPDATE SET last_seq=excluded.last_seq",params![self.source,committed as i64])?;
         tx.commit()?;
-        drop(writer);
-        // Publish actual hub_logs commit before cleanup. If cleanup fails, replay consults cursor.
-        self.imported.store(committed, Ordering::Release);
-        self.db
-            .lock()
-            .execute("DELETE FROM pending_logs WHERE seq<=?1", [committed as i64])?;
-        *self.error.lock() = None;
-        Ok(true)
+        Ok(committed)
     }
     pub fn flush(&self, timeout: Duration) -> Result<(), StorageError> {
         let target = self.accepted.load(Ordering::Acquire);
@@ -235,12 +274,16 @@ impl LogSpool {
         Ok(())
     }
 }
+
+fn log_day(record: &LogRecord) -> Day {
+    Day::at((record.ts * 1000.0).floor() as i64)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     fn target() -> Connection {
         let c = Connection::open_in_memory().unwrap();
-        c.execute_batch("CREATE TABLE hub_logs(ts REAL,level TEXT,layer TEXT,component TEXT,message TEXT,phase TEXT,source_domain TEXT,lifecycle TEXT,causal TEXT);").unwrap();
+        super::super::logging::LogStore::create_history(&c, "main").unwrap();
         c
     }
     fn record(text: &str) -> LogRecord {

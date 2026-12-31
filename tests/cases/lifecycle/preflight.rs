@@ -181,7 +181,7 @@ fn persistent_zero_domain_boot_checks_paths_and_services_before_readiness() {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    for table in ["audit", "messages", "kernel_outbox", "objects", "hub_logs"] {
+    for table in ["messages", "kernel_outbox", "objects"] {
         let count: i64 = db
             .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
             .unwrap();
@@ -252,7 +252,7 @@ fn live_sqlite_contention_reports_pending_initialization_and_recovers() {
     let root = Root::new();
     let db = rusqlite::Connection::open(root.0.join("kernel.db")).unwrap();
     db.execute_batch(
-        "PRAGMA journal_mode=WAL;
+        "PRAGMA journal_mode=DELETE;
          CREATE TABLE fixture (value INTEGER);
          INSERT INTO fixture VALUES (28);
          BEGIN IMMEDIATE;",

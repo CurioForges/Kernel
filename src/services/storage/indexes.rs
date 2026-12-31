@@ -110,17 +110,23 @@ pub(super) fn discover_write(
 }
 
 pub(super) fn rebuild(conn: &mut Connection) -> Result<usize, StorageError> {
+    rebuild_in(conn, "main")
+}
+
+pub(super) fn rebuild_in(conn: &mut Connection, schema: &str) -> Result<usize, StorageError> {
     let tables = conn
-        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name GLOB 'store_*' ORDER BY name")?
+        .prepare(&format!("SELECT name FROM {schema}.sqlite_schema WHERE type = 'table' AND name GLOB 'store_*' ORDER BY name"))?
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut created = 0;
     for table in tables {
         let table = DomainStorageEngine::table_name(&table["store_".len()..])?;
-        backfill(conn, &table)?;
+        if schema == "main" {
+            backfill(conn, &table)?;
+        }
         let existing = conn
-            .prepare("SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = ? COLLATE NOCASE")?
+            .prepare(&format!("SELECT name FROM {schema}.sqlite_schema WHERE type = 'index' AND tbl_name = ? COLLATE NOCASE"))?
             .query_map([&table], |row| row.get::<_, String>(0))?
             .collect::<Result<HashSet<_>, _>>()?;
         let category_index = format!("idx_{table}_category");
@@ -145,12 +151,12 @@ pub(super) fn rebuild(conn: &mut Connection) -> Result<usize, StorageError> {
                     // Publish each index together with its native selectivity statistics.
                     let tx = conn.transaction()?;
                     tx.execute_batch(&format!(
-                        "CREATE INDEX {name} ON {table} ({expression}) WHERE {present};
-                         ANALYZE {name}"
+                        "CREATE INDEX {schema}.{name} ON {table} ({expression}) WHERE {present};
+                         ANALYZE {schema}.{name}"
                     ))?;
                     if let Some(category_index) = analyze_category.take() {
                         // Give SQLite a comparable estimate when a query also filters by category.
-                        tx.execute_batch(&format!("ANALYZE {category_index}"))?;
+                        tx.execute_batch(&format!("ANALYZE {schema}.{category_index}"))?;
                     }
                     tx.commit()?;
                     created += 1;
@@ -181,7 +187,7 @@ pub(super) fn rebuild(conn: &mut Connection) -> Result<usize, StorageError> {
                     let predicate = predicate.map(|p| format!(" WHERE {p}")).unwrap_or_default();
                     let columns = order.columns(&expression);
                     tx.execute_batch(&format!(
-                        "CREATE INDEX {name} ON {table} ({columns}){predicate}; ANALYZE {name}"
+                        "CREATE INDEX {schema}.{name} ON {table} ({columns}){predicate}; ANALYZE {schema}.{name}"
                     ))?;
                     created += 1;
                 }
@@ -200,9 +206,28 @@ pub(super) fn rebuild(conn: &mut Connection) -> Result<usize, StorageError> {
     Ok(created)
 }
 
-pub(super) fn exists(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
-    conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?)")?
+pub(super) fn exists_in(conn: &Connection, schema: &str, name: &str) -> rusqlite::Result<bool> {
+    conn.prepare_cached(&format!("SELECT EXISTS(SELECT 1 FROM {schema}.sqlite_schema WHERE type = 'index' AND name = ?)"))?
         .query_row([name], |row| row.get(0))
+}
+
+/// The permanent schema is also the template for indexes built by maintenance.
+/// Copy those definitions when a domain first acquires a table in a new day.
+pub(super) fn inherit(conn: &Connection, schema: &str, table: &str) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT name,sql FROM main.sqlite_schema WHERE type='index' AND tbl_name=?1 COLLATE NOCASE
+         AND (name GLOB 'idx_storage_json_*' OR name GLOB 'idx_storage_order_*') AND sql IS NOT NULL"
+    )?;
+    let definitions = stmt.query_map([table], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (name, sql) in definitions {
+        // Reuse the expression, collation, and partial predicate SQLite stores
+        // for the index. Only the schema qualifier differs in the new file.
+        let definition = sql.strip_prefix(&format!("CREATE INDEX {name} "))
+            .ok_or(rusqlite::Error::InvalidQuery)?;
+        conn.execute_batch(&format!("CREATE INDEX {schema}.{name} {definition}"))?;
+    }
+    Ok(())
 }
 
 pub(super) fn order_field_discovered(
@@ -311,19 +336,20 @@ fn is_backfilled(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
 
 fn estimated_index_matches(
     conn: &Connection,
+    schema: &str,
     table: &str,
 ) -> rusqlite::Result<HashMap<String, u64>> {
     let has_stats = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1')",
+        &format!("SELECT EXISTS(SELECT 1 FROM {schema}.sqlite_schema WHERE name = 'sqlite_stat1')"),
         [],
         |row| row.get::<_, bool>(0),
     )?;
     if !has_stats {
         return Ok(HashMap::new());
     }
-    conn.prepare_cached(
-        "SELECT idx, stat FROM sqlite_stat1 WHERE tbl = ? COLLATE NOCASE AND idx IS NOT NULL",
-    )?
+    conn.prepare_cached(&format!(
+        "SELECT idx, stat FROM {schema}.sqlite_stat1 WHERE tbl = ? COLLATE NOCASE AND idx IS NOT NULL",
+    ))?
     .query_map([table], |row| {
         let stats: String = row.get(1)?;
         let average = stats
@@ -341,8 +367,9 @@ pub(super) struct Candidate {
 }
 
 /// One indexed key is enough for a candidate superset. The caller applies the full JSON filter.
-pub(super) fn candidate(
+pub(super) fn candidate_in(
     conn: &Connection,
+    schema: &str,
     table: &str,
     filter: &Map<String, Value>,
     parameter: usize,
@@ -350,13 +377,13 @@ pub(super) fn candidate(
     if filter.is_empty() || !is_backfilled(conn, table)? {
         return Ok(None);
     }
-    let mut coverage = conn.prepare_cached(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?4)
+    let mut coverage = conn.prepare_cached(&format!(
+        "SELECT EXISTS(SELECT 1 FROM {schema}.sqlite_schema WHERE type = 'index' AND name = ?4)
          FROM kernel_storage_index_fields
          WHERE table_name = ?1 AND field_key = ?2 AND field_column = ?3",
-    )?;
+    ))?;
     let estimates = if filter.len() > 1 {
-        estimated_index_matches(conn, table)?
+        estimated_index_matches(conn, schema, table)?
     } else {
         HashMap::new()
     };

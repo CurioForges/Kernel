@@ -3,12 +3,60 @@ use crate::core::protocol::{ContractStatus as Status, DeliveryPolicy};
 use crate::services::ledger::KernelLedger;
 use serde_json::json;
 
+#[test]
+fn issue113_receipt_days_follow_settlement_and_leave_live_delivery_for_recovery() {
+    use crate::core::protocol::now_millis;
+    use crate::services::daily::{Day, RETENTION_MS, service_dir};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("host.sqlite");
+    let ledger = KernelLedger::open_sharded(&path).unwrap();
+    let now = now_millis();
+    let first = Day::at(now).start() - 1;
+    let last = first + 1;
+    let mut old = sent_at_sequence(&ledger, 1);
+    let mut recent = sent_at_sequence(&ledger, 2);
+    let inflight = sent_at_sequence(&ledger, 3);
+    for (record, ended) in [(&mut old, first), (&mut recent, last)] {
+        record.created_at = first - RETENTION_MS;
+        record.updated_at = ended;
+        record.status = Status::Completed;
+        ledger.persistence.commit(Write::Terminal(record.clone(), None)).unwrap();
+        assert_eq!(ledger.get_persisted_record(&record.message_id).unwrap().status, Status::Completed);
+        assert!(ledger.receipts_for_logical(&record.logical_id).iter().any(|item| item.message_id == record.message_id));
+    }
+    {
+        let db = ledger.db_conn.as_ref().unwrap().lock();
+        db.execute("UPDATE messages SET created_at=?1, updated_at=?1 WHERE message_id=?2",
+            params![first - RETENTION_MS, inflight.message_id]).unwrap();
+    }
+    let files = crate::services::daily::Files::open(service_dir(&path, "receipts")).unwrap();
+    assert_eq!(files.days.len(), 2);
+    let expired = files.path(Day::at(first)).unwrap();
+    let recent_file = files.path(Day::at(last)).unwrap();
+    ledger.collect_expired(first + RETENTION_MS - 1).unwrap();
+    assert!(expired.exists());
+    ledger.collect_expired(first + RETENTION_MS).unwrap();
+    assert!(!expired.exists());
+    assert!(recent_file.exists());
+    assert_eq!(ledger.get_persisted_record(&inflight.message_id).unwrap().status, Status::Sent);
+    drop(ledger);
+    let ledger = KernelLedger::open_sharded(&path).unwrap();
+    let settled = ledger.get_persisted_record(&inflight.message_id).unwrap();
+    assert_eq!(settled.status, Status::ExecutionFailed);
+    assert_eq!(settled.data.unwrap()["execution_outcome"], "unknown");
+    assert_eq!(ledger.get_persisted_record(&recent.message_id).unwrap().status, Status::Completed);
+}
+
 fn sent(ledger: &KernelLedger) -> DeliveryRecord {
-    let (logical, ids, _) = ledger.allocate_submission("sender#1", 1, 1);
+    sent_at_sequence(ledger, 1)
+}
+
+fn sent_at_sequence(ledger: &KernelLedger, seq: u64) -> DeliveryRecord {
+    let (logical, ids, _) = ledger.allocate_submission("sender#1", seq, 1);
     let (record, created) = ledger.record_initial_target_state(
         &ids[0],
         &logical,
-        1,
+        seq,
         "sender",
         "worker.run",
         "Durable",
@@ -183,7 +231,7 @@ fn grouped_statement_failure_is_isolated_but_commit_failure_rejects_the_group() 
             reply: mpsc::channel().0,
         },
     ];
-    let results = commit_group(db, None, &requests).unwrap();
+    let results = commit_group(db, None, None, &requests).unwrap();
     assert!(results[0].is_err());
     assert!(results[1].is_ok());
     assert_eq!(
@@ -208,6 +256,6 @@ fn grouped_statement_failure_is_isolated_but_commit_failure_rejects_the_group() 
          CREATE TRIGGER reject_commit AFTER INSERT ON audit
          BEGIN INSERT INTO deferred_failure VALUES (1); END;",
     ).unwrap();
-    assert!(commit_group(db, None, &requests).is_err());
+    assert!(commit_group(db, None, None, &requests).is_err());
     assert_eq!(ledger.persisted_count(), 2);
 }

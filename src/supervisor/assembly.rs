@@ -20,7 +20,7 @@ pub(crate) struct AssemblyStore {
 
 impl AssemblyStore {
     pub(crate) fn open(path: &Path, owner: Option<Arc<DatabaseOwner>>) -> Result<Self, StorageError> {
-        // The host owns the database, has checked its existing schema and enabled WAL.
+        // The host owns the database and has checked its existing schema.
         let db = Connection::open(path)?;
         let writer = acquire_writer(owner.as_deref());
         db.execute_batch(

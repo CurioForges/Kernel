@@ -8,20 +8,6 @@ use std::{path::Path, sync::Barrier, time::Duration};
 
 // PASSIVE is the SQLite observation used only by this isolated regression.
 // An oversized WAL file alone does not indicate stuck checkpointing.
-fn assert_checkpoint_drained(db: &Connection) {
-    let (busy, frames, backfilled): (i64, i64, i64) = db
-        .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })
-        .unwrap();
-    assert!(frames > 0, "fixture must have committed WAL frames");
-    assert_eq!(busy, 0);
-    assert_eq!(
-        backfilled, frames,
-        "idle WAL retained uncheckpointed frames: {backfilled}/{frames}"
-    );
-}
-
 fn open(db: &Path) -> Connection {
     let conn = Connection::open(db).unwrap();
     conn.busy_timeout(Duration::from_secs(5)).unwrap();
@@ -132,7 +118,7 @@ fn extended_local_wal_releases_overlapping_snapshots() {
     );
 }
 
-fn kernel_storage_checkpoint(path: &Path) {
+fn kernel_daily_storage_roundtrip(path: &Path) {
     let kernel = AtelierKernel::open_with_db(path).unwrap();
     kernel.logger().set_console_enabled(false);
     let domain = kernel.attach_domain("wal_probe");
@@ -214,7 +200,7 @@ fn kernel_storage_checkpoint(path: &Path) {
             ContractStatus::Completed
         );
     }
-    // Establish log import completion before sampling the idle checkpoint.
+    // Establish log import completion before inspecting the separate files.
     kernel
         .logger()
         .info("test", "wal_checkpoint", "final diagnostic marker");
@@ -233,11 +219,12 @@ fn kernel_storage_checkpoint(path: &Path) {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
-    let db = open(path);
-    let rows: i64 = db
+    let business = open(&crate::receipt_fixture::history_today(path, "business"));
+    let rows: i64 = business
         .query_row("SELECT count(*) FROM store_wal_probe", [], |r| r.get(0))
         .unwrap();
     assert_eq!(rows, rounds + 1);
+    let db = open(path);
     assert_eq!(
         db.query_row("SELECT count(*) FROM messages", [], |r| r.get::<_, i64>(0))
             .unwrap(),
@@ -257,7 +244,10 @@ fn kernel_storage_checkpoint(path: &Path) {
     // Storage, Ledger and Logger still exist. An owner-path alias must not
     // open another kernel while this host owns the database.
     assert!(AtelierKernel::open_with_db(path.canonicalize().unwrap()).is_err());
-    assert_checkpoint_drained(&db);
+    for db in [&db, &business] {
+        assert_eq!(db.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0)).unwrap(), "delete");
+    }
+    drop(business);
     drop(db);
     drop(domain);
     drop(kernel);
@@ -273,14 +263,14 @@ fn kernel_storage_checkpoint(path: &Path) {
 }
 
 #[test]
-fn kernel_storage_and_ledger_wal_checkpoint_while_running() {
+fn kernel_daily_storage_and_ledger_roundtrip_while_running() {
     let temp = tempfile::tempdir().unwrap();
-    kernel_storage_checkpoint(&temp.path().join("kernel.db"));
+    kernel_daily_storage_roundtrip(&temp.path().join("kernel.db"));
 }
 
 #[cfg(windows)]
 #[test]
-fn kernel_storage_checkpoint_preserves_windows_long_path() {
+fn kernel_daily_storage_preserves_windows_long_path() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let long = root
@@ -290,5 +280,5 @@ fn kernel_storage_checkpoint_preserves_windows_long_path() {
     std::fs::create_dir_all(&long).unwrap();
     let path = long.join("kernel.db");
     assert!(path.as_os_str().to_string_lossy().len() > 260);
-    kernel_storage_checkpoint(&path);
+    kernel_daily_storage_roundtrip(&path);
 }

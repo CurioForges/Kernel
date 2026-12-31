@@ -11,7 +11,12 @@ pub(crate) struct Collector {
 }
 
 impl Collector {
+    #[cfg(test)]
     pub(crate) fn start(hub: &Arc<Mutex<ObjectHub>>) -> io::Result<Self> {
+        Self::start_with(hub, || {})
+    }
+
+    pub(crate) fn start_with(hub: &Arc<Mutex<ObjectHub>>, collect: impl Fn() + Send + 'static) -> io::Result<Self> {
         let days = std::env::var("ATELIER_C4_TMP_DAYS")
             .unwrap_or_else(|_| "3".into())
             .parse::<u64>()
@@ -27,6 +32,7 @@ impl Collector {
             .name("c4-tmp".into())
             .spawn(move || {
                 loop {
+                    collect();
                     if let Some(cutoff) = SystemTime::now().checked_sub(ttl)
                         && let Err(error) = sweep(&root, &hub, cutoff)
                         && error.kind() != io::ErrorKind::NotFound

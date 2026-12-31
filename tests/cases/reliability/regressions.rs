@@ -168,7 +168,7 @@ fn database_owner_remains_exclusive_until_log_writer_finishes() {
     drop(logger);
 
     // Read before reopening the kernel so spool recovery cannot satisfy this assertion.
-    let reader = rusqlite::Connection::open(&path).unwrap();
+    let reader = rusqlite::Connection::open(crate::receipt_fixture::history_today(&path, "logs")).unwrap();
     let message: String = reader
         .query_row(
             "SELECT message FROM hub_logs WHERE component = 'owner'",
@@ -260,12 +260,12 @@ fn storage_outer_conditions_preserve_filter_order_limit_and_domain() {
         ("a", "work", "ready"),
     ] {
         owner.storage_insert(
-            json!({"record_id": id, "category": category}),
+            json!({"permanent":true,"record_id": id, "category": category}),
             json!({"status": status}),
         );
         assert_eq!(terminal(&owner).status, S::Completed);
     }
-    let db = rusqlite::Connection::open(&path).unwrap();
+    let db = rusqlite::Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
     db.execute_batch(
         "UPDATE store_storage_owner SET created_at = CASE record_id
              WHEN 'early' THEN 0 WHEN 'wrong-category' THEN 1 WHEN 'z' THEN 3 ELSE 2 END;",
@@ -324,13 +324,13 @@ fn storage_outer_conditions_decode_only_candidates_after_reopen() {
         let owner = kernel.attach_domain("storage_owner");
         for (id, category) in [("bad", "broken"), ("good", "live")] {
             owner.storage_insert(
-                json!({"record_id":id,"category":category}),
+                json!({"permanent":true,"record_id":id,"category":category}),
                 json!({"ok":true}),
             );
             assert_eq!(terminal(&owner).status, S::Completed);
         }
     }
-    let db = rusqlite::Connection::open(&path).unwrap();
+    let db = rusqlite::Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
     db.execute_batch(
         "UPDATE store_storage_owner SET created_at=0, data='{' WHERE record_id='bad';
          UPDATE store_storage_owner SET created_at=1 WHERE record_id='good';",
@@ -357,9 +357,9 @@ fn corrupt_storage_fails_without_patch_overwrite_but_explicit_replace_remains_va
     let path = dir().join("kernel.db");
     let k = AtelierKernel::open_with_db(&path).unwrap();
     let s = k.attach_domain("source");
-    let inserted = s.storage_insert(json!({"record_id":"r"}), json!({"kept":1}));
+    let inserted = s.storage_insert(json!({"permanent":true,"record_id":"r"}), json!({"kept":1}));
     assert_eq!(crate::receipt_fixture::terminal(&s, Some(&inserted)).status, S::Completed);
-    let db = rusqlite::Connection::open(&path).unwrap();
+    let db = rusqlite::Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
     for column in ["params", "data"] {
         db.execute(
             &format!("UPDATE store_source SET {column}='{{broken' WHERE record_id='r'"),

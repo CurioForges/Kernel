@@ -198,6 +198,59 @@ fn check_sqlite_schema_drift(db_path: &Path, report: &mut ConstitutionReport) {
             detail: err.to_string(),
         });
     }
+    if let Err(error) = check_sharded_sqlite(db_path, true) {
+        report.violations.push(ConstitutionViolation {
+            rule: "M7".into(), location: db_path.display().to_string(), detail: error.to_string(),
+        });
+    }
+}
+
+pub(crate) fn check_sharded_sqlite(db_path: &Path, rows: bool) -> Result<(), crate::StorageError> {
+    use crate::services::daily::{Files, service_dir};
+
+    let inspect = |path: &Path, receipts: bool| -> Result<(), crate::StorageError> {
+        let flags = if rows { OpenFlags::SQLITE_OPEN_READ_ONLY } else { OpenFlags::SQLITE_OPEN_READ_WRITE };
+        let db = Connection::open_with_flags(path, flags)?;
+        if receipts {
+            let present: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='audit')", [], |row| row.get(0),
+            )?;
+            if present {
+                let mut columns = AUDIT_COLUMNS.to_vec();
+                columns.push("settled_at");
+                verify_sqlite_table_columns(&db, AUDIT_TABLE, &columns)?;
+            }
+        } else {
+            check_existing_sqlite_structure(&db, |_, result| result)?;
+        }
+        if rows && receipts {
+            crate::services::ledger::verify_row_integrity(&db)?;
+        }
+        Ok(())
+    };
+
+    for service in ["business", "logs", "receipts"] {
+        let directory = service_dir(db_path, service);
+        if !directory.try_exists()? {
+            continue;
+        }
+        let files = Files::open(directory.clone())?;
+        for &day in &files.days {
+            inspect(&files.path(day)?, service == "receipts")?;
+        }
+        let catalog = match service {
+            "business" => directory.join("permanent.sqlite"),
+            "logs" => directory.join("history.sqlite"),
+            _ => continue,
+        };
+        if catalog.try_exists()? {
+            inspect(&catalog, false)?;
+        }
+        if service == "logs" {
+            crate::services::logs::log_spool::check_existing_structure(&catalog)?;
+        }
+    }
+    Ok(())
 }
 
 /// Shared M7 structure checks. Inspecting existing tables makes no logical writes.
@@ -218,6 +271,7 @@ pub(crate) fn check_existing_sqlite_structure(
         ("kernel_log_import", crate::services::logs::log_spool::CURSOR_COLUMNS),
         (crate::services::logs::logging::LOGS_TABLE, crate::services::logs::logging::LOG_COLUMNS),
         (KERNEL_LEDGER_TABLE, KERNEL_LEDGER_COLUMNS),
+        ("storage_tmp", &["table_name", "record_id", "day", "activity"]),
     ];
     for (table, columns) in known_tables {
         if exists(table)? {
