@@ -35,6 +35,20 @@ Actual verification:
 
 - #52: current legacy build and native-client workflow matrices and Gitea release metadata still mention excluded Mac/Windows ARM platforms. Scope and workflow discrepancy explicitly documented, not hidden. Distribution builder and its layout checker retain a legacy dylib entry until their actual implementation is aligned.
 - #71: checked the existing draft PR82 head 9c825953eef74c90537ad5e969a93873873b6627, not merged. Its SKILL.md and references/setup.md still suggest removed sdk install/status/help and three old package assets; references/calls.md still uses request/send, old session helpers and vfs://. It also lacks final platform policy and #125 delivery/staging rules. These require alignment in the existing #71 PR after #52; this doc-only PR does not edit Skill or reopen old SDK methods.
-- Actual ABI self-description in client/src/abi/direct.rs describes local_backpressure as "local capacity exhausted", while the current client/src/lib.rs explicitly reports submitted=false for closed/not-connected and already-run states. Treat as a source self-description discrepancy for final review, not an ABI or runtime behavior claim. No code change in #131.
+- ABI self-description discrepancy was independently investigated at owner request, then resolved with explicit owner authorization at 18:57: only the one description string in client/src/abi/direct.rs changed. See targeted evidence below.
 
-The earlier #98 actual native examples and compiled trust-help tests apply to unchanged implementation. This incremental review changes no executable example, runtime behavior or help JSON. Current docs and site are revalidated, not a new platform runtime gate.
+The earlier #98 actual native examples and compiled trust-help tests apply to unchanged implementation. This incremental review changes no executable example, runtime behavior or Runtime Trust help JSON. The owner subsequently authorized one narrowly scoped source self-description text correction. Current docs and site are revalidated, not a new platform runtime gate.
+
+## Source audit and owner-authorized description correction
+
+Source inspection at master 037d1a16: client/src/lib.rs reject_write (lines 381–384), write_permit (386 onward), submit (line 455 onward), attach (line 815) and close_transport distinguish an operation rejected before submission from a timed-out permit or a previously submitted operation's unconfirmed transport result. A full writer waits for reserve_owned; if a supplied deadline expires before enqueue it returns local_timeout with submitted=false, not local_backpressure. An invalid/released C handle is client_closed in abi.rs. The old literal "local capacity exhausted" was present only in atelier_describe's response.statuses.local_backpressure.
+
+The owner authorized replacing that single description with:
+
+`local operation rejected before submission (client closed, not connected, or already run)`
+
+No status, error reason, path, capacity, timeout, generated ABI signature or result envelope changed. No test fixture changes. The exact updated direct.rs SHA-256 was 8ccdfa45938059646e5467eda2e37efa50fb891f64854108dd1b576b541df0da, matched on the native Debian checkout.
+
+- Before correction: actual live atelier_describe returned "local capacity exhausted"; on Windows a direct request on a never-connected client or after shutdown returned local_backpressure, submitted=false, message_id=null; after handle close, client_closed. The existing EOF and bounded writer tests both passed.
+- After correction: `cargo build --locked -p atelier-client` and `cargo test --locked -p atelier-client --lib` passed on Windows x86_64 and native Debian x86_64 (19/19 each, including header and metadata identity). Reused the unchanged kernel release fixture, using the newly built native DLL/SO in an isolated actual registered domain. atelier_describe returned the exact corrected description on both hosts via CLI call. The never-connected and shutdown requests still had exactly the same local_backpressure outcome and stats; closed handle still client_closed. No production processes or data used.
+- The source-containing PR now triggers the ordinary Linux x64 quick check, not a full platform matrix. Final #52 remains independent.
