@@ -60,20 +60,59 @@ pub(super) fn mount(
     )
 }
 
-pub(super) fn unmount(mount: BackgroundSession, point: &Path) -> io::Result<()> {
-    match mount.umount_and_join() {
-        Err(error) if error.raw_os_error() == Some(libc::EBUSY) => {
-            // The generation has retired. Abort this FUSE connection and detach
-            // its name even if a descriptor still pins the old mount.
-            let path = std::ffi::CString::new(point.as_os_str().as_bytes())?;
-            // The NUL-terminated mountpoint remains live through the syscall.
-            if unsafe { libc::umount2(path.as_ptr(), libc::MNT_FORCE | libc::MNT_DETACH) } == 0 {
-                Ok(())
-            } else {
-                Err(io::Error::last_os_error())
-            }
+// Normal unmount and lazy namespace detach have different completion
+// semantics. In particular fuser's unprivileged fallback lazily detaches and
+// reports success, but umount_and_join then waits for every open descriptor.
+fn unmount_path(point: &Path, lazy: bool) -> io::Result<()> {
+    let path = std::ffi::CString::new(point.as_os_str().as_bytes())?;
+    let flags = if lazy { libc::MNT_DETACH } else { 0 };
+    if unsafe { libc::umount2(path.as_ptr(), flags) } == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() != Some(libc::EPERM) {
+        return Err(error);
+    }
+    // Nonprivileged Linux mounts already require the system FUSE helper.
+    // Check its actual exit status rather than fuser's lossy fallback result.
+    let helper = std::env::var_os("FUSERMOUNT_PATH").unwrap_or_else(|| "fusermount3".into());
+    let mut command = std::process::Command::new(helper);
+    command.arg("-u");
+    if lazy {
+        command.arg("-z");
+    }
+    let output = command.arg("--").arg(point).output()?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("FUSE unmount {}: {}", output.status,
+            String::from_utf8_lossy(&output.stderr).trim())))
+    }
+}
+
+pub(super) fn unmount(
+    mount: BackgroundSession,
+    point: &Path,
+) -> io::Result<Option<std::thread::JoinHandle<io::Result<()>>>> {
+    match unmount_path(point, false) {
+        Ok(()) => {
+            // A normal unmount succeeded, so no open descriptor pins it.
+            mount.join()?;
+            Ok(None)
         }
-        result => result,
+        Err(normal) => {
+            // A retired generation must release its name even if an old
+            // descriptor pins the mount. Keep the existing FUSE worker alive
+            // until Linux releases the last reference; waiting here would
+            // deadlock the caller that can only close that descriptor later.
+            unmount_path(point, true).map_err(|lazy| io::Error::other(format!(
+                "normal FUSE unmount: {normal}; lazy detach: {lazy}"
+            )))?;
+            // The remaining session fields drop here; the generation owns no
+            // additional worker, queue or state. Dropping this join handle
+            // detaches the existing worker, not the filesystem namespace.
+            Ok(Some(mount.guard))
+        }
     }
 }
 
