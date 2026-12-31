@@ -18,7 +18,7 @@ Use it when one host runs multiple independently evolving business domains, espe
 
 ## Quickstart
 
-The most recent published **preview** is [v0.0.10](https://github.com/CurioForges/Kernel/releases/tag/v0.0.10), with its own [frozen instructions](docs/versions/v0.0.10/README.md). It uses the older SDK packages; do not mix them with current development binaries. For the unreleased 0.1.0 candidate, follow the [current quickstart](docs/current/operations/QUICKSTART.md). Managed domains require native C4: Linux FUSE or Windows WinFsp. macOS builds are not managed-domain runtime support. No 0.1.0 release or final platform acceptance is claimed.
+The most recent published **preview** is [v0.0.10](https://github.com/CurioForges/Kernel/releases/tag/v0.0.10), with its own [frozen instructions](docs/versions/v0.0.10/README.md). It uses the older SDK packages; do not mix them with current development binaries. For the unreleased 0.1.0 candidate, follow the [current quickstart](docs/current/operations/QUICKSTART.md). The [supported platform scope](docs/current/release/README.md#platform-support) is Windows x86_64 and Linux x86_64 only, using WinFsp and FUSE respectively. Linux ARM64 is optional supplementary validation, not a release gate. macOS (all architectures) and Windows ARM64 are outside adaptation, test and release scope. No 0.1.0 release or final platform acceptance is claimed.
 
 Maintainers: [Gitea and GitHub release entry points](docs/current/operations/GITHUB_DISTRIBUTION.md#release-entry-points) are manual; merges and tag mirroring do not start a formal release.
 

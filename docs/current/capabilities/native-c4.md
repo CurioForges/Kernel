@@ -16,10 +16,11 @@
 
 | 平台和取值 | 依赖与模式 |
 | --- | --- |
-| Linux 默认 `auto` | 使用真实 FUSE。若内核协商提供 FUSE_PASSTHROUGH，且实际 backing 注册成功，文件打开走直通。内核缺该能力或 backing 不支持注册时使用同一挂载的普通 FUSE 数据回调。需 /dev/fuse 和挂载权限。非特权运行需要 fusermount3。 |
-| Linux 显式 `passthrough` 或 `ordinary` | `passthrough` 要求实际直通，能力协商或 backing 注册失败会报错。协议起点为 [Linux 6.9 UAPI 7.40](https://github.com/torvalds/linux/blob/v6.9/include/uapi/linux/fuse.h)，还需 CONFIG_FUSE_PASSTHROUGH、支持的 backing 文件系统与 [CAP_SYS_ADMIN](https://github.com/torvalds/linux/blob/v6.18/Documentation/filesystems/fuse/fuse-passthrough.rst)。`ordinary` 固定使用用户态数据回调。 |
-| Windows 默认 `winfsp` | 必须具备 [WinFsp](https://winfsp.dev/rel/) 2.1 以上的 2.x 运行库和驱动。本机实测 2.2.26323、Windows 11 x64 build 26300、NTFS 挂载父目录和 [FileRenameInfoEx](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information)。最低可用 Windows 版本及 ARM64 未核证。 |
-| 其他平台 | 缺少真实 C4 挂载后端，初始化和受管域启动会报不支持。macOS 目前没有 C4 后端。 |
+| Linux x86_64 默认 `auto` | 使用真实 FUSE。若内核协商提供 FUSE_PASSTHROUGH，且实际 backing 注册成功，文件打开走直通。内核缺该能力或 backing 不支持注册时使用同一挂载的普通 FUSE 数据回调。需 /dev/fuse 和挂载权限。非特权运行需要 fusermount3。 |
+| Linux x86_64 显式 `passthrough` 或 `ordinary` | `passthrough` 要求实际直通，能力协商或 backing 注册失败会报错。协议起点为 [Linux 6.9 UAPI 7.40](https://github.com/torvalds/linux/blob/v6.9/include/uapi/linux/fuse.h)，还需 CONFIG_FUSE_PASSTHROUGH、支持的 backing 文件系统与 [CAP_SYS_ADMIN](https://github.com/torvalds/linux/blob/v6.18/Documentation/filesystems/fuse/fuse-passthrough.rst)。`ordinary` 固定使用用户态数据回调。 |
+| Windows x86_64 默认 `winfsp` | 必须具备 [WinFsp](https://winfsp.dev/rel/) 2.1 以上的 2.x 运行库和驱动。本机实测 2.2.26323、Windows 11 x64 build 26300、NTFS 挂载父目录和 [FileRenameInfoEx](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information)。最低可用 Windows 版本未核证。Windows ARM64 不属于适配目标。 |
+| Linux ARM64 | 仅可用资源下的补充验证；实际 FUSE 能力与制品须单独核实，不阻塞正式发布。 |
+| macOS 全架构、Windows ARM64 | 不属于适配、测试及发布目标，不提供当前版本安装承诺。源码中 macOS 无真实 C4 后端。 |
 
 ## Windows 一次性初始化
 
@@ -31,7 +32,7 @@
 
 ## 平台边界与恢复
 
-当前源码只实现 Linux FUSE 与 Windows WinFsp 原生挂载，不存在符号链接替代模式。Windows x64 与原生 Debian x64 有候选实证；macOS 无后端，其他架构的完整运行验收以 #52 为准。
+当前源码只实现 Linux FUSE 与 Windows WinFsp 原生挂载，不存在符号链接替代模式。Windows x86_64 与原生 Debian x86_64 有候选实证；正式门禁仅双 x86_64，Linux ARM64 仅可选补测；macOS 全架构和 Windows ARM64 已移出适配、测试及发布目标。见[平台范围](../release/README.md#platform-support)。
 
 - Linux FUSE 每次查找从 ObjectHub 解析正式名称。零缓存有效期保证新打开重新解析，已打开的文件持有原版本。直通使用 backing 注册和 FOPEN_PASSTHROUGH。TMP 在上层目录使用 inotify 读取事件显式持久化访问时间，结合写入修改时间及打开期间的共享锁。未验证映射访问、事件队列溢出和新子目录安装监听期间的竞态。
 - Windows 每代 WinFsp 挂载按打开句柄持有版本，底层文件允许删除共享。普通 Python 读句柄仍打开时可显式覆盖，旧句柄保持原内容。正式目录不能直接创建未提交文件。通过文件 API 删除正式文件时回调 ObjectHub。TMP 的实际读写回调显式将使用时间写回文件，回收以独占打开和按句柄删除保护活跃文件。未验证内存映射或系统禁用访问时间自动更新的整机配置。

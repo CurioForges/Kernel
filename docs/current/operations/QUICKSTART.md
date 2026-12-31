@@ -14,7 +14,7 @@ Build with Rust and a C toolchain for bundled SQLite. Keep the executable and ma
 cargo build --locked --release
 ```
 
-Linux initialization requires access to `/dev/fuse` and mount permissions. For an unprivileged mount, install the system's fusermount3 helper. Initialization and managed domains require a native C4 backend, currently available on Linux and Windows. macOS initialization reports unsupported; its artifact is not a working managed-domain runtime. Use the candidate and matching client, not the older v0.0.10 SDK.
+Linux initialization requires access to `/dev/fuse` and mount permissions. For an unprivileged mount, install the system's fusermount3 helper. Initialization and managed domains require native C4. Select Windows x86_64 (WinFsp) or Linux x86_64 (FUSE); Linux ARM64 is optional supplementary validation only. macOS (all architectures) and Windows ARM64 are out of scope; do not follow current installation steps on them. See [platform support](../release/README.md#platform-support). Use the candidate and matching client, not the older v0.0.10 SDK.
 
 With the kernel on PATH, initialize and check the demo, then leave the host running:
 
@@ -40,7 +40,7 @@ On Windows use `atelier-kernel.exe`. Read the [control plane](control-plane.md) 
 
 ## 中文
 
-Linux 初始化需访问 /dev/fuse 并具备挂载权限。非特权挂载需安装 fusermount3。当前 C4 支持 Linux 和 Windows。Windows 源码构建另需 libclang。完整 Windows 运行包首次执行 `--init` 时会复用或安装 WinFsp 并验证挂载，安装需要管理员授权。详见 [C4 部署](../capabilities/native-c4.md)。
+Linux 初始化需访问 /dev/fuse 并具备挂载权限。非特权挂载需安装 fusermount3。正式支持 Windows x86_64 与 Linux x86_64；Linux ARM64 仅可选补测，不阻塞发版；macOS 全架构及 Windows ARM64 不属于适配、测试和发布目标。详见[平台范围](../release/README.md#platform-support)。Windows 源码构建另需 libclang。完整 Windows 运行包首次执行 `--init` 时会复用或安装 WinFsp 并验证挂载，安装需要管理员授权。详见 [C4 部署](../capabilities/native-c4.md)。
 
 使用同一版本的内核和原生客户端。按上方步骤生成示例、检查单域规格，以指定的数据库和文件根启动实例。用 `control attach` 提交规格，待 `control snapshot` 显示 `active` 后调用处理器。重启时沿用同一个实例数据库，已装配的域会自动恢复。
 

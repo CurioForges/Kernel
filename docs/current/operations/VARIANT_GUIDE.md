@@ -8,12 +8,14 @@ Windows 无界面内核为宿主提供 `Local\\AtelierKernelShutdown-<PID>` 命�
 
 ## 一、发布包组成结构
 
+以[正式平台范围](../release/README.md#platform-support)为准：Windows x86_64、Linux x86_64。Linux ARM64 仅可选补测；macOS（全部架构）与 Windows ARM64 不属于适配、测试或发布目标。历史预览包使用对应冻结说明。
+
 从 GitHub Actions Artifacts / Releases（或本地运行 `./scripts/build_dist.sh` 后的 `dist/` 目录）获取的发布包包含两大核心部分：
 
 ```text
 atelier-kernel-runtime-<os>-<arch>/
 ├── atelier-kernel                        # 1. 预编译 Rust 微内核可执行程序（Windows 下为 atelier-kernel.exe）
-├── atelier_client.dll                    # 2. Windows 客户端（另附 atelier_client.dll.lib），Linux 为 libatelier_client.so，macOS 为 libatelier_client.dylib
+├── atelier_client.dll                    # 2. Windows 客户端（另附 atelier_client.dll.lib），Linux 为 libatelier_client.so；旧打包器仍含 libatelier_client.dylib（已排除的 macOS 目标，待 #52 清理）
 ├── README.md                             # 3. 内核介绍与最高准则
 ├── docs/                                 # 4. 宪法、架构、能力与 客户端文档（入口 docs/INDEX.md），含 kernel.svg 图标
 ├── include/                              # atelier.h、atelier-abi.json
@@ -46,7 +48,7 @@ my-product-variant/
 
 ### 第 2 步：接入客户端
 
-同目录动态库名为 `atelier_client.dll`、`libatelier_client.so` 或 `libatelier_client.dylib`。示例规格已指向生成它的内核旁的客户端。按 [C ABI](../protocol/CLIENT_ABI.md) 的 `atelier_handler` 注册契约和回调，再调用 `atelier_run`。Python、Node、C、Go 与 Rust 都使用同一套函数。
+同目录动态库名为 `atelier_client.dll`或 Linux 的 `libatelier_client.so`。示例规格已指向生成它的内核旁的客户端。按 [C ABI](../protocol/CLIENT_ABI.md) 的 `atelier_handler` 注册契约和回调，再调用 `atelier_run`。Python、Node、C、Go 与 Rust 都使用同一套函数。
 
 ### 第 3 步：启动实例并装配域
 

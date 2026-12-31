@@ -4,7 +4,7 @@ The domain is an independent OS process. Load the library from the matching runt
 
 ## Loading
 
-The archive contains `include/atelier.h`, `atelier_client.dll` and its MSVC import library on Windows, `libatelier_client.dylib` on macOS or `libatelier_client.so` on Linux. A macOS library/archive is a build artifact; the current C4 backend cannot run managed domains on macOS. Keep the library loaded through completion of all calls and frees. Use C calling convention. The high 16 bits of `atelier_version()` are the major, the low 16 the minor. Require major 2 before calling other exports. Minor versions may add optional fields and operations. Changing existing signatures, ownership or required semantics requires a new major. Pass `"abi":2` when opening.
+The current formal target archive contains `include/atelier.h`, `atelier_client.dll` and its MSVC import library on Windows x86_64, or `libatelier_client.so` on Linux x86_64. Linux ARM64 is an optional supplementary verification target only. macOS (all architectures) and Windows ARM64 are excluded from adaptation, test and release targets. See [platform support](../release/README.md#platform-support). Keep the library loaded through completion of all calls and frees. Use C calling convention. The high 16 bits of `atelier_version()` are the major, the low 16 the minor. Require major 2 before calling other exports. Minor versions may add optional fields and operations. Changing existing signatures, ownership or required semantics requires a new major. Pass `"abi":2` when opening.
 
 Use the official generated bindings in the runtime archive's `bindings/` directory.
 The generator reads `include/atelier-abi.json` from the same Rust exports as

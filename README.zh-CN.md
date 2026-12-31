@@ -18,7 +18,7 @@
 
 ## 快速开始
 
-最近已发布的是 [v0.0.10 预览版](https://github.com/CurioForges/Kernel/releases/tag/v0.0.10)，请参阅[冻结版本说明](docs/versions/v0.0.10/README.md)。旧版 SDK 不要与新内核开发版混用。尚未发布的 0.1.0 候选请按[当前快速开始](docs/current/operations/QUICKSTART.md)操作。受管域依赖真实 C4 挂载：Linux FUSE 或 Windows WinFsp；macOS 能构建不等于支持启动业务域。最终平台验收及 0.1.0 发版尚未完成。
+最近已发布的是 [v0.0.10 预览版](https://github.com/CurioForges/Kernel/releases/tag/v0.0.10)，请参阅[冻结版本说明](docs/versions/v0.0.10/README.md)。旧版 SDK 不要与新内核开发版混用。尚未发布的 0.1.0 候选请按[当前快速开始](docs/current/operations/QUICKSTART.md)操作。[正式平台范围](docs/current/release/README.md#platform-support)仅 Windows x86_64 与 Linux x86_64，分别依赖真实 WinFsp 和 FUSE。Linux ARM64 仅可选补测，不阻塞发版；macOS 全部架构及 Windows ARM64 不属于适配、测试或发布目标。最终平台验收及 0.1.0 发版尚未完成。
 
 维护者请使用 [Gitea 与 GitHub 的手动发版入口](docs/current/operations/GITHUB_DISTRIBUTION.md#release-entry-points)；合并与标签镜像不会自动发版。
 

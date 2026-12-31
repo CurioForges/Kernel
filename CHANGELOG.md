@@ -7,7 +7,7 @@ Published entries below refer to repository tags, not to the historical architec
 - In-process kernel domain, native AK02 IPC, strict handler contracts and independent interaction/result modes.
 - One Rust client, C ABI 2.0 and generated bindings replace independent language SDKs. Built-in HTTP ingress is removed; the local CLI remains.
 - Native C4 mounts, temporary file lifecycle, explicit formal object publication and domain working directories.
-- Actual causal logs, generation-scoped staging for durable messages, and UTC-day business/log/receipt retention. Final platform acceptance and release remain separate.
+- Actual causal logs, generation-scoped staging for durable messages, and UTC-day business/log/receipt retention. Formal release validation is Windows x86_64 and Linux x86_64 only; Linux ARM64 optional supplementary testing. macOS (all architectures) and Windows ARM64 are removed from adaptation, test and release targets. Final platform acceptance and release remain separate.
 
 ## [0.0.10 preview](https://github.com/CurioForges/Kernel/releases/tag/v0.0.10)
 

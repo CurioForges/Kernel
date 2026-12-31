@@ -1,6 +1,6 @@
 # AGENTS.md · Atelier Kernel 代理工作指南
 
-这是操作入口，不是第二份契约。先看 [当前开发文档入口](docs/INDEX.md) 和 [能力索引](docs/current/capabilities/INDEX.md)，再按任务选下方正文。遵循目标产品正在使用的内核与客户端版本，不用归档方案或别的版本解释实际行为。
+这是操作入口，不是第二份契约。先看 [当前开发文档入口](docs/INDEX.md) 和 [能力索引](docs/current/capabilities/INDEX.md)，再按任务选下方正文。遵循目标产品正在使用的内核与客户端版本，以及[正式平台范围](docs/current/release/README.md#platform-support)，不用归档方案或别的版本解释实际行为。
 
 ## 先定边界，再动代码
 
