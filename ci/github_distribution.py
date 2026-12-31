@@ -53,6 +53,7 @@ def stage_client(stage, platform):
         declaration = stage / "include" / name
         declaration.write_text(declaration.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
     shutil.copytree("domains", stage / "domains", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree("skills/atelier-kernel", stage / "skills" / "atelier-kernel")
     # Generate language bindings from the exact packaged native ABI.
     subprocess.run([sys.executable, "client/bindings/generate.py", str(stage / "bindings")], check=True)
     return lib

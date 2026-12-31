@@ -37,10 +37,10 @@ start a formal release.
 
 The [final platform scope](../release/README.md#platform-support) is Windows x86_64 and Linux x86_64 only as mandatory native adaptation and release gates. Linux ARM64 (AArch64) is an optional native supplement, not a release blocker or guaranteed published artifact. macOS (all architectures) and Windows ARM64 are removed from adaptation, test and release targets.
 
-The existing GitHub build/native-client workflows and Gitea release workflow still contain legacy platform entries or release copy; their separate implementation alignment belongs to #52. This documentation does not claim those workflow edits have already landed. A successful legacy build or a prior release asset is not current support. Linux forced passthrough requires actual kernel capability; ordinary FUSE is supported on the formal Linux target.
+The formal GitHub and Gitea release workflows use the two-platform inventory. A successful historical build or a prior release asset is not current support. Linux forced passthrough requires actual kernel capability; ordinary FUSE is supported on the formal Linux target.
 
 The runtime archive names and root layout match Gitea. Each runtime archive
-contains the executable, the [native library and generated header](../protocol/CLIENT_ABI.md), generated Rust/Python/Node.js/Go bindings under `bindings/`, demos and docs. Each file has a SHA-256 sidecar, plus a combined
+contains the executable, the [native library and generated header](../protocol/CLIENT_ABI.md), generated Rust/Python/Node.js/Go bindings under `bindings/`, demos, docs and the unified Skill under `skills/atelier-kernel/`. Each file has a SHA-256 sidecar, plus a combined
 `SHA256SUMS.txt`.
 
 The latest published preview [v0.0.10](https://github.com/CurioForges/Kernel/releases/tag/v0.0.10) has four runtime archives and three old SDK artifacts; use its [versioned reference](../../versions/v0.0.10/README.md), not ABI 2.0 instructions.

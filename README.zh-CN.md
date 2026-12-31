@@ -6,7 +6,7 @@
 
 <p align="center">一个用 Rust 编写的单机微内核，用来运行由独立业务进程组成的应用。</p>
 
-[English](README.md) · [快速开始](docs/current/operations/QUICKSTART.md) · [文档索引](docs/INDEX.md) · [发行版](https://github.com/CurioForges/Kernel/releases)
+[English](README.md) · [快速开始](docs/current/operations/QUICKSTART.md) · [Agent Skill 安装与示例](docs/current/operations/agent-skill.md#中文) · [文档索引](docs/INDEX.md) · [发行版](https://github.com/CurioForges/Kernel/releases)
 
 ## 为什么用 Atelier Kernel？
 

@@ -1,5 +1,7 @@
 # Examples
 
+For agent-driven discovery, a local call and a domain added through the generated Python binding, see the [Agent Skill walkthrough](../operations/agent-skill.md).
+
 ## Run a two-domain application
 
 Copy `domains/demo.py` from the runtime into your example directory. Set `ATELIER_CLIENT` to the absolute path of the [shared library](../protocol/CLIENT_ABI.md) in the shell starting the host. Create the two scripts below. On Windows change `python3` in the specs to `python`.
