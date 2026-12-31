@@ -58,12 +58,6 @@ The authenticated endpoint supplies the domain and generation. The kernel verifi
 
 The independent journal serializes parent selection and publication. Only a successful append makes a period eligible. Progress, console-only records and failed appends do not qualify. An accepted child retains lightweight ancestry even if the caller exits. The last dependent release frees it. Real-time subscribers receive the accepted metadata. A failure reported by `records_missed` can leave a gap.
 
-For example, in A → B → C → D, if only A and D log, D records A as parent and C as direct sender. If B logs later, the next D output records B. Repeated D outputs under the same parent group share one relation node. The previous group remains attached to A. No historical row is rewritten.
+For example, in A → B → C → D, if only A and D log, D records A as parent and C as direct sender. If B logs later, the next D output records B. Earlier D outputs keep their original parent and group IDs. Consecutive outputs from the same period under the same parent group share a group ID. Consumers can use the causal fields of the returned logs to build their own views.
 
-### Reading relations
-
-Supply `relation` as `parent`, `children`, `ancestors` or `subtree`. Anchor the handler period with `message_id` or a direct period with both `message_id` and `period_instance`. A handler can be silent even when its explicit period logs. Use the message history to discover those instances.
-
-Each node represents the earliest retained log of a group. The query follows the group recorded at output, so a period with multiple groups can yield multiple parent paths. The response includes `nodes`, `total`, `has_more`, `next_relation_cursor`, `anchor_missing` and `evidence_incomplete`. Continue with the same anchor and relation and pass the returned cursor as `relation_cursor`. The cursor fixes the imported upper row bound. Traversal can return an empty continuation page while moving back up a deep branch.
-
-A missing anchor means there is no retained group for that period. When a referenced group is missing, the query reports missing evidence and preserves the recorded parent identity. A null parent alone is a normal log root. No lifecycle receipt is required for completeness. Old records remain available through history filters, including `status`, `execution_generation` and legacy `period_ends_unknown` evidence. Historical records without group identities do not create inferred relations. Start a fresh relation query after upgrading.
+Historical records remain available through history filters, including `status` and `execution_generation`. History filtered by causal context also reports `coverage`, `records_missed` and `period_ends_unknown` evidence for legacy period records.

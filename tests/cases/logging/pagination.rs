@@ -223,8 +223,35 @@ fn backlog_never_mixes_unstable_ids_or_deduplicates_distinct_persisted_logs() {
 fn query_logs_wire_preserves_shape_and_rejects_invalid_cursor() {
     let kernel = AtelierKernel::new_in_memory().unwrap();
     let client = kernel.attach_domain("page_client");
+    let handlers = kernel
+        .router()
+        .query_handlers(&json!({"scope":"builtin","target":"kernel.logger"}))
+        .unwrap();
+    let messages = handlers["handlers"][0]["contract"]["messages"]
+        .as_array()
+        .unwrap();
+    let description = messages
+        .iter()
+        .find(|message| message["message_type"] == "QueryLogs")
+        .unwrap();
+    let params = description["params_schema"]["properties"]
+        .as_object()
+        .unwrap();
+    assert!(params.contains_key("before_id"));
+    assert!(!params.contains_key("relation"));
+    assert!(!params.contains_key("relation_cursor"));
+    assert_eq!(description["result_schema"]["type"], "object");
+    assert_eq!(
+        description["result_schema"]["required"],
+        json!(["logs", "total", "has_more", "next_before_id"])
+    );
     for (params, status) in [
         (json!({}), ContractStatus::Completed),
+        // Unknown keys follow the ordinary query's existing behavior.
+        (
+            json!({"relation":"subtree","relation_cursor":"unused"}),
+            ContractStatus::Completed,
+        ),
         (json!({"before_id":-1}), ContractStatus::ContractInvalid),
         (json!({"before_id":"1"}), ContractStatus::ContractInvalid),
         (json!({"limit":0}), ContractStatus::ContractInvalid),
@@ -241,10 +268,10 @@ fn query_logs_wire_preserves_shape_and_rejects_invalid_cursor() {
             .unwrap();
         if status == ContractStatus::Completed {
             let data = receipt.data.unwrap();
-            assert_eq!(data["total"], 0);
-            assert_eq!(data["logs"], json!([]));
-            assert_eq!(data["has_more"], false);
-            assert!(data["next_before_id"].is_null());
+            assert_eq!(
+                data,
+                json!({"logs":[],"total":0,"has_more":false,"next_before_id":null})
+            );
         }
     }
 }

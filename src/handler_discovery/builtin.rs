@@ -515,7 +515,7 @@ fn logger() -> Vec<Value> {
         "key":{"type":["string","null"]},"frac":{"type":["number","null"]},
         "waiting":boolean(),"done":boolean(),
                 "state":{"enum":["running","completed","failed","cancelled",null]},
-        "causal":{"type":"object","description":"Log context with attribution, period_id and nullable parent_period_id at journal acceptance"},
+        "causal":{"type":"object","description":"Log context with direct source, period and group identities, and nullable effective parent identities fixed at journal acceptance"},
         "lifecycle":object(&["operation_id","operation","generation","pid","stage"],json!({
             "operation_id":string(),"operation":string(),"generation":{"type":["integer","null"]},
             "pid":{"type":["integer","null"]},"stage":string()
@@ -546,7 +546,7 @@ fn logger() -> Vec<Value> {
     vec![
         query(
             MSG_QUERY_LOGS,
-            "Read persisted logs newest-first. Relations group actual logs by effective parent at output. Anchor a handler with message_id or its direct period with message_id and period_instance. Continue while has_more is true.",
+            "Read persisted logs newest-first. Filter by message_id or by message_id and period_instance for one explicit period. Use next_before_id to continue while has_more is true.",
             object(
                 &[],
                 json!({"limit":{"type":"integer","minimum":1,"default":200,
@@ -557,22 +557,14 @@ fn logger() -> Vec<Value> {
                 "message_id":string(),"logical_id":string(),"period_instance":{"type":"integer","minimum":1},
                 "source_route":string(),"producer_route":string(),"status":string(),
                 "source_generation":{"type":"integer","minimum":1},"producer_generation":{"type":"integer","minimum":1},
-                "execution_generation":{"type":"integer","minimum":1},"until_ts":{"type":"number"},
-                "relation":{"enum":["parent","children","ancestors","subtree"]},"relation_cursor":{"type":["string","null"]}}),
+                "execution_generation":{"type":"integer","minimum":1},"until_ts":{"type":"number"}}),
             ),
-            json!({"oneOf":[
-                object(&["logs", "total", "has_more", "next_before_id"], json!({
-                    "logs":array(record.clone()),"total":count(),"has_more":boolean(),
-                    "next_before_id":{"type":["integer","null"]},
-                    "coverage":{"const":"observed"},"records_missed":count(),
-                    "period_ends_unknown":array(json!({"type":"object"})),
-                })),
-                object(&["nodes","total","has_more","next_relation_cursor","evidence_incomplete","coverage"], json!({
-                    "nodes":array(json!({"type":"object"})),"total":count(),"has_more":boolean(),
-                    "next_relation_cursor":{"type":["string","null"]},"anchor_missing":boolean(),
-                    "evidence_incomplete":boolean(),"coverage":{"const":"observed"},"records_missed":count(),
-                })),
-            ]}),
+            object(&["logs", "total", "has_more", "next_before_id"], json!({
+                "logs":array(record.clone()),"total":count(),"has_more":boolean(),
+                "next_before_id":{"type":["integer","null"]},
+                "coverage":{"const":"observed"},"records_missed":count(),
+                "period_ends_unknown":array(json!({"type":"object"})),
+            })),
             json!({"level":"ERROR","limit":20}),
             json!({"logs":[],"total":0,"has_more":false,"next_before_id":null}),
         ),

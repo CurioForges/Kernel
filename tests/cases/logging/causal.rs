@@ -257,28 +257,36 @@ fn silent_chains_parent_retirement_and_late_ancestor_groups() {
     for id in silent.iter().chain([&third]) {
         assert_eq!(query(&caller, json!({"message_id":id}))["total"], 0);
     }
-    for row in &page["logs"].as_array().unwrap()[1..] {
+    let root = query(&caller, json!({"message_id":first}));
+    let late = query(&caller, json!({"message_id":second}));
+    assert_eq!(root["total"], 1);
+    assert_eq!(late["total"], 1);
+    let root_group = &root["logs"][0]["causal"]["group_id"];
+    let late_group = &late["logs"][0]["causal"]["group_id"];
+    assert!(root_group.is_string());
+    assert!(late_group.is_string());
+    let logs = page["logs"].as_array().unwrap();
+    for row in &logs[1..] {
         assert_eq!(row["message"], original);
         assert_eq!(row["component"], "test");
         assert_eq!(row["phase"], "start");
         assert_eq!(row["level"], "WARN");
         assert_eq!(row["causal"]["source_message_id"], third);
         assert_eq!(row["causal"]["parent_period_id"], first);
+        assert_eq!(&row["causal"]["parent_group_id"], root_group);
     }
-    assert_eq!(page["logs"][0]["causal"]["parent_period_id"], second);
-    let parents = query(&caller, json!({"message_id":last,"relation":"parent"}));
-    assert_eq!(parents["total"], 2);
-    assert_eq!(parents["nodes"][0]["period_id"], first);
-    assert_eq!(parents["nodes"][1]["period_id"], second);
-    let tree = query(&caller, json!({"message_id":first,"relation":"subtree"}));
-    assert_eq!(tree["evidence_incomplete"], false);
-    let periods: Vec<_> = tree["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|n| n["period_id"].as_str().unwrap())
+    assert_eq!(logs[0]["causal"]["parent_period_id"], second);
+    assert_eq!(logs[0]["causal"]["source_message_id"], third);
+    assert_eq!(&logs[0]["causal"]["parent_group_id"], late_group);
+    assert_eq!(logs[1]["causal"]["group_id"], logs[2]["causal"]["group_id"]);
+    assert_ne!(logs[0]["causal"]["group_id"], logs[1]["causal"]["group_id"]);
+    let live_child: Vec<_> = live
+        .try_iter()
+        .filter_map(|record| record.causal)
+        .filter(|fact| fact["message_id"] == last)
         .collect();
-    assert_eq!(periods, [&first, &last, &second, &last]);
+    let historical_child: Vec<_> = logs.iter().rev().map(|row| row["causal"].clone()).collect();
+    assert_eq!(live_child, historical_child);
 }
 
 #[test]
@@ -293,7 +301,7 @@ fn rejection_keeps_its_receipt_without_creating_a_log() {
     let rejected = crate::receipt_fixture::terminal(&client, Some(&stale));
     assert_eq!(rejected.status, ContractStatus::ContractInvalid);
     assert_eq!(
-        query(&client, json!({"message_id":stale,"relation":"subtree"}))["anchor_missing"],
-        true
+        query(&client, json!({"message_id":stale}))["logs"],
+        json!([])
     );
 }
