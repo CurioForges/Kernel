@@ -34,6 +34,20 @@ impl Root {
         assert!(remaining.is_empty(), "remaining preflight probes: {remaining:?}");
     }
 
+    fn cleanup_rejected_probe_dirs(&self, stderr: &str) {
+        let remaining = self.probe_dirs();
+        if !remaining.is_empty() {
+            assert!(report(stderr).iter().any(|entry| {
+                entry["check_id"] == "E20" && entry["status"] == "unverified"
+                    && entry["reason"] == "cleanup_not_confirmed"
+            }), "rejected host left scratch without reporting unconfirmed cleanup: {remaining:?}\n{stderr}");
+            // Only the already-exited, rejected host's exclusively owned test
+            // scratch remains; never delete anything from a running probe.
+            for path in remaining { fs::remove_dir_all(path).unwrap(); }
+        }
+        self.assert_no_probe_dirs();
+    }
+
     // Ready is not an E20 cleanup receipt when a documented deadline expires.
     fn wait_probe_cleanup(&self, host: &mut Host) {
         let remaining = self.probe_dirs();
@@ -103,6 +117,66 @@ fn start(root: &Root, args: &[&str]) -> Host {
     )
 }
 
+fn validate_boot_report(results: &[Value]) -> Result<(), String> {
+    // A healthy startup must really initialize every component. Probe
+    // observations can be incomplete only for the documented observation
+    // deadline, followed by an explicit pending-cleanup report for that phase.
+    let expired = |phase: &str| {
+        results.iter().any(|entry| entry["phase"] == phase
+            && entry["status"] == "unverified" && entry["reason"] == "probe_deadline_exceeded")
+            && results.iter().any(|entry| entry["phase"] == phase && entry["check_id"] == "E20"
+                && entry["status"] == "unverified" && entry["reason"] == "cleanup_not_confirmed")
+    };
+    for component in ["ledger", "storage", "logger", "objects", "assembly"] {
+        if !results.iter().any(|entry| entry["phase"] == "initialize"
+            && entry["check_id"] == component && entry["status"] == "passed") {
+            return Err(format!("missing initialization {component}"));
+        }
+    }
+    for entry in results {
+        let phase = entry["phase"].as_str().unwrap();
+        let documented_deadline = matches!(phase, "prerequisites" | "services")
+            && expired(phase) && entry["status"] == "unverified"
+            && matches!(entry["reason"].as_str(), Some("probe_deadline_exceeded" | "cleanup_not_confirmed"));
+        if entry["status"] != "passed" && !documented_deadline {
+            return Err(format!("unexpected preflight observation: {entry}"));
+        }
+    }
+    for index in 1..=20 {
+        let id = format!("E{index:02}");
+        let observed = results.iter().any(|entry| entry["check_id"] == id && entry["status"] == "passed");
+        let phase_expired = match index {
+            10..=14 => expired("services"),
+            20 => expired("prerequisites") || expired("services"),
+            _ => expired("prerequisites"),
+        };
+        if !observed && !phase_expired { return Err(format!("missing {id} without documented deadline")); }
+    }
+    Ok(())
+}
+
+#[test]
+fn fixture_report_requires_real_initialization_and_documented_deadline() {
+    use serde_json::json;
+    // Unit-test only the report assertion, not the real runtime observations.
+    let mut records: Vec<_> = ["ledger", "storage", "logger", "objects", "assembly"]
+        .into_iter().map(|id| json!({"phase":"initialize","check_id":id,"status":"passed"})).collect();
+    for index in (1..=9).chain(15..=20) {
+        records.push(json!({"phase":"prerequisites","check_id":format!("E{index:02}"),"status":"passed"}));
+    }
+    // The CI service-open deadline legitimately leaves subsequent E10-E14 unobserved.
+    assert!(validate_boot_report(&records).is_err());
+    records.push(json!({"phase":"services","check_id":"service_open","status":"unverified","reason":"probe_deadline_exceeded"}));
+    assert!(validate_boot_report(&records).is_err());
+    records.push(json!({"phase":"services","check_id":"E20","status":"unverified","reason":"cleanup_not_confirmed"}));
+    assert!(validate_boot_report(&records).is_ok());
+    records.push(json!({"phase":"services","check_id":"E10","status":"failed","reason":"os_operation_failed"}));
+    assert!(validate_boot_report(&records).is_err());
+    records.pop();
+    records[0]["status"] = json!("failed");
+    assert!(validate_boot_report(&records).is_err());
+}
+
 #[test]
 fn fixture_waits_for_probe_owner_without_deleting_other_data() {
     let root = Root::new();
@@ -161,36 +235,7 @@ fn persistent_zero_domain_boot_checks_paths_and_services_before_readiness() {
     let stderr = fs::read_to_string(root.0.join("stderr")).unwrap();
     assert!(!stderr.contains(token));
     let results = report(&stderr);
-    // A healthy startup must really initialize every component. Probe
-    // observations can be incomplete only for the documented observation
-    // deadline, followed by an explicit pending-cleanup report for that phase.
-    let expired = |phase: &str| {
-        results.iter().any(|entry| entry["phase"] == phase
-            && entry["status"] == "unverified" && entry["reason"] == "probe_deadline_exceeded")
-            && results.iter().any(|entry| entry["phase"] == phase && entry["check_id"] == "E20"
-                && entry["status"] == "unverified" && entry["reason"] == "cleanup_not_confirmed")
-    };
-    for component in ["ledger", "storage", "logger", "objects", "assembly"] {
-        assert!(results.iter().any(|entry| entry["phase"] == "initialize"
-            && entry["check_id"] == component && entry["status"] == "passed"), "{component}: {stderr}");
-    }
-    for entry in &results {
-        let phase = entry["phase"].as_str().unwrap();
-        let documented_deadline = matches!(phase, "prerequisites" | "services")
-            && expired(phase) && entry["status"] == "unverified"
-            && matches!(entry["reason"].as_str(), Some("probe_deadline_exceeded" | "cleanup_not_confirmed"));
-        assert!(entry["status"] == "passed" || documented_deadline, "unexpected preflight observation: {entry}\n{stderr}");
-    }
-    for index in 1..=20 {
-        let id = format!("E{index:02}");
-        let observed = results.iter().any(|entry| entry["check_id"] == id && entry["status"] == "passed");
-        let phase_expired = match index {
-            10..=14 => expired("services"),
-            20 => expired("prerequisites") || expired("services"),
-            _ => expired("prerequisites"),
-        };
-        assert!(observed || phase_expired, "missing {id} without documented deadline: {stderr}");
-    }
+    if let Err(error) = validate_boot_report(&results) { panic!("{error}\n{stderr}"); }
     root.wait_probe_cleanup(&mut host);
 
     // The CLI client talks to the already-running host and never opens a second owner.
@@ -226,8 +271,9 @@ fn persistent_zero_domain_boot_checks_paths_and_services_before_readiness() {
 
     let second = root.command().args(["--smoke-test", "--db", "kernel.db", "--root", "files"]).output().unwrap();
     assert!(!second.status.success());
-    assert!(String::from_utf8_lossy(&second.stderr).contains("exclusive kernel database owner"));
-    root.assert_no_probe_dirs();
+    let second_stderr = String::from_utf8_lossy(&second.stderr);
+    assert!(second_stderr.contains("exclusive kernel database owner"));
+    root.cleanup_rejected_probe_dirs(&second_stderr);
 }
 
 #[test]
@@ -248,27 +294,8 @@ fn invalid_root_gates_boot_and_a_corrected_path_allows_restart() {
     assert!(!root.0.join("kernel.db").exists());
     assert_eq!(fs::read(root.0.join("files")).unwrap(), b"occupied");
 
-    // The first, rejected host has exited. Its isolated probe may have
-    // reported unconfirmed cleanup before exit. Do not attribute its scratch
-    // directories to the independently started, corrected host.
-    let rejected_probes: Vec<_> = fs::read_dir(&root.0)
-        .unwrap()
-        .map(|entry| entry.unwrap())
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with(".atelier-preflight-"))
-        .map(|entry| entry.path())
-        .collect();
-    if !rejected_probes.is_empty() {
-        assert!(report(&stderr).iter().any(|entry| {
-            entry["check_id"] == "E20"
-                && entry["status"] == "unverified"
-                && entry["reason"] == "cleanup_not_confirmed"
-        }), "rejected host left scratch without reporting unconfirmed cleanup: {rejected_probes:?}\n{stderr}");
-        println!("rejected host reported unconfirmed cleanup: {rejected_probes:?}");
-        // These are test-owned artifacts of a process that already exited.
-        for path in rejected_probes {
-            fs::remove_dir_all(path).unwrap();
-        }
-    }
+    // The rejected host has already exited; keep its scratch separate from the restarted host.
+    root.cleanup_rejected_probe_dirs(&stderr);
 
     fs::remove_file(root.0.join("files")).unwrap();
     let mut host = start(&root, &["--headless", "--db", "kernel.db", "--root", "files"]);
