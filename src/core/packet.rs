@@ -8,7 +8,7 @@ use std::{io, sync::Arc};
 
 pub(crate) type Payload = Arc<String>;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Request<P = Value> {
     pub params: P,
     pub data: P,

@@ -19,6 +19,8 @@ const GROUP_SIZE: usize = 64;
 
 pub(super) enum Write {
     Admit(DeliveryRecord, String, u64, Packet),
+    /// Attach the complete envelope when a passive staged record is released.
+    Release(String, u64, Packet),
     Live(DeliveryRecord),
     Rejected(DeliveryRecord),
     Terminal(DeliveryRecord, Option<Payload>),
@@ -36,6 +38,9 @@ impl Write {
         match self {
             Self::Admit(record, channel, seq, frame) => {
                 write_messages_tx(db, record)?;
+                crate::services::outbox::insert_frame(db, channel, *seq, frame)
+            }
+            Self::Release(channel, seq, frame) => {
                 crate::services::outbox::insert_frame(db, channel, *seq, frame)
             }
             Self::Live(record) => write_messages_tx(db, record),
