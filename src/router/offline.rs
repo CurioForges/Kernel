@@ -1,18 +1,17 @@
-//! Passive ownership of undelivered business messages. Only route publication,
-//! source retirement and target deassembly drive this container.
+//! A source generation owns its passive pool; only the existing domain
+//! directory protects the container, with no independent queue lock or worker.
 use super::*;
 
 #[derive(Clone)]
 pub(super) struct Pending {
     message: KernelMessage,
-    source_generation: u64,
     seq: u64,
     accepts_stream: bool,
     session: Option<SessionOperation>,
     payload: Payload,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct PendingPool(HashMap<String, Vec<Pending>>);
 
 impl PendingPool {
@@ -26,17 +25,16 @@ impl PendingPool {
         Some(result)
     }
 
-    fn matching(&self, predicate: impl Fn(&Pending) -> bool) -> Vec<(String, String)> {
-        self.0
-            .iter()
-            .flat_map(|(target, entries)| {
-                entries
-                    .iter()
-                    .filter(|entry| predicate(entry))
-                    .map(|entry| (target.clone(), entry.message.message_id.clone()))
-            })
-            .collect()
+    fn remove_id(&mut self, id: &str) -> Option<Pending> {
+        let target = self.0.iter().find(|(_, entries)| entries.iter()
+            .any(|entry| entry.message.message_id == id))?.0.clone();
+        self.remove(&target, id)
     }
+
+    fn for_target(&self, target: &str) -> &[Pending] {
+        self.0.get(target).map(Vec::as_slice).unwrap_or_default()
+    }
+
 }
 
 impl KernelRouter {
@@ -74,31 +72,23 @@ impl KernelRouter {
             if !state.is_some_and(|state| state.accepts_offline_messages()) {
                 return None;
             }
-            let domains = self.domains.read();
+            let mut domains = self.domains.write();
             if domains.get(target).is_some_and(|entry| {
                 entry.status == DomainStatus::Active && entry.pipe_tx.is_some()
             }) {
                 return None;
             }
-            if !domains
-                .get(&message.source_domain)
-                .is_some_and(|entry| entry.owns_pending_source(origin))
-            {
+            let Some(pool) = domains.get_mut(&message.source_domain)
+                .and_then(|entry| entry.pending_for_generation_mut(origin)) else {
                 return Some(false);
-            }
-            self.pending
-                .lock()
-                .0
-                .entry(target.to_owned())
-                .or_default()
-                .push(Pending {
-                    message: message.clone(),
-                    source_generation: origin,
-                    seq,
-                    accepts_stream,
-                    session: session.cloned(),
-                    payload: payload.clone(),
-                });
+            };
+            pool.0.entry(target.to_owned()).or_default().push(Pending {
+                message: message.clone(),
+                seq,
+                accepts_stream,
+                session: session.cloned(),
+                payload: payload.clone(),
+            });
             Some(true)
         });
         let Some(admitted) = admitted else {
@@ -111,7 +101,11 @@ impl KernelRouter {
             (!admitted).then(|| json!({"error":"source_generation_replaced","execution_outcome":"not_dispatched"})),
         );
         if admitted && (!created || record.status != ContractStatus::Sent) {
-            self.pending.lock().remove(target, &message.message_id);
+            if let Some(pool) = self.domains.write().get_mut(&message.source_domain)
+                .and_then(|entry| entry.pending_for_generation_mut(origin))
+            {
+                pool.remove(target, &message.message_id);
+            }
         }
         let receipt = record.to_receipt();
         self.publish_pending_receipt(&message.source_domain, receipt);
@@ -159,14 +153,21 @@ impl KernelRouter {
         if self.domain_instance_id(target) != Some(generation) {
             return;
         }
-        let entries = self
-            .pending
-            .lock()
-            .0
-            .get(target)
-            .cloned()
-            .unwrap_or_default();
-        for entry in entries {
+        // Publication visits the registered source generations and performs
+        // one target lookup per pool. It never searches unrelated messages.
+        let entries: Vec<_> = {
+            let domains = self.domains.read();
+            domains.values().flat_map(|source| {
+                let active = source.pending.for_target(target).iter()
+                    .cloned().map(|pending| (source.instance_id, pending));
+                let candidate = source.candidate.iter().flat_map(|candidate| {
+                    candidate.pending.for_target(target).iter().cloned()
+                        .map(|pending| (candidate.instance_id, pending))
+                });
+                active.chain(candidate)
+            }).collect()
+        };
+        for (origin, entry) in entries {
             let gate = self.domain_gate(&entry.message.source_domain);
             let _source = gate.lock();
             let mut request: Request =
@@ -179,58 +180,52 @@ impl KernelRouter {
                 entry.session.as_ref(),
                 &mut request,
                 &entry.payload,
-                Some(entry.source_generation),
+                Some(origin),
             );
         }
     }
 
-    fn fail_pending_matching(&self, predicate: impl Fn(&Pending) -> bool, reason: &str) {
-        let ids = self.pending.lock().matching(&predicate);
-        for (target, id) in ids {
-            let gate = self.ledger.message_gate(&id);
+    fn fail_pending_entries(&self, entries: impl IntoIterator<Item = Pending>, reason: &str) {
+        for entry in entries {
+            let gate = self.ledger.message_gate(&entry.message.message_id);
             let _publication = gate.lock();
-            let pending = self.pending.lock().remove(&target, &id);
-            if let Some(entry) = pending {
-                self.finish_pending(
-                    &entry.message,
-                    ContractStatus::ExecutionFailed,
-                    json!({"error":reason,"execution_outcome":"not_dispatched"}),
-                );
-            }
+            self.finish_pending(
+                &entry.message,
+                ContractStatus::ExecutionFailed,
+                json!({"error":reason,"execution_outcome":"not_dispatched"}),
+            );
         }
     }
 
-    pub(crate) fn fail_pending_source(&self, domain: &str, generation: u64, reason: &str) {
-        self.fail_pending_matching(
-            |p| p.message.source_domain == domain && p.source_generation == generation,
-            reason,
-        );
+    /// Retirement consumes the exact source generation's container.
+    pub(super) fn fail_pending_pool(&self, pool: PendingPool, reason: &str) {
+        self.fail_pending_entries(pool.0.into_values().flatten(), reason);
     }
 
     pub(super) fn fail_pending_target(&self, target: &str, reason: &str) {
-        self.fail_pending_matching(
-            |p| parse_target_address(&p.message.target).is_some_and(|(d, _)| d == target),
-            reason,
-        );
+        let entries = {
+            let mut domains = self.domains.write();
+            let mut entries = Vec::new();
+            for source in domains.values_mut() {
+                if let Some(bucket) = source.pending.0.remove(target) {
+                    entries.extend(bucket);
+                }
+                if let Some(candidate) = source.candidate.as_mut()
+                    && let Some(bucket) = candidate.pending.0.remove(target)
+                {
+                    entries.extend(bucket);
+                }
+            }
+            entries
+        };
+        self.fail_pending_entries(entries, reason);
     }
 
-    /// Caller already owns the message gate.
+    /// Caller already owns the source ingress and message gates.
     pub(super) fn cancel_pending_id(&self, source: &str, generation: u64, id: &str) -> bool {
-        let target = self
-            .pending
-            .lock()
-            .matching(|p| {
-                p.message.message_id == id
-                    && p.source_generation == generation
-                    && p.message.source_domain == source
-            })
-            .into_iter()
-            .next()
-            .map(|(target, _)| target);
-        let Some(target) = target else {
-            return false;
-        };
-        let pending = self.pending.lock().remove(&target, id);
+        let pending = self.domains.write().get_mut(source)
+            .and_then(|entry| entry.pending_for_generation_mut(generation))
+            .and_then(|pool| pool.remove_id(id));
         if let Some(entry) = pending {
             self.finish_pending(
                 &entry.message,

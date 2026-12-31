@@ -2875,6 +2875,8 @@ while True:
 
     let invalid = source.send_one(vec!["park_target.absent".into()], "Work", json!({}), json!({}));
     assert_eq!(kernel.ledger().get_persisted_record(&invalid).unwrap().status, ContractStatus::Sent);
+    let independent = parent_caller.send_one(vec!["park_target.run".into()], "Work", json!({}), json!({"independent":true}));
+    assert_eq!(kernel.ledger().get_persisted_record(&independent).unwrap().status, ContractStatus::Sent);
     for policy in [MessagePolicy::Durable, MessagePolicy::Volatile] {
         let missing = source.send_with_policy(vec!["unassembled.run".into()], "Work", json!({}), json!({}), policy).remove(0);
         assert_eq!(crate::receipt_fixture::terminal(&source, Some(&missing)).status, ContractStatus::TargetInvalid);
@@ -2892,6 +2894,13 @@ while True:
     }).collect();
     assert_eq!(phases, [ContractStatus::Received, ContractStatus::Started, ContractStatus::Completed],
         "Sent was already read while collecting the immediate temporary rejection; do not resend it");
+    let independent_receipts = crate::receipt_fixture::through_terminal(&parent_caller, Some(&independent));
+    let independent_phases: Vec<_> = independent_receipts.iter().filter_map(|frame| match frame {
+        KernelToDomainFrame::Receipt(r) if r.message_id == independent => Some(r.status),
+        _ => None,
+    }).collect();
+    assert_eq!(independent_phases, [ContractStatus::Sent, ContractStatus::Received, ContractStatus::Started, ContractStatus::Completed]);
+    assert_eq!(kernel.ledger().get_persisted_record(&independent).unwrap().data, Some(json!({"independent":true})));
     let completed = kernel.ledger().get_persisted_record(&parked).unwrap();
     assert_eq!(completed.status, ContractStatus::Completed);
     assert_eq!(completed.data, Some(json!({"parked":123})));
@@ -2914,13 +2923,17 @@ while True:
 
     assert!(kernel.supervisor().stop_process_domain("park_target"));
     let orphan = source.send_one(vec!["park_target.run".into()], "Work", json!({}), json!({}));
+    let independent = parent_caller.send_one(vec!["park_target.run".into()], "Work", json!({}), json!({"other_source":true}));
     let replacement = kernel.attach_domain("pending_source");
     assert_eq!(kernel.ledger().get_persisted_record(&orphan).unwrap().status, ContractStatus::ExecutionFailed);
+    assert_eq!(kernel.ledger().get_persisted_record(&independent).unwrap().status, ContractStatus::Sent,
+        "retiring one source must not retire another source's bucket for the same target");
     let next = replacement.send_one(vec!["park_target.run".into()], "Work", json!({}), json!({}));
     assert_eq!(kernel.ledger().get_persisted_record(&next).unwrap().status, ContractStatus::Sent);
     // Detaching a stopped domain does remove its assembly record, even if the legacy boolean reports no running process.
     kernel.supervisor().detach_process_domain("park_target");
     assert_eq!(crate::receipt_fixture::terminal(&replacement, Some(&next)).status, ContractStatus::ExecutionFailed);
+    assert_eq!(crate::receipt_fixture::terminal(&parent_caller, Some(&independent)).status, ContractStatus::ExecutionFailed);
     let missing = replacement.send_one(vec!["park_target.run".into()], "Work", json!({}), json!({}));
     assert_eq!(crate::receipt_fixture::terminal(&replacement, Some(&missing)).status, ContractStatus::TargetInvalid);
     kernel.spawn_process_domain(spec.clone()).unwrap();

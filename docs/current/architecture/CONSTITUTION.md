@@ -28,7 +28,7 @@
      - `Durable`：写入 SQLite 持久投递账本（`messages` 活行 + `audit` 终态审计）；内存保留在途身份与故障反馈元信息，支持跨重启状态恢复与审计（未显式指定时默认按 `Durable` 处理）；
      - `Volatile`：仅进入内存账本与实时观察器（`KernelObserver`），**不写持久业务账本**；
      - 业务域通过 `delivery` 选择 `durable`（默认）或 `volatile`；`message_type` 只表达处理器契约。内核内部仍使用 `Ephemeral`，不作为业务域第三种类型；基础设施自行选择策略。
-     - 已装配离线目标仅暂存持久消息；上线事件触发正常契约校验、投递。未装配或临时消息立即失败。来源排空、异常退出和目标解除装配终结未投递消息，重启不自动重放。
+     - 已装配离线目标仅暂存持久消息；暂存是来源域代际的独立附属容器，内部按目标逻辑域分组；上线事件触发对应容器的正常契约校验、投递。未装配或临时消息立即失败。来源排空、异常退出和目标解除装配终结未投递消息，重启不自动重放。
   2. **内核内置基础设施（`target = "kernel.*"`，宿主装配的进程内业务域，支持 SDK 原生方法调用）**：
      - `kernel.registry`：`RegisterHandlers`、`UnregisterHandlers`、`QueryHandlers`（元数据发现，默认返回业务契约，可显式包含内置描述）；
      - `kernel.storage`：`StorageInsert`、`StorageQuery`、`StorageUpdate`、`StorageDelete`（按域隔离存储）；

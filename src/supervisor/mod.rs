@@ -1608,9 +1608,6 @@ impl DomainSupervisor {
             }
         };
         self.inner.router.finish_cutover_sessions(invalidated);
-        if let Some(old) = &previous {
-            self.inner.router.fail_pending_source(id, old.instance_id, "source_generation_replaced");
-        }
         self.inner.router.deliver_pending_target(id, generation);
         let old_pid = previous.as_ref().map(|process| process.pid);
         if let Some(mut old) = previous {
