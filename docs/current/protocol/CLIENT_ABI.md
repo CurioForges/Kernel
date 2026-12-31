@@ -4,7 +4,7 @@ The domain is an independent OS process. Load the library from the matching runt
 
 ## Loading
 
-The archive contains `include/atelier.h`, `atelier_client.dll` and its MSVC import library on Windows, `libatelier_client.dylib` on macOS or `libatelier_client.so` on Linux. Keep the library loaded through completion of all calls and frees. Use C calling convention. The high 16 bits of `atelier_version()` are the major, the low 16 the minor. Require major 2 before calling other exports. Minor versions may add optional fields and operations. Changing existing signatures, ownership or required semantics requires a new major. Pass `"abi":2` when opening.
+The archive contains `include/atelier.h`, `atelier_client.dll` and its MSVC import library on Windows, `libatelier_client.dylib` on macOS or `libatelier_client.so` on Linux. A macOS library/archive is a build artifact; the current C4 backend cannot run managed domains on macOS. Keep the library loaded through completion of all calls and frees. Use C calling convention. The high 16 bits of `atelier_version()` are the major, the low 16 the minor. Require major 2 before calling other exports. Minor versions may add optional fields and operations. Changing existing signatures, ownership or required semantics requires a new major. Pass `"abi":2` when opening.
 
 Use the official generated bindings in the runtime archive's `bindings/` directory.
 The generator reads `include/atelier-abi.json` from the same Rust exports as
@@ -38,7 +38,7 @@ Use `atelier_open` with `{"abi":2,"domain":"worker"}`. Check `atelier_version() 
 4. Return `atelier_ok(json)` for a value, NULL for success with null, or `atelier_fail(json)` with the original failure. A callback may transfer an owned call result directly. Rust consumes the returned pointer exactly once. Catch host exceptions before returning across C. An exception may be encoded as `{"error":"handler_exception","reason":"…"}`. Listener return values are discarded after release.
 5. Callbacks may overlap and may run on foreign threads. The transport reader does not enter host code. Keep callable objects and their runtime alive until all calls and `atelier_close` finish. A synchronous host may call back into the client. An event-loop host must use its FFI's asynchronous calling convention for waits that require its own loop, including streaming and self-calls. A cancelled operation can leave already executing foreign code running. The native client dispatches separate invocations independently, including invocations in the same session. Synchronous foreign callbacks execute on the client's blocking thread pool (Tokio's default maximum of 512 in the current runtime), shared by that client's handlers, not by all domains. This is a worker resource limit, not a handler admission limit. Deferred callbacks release the blocking worker while awaiting their completion. A handler that waits for its contractual result need not return prematurely.
 
-A simple nested request can transfer its receipt directly to Rust.
+A nested request can transfer its native outcome directly to Rust when the outer handler contract declares the entire receipt as its result. If the outer contract declares only the business result, consume the inner receipt and return its data with atelier_ok (or propagate its failure).
 
 ```c
 static char *forward(uint64_t scope, const char *message) {
@@ -71,7 +71,7 @@ For streams declare `chunk_schema` and `example.chunk`. Producers call `atelier_
 
 Call `atelier_describe(scope)` from startup or a running handler. Its `ok` object contains ABI version, C declarations, callback and ownership rules, mode defaults, request layout, errors and `facilities`. The delivery enum and default appear under `request.delivery` and `fanout.delivery`, as well as on the three exports in the bundled ABI metadata. Each facility entry carries its exported `method` and the live full `contract` from `QueryHandlers` scoped to built-ins. No offline copy of those schemas is used. For offline kernel inspection use `atelier-kernel handlers --builtin --view full --json`.
 
-Each exported facility takes `(scope, operation, input)`. Use the selected `domain_message` entry's `message_type`, or a caller-defined name where allowed. Pass NULL or JSON containing `params`, `data` and optional `timeout_ms`. Use the entry's parameter and data schemas and example. Successful `ok` is the completed data matching `result_schema`. For `kernel_to_domain_event` entries register the corresponding listener before the subscription. Native frames such as structured log writes have their own transport semantics.
+Exactly nine facility exports (distinct from the 38 total ABI exports, including lifecycle, callback and ownership functions) take `(scope, operation, input)`. Use the selected `domain_message` entry's `message_type`, or a caller-defined name where allowed. Pass NULL or JSON containing `params`, `data` and optional `timeout_ms`. Use the entry's parameter and data schemas and example. Successful `ok` is the completed data matching `result_schema`. For `kernel_to_domain_event` entries register the corresponding listener before the subscription. Native frames such as structured log writes have their own transport semantics.
 
 | Method | Target | Example operation | Local event |
 |---|---|---|---|

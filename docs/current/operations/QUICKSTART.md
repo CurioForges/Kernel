@@ -14,7 +14,7 @@ Build with Rust and a C toolchain for bundled SQLite. Keep the executable and ma
 cargo build --locked --release
 ```
 
-Linux initialization requires access to `/dev/fuse` and mount permissions. For an unprivileged mount, install the system's fusermount3 helper. Initialization and managed domains require a native C4 backend, currently available on Linux and Windows.
+Linux initialization requires access to `/dev/fuse` and mount permissions. For an unprivileged mount, install the system's fusermount3 helper. Initialization and managed domains require a native C4 backend, currently available on Linux and Windows. macOS initialization reports unsupported; its artifact is not a working managed-domain runtime. Use the candidate and matching client, not the older v0.0.10 SDK.
 
 With the kernel on PATH, initialize and check the demo, then leave the host running:
 
@@ -24,7 +24,7 @@ atelier-kernel --check ./demo/sample_py.json
 atelier-kernel --db ./demo/kernel.db --root ./demo/data --control-pipe demo-kernel
 ```
 
-In a second terminal in the same directory, with the same Python environment:
+In a second terminal in the same directory, with the same Python environment, attach and inspect the domain. Wait until the snapshot reports active before running the last command (repeat the snapshot manually if necessary):
 
 ```sh
 atelier-kernel control attach --pipe demo-kernel --spec ./demo/sample_py.json
@@ -34,7 +34,7 @@ atelier-kernel call sample_py.ping '{"text":"hello"}' --db ./demo/kernel.db
 
 Wait for `active` before invoking the handler. The attach receipt acknowledges process attachment and gives an operation ID for diagnostics. To verify recovery, stop the host and restart with the same database and root. The domain is restored without another attach.
 
-For an offline smoke test, stop the host and run `atelier-kernel --db ./demo/kernel.db --root ./demo/data --smoke-test`. It restores the registered domains and verifies readiness and registration. Adding `--smoke-probe sample_py.ping ping "Received ping"` to the same command executes the example, verifies all four receipts, and checks the exact persisted log. Run the probe in the demo instance.
+For an offline smoke test, stop the host and run `atelier-kernel --db ./demo/kernel.db --root ./demo/data --smoke-test`. It restores the registered domains and verifies readiness and registration. Adding `--smoke-probe sample_py.ping ping "Received ping"` to the same command executes the example, verifies all four receipts, and checks the exact persisted log. Run the probe in the demo instance. During intentional host shutdown, disconnect/child termination diagnostics can follow a successful smoke result; use the exit code and actual probe receipt, not those shutdown log lines, for this check.
 
 On Windows use `atelier-kernel.exe`. Read the [control plane](control-plane.md) and the [C ABI](../protocol/CLIENT_ABI.md) for application code.
 

@@ -1,6 +1,6 @@
 # AGENTS.md · Atelier Kernel 代理工作指南
 
-这是操作入口，不是第二份契约。先看 [当前开发文档入口](docs/INDEX.md) 和 [能力索引](docs/current/capabilities/INDEX.md)，再按任务选下方正文。遵循目标产品正在使用的内核与 SDK 版本，不用归档方案或别的版本解释实际行为。
+这是操作入口，不是第二份契约。先看 [当前开发文档入口](docs/INDEX.md) 和 [能力索引](docs/current/capabilities/INDEX.md)，再按任务选下方正文。遵循目标产品正在使用的内核与客户端版本，不用归档方案或别的版本解释实际行为。
 
 ## 先定边界，再动代码
 
@@ -13,10 +13,10 @@
 | 我要做什么 | 直接使用 |
 | --- | --- |
 | 创建变体、配置启动、跑第一个域 | [快速开始](docs/current/operations/QUICKSTART.md#中文) · [变体开发指南](docs/current/operations/VARIANT_GUIDE.md) |
-| 写处理器及可验证示例 | [严格注册](docs/current/protocol/SDK_CONTRACT.md#business-handler-contracts) · [稳定 C ABI](docs/current/protocol/CLIENT_ABI.md) |
+| 写处理器及可验证示例 | [严格注册](docs/current/protocol/SDK_CONTRACT.md#business-handler-contracts) · [C ABI 2.0](docs/current/protocol/CLIENT_ABI.md) |
 | 找入口、看参数与返回、调用其他域 | [处理器发现](docs/current/protocol/SDK_CONTRACT.md#handler-discovery) · [客户端操作](docs/current/protocol/SDK_CONTRACT.md#client-operations) · [两域可运行示例](docs/current/examples/README.md) |
 | 使用成功回执，或处理超时、失败与未知结果 | [Completed 与生产者权威](docs/current/protocol/SDK_CONTRACT.md#completed-and-producer-authority) · [消息身份与幂等边界](docs/current/protocol/MESSAGE_IDENTITY.md) · [SDK 传输与本地等待边界](docs/current/protocol/SDK_CONTRACT.md#local-transport-safeguards) |
-| 持久化记录、分页或跨域交付文件 | [StorageQuery](docs/current/capabilities/storage-query-pagination.md) · [原子数据关联](docs/current/capabilities/atomic-data-associations.md) · [C4 文件对象与引用](docs/current/protocol/SDK_CONTRACT.md#c4-file-objects-vfs) · [显式归档](docs/current/protocol/CLIENT_ABI.md#c4)。使用 SDK，不自行传物理路径或内部对象 ID。 |
+| 持久化记录、分页或跨域交付文件 | [StorageQuery](docs/current/capabilities/storage-query-pagination.md) · [原子数据关联](docs/current/capabilities/atomic-data-associations.md) · [C4 文件对象与引用](docs/current/protocol/SDK_CONTRACT.md#c4-file-objects-vfs) · [正式文件提交](docs/current/protocol/CLIENT_ABI.md#c4)。使用统一客户端和标准文件 API，不自行传 C4 物理路径或内部对象 ID。 |
 | 订阅、查看日志与实际域状态 | [观察与订阅](docs/current/capabilities/observation.md) · [域状态镜像](docs/current/capabilities/domain-state-observation.md)。按正文先设回调再订阅；观察流不是业务回执。 |
 | 动态接入、滚动更新或查 CLI 用法 | [控制面](docs/current/operations/control-plane.md) · [CLI](docs/current/operations/cli.md) · [启动就绪握手](docs/current/protocol/SDK_CONTRACT.md#application-startup-handshake) |
 

@@ -14,13 +14,13 @@ Run each business domain as its own process and define how domains work together
 
 The kernel supplies named-endpoint IPC, message routing and delivery receipts, a durable ledger, domain-scoped storage and file objects, structured logs, and process supervision. A [completed receipt](docs/current/protocol/SDK_CONTRACT.md#completed-and-producer-authority) is the authoritative success result under the processor contract. The kernel can attach, stop or roll-update domains without changing the application code that calls them.
 
-Use it when one host runs multiple independently evolving business domains, especially across Python, Node.js and Rust. A small single-process tool will usually be simpler without it. It is not a distributed cluster scheduler, a container orchestrator, or an OS security sandbox.
+Use it when one host runs multiple independently evolving business domains, especially across Python, Node.js, C, Go and Rust. A small single-process tool will usually be simpler without it. It is not a distributed cluster scheduler, a container orchestrator, or an OS security sandbox.
 
 ## Quickstart
 
-[Download v0.0.9](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9) for Windows x64, Linux x64, Linux ARM64 or macOS ARM64. The files are public; no GitHub or Gitea token is required. Follow the [quickstart](docs/versions/v0.0.9/README.md) to verify SHA-256, install the bundled Python SDK and verify handler registration and optionally run a real message round trip. The quickstart also covers building from source with `cargo build --locked --release`.
+The most recent published **preview** is [v0.0.10](https://github.com/CurioForges/Kernel/releases/tag/v0.0.10), with its own [frozen instructions](docs/versions/v0.0.10/README.md). It uses the older SDK packages; do not mix them with current development binaries. For the unreleased 0.1.0 candidate, follow the [current quickstart](docs/current/operations/QUICKSTART.md). Managed domains require native C4: Linux FUSE or Windows WinFsp. macOS builds are not managed-domain runtime support. No 0.1.0 release or final platform acceptance is claimed.
 
-Maintainers: [Gitea and GitHub release entry points](docs/current/operations/GITHUB_DISTRIBUTION.md#manual-release-entry-points) are manual; merges and tag mirroring do not start a formal release.
+Maintainers: [Gitea and GitHub release entry points](docs/current/operations/GITHUB_DISTRIBUTION.md#release-entry-points) are manual; merges and tag mirroring do not start a formal release.
 
 ## Native client
 

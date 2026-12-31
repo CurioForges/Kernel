@@ -1,6 +1,18 @@
 # Changelog
 
-The entries below refer to repository tags, not to the historical architecture documents' own version numbers. Gitea remains the tag authority.
+Published entries below refer to repository tags, not to the historical architecture documents' own version numbers. Gitea remains the tag authority.
+
+## [Unreleased: 0.1.0 candidate](https://github.com/CurioForges/Kernel/compare/v0.0.10...master)
+
+- In-process kernel domain, native AK02 IPC, strict handler contracts and independent interaction/result modes.
+- One Rust client, C ABI 2.0 and generated bindings replace independent language SDKs. Built-in HTTP ingress is removed; the local CLI remains.
+- Native C4 mounts, temporary file lifecycle, explicit formal object publication and domain working directories.
+- Actual causal logs, generation-scoped staging for durable messages, and UTC-day business/log/receipt retention. Final platform acceptance and release remain separate.
+
+## [0.0.10 preview](https://github.com/CurioForges/Kernel/releases/tag/v0.0.10)
+
+- Exact StorageQuery count/exists, indexed lookup, AST source checks, atomic data associations, control-plane and SDK reliability fixes.
+- Historical release supported its original SDKs and CLI/HTTP invocation; see [frozen documentation](docs/versions/v0.0.10/README.md).
 
 ## [0.0.9](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9)
 

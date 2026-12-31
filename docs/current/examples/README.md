@@ -62,18 +62,18 @@ finally:
 
 ### Attach the two domains
 
-Create two separate spec files in the example directory:
+Create two separate spec files in the example directory. Replace both example absolute paths with your actual script paths (on Windows use forward slashes or escaped backslashes in JSON). The process working directory is the C4 domain root, not the spec directory. Keep demo.py next to the scripts.
 
 `worker.json`
 
 ```json
-{"domain_id":"worker","command":"python3","args":["-u","worker.py"]}
+{"domain_id":"worker","command":"python3","args":["-u","/absolute/example/worker.py"]}
 ```
 
 `client.json`
 
 ```json
-{"domain_id":"client","command":"python3","args":["-u","client.py"]}
+{"domain_id":"client","command":"python3","args":["-u","/absolute/example/client.py"]}
 ```
 
 From this directory start `atelier-kernel --db ./data/atelier_kernel.db --root ./data --control-pipe two-domains`. On Windows use `atelier-kernel.exe`. From another terminal in the same directory, attach the specs and wait for both domains to show `active` in the control snapshot.

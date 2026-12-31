@@ -55,7 +55,7 @@ Observation records are a separate view, not a second source for the result.
 Delivery, caller receipt, observation and ledger records expose logical_id and
 message_id. Target receipts only need to report message_id; the kernel obtains
 logical_id from its authoritative ledger. Domain implementations cannot choose it.
-Native submission methods that return child message IDs provide them in target order.
+The internal Rust client returns allocated child IDs in target order; the public C ABI fanout returns ordered per-target outcomes.
 
 A durable child submitted while its assembled target is offline keeps its
 assigned identity and verified causal edge while it waits on the source
@@ -77,7 +77,7 @@ and recovery contract.
 
 Current reliability and compatibility evidence is recorded in
 [核心可靠性验收记录](../../archive/CORE_RELIABILITY_ACCEPTANCE.md).
-The client exposes `send` returning kernel child IDs and result waits by those IDs. It learns identities from kernel receipts and retains results according to [SDK result ownership](SDK_CONTRACT.md#result-ownership).
+The internal Rust client associates sends and waits by kernel child ID. The public ABI exposes request, begin and fanout, not separate send/wait functions. It learns identities from kernel receipts and retains results according to [client result ownership](SDK_CONTRACT.md#result-ownership).
 
 ## Causal observations
 

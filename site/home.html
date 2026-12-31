@@ -5,7 +5,7 @@
     <h1 id="home-title">Build business logic,<br><em>not infrastructure.</em></h1>
     <p class="home-intro">A single-machine application kernel for modular software. Give developers and AI coding agents one domain to work on, not an entire system to untangle.</p>
     <div class="actions"><a class="btn primary" href="{{base}}docs/getting-started/">Get started <span aria-hidden="true">↗</span></a><a class="btn" href="#workflow">See the development loop <span aria-hidden="true">↓</span></a></div>
-    <div class="hero-foot">Rust runtime · Python, Node.js &amp; Rust SDKs · MIT</div>
+    <div class="hero-foot">Rust runtime · C ABI 2.0 · Python, Node.js, C, Go &amp; Rust · MIT</div>
   </div>
   <figure class="scope-plate" aria-labelledby="scope-title">
     <figcaption class="scope-title" id="scope-title"><span>THE TASK BOUNDARY</span><span>01 / SINGLE HOST</span></figcaption>
@@ -25,11 +25,11 @@
   <div class="eyebrow">01 / DESIGN GOAL</div>
   <div class="home-split">
     <h2 id="isolation-title">Keep local changes local.</h2>
-    <div><p class="home-intro">We call it <strong>process-level cognitive isolation</strong>: when a change stays within a domain’s contract, the starting point is its own source, its inputs and outputs, and the SDK. Not the internals of its neighbors.</p><p>The kernel provides the same infrastructure to every domain. A coding agent can work with the same bounded context as a developer. A change to a shared contract still needs coordination and end-to-end tests.</p><a href="{{base}}docs/boundaries/">Read the architectural boundaries <span aria-hidden="true">↗</span></a></div>
+    <div><p class="home-intro">We call it <strong>process-level cognitive isolation</strong>: when a change stays within a domain’s contract, the starting point is its own source, its inputs and outputs, and the native client. Not the internals of its neighbors.</p><p>The kernel provides the same infrastructure to every domain. A coding agent can work with the same bounded context as a developer. A change to a shared contract still needs coordination and end-to-end tests.</p><a href="{{base}}docs/boundaries/">Read the architectural boundaries <span aria-hidden="true">↗</span></a></div>
   </div>
   <div class="home-mechanisms">
-    <a class="panel" href="{{base}}docs/contract/"><small>01 / COMMUNICATION</small><h3>Call the contract</h3><p>Separate processes call named handlers through the SDK. The kernel routes messages and returns receipts; domains own the shape and meaning of their JSON.</p></a>
-    <a class="panel" href="{{base}}docs/storage/"><small>02 / DATA</small><h3>Keep state with its owner</h3><p>Domains write their own records through the SDK. The kernel handles queries, indexes and paging, without making business decisions about the data.</p></a>
+    <a class="panel" href="{{base}}docs/contract/"><small>01 / COMMUNICATION</small><h3>Call the contract</h3><p>Separate processes call named handlers through the native client. The kernel routes messages and returns receipts; domains own the shape and meaning of their JSON.</p></a>
+    <a class="panel" href="{{base}}docs/storage/"><small>02 / DATA</small><h3>Keep state with its owner</h3><p>Domains write their own records through the native client. The kernel handles queries, indexes and paging, without making business decisions about the data.</p></a>
     <a class="panel" href="{{base}}docs/lifecycle/"><small>03 / OPERATIONS</small><h3>Verify and update one domain</h3><p>Call the registered handler and use its contracted result. Update the domain through the control plane under its readiness contract.</p></a>
   </div>
 </section>
@@ -39,7 +39,7 @@
   <h2 id="workflow-title">One domain. A complete feedback loop.</h2>
   <p class="lede">Change an echo handler without touching the client. The same registered handler can be called directly over the CLI, then exercised through the client in the runnable two-domain example.</p>
   <ol class="home-steps">
-    <li><span>01</span><h3>Scope</h3><p>Hand over the domain source, its message contract, the SDK guide and the acceptance criteria.</p></li>
+    <li><span>01</span><h3>Scope</h3><p>Hand over the domain source, its message contract, the ABI guide and the acceptance criteria.</p></li>
     <li><span>02</span><h3>Edit</h3><p>Implement the handler in its own domain. Run <code>--check</code> and the domain’s tests.</p></li>
     <li><span>03</span><h3>Run the example</h3><p>Invoke the example handler and use the result in <code>data</code> from its <code>completed</code> receipt.</p></li>
     <li><span>04</span><h3>Update</h3><p>Use the authenticated control plane to update that domain. When the replacement is ready, run the example against it.</p></li>
