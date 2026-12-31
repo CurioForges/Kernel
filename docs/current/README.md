@@ -2,7 +2,7 @@
 
 本目录跟随主干，可能包含尚未发布的能力。安装发行包时请查看对应[版本归档](../versions/README.md)和发布资产。
 
-[已发布预览与 SHA-256](https://github.com/CurioForges/Kernel/releases) · [快速开始](operations/QUICKSTART.md) · [版本变化与升级](release/README.md) · [统一能力索引](capabilities/INDEX.md)
+[已发布预览与 SHA-256](https://github.com/CurioForges/Kernel/releases) · [快速开始](operations/QUICKSTART.md) · [版本与正式平台范围](release/README.md) · [统一能力索引](capabilities/INDEX.md)
 
 | 分类 | 正文 |
 | --- | --- |

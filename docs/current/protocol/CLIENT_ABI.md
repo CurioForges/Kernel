@@ -4,7 +4,7 @@ The domain is an independent OS process. Load the library from the matching runt
 
 ## Loading
 
-The archive contains `include/atelier.h`, `atelier_client.dll` and its MSVC import library on Windows, `libatelier_client.dylib` on macOS or `libatelier_client.so` on Linux. A macOS library/archive is a build artifact; the current C4 backend cannot run managed domains on macOS. Keep the library loaded through completion of all calls and frees. Use C calling convention. The high 16 bits of `atelier_version()` are the major, the low 16 the minor. Require major 2 before calling other exports. Minor versions may add optional fields and operations. Changing existing signatures, ownership or required semantics requires a new major. Pass `"abi":2` when opening.
+The current formal target archive contains `include/atelier.h`, `atelier_client.dll` and its MSVC import library on Windows x86_64, or `libatelier_client.so` on Linux x86_64. Linux ARM64 is an optional supplementary verification target only. macOS (all architectures) and Windows ARM64 are excluded from adaptation, test and release targets. See [platform support](../release/README.md#platform-support). Keep the library loaded through completion of all calls and frees. Use C calling convention. The high 16 bits of `atelier_version()` are the major, the low 16 the minor. Require major 2 before calling other exports. Minor versions may add optional fields and operations. Changing existing signatures, ownership or required semantics requires a new major. Pass `"abi":2` when opening.
 
 Use the official generated bindings in the runtime archive's `bindings/` directory.
 The generator reads `include/atelier-abi.json` from the same Rust exports as
@@ -50,11 +50,11 @@ See [two runnable Python domains](../examples/README.md) and the five standalone
 
 ## Requests and delivery
 
-`atelier_request(scope, target, message_type, body, chunk)` returns a completed receipt. Pass NULL for an empty body. The body groups `params` and `data` (each defaults to an empty object), optional `timeout_ms`, optional `session`, and optional `delivery`. For a batch use `atelier_fanout` with a JSON array of targets. It sends once and returns ordered per-target outcomes. Result correlation and retention belong to the client. Receipt IDs remain available for logs and identity.
+`atelier_request(scope, target, message_type, body, chunk)` returns a completed receipt. Pass NULL for an empty body. The body groups `params` and `data` (each defaults to an empty object), optional `timeout_ms`, optional `session`, and optional `delivery`. For an ordinary single-result batch use `atelier_fanout` with a JSON array of targets. It has no chunk callback or session argument and returns ordered per-target outcomes after one submission; use request/begin for stream or session operations. Result correlation and retention belong to the client. Receipt IDs remain available for logs and identity.
 
 `atelier_request`, `atelier_begin` and `atelier_fanout` accept `"delivery":"durable"` (the default) or `"delivery":"volatile"` in the existing JSON body. The generated bindings use that same body. Both intents preserve deduplication. A durable submission to an assembled offline domain waits for target readiness. See [business message delivery](SDK_CONTRACT.md#business-message-delivery).
 
-The two axes are independent. Register them per message. The kernel binds the declared combination at delivery.
+The two axes are independent of each other and of the delivery intent. Register both per message. The kernel binds the declared combination at delivery.
 
 | `interaction_mode` | `result_mode` | Caller |
 |---|---|---|
@@ -71,7 +71,7 @@ For streams declare `chunk_schema` and `example.chunk`. Producers call `atelier_
 
 Call `atelier_describe(scope)` from startup or a running handler. Its `ok` object contains ABI version, C declarations, callback and ownership rules, mode defaults, request layout, errors and `facilities`. The delivery enum and default appear under `request.delivery` and `fanout.delivery`, as well as on the three exports in the bundled ABI metadata. Each facility entry carries its exported `method` and the live full `contract` from `QueryHandlers` scoped to built-ins. No offline copy of those schemas is used. For offline kernel inspection use `atelier-kernel handlers --builtin --view full --json`.
 
-Exactly nine facility exports (distinct from the 38 total ABI exports, including lifecycle, callback and ownership functions) take `(scope, operation, input)`. Use the selected `domain_message` entry's `message_type`, or a caller-defined name where allowed. Pass NULL or JSON containing `params`, `data` and optional `timeout_ms`. Use the entry's parameter and data schemas and example. Successful `ok` is the completed data matching `result_schema`. For `kernel_to_domain_event` entries register the corresponding listener before the subscription. Native frames such as structured log writes have their own transport semantics.
+Exactly nine facility exports (distinct from the 38 total ABI exports, including lifecycle, callback and ownership functions) take `(scope, operation, input)`. Use the selected `domain_message` entry's `message_type`, or a caller-defined name where allowed. Pass NULL or JSON containing `params`, `data` and optional `timeout_ms`. Use the entry's parameter and data schemas and example. Successful `ok` is the completed data matching `result_schema`. For `kernel_to_domain_event` entries register the corresponding listener before the subscription. Native listeners receive the event data only. Telemetry with nonempty object data fills missing metric_name/source_domain but does not inject the publisher's params; other telemetry values are wrapped with params/data. Native frames such as structured log writes have their own transport semantics.
 
 | Method | Target | Example operation | Local event |
 |---|---|---|---|

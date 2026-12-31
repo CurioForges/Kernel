@@ -14,7 +14,7 @@
 
 ## 一、消息生命周期：`kernel.observer`
 
-过滤参数（**必须用内核字段名，snake_case**）：`message_id`、`target`、`source_domain`、`limit`（默认 100，上限 1000）。SDK 将查询参数传给内核，**不做 camelCase 转换**——不要使用 `messageId` / `sourceDomain`，按内核声明字段提交。
+过滤参数（**必须用内核字段名，snake_case**）：`message_id`、`target`、`source_domain`、`limit`（默认 100，上限 1000）。统一客户端将查询参数传给内核，**不做 camelCase 转换**——不要使用 `messageId` / `sourceDomain`，按内核声明字段提交。
 
 事件字段：`event_id`、`timestamp`（Unix 毫秒）、`logical_id`、`message_id`、`source_domain`、`target`、`seq`、`message_type`、`status`、`details`。
 
@@ -52,5 +52,5 @@
 
 - 四组观察流异步进入订阅进程的代际出口。积压超过内存窗口时使用 [临时 SQLite](outbox-overflow.md)，保持普通观察帧的入队顺序。传输故障及代际结束仍可中断实时交付，历史补查只覆盖已保留的记录。
 - `dropped_total` 统计生命周期观察事件未能加入已选代际出口的次数。历史窗口淘汰和域状态快照合并不计入该数。
-- 队列与积压管理由内核/SDK 封装，不向业务域暴露容量参数。
+- 队列与积压管理由内核及统一客户端封装，不向业务域暴露容量参数。
 - 它们**没有**域状态镜像那种"最终状态收敛"承诺（那是 [域状态观察](domain-state-observation.md) 的语义）。业务结果请使用 `atelier_request` / `atelier_begin` 的终态回执，不要把观察流当结果通道。

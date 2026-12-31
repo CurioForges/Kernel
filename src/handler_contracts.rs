@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 
 pub(crate) const MAX_REGISTRATION_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_HANDLERS: usize = 128;
-const MAX_MESSAGES: usize = 32;
-const MAX_SCHEMA_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_MESSAGES: usize = 32;
+pub(crate) const MAX_SCHEMA_BYTES: usize = 16 * 1024;
 const DRAFT: &str = "https://json-schema.org/draft/2020-12/schema";
 
 pub(crate) type Handlers = HashMap<String, Arc<HandlerContract>>;

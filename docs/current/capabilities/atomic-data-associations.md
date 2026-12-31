@@ -22,7 +22,7 @@
 
 ## 查询、写入和回收
 
-`kernel.storage` 的 `StorageAssociationQuery` 接受可选的 `params.group_id`，data 为空对象，默认 Ephemeral。任何已认证业务域均可查询。
+`kernel.storage` 的 `StorageAssociationQuery` 接受可选的 `params.group_id`，data 为空对象，始终使用 Ephemeral（不受调用者 delivery 意图影响）。任何已认证业务域均可查询。
 
 - `params={}` 返回 `{"groups":[...]}`，其中包含所有关联组及成员绑定概览。没有关联组时返回 `{"groups":[]}`。
 - `params={"group_id":"job-status"}` 直接返回该组的 `group_id`、`state`、不透明 `revision` 和 `members`。未知组返回 `association_not_found`。

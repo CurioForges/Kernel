@@ -1,6 +1,6 @@
 # Atelier native client
 
-Build the workspace with `cargo build --locked --release`. The dynamic library is the public client. The rlib serves internal Rust callers and transport tests. It is not published as a package.
+Build the workspace with `cargo build --locked --release`. The dynamic library is the public client. Formal adaptation targets are Windows x86_64 and Linux x86_64; Linux ARM64 is optional supplementary verification. Other legacy compiler paths do not extend [release platform support](../docs/current/release/README.md#platform-support). The rlib serves internal Rust callers and transport tests. It is not published as a package.
 
 [ABI 2.0](../docs/current/protocol/CLIENT_ABI.md) · [Domain contracts](../docs/current/protocol/SDK_CONTRACT.md) · [Quickstart](../docs/current/operations/QUICKSTART.md)
 

@@ -48,7 +48,7 @@ Check the control reply's `ok` flag; read its error information when false. For 
 
 ## 域源码静态检查
 
-`atelier-kernel --check <路径>` 接受单域进程规格、源码目录或单个域源码文件，缺省检查当前目录。附加 `--db <路径>` 可只读检查已有的实例库。内核内置三种解析器，检查源码时无需启动域进程或安装 Node.js、Python。目录扫描沿用现有范围，跳过 SDK 副本、依赖、构建和测试目录及已有测试文件命名。扫描扩展名为 `.py`、`.js`、`.mjs`、`.cjs` 和 `.rs`。业务 `.ts` 源码不属于此扫描范围。
+`atelier-kernel --check [PATH]` 接受单域进程规格、源码目录或单个域源码文件，缺省检查当前目录。附加 `--db <路径>` 可只读检查已有的实例库。内核内置三种解析器，检查源码时无需启动域进程或安装 Node.js、Python。目录扫描沿用现有范围，跳过旧 SDK 副本、依赖、构建和测试目录及已有测试文件命名。扫描扩展名为 `.py`、`.js`、`.mjs`、`.cjs` 和 `.rs`。业务 `.ts` 源码不属于此扫描范围。
 
 | 规则 | Python（Ruff） | Node.js（Oxc） | Rust（syn） |
 | --- | --- | --- | --- |

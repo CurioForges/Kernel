@@ -27,7 +27,7 @@
     - **域间通信严格禁止 Pub-Sub 强绑定**，只允许点对点精确路由；内核提供日志、遥测、告警与观察流，以及定向域事件；它们经统一客户端显式订阅。系统推送采用 `DeliveryPolicy::Ephemeral` 瞬态推流，不占用账本、零收据产生，域断开连接时内核自动清理订阅。
 11. **候选隔离就绪、路由切换与失败回滚**：
     - 针对运行中域的更新，内核支持两阶段平滑滚动：拉起携带独立 `instance_id` 的候选版本进程，接入隔离端点并不承接任何业务流量。
-    - 候选完成处理器注册及 SDK 应用启动握手后才可切换路由；`probe_handler` 仅为兼容保留。
+    - 候选完成处理器注册及原生客户端应用启动握手后才可切换路由；`probe_handler` 仅为兼容保留。
     - 候选就绪：原子切换路由，旧实例进入 `Draining`；有限宽限后明确失败收敛剩余在途消息并回收旧进程。不保证业务请求全部无损完成。
     - 候选未就绪或连接失败：销毁候选实例并回收资源，原版本实例持续不受影响地对外服务，自动回滚。
 
@@ -71,7 +71,7 @@
 宿主先装配 `kernel`，关闭时先停止接收新提交，再排空已接纳的内置任务并释放资源。业务域无法挂载、替换、卸载、停止、重启或滚动更新 `kernel`。运行时查询可以查看其实际代际和路由，默认的应用路由目录沿用既有查询范围。
 
 ### 1. `kernel.registry`（服务注册与元数据发现）
-- **说明**。域启动时通过 SDK 提交[处理器契约](../protocol/SDK_CONTRACT.md#business-handler-contracts)。调用 `QueryHandlers` 可查询当前路由及其运行代际的契约。
+- **说明**。域启动时通过 `atelier_handler` 登记、`atelier_run` 提交[处理器契约](../protocol/SDK_CONTRACT.md#business-handler-contracts)。调用 `QueryHandlers` 可查询当前路由及其运行代际的契约。
 - **发现范围**。默认返回完整应用契约，显式使用 `scope=builtin` 或 `scope=all` 可查看内置描述。在线注册与离线帮助共享内置声明。完整协议见[发现接口](../protocol/SDK_CONTRACT.md#handler-discovery)。
 
 ### 2. `kernel.storage`（按域隔离存储即消息）
@@ -105,7 +105,7 @@
 
 - **日志来源契约**：详见 [CONSTITUTION.md](CONSTITUTION.md) 的 `C1`（命名空间强绑定）与 `M2`。所有日志记录强制注入内核认证的 `source_domain`，禁止伪造。
 - **消息身份契约**：详见 [MESSAGE_IDENTITY.md](../protocol/MESSAGE_IDENTITY.md)。每次提交共享 `logical_id`，每个目标拥有独立 `message_id`。
-- **统一 Rust 客户端责任边界**：详见 [SDK_CONTRACT.md](../protocol/SDK_CONTRACT.md)。SDK 负责协议适配与基础设施客户端封装，不包含业务验证或私有准入队列。
+- **统一 Rust 客户端责任边界**：详见[域客户端与消息契约](../protocol/SDK_CONTRACT.md)。统一 Rust 原生客户端负责协议适配与基础设施客户端封装，不包含业务验证或私有准入队列。
 
 
 ## 核心可靠性实现基线

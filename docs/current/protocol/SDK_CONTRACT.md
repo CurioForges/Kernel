@@ -1,13 +1,13 @@
 # Domain client and message contract
 
-The [C ABI](CLIENT_ABI.md) is the public interface. In this document SDK denotes the single Rust protocol client. Historical method names in migration notes are not installable packages.
+The public interface is [C ABI 2.0](CLIENT_ABI.md). One Rust native client owns IPC and callback/receipt handling. Python, Node.js, Go and Rust use generated bindings; C uses the generated header. Historical SDK method names are not current APIs or installable packages. The existing filename is retained for stable documentation links.
 
 The kernel owns domain lifecycle, registered routes, authenticated source identity,
 global receipt state, persistence, and process supervision. `RegisterHandlers`
 publishes the domain's declared handler contracts. Rolling updates and managed ports also use the
 [startup handshake](#application-startup-handshake).
 
-The SDK is a protocol client: length-prefixed [domain IPC](../capabilities/transport.md#帧格式), handler invocation and protocol
+The Rust native client is a protocol client: length-prefixed [domain IPC](../capabilities/transport.md#帧格式), handler invocation and protocol
 receipts, asynchronous receipt correlation, awaitable kernel storage messages, and
 cleanup of its local connection resources. Request timeout or cancellation only
 stops local waiting; it does not undo remote work. No automatic business retry.
@@ -48,7 +48,7 @@ consumption of successful results.
 ## Business handler contracts
 
 Supply each complete contract including `name` to [`atelier_handler`](CLIENT_ABI.md#direct-callbacks) before `atelier_run`. The client sends the batch as
-`params.handlers` on `kernel.registry` / `RegisterHandlers`. The SDK waits for the terminal
+`params.handlers` on `kernel.registry` / `RegisterHandlers`. The native client waits for the terminal
 registration receipt before running the application startup hook. A rejected batch fails startup.
 
 This is one entry of `params.handlers` for a handler with an empty `params` and no request data.
@@ -87,9 +87,11 @@ This is one entry of `params.handlers` for a handler with an empty `params` and 
 - [Handler discovery](#handler-discovery) exposes the published contract and its active generation.
   Examples and purpose text are visible to authorized discovery clients. Use example data suitable for sharing.
 - `contract_invalid` means registration was rejected or a business message failed admission.
-  Admission errors apply per fan-out child and the rejected child is never delivered.
+  A built-in handler may also return this status during native input processing after Started
+  (for example, an invalid discovery view). Only admission rejections prove the rejected child
+  was never delivered; inspect the receipt stages and details.
   `response_contract_invalid` means a handler reported success with a result that failed
-  validation. The operation may have taken effect. Neither the kernel nor the SDK retries it.
+  validation. The operation may have taken effect. Neither the kernel nor the native client retries it.
   Error details include `error`, `target`, `message_type`, `field` and `schema_path` without
   embedding request or result values. `execution_failed` still carries original domain failures.
 
@@ -120,10 +122,10 @@ and delivery policy apply to the one message. Success requires consumption of al
 and returns the declared `result_schema` value. A stream can have zero increments or fail
 after partial consumption. Increments are temporary and unavailable for audit replay or resumption.
 
-A caller can abandon an asynchronous streaming or session operation with `atelier_cancel`. The SDK sends `cancel_invocation` with the submission
+A caller can abandon an asynchronous streaming or session operation with `atelier_cancel`. The native client sends `cancel_invocation` with the submission
 `seq`. If cancellation wins, the kernel commits one `execution_failed` terminal and revokes
 outstanding delivery. It signals the actual stream producer with a reverse `cancel_invocation`
-carrying `message_id` and `cause` on that generation's transport. The SDK releases credit
+carrying `message_id` and `cause` on that generation's transport. The native client releases credit
 waiters and exposes cancellation via `atelier_wait_cancelled`. Ordinary streams use this mechanism without an event subscription.
 The execution domain owns stopping work and cleaning up resources.
 
@@ -150,7 +152,7 @@ with no idle expiry or transfer. A failed stream leaves an otherwise active sess
 Session creation, destruction and message cancellation facts use
 [directed domain events](../capabilities/domain-events.md).
 
-CLI `call --stream` installs a native ordinary-stream consumer. Each output line is an
+Local CLI call is for ordinary invocation (single or streaming); the envelope accepts optional delivery, not a session argument. CLI `call --stream` installs a native ordinary-stream consumer. Each output line is an
 increment frame or the terminal receipt. The CLI returns credit after output is flushed,
 and its local connection owns cancellation of that call when disconnected.
 
@@ -195,7 +197,7 @@ Business callers can choose durable delivery or temporary delivery. Omit `delive
 for the default `durable`, or set it to `volatile` for temporary delivery.
 `message_type` selects the handler contract. Both choices use the same [submission
 identity and deduplication](MESSAGE_IDENTITY.md). Volatile requests and results stay
-out of the persistent message ledger. Kernel facilities choose their own policy.
+out of the persistent message ledger. Kernel facilities choose their own policy; the business field never requests Ephemeral.
 
 | Target domain | Durable | Volatile |
 | --- | --- | --- |
@@ -207,11 +209,11 @@ An online target with a missing handler returns `TargetInvalid`. A contract
 mismatch returns `ContractInvalid`. While a message waits for a target, callers
 receive their first receipt when the target accepts it (`Sent`) or when the
 kernel settles it with a terminal failure. The original IDs, payload, and causal
-context carry through to dispatch. Local wait deadlines continue to apply.
+context carry through to dispatch. Ledger alone records the internal awaiting_target state; the source-generation container is a passive waiting location with no separate lifecycle state. It holds the payload in memory, not in the target Outbox. There is no public fifth receipt or observed waiting phase, and no Sent during the wait. Local wait deadlines continue to apply. Existing session close is settled by the kernel under the session contract; session identity is never transferred to a replacement generation.
 
 Source retirement or disconnect settles that generation's waiting messages with
-`ExecutionFailed`. Target removal settles waiting messages for that target with
-`TargetInvalid`. Each new source generation starts with an empty waiting
+`ExecutionFailed` (source_generation_retired or source_generation_disconnected, execution_outcome: not_started). Target removal settles waiting messages for that target with
+`TargetInvalid` (target_unassembled). Each new source generation starts with an empty waiting
 container. Already delivered work follows the established drain rules. A kernel
 restart settles old durable work through ledger recovery without replay.
 
@@ -222,7 +224,7 @@ in the existing JSON body.
 
 ## Event Stream Delivery Contract
 
-The SDK identifies each system push by the delivery frame's `target` and `message_type` together. Business handlers may declare these same message types and receive them through the normal four-stage lifecycle.
+The native client identifies each system push by the delivery frame's `target` and `message_type` together. Business handlers may declare these same message types and receive them through the normal four-stage lifecycle.
 
 | Target | System event type |
 | --- | --- |
@@ -239,31 +241,31 @@ System pushes use `DeliveryPolicy::Ephemeral`.
 
 ## Local Transport Safeguards
 
-SDK 负责命名端点传输、独立信封与载荷编解码、handler 分发、回执上报与关联。SDK 的本地状态不是内核的准入或执行判决。
+统一 Rust 原生客户端负责命名端点传输、独立信封与载荷编解码、handler 分发、回执上报与关联。客户端的本地状态不是内核的准入或执行判决。
 
 调用方法见 [ABI 操作](#client-operations)。本地时限、初始回执关联和已知 ID 的结果槽见[等待与结果所有权](#result-ownership)。
 
 ### 本地限制与内核终态的边界（硬约束）
 
-内核是全系统唯一具备准入判定权的一方：每条真正提交给内核的消息都由内核给出明确终态。SDK 不得替内核判决。使用 `atelier_stats` 查询客户端计数。
+内核是全系统唯一具备准入判定权的一方：每条真正提交给内核的消息都由内核给出明确终态。客户端不得替内核判决。使用 `atelier_stats` 查询客户端计数。
 
-1. **关闭后不许假装提交**。`atelier_shutdown` 之后调用 internal send/request 立即以 `local_backpressure`（`data.reason="sdk closed"`、`submitted=false`）拒绝，不再"静默不写然后等超时"；被丢弃的帧计入 `stats().dropped_frames`。
-2. **本地断开不证明权威终态**。SDK 在读端点 EOF 或读错误时以本地 `transport_closed` 结束尚未完成的等待。它没有因此取得、代写或证明内核已提交的权威终态，也不能据此断定远端未执行。拿不到已确认的结果时保留原操作身份，通过业务域公开契约恢复或确认，不能仅凭断线自动重发。内核故障收敛见 [宪法](../architecture/CONSTITUTION.md#核心可靠性重实现的内部边界)，重启与业务幂等边界见 [消息身份](MESSAGE_IDENTITY.md)。
-3. **一切丢弃都要可观测**。`atelier_stats` 暴露十个计数：`pending` / `results` / `orphans` / `dropped_orphan_receipts` / `local_backpressure` / `unmatched_receipts` / `malformed_frames` / `unknown_statuses` / `dropped_frames` / `transport_closed`。它们只描述 SDK 自己的内存与本地失败，不代表内核状态。
+1. **关闭后不许假装提交**。`atelier_shutdown` 之后从客户端提交新请求立即以 `local_backpressure`（`data.reason="sdk closed or not connected"`、`submitted=false`）拒绝，不再"静默不写然后等超时"；被丢弃的帧计入 `atelier_stats` 返回的 dropped_frames。
+2. **本地断开不证明权威终态**。客户端在读端点 EOF 或读错误时以本地 `transport_closed` 结束尚未完成的等待。它没有因此取得、代写或证明内核已提交的权威终态，也不能据此断定远端未执行。拿不到已确认的结果时保留原操作身份，通过业务域公开契约恢复或确认，不能仅凭断线自动重发。内核故障收敛见 [宪法](../architecture/CONSTITUTION.md#核心可靠性重实现的内部边界)，重启与业务幂等边界见 [消息身份](MESSAGE_IDENTITY.md)。
+3. **一切丢弃都要可观测**。`atelier_stats` 暴露九个计数与 transport_closed 布尔状态：`pending` / `results` / `orphans` / `dropped_orphan_receipts` / `local_backpressure` / `unmatched_receipts` / `malformed_frames` / `unknown_statuses` / `dropped_frames` / `transport_closed`。它们只描述客户端自身的内存与本地失败，不代表内核状态。
 
 ### 回执与本地诊断
 
 - 统一客户端在域内**没有该 handler** 时回 `target_invalid`：路由仍在，是**本域自己**对无法处理的消息给出的回执，不是内核的准入裁决。
 - 域的语言运行时捕获业务异常和无法编码的结果，使用 `atelier_fail` 返回 `{"error":"handler_exception","reason":"…"}`。显式业务失败直接返回原始失败载荷。回执身份由 Rust 客户端持有。
-- SDK 使用内核提供的消息身份和已完成的逐消息契约检查。业务对象转换或打开 C4 文件失败时，用该消息的 `execution_failed` 回执表达实际错误。信封损坏、协议版本不匹配和传输中断沿用[域 IPC 故障路径](../capabilities/transport.md#帧格式)。业务响应按原内容传递，不按编码大小改写终态。
-- 内核接受并持久化 Durable 消息的终态，再向调用方发布。SDK 的编码兜底发生在写入 IPC 之前。IPC 写入失败沿用传输故障路径，未完成消息由内核按 [C3 故障收敛规则](../architecture/CONSTITUTION.md#c3--四阶段回执与零盲发契约)处理。
-- 回执状态若既不在四阶段（`sent`/`received`/`started`）也不在终态集合内，计入 `stats().unknown_statuses` 并丢弃，绝不静默当作"非终态"永久等待；找不到归属的回执计入 `unmatched_receipts`，无法解析的帧计入 `malformed_frames`。
+- 客户端使用内核提供的消息身份和已完成的逐消息契约检查。业务对象转换或打开 C4 文件失败时，用该消息的 `execution_failed` 回执表达实际错误。信封损坏、协议版本不匹配和传输中断沿用[域 IPC 故障路径](../capabilities/transport.md#帧格式)。业务响应按原内容传递，不按编码大小改写终态。
+- 内核接受并持久化 Durable 消息的终态，再向调用方发布。客户端的编码兜底发生在写入 IPC 之前。IPC 写入失败沿用传输故障路径，未完成消息由内核按 [C3 故障收敛规则](../architecture/CONSTITUTION.md#c3--四阶段回执与零盲发契约)处理。
+- 回执状态若既不在四阶段（`sent`/`received`/`started`）也不在终态集合内，计入客户端 unknown_statuses 并丢弃，绝不静默当作"非终态"永久等待；找不到归属的回执计入 `unmatched_receipts`，无法解析的帧计入 `malformed_frames`。
 
 `local_backpressure` 表示提交前本地不可写，`transport_closed` 表示传输连接关闭。它们都是客户端状态，不能据此推断内核终态。
 
-> `local_backpressure` 现在只有一个来源：端到端已关闭（`atelier_shutdown` 或传输断开）。它表示帧**从未交给内核**，与 `completed` / `execution_failed` / `target_invalid` / `contract_invalid` 这些内核状态严格区分，调用方可以据此安全重试。
+> `local_backpressure` 带 submitted=false 表示本次未交给内核（例如客户端未连接、已关闭或已运行过）。该本地错误不是内核终态。只有明确未提交且请求仍符合业务意图时才可重新发起；不能由其他断连或超时推断未提交。
 
-`atelier_shutdown` 是协作式的：把实例标记为已关闭、结束 `run` 主循环、销毁端点流并让出事件循环。**它不会中断语言运行时里正在执行的业务函数**；进程停止与重启是内核 supervisor 的职责。SDK 没有独立的入站并发配额，也没有可配置的排空宽限期。
+`atelier_shutdown` 是协作式的：把实例标记为已关闭、结束 `run` 主循环、销毁端点流并让出事件循环。**它不会中断语言运行时里正在执行的业务函数**；进程停止与重启是内核 supervisor 的职责。客户端没有独立的入站并发配额，也没有可配置的排空宽限期。
 
 Async storage helpers send existing kernel.storage CRUD messages and return kernel
 response data. They do not implement storage, transactions, migration or paging.
@@ -275,7 +277,8 @@ for result shapes, matching and snapshot scope.
 The client submits complete domain declarations and forwards association queries
 and revision conditions to `kernel.storage`. Any authenticated domain can omit
 `group_id` to discover all groups as `{"groups":[...]}` or pass a group ID to read
-its committed metadata. The storage transaction owns write authorization, alignment
+its committed metadata. StorageAssociationQuery always uses Ephemeral infrastructure delivery,
+regardless of the caller's business delivery intent. The storage transaction owns write authorization, alignment
 and synchronized writes. See [atomic data associations](../capabilities/atomic-data-associations.md).
 
 Request context is a read-only snapshot of the current kernel envelope identity:
@@ -289,7 +292,7 @@ and connection cleanup. Runtime integration is tested with the native library.
 
 ## 内部执行和观察资源
 
-SDK **没有独立的入站并发配额**，也不会因为本地容量拒绝内核投递；在途工作量由业务域自己控制。 ABI 同步外语回调共享客户端的阻塞线程池；超过可用工作线程的调用会等待调度，并不构成内核按处理器串行执行或固定入站数量拒绝。异步延迟完成可释放工作线程。参见 [C ABI](CLIENT_ABI.md#direct-callbacks)。按 B6 避免阻塞 SDK 的传输与分发；执行型处理器异步等待契约承诺的工作完成后返回，提交型处理器在完成契约定义的提交后返回。同步阻塞或不响应取消的业务代码由进程停止隔离，SDK 不承诺能强制终止语言运行时中的任意函数。
+客户端 **没有独立的入站并发配额**，也不会因为本地容量拒绝内核投递；在途工作量由业务域自己控制。 ABI 同步外语回调共享客户端的阻塞线程池；超过可用工作线程的调用会等待调度，并不构成内核按处理器串行执行或固定入站数量拒绝。异步延迟完成可释放工作线程。参见 [C ABI](CLIENT_ABI.md#direct-callbacks)。按 B6 避免阻塞客户端的传输与分发；执行型处理器异步等待契约承诺的工作完成后返回，提交型处理器在完成契约定义的提交后返回。同步阻塞或不响应取消的业务代码由进程停止隔离，客户端不承诺能强制终止语言运行时中的任意函数。
 
 观察与实时日志经异步分发进入订阅代际的公共出口。超过内存窗口的普通观察事件进入临时 SQLite，域状态快照保留合并语义。传输关闭会释放代际积压，历史查询仅覆盖既有保留窗口。普通日志的持久接收独立于实时副本，主库写入落后可由独立 WAL 缓冲及游标恢复。详见[出口积压](../capabilities/outbox-overflow.md)。
 
@@ -297,11 +300,11 @@ SDK **没有独立的入站并发配额**，也不会因为本地容量拒绝内
 
 `atelier_bindings` exposes the kernel-assigned private endpoint for each configured public port binding. See [端口绑定](../capabilities/port-bindings.md). `probe_handler` is compatibility-only and does not execute a health probe. For how updates without an explicit spec resolve the source, see [UpdateDomain](../operations/control-plane.md).
 
-The `observation` event listener also receives DomainStatusChanged and DomainStateSnapshot (after SubscribeObserver via atelier_observer). The former is best-effort; the latter carries the latest current-state image and coalesces slow delivery. **The SDK keeps no state cache** — there is no `domain.observer` sub-object and no `domain_states` / `domainStates`; a caller that needs the latest image must retain it from the events it receives. No polling, persistent replay, or subscriber queue settings. See [域状态观察](../capabilities/domain-state-observation.md). The snapshot does not make ordinary lifecycle observations lossless.
+The `observation` event listener also receives DomainStatusChanged and DomainStateSnapshot (after SubscribeObserver via atelier_observer). The former is best-effort; the latter carries the latest current-state image and coalesces slow delivery. **The native client keeps no state cache**; a caller that needs the latest image must retain it from the events it receives. No polling, persistent replay, or subscriber queue settings. See [域状态观察](../capabilities/domain-state-observation.md). The snapshot does not make ordinary lifecycle observations lossless.
 
 ## Directed domain events
 
-`kernel.events` sends ordered, generation-bound snapshots and changes to explicitly subscribed participants. Set the SDK's domain event callback before subscribing. Subscribe and unsubscribe use standard request receipts. `DomainEvent` is a kernel-to-domain event without a reply. See [directed domain events](../capabilities/domain-events.md) for subscription semantics, payload, and lifecycle.
+`kernel.events` sends ordered, generation-bound snapshots and changes to explicitly subscribed participants. Register the domain_event callback using atelier_on before SubscribeDomainEvents. Subscribe and unsubscribe use standard request receipts. `DomainEvent` is a kernel-to-domain event without a reply. See [directed domain events](../capabilities/domain-events.md) for subscription semantics, payload, and lifecycle.
 
 ## C4 file objects (VFS)
 
@@ -329,7 +332,7 @@ The native client connects both unidirectional named endpoints on Windows and Un
 
 The kernel sets `ATELIER_MANAGED_READY=1` for managed assembly and recovery,
 rolling-update candidates, and processes with managed ports. After handler registration, the native client runs the startup hook, if supplied, then sends
-`{"frame_type":"ready"}` on the domain's IPC output. If the hook fails, the SDK
+`{"frame_type":"ready"}` on the domain's IPC output. If the hook fails, the native client
 sends a `ready` frame with an `error` string and returns the startup failure.
 
 Managed assembly requires successful contract registration and the application Ready frame before publication. The unified client sends Ready after initialization completes; applications use the C ABI rather than constructing IPC frames. A handler in a domain that is still starting is unavailable to startup hooks. Initial attach and spec-bearing StartDomain report process attachment asynchronously. A successful update waits for durable assembly.
