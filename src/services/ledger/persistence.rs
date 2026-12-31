@@ -18,7 +18,13 @@ const HISTORY_INTERVAL: Duration = Duration::from_secs(1);
 const GROUP_SIZE: usize = 64;
 
 pub(super) enum Write {
-    Admit(DeliveryRecord, String, u64, Packet),
+    Admit {
+        record: DeliveryRecord,
+        channel: String,
+        seq: u64,
+        frame: Packet,
+        staged: bool,
+    },
     Live(DeliveryRecord),
     Rejected(DeliveryRecord),
     Terminal(DeliveryRecord, Option<Payload>),
@@ -34,8 +40,15 @@ impl Write {
 
     fn apply(&self, db: &Connection, daily: bool) -> Result<(), StorageError> {
         match self {
-            Self::Admit(record, channel, seq, frame) => {
-                write_messages_tx(db, record)?;
+            Self::Admit { record, channel, seq, frame, staged } => {
+                if *staged {
+                    db.execute(
+                        "UPDATE messages SET status=?2,updated_at=?3 WHERE message_id=?1",
+                        params![record.message_id, status_str(record.status), record.updated_at],
+                    )?;
+                } else {
+                    write_messages_tx(db, record)?;
+                }
                 crate::services::outbox::insert_frame(db, channel, *seq, frame)
             }
             Self::Live(record) => write_messages_tx(db, record),

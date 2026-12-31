@@ -451,6 +451,8 @@ struct Body {
     data: Value,
     timeout_ms: Option<u64>,
     session: Option<Value>,
+    #[serde(default)]
+    delivery: crate::MessageDelivery,
 }
 fn empty() -> Value {
     json!({})
@@ -479,6 +481,7 @@ impl Request {
     async fn submit(self, s: Scope, b: Arc<Bridge>) -> Result<Value> {
         let mut options = RequestOptions::from(self.body.timeout_ms.map(Duration::from_millis));
         options.session = self.body.session;
+        options.delivery = self.body.delivery;
         if let Some(cb) = self.chunk {
             options = options.try_on_chunk(move |data| {
                 let context = s.clone();
@@ -693,9 +696,12 @@ pub extern "C" fn atelier_describe(scope: u64) -> *mut c_char {
                 "interaction_mode":{"enum":["ordinary","session"],"default":"ordinary"},
                 "result_mode":{"enum":["single","stream"],"default":"single","stream_requires":["chunk_schema","example.chunk"]}
             }},
-            "request":{"required":["scope","target","message_type"],"body":"facility input plus optional session",
+            "request":{"required":["scope","target","message_type"],"body":"facility input plus optional session and delivery",
                 "session":{"ordinary":"omit session","open":{"operation":"open"},"call":{"operation":"call","session_id":"string"},"close":{"operation":"close","session_id":"string"},"requires":"both participants subscribe to domain events; close with SessionClose"},
-                "delivery":{"single":"NULL chunk","stream":"provide chunk callback"},"async":"atelier_begin takes done callback, returns id for atelier_cancel"}
+                "delivery":crate::MessageDelivery::describe(),
+                "result_mode":{"single":"NULL chunk","stream":"provide chunk callback"},"async":"atelier_begin takes done callback, returns id for atelier_cancel"},
+            "fanout":{"body":"facility input plus optional delivery",
+                "delivery":crate::MessageDelivery::describe()}
         }))
     })
 }
@@ -714,12 +720,13 @@ pub unsafe extern "C" fn atelier_fanout(
         let timeout = body.timeout_ms.map(Duration::from_millis);
         let ids = b
             .domain
-            .send_many(
+            .send_many_with_delivery(
                 &names,
                 &text(message_type)?,
                 body.params,
                 body.data,
                 timeout,
+                body.delivery,
             )
             .await?;
         Ok(Value::Array(

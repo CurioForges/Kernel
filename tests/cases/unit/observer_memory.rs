@@ -163,7 +163,7 @@ fn read_only_runtime_and_observer_queries_are_transient_without_changing_busines
     );
     assert_eq!(
         DeliveryPolicy::resolve("billing.charge", "Volatile"),
-        DeliveryPolicy::Volatile
+        DeliveryPolicy::Durable
     );
     let kernel = AtelierKernel::new_in_memory().unwrap();
     let client = kernel.attach_domain("query_probe");

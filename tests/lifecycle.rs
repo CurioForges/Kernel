@@ -23,6 +23,8 @@ mod process_tree;
 mod control_detach;
 #[path = "cases/lifecycle/registration.rs"]
 mod registration;
+#[path = "cases/lifecycle/message_waiting.rs"]
+mod message_waiting;
 #[cfg(windows)]
 #[path = "cases/lifecycle/shutdown.rs"]
 mod shutdown;

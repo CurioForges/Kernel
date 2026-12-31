@@ -50,7 +50,9 @@ See [two runnable Python domains](../examples/README.md) and the five standalone
 
 ## Requests and delivery
 
-`atelier_request(scope, target, message_type, body, chunk)` returns a completed receipt. Pass NULL for an empty body. The body groups `params` and `data` (each defaults to an empty object), optional `timeout_ms` and optional `session`. For a batch use `atelier_fanout` with a JSON array of targets. It sends once and returns ordered per-target outcomes. Result correlation and retention belong to the client. Receipt IDs remain available for logs and identity.
+`atelier_request(scope, target, message_type, body, chunk)` returns a completed receipt. Pass NULL for an empty body. The body groups `params` and `data` (each defaults to an empty object), optional `timeout_ms`, optional `session`, and optional `delivery`. For a batch use `atelier_fanout` with a JSON array of targets. It sends once and returns ordered per-target outcomes. Result correlation and retention belong to the client. Receipt IDs remain available for logs and identity.
+
+`atelier_request`, `atelier_begin` and `atelier_fanout` accept `"delivery":"durable"` (the default) or `"delivery":"volatile"` in the existing JSON body. The generated bindings use that same body. Both intents preserve deduplication. A durable submission to an assembled offline domain waits for target readiness. See [business message delivery](SDK_CONTRACT.md#business-message-delivery).
 
 The two axes are independent. Register them per message. The kernel binds the declared combination at delivery.
 
@@ -67,7 +69,7 @@ For streams declare `chunk_schema` and `example.chunk`. Producers call `atelier_
 
 ## Live capability discovery
 
-Call `atelier_describe(scope)` from startup or a running handler. Its `ok` object contains ABI version, C declarations, callback and ownership rules, mode defaults, request layout, errors and `facilities`. Each entry carries its exported `method` and the live full `contract` from `QueryHandlers` scoped to built-ins. No offline copy of those schemas is used. For offline kernel inspection use `atelier-kernel handlers --builtin --view full --json`.
+Call `atelier_describe(scope)` from startup or a running handler. Its `ok` object contains ABI version, C declarations, callback and ownership rules, mode defaults, request layout, errors and `facilities`. The delivery enum and default appear under `request.delivery` and `fanout.delivery`, as well as on the three exports in the bundled ABI metadata. Each facility entry carries its exported `method` and the live full `contract` from `QueryHandlers` scoped to built-ins. No offline copy of those schemas is used. For offline kernel inspection use `atelier-kernel handlers --builtin --view full --json`.
 
 Each exported facility takes `(scope, operation, input)`. Use the selected `domain_message` entry's `message_type`, or a caller-defined name where allowed. Pass NULL or JSON containing `params`, `data` and optional `timeout_ms`. Use the entry's parameter and data schemas and example. Successful `ok` is the completed data matching `result_schema`. For `kernel_to_domain_event` entries register the corresponding listener before the subscription. Native frames such as structured log writes have their own transport semantics.
 

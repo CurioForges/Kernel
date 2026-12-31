@@ -72,7 +72,6 @@ pub use crate::supervisor::config::{
 
 pub(crate) struct DomainState {
     spec: DomainProcessSpec,
-    assembled: bool,
     assembly_blocked: bool,
     assembly_operation: Option<uuid::Uuid>,
     process: Option<ManagedProcess>,
@@ -211,7 +210,6 @@ impl DomainSupervisorInner {
                     operation: Mutex::new(None),
                     state: Mutex::new(DomainState {
                         spec: spec.clone(),
-                        assembled: false,
                         assembly_blocked: false,
                         assembly_operation: None,
                         process: None,
@@ -601,7 +599,7 @@ impl DomainSupervisorInner {
             let mut state = control.state.lock();
             let mut unused = Vec::new();
             if state.process.is_none() {
-                let keep = state.assembled.then(|| state.spec.ports.clone()).unwrap_or_default();
+                let keep = self.router.is_assembled(id).then(|| state.spec.ports.clone()).unwrap_or_default();
                 state.forwarders.retain(|_, (binding, forwarder)| {
                     if keep.contains(binding) {
                         true
@@ -781,7 +779,7 @@ impl DomainSupervisorInner {
                     state.restart_count = 0;
                 }
                 if !state.stopped && state.spec.auto_restart
-                    && (self.assembly.is_none() || state.assembled)
+                    && (self.assembly.is_none() || self.router.is_assembled(&id))
                 {
                     // Public counter includes the final denied restart attempt, as before.
                     state.restart_count = state.restart_count.saturating_add(1);
@@ -941,7 +939,7 @@ impl DomainSupervisor {
         if state.assembly_blocked {
             return Err(SupervisorError::AssemblyOutcomeUnknown { sqlite_code: None });
         }
-        if needs_spec && self.inner.assembly.is_some() && !state.assembled {
+        if needs_spec && self.inner.assembly.is_some() && !self.inner.router.is_assembled(domain) {
             return Err(SupervisorError::UnknownDomainSpec(domain.into()));
         }
         Ok(())
@@ -959,7 +957,7 @@ impl DomainSupervisor {
                 return None;
             }
             let control = self.inner.ensure_control(&spec);
-            control.state.lock().assembled = true;
+            self.inner.router.restore_assembled_domain(&spec.domain_id);
             Some((spec, control))
         }).collect();
         for (spec, control) in domains {
@@ -1266,7 +1264,7 @@ impl DomainSupervisor {
         }
         control.state.lock().forwarders.clear();
         drop(forwarders);
-        let assembled = control.state.lock().assembled;
+        let assembled = self.inner.router.is_assembled(id);
         if let Some(assembly) = self.inner.assembly.as_ref().filter(|_| assembled) {
             if let Err(error) = assembly.change(id, None, || Ok(())) {
                 diagnostics.record_error(error.assembly_code().unwrap(), &error, true);
@@ -1563,7 +1561,7 @@ impl DomainSupervisor {
                 let (declaration, observation, invalidated) = self
                     .inner
                     .router
-                    .publish_managed_candidate_locked(id, generation, || !rejected && prepared.publish())
+                    .publish_managed_candidate_locked(id, generation, save_spec, || !rejected && prepared.publish())
                     .ok_or_else(|| {
                         if save_spec {
                             SupervisorError::AssemblyCommittedNotPublished
@@ -1574,7 +1572,6 @@ impl DomainSupervisor {
                 let published_at = Instant::now();
                 candidate.as_mut().unwrap().ingress_active = true;
                 state.spec = spec;
-                state.assembled |= save_spec;
                 state.stopped = false;
                 state.restart_count = 0;
                 state.last_spawn = Some(Instant::now());
@@ -1603,6 +1600,7 @@ impl DomainSupervisor {
             }
         };
         self.inner.router.finish_cutover_sessions(invalidated);
+        self.inner.router.deliver_waiting_for_target(id);
         let old_pid = previous.as_ref().map(|process| process.pid);
         if let Some(mut old) = previous {
             let old_instance = old.instance_id;

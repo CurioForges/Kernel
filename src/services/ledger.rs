@@ -84,6 +84,7 @@ fn policy_str(p: DeliveryPolicy) -> &'static str {
 
 fn status_str(s: ContractStatus) -> &'static str {
     match s {
+        ContractStatus::AwaitingTarget => "awaiting_target",
         ContractStatus::Sent => "sent",
         ContractStatus::Received => "received",
         ContractStatus::Started => "started",
@@ -844,7 +845,13 @@ impl KernelLedger {
         // 同 `record_delivery`：新建态只可能是新 id，因此用 O(1) 的 active 守卫，
         // 不扫描审计历史（这条路径上 kernel.registry/kernel.storage/kernel.logger
         // 等内核内部目标每个消息都会走到，扫历史会直接拖垮日志与存储吞吐）。
-        if let Some(existing) = self.state.lock().nucleus.get(id).cloned() {
+        let existing = self.state.lock().nucleus.get(id).cloned();
+        if let Some(existing) = existing {
+            if existing.status == ContractStatus::AwaitingTarget && status.is_terminal() {
+                let old = message_metadata(&existing);
+                let record = self.commit_advance(id, &old, status, data, &mut None);
+                return (record, true);
+            }
             return (record_from_message(&existing), false);
         }
         let now = now_millis();
@@ -914,7 +921,7 @@ impl KernelLedger {
         frame: &crate::core::packet::Packet,
     ) -> (DeliveryRecord, bool) {
         let now = now_millis();
-        let r = DeliveryRecord {
+        let mut r = DeliveryRecord {
             logical_id: msg.logical_id.clone(),
             message_id: msg.message_id.clone(),
             seq,
@@ -926,6 +933,16 @@ impl KernelLedger {
             data: None,
             created_at: now,
             updated_at: now,
+        };
+        let existing = self.state.lock().nucleus.get(&msg.message_id).map(message_metadata);
+        let staged = if let Some(existing) = existing {
+            if existing.status != ContractStatus::AwaitingTarget {
+                return (existing, false);
+            }
+            r.created_at = existing.created_at;
+            true
+        } else {
+            false
         };
         let streaming = contract.chunk.is_some();
         {
@@ -942,11 +959,16 @@ impl KernelLedger {
             binding.contract = Some(contract);
             binding.logical_id = msg.logical_id.clone();
         }
-        // 每个 message_id 只会被 accept 一次：id 由提交分配当场生成、fanout 目标已去重、
-        // outbox 重放走自己的表不经过 accept。所以这里只需要 O(1) 的 active 守卫，
-        // 不再扫描审计历史——真正的重复写入由 messages 主键冲突显式失败。
-        if let Some(existing) = self.state.lock().nucleus.get(&msg.message_id).cloned() {
-            return (record_from_message(&existing), false);
+        if staged {
+            let result = self.persistence.commit(Write::Admit {
+                record: r.clone(), channel: channel.to_owned(), seq: channel_seq,
+                frame: frame.clone(), staged: true,
+            });
+            if let Err(e) = result {
+                return (self.mark_unpersisted_failure(&r, e), false);
+            }
+            self.state.lock().nucleus.advance_message(&msg.message_id, ContractStatus::Sent, None);
+            return (r, true);
         }
         self.state.lock().nucleus.put(
             msg.message_id.clone(),
@@ -963,14 +985,25 @@ impl KernelLedger {
             #[cfg(test)]
             let _persist = crate::payload_tests::sample("admit");
             // 持久化成功先于投递（C3）：账本行与完整信封同一事务落盘。
-            let result = self.persistence.commit(Write::Admit(
-                r.clone(), channel.to_owned(), channel_seq, frame.clone(),
-            ));
+            let result = self.persistence.commit(Write::Admit {
+                record: r.clone(), channel: channel.to_owned(), seq: channel_seq,
+                frame: frame.clone(), staged: false,
+            });
             if let Err(e) = result {
                 return (self.mark_unpersisted_failure(&r, e), false);
             }
         }
         (r, true)
+    }
+
+    pub(crate) fn fail_waiting_locked(
+        &self, id: &str, status: ContractStatus, details: Value,
+    ) -> Option<DeliveryRecord> {
+        let old = self.state.lock().nucleus.get(id).map(message_metadata)?;
+        if old.status != ContractStatus::AwaitingTarget {
+            return None;
+        }
+        Some(self.commit_advance(id, &old, status, Some(details), &mut None))
     }
 
     pub fn advance_status(
@@ -1156,6 +1189,7 @@ impl KernelLedger {
 
     pub fn receipts_for_message(&self, id: &str) -> Vec<MessageReceipt> {
         self.record_for_message(id)
+            .filter(|record| record.status != ContractStatus::AwaitingTarget)
             .map(|r| vec![r.to_receipt()])
             .unwrap_or_default()
     }
@@ -1171,6 +1205,9 @@ impl KernelLedger {
         if let Some((record, raw)) = live.map(|m| (message_metadata(&m), m.data))
             .or_else(|| self.read_audit_payload(id))
         {
+            if record.status == ContractStatus::AwaitingTarget {
+                return None;
+            }
             return Some(vec![(record.to_receipt(), raw)]);
         }
         if self.state.lock().nucleus.pending_child(logical_id, id) {
@@ -1186,7 +1223,8 @@ impl KernelLedger {
         {
             let state = self.state.lock();
             for m in state.nucleus.active_snapshot() {
-                if m.logical_id == logical && seen.insert(m.message_id.clone()) {
+                if m.logical_id == logical && m.status != ContractStatus::AwaitingTarget
+                    && seen.insert(m.message_id.clone()) {
                     out.push(record_from_message(&m).to_receipt());
                 }
             }
@@ -1196,7 +1234,7 @@ impl KernelLedger {
             for table in ["messages", "audit"].into_iter().filter(|&table| table == "messages" || self.history.is_none()) {
                 let mut stmt = db
                     .prepare(&format!(
-                        "SELECT message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at,{} FROM {table} WHERE logical_id=?1",
+                        "SELECT message_id,logical_id,seq,source_domain,target,message_type,policy,status,data,created_at,{} FROM {table} WHERE logical_id=?1 AND status!='awaiting_target'",
                         if table == "messages" { "updated_at" } else { "created_at" }
                     ))
                     .ok();
@@ -1290,7 +1328,7 @@ impl KernelLedger {
             let Some(old) = self.state.lock().nucleus.get(&id).map(message_metadata) else {
                 continue;
             };
-            if old.status.is_terminal() {
+            if old.status.is_terminal() || old.status == ContractStatus::AwaitingTarget {
                 continue;
             }
             if !self.delivery_owned_by(&old, domain) {
@@ -1460,7 +1498,7 @@ fn live_row_violation(db: &Connection) -> Result<Option<String>, StorageError> {
     Ok(db
         .query_row(
             "SELECT message_id FROM messages WHERE (data IS NOT NULL AND NOT json_valid(data)) \
-             OR status NOT IN ('sent','received','started','completed','target_invalid','contract_invalid','response_contract_invalid','execution_failed') LIMIT 1",
+             OR status NOT IN ('awaiting_target','sent','received','started','completed','target_invalid','contract_invalid','response_contract_invalid','execution_failed') LIMIT 1",
             [],
             |r| r.get(0),
         )

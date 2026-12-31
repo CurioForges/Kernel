@@ -190,6 +190,37 @@ For CLI usage and JSON migration see [Control Pipe handler discovery](../operati
 
 The host owns the `kernel` domain lifecycle. Domain management requests targeting `kernel` are rejected. Ordinary calls to its published handlers use the caller's normal causal context.
 
+## Business message delivery
+
+Business callers can choose durable delivery or temporary delivery. Omit `delivery`
+for the default `durable`, or set it to `volatile` for temporary delivery.
+`message_type` selects the handler contract. Both choices use the same [submission
+identity and deduplication](MESSAGE_IDENTITY.md). Volatile requests and results stay
+out of the persistent message ledger. Kernel facilities choose their own policy.
+
+| Target domain | Durable | Volatile |
+| --- | --- | --- |
+| Online | Normal routing and contract validation | Normal routing and contract validation |
+| Assembled and offline | Wait on the source generation until the target publishes its ready route | Immediate `TargetInvalid` |
+| Unassembled | Immediate `TargetInvalid` | Immediate `TargetInvalid` |
+
+An online target with a missing handler returns `TargetInvalid`. A contract
+mismatch returns `ContractInvalid`. While a message waits for a target, callers
+receive their first receipt when the target accepts it (`Sent`) or when the
+kernel settles it with a terminal failure. The original IDs, payload, and causal
+context carry through to dispatch. Local wait deadlines continue to apply.
+
+Source retirement or disconnect settles that generation's waiting messages with
+`ExecutionFailed`. Target removal settles waiting messages for that target with
+`TargetInvalid`. Each new source generation starts with an empty waiting
+container. Already delivered work follows the established drain rules. A kernel
+restart settles old durable work through ledger recovery without replay.
+
+In Rust, use `RequestOptions.delivery` or `send_with_delivery` /
+`send_many_with_delivery` with `MessageDelivery::Volatile`. The [unified ABI and
+generated bindings](CLIENT_ABI.md#requests-and-delivery) accept the same intent
+in the existing JSON body.
+
 ## Event Stream Delivery Contract
 
 The SDK identifies each system push by the delivery frame's `target` and `message_type` together. Business handlers may declare these same message types and receive them through the normal four-stage lifecycle.

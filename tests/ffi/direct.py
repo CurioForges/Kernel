@@ -119,12 +119,19 @@ def check(scope, data):
         def consume(_, value):
             chunks.append(json.loads(value))
 
-        def request(kind, session=None, chunk=None):
-            body = encode({"session":session}) if session else None
+        def request(kind, session=None, chunk=None, delivery=None):
+            options = {}
+            if session:
+                options["session"] = session
+            if delivery:
+                options["delivery"] = delivery
+            body = encode(options) if options else None
             return take(lib.atelier_request(scope, target, kind, body, chunk))
 
         description = request(b"Catalog")["data"]
         assert description["abi"] == {"major":2, "minor":0}
+        delivery = {"enum": ["durable", "volatile"], "default": "durable"}
+        assert description["request"]["delivery"] == description["fanout"]["delivery"] == delivery
         modes = description["handler"]["messages"]
         assert modes["result_mode"]["default"] == "single"
         assert modes["interaction_mode"]["default"] == "ordinary"
@@ -141,6 +148,8 @@ def check(scope, data):
             lib.atelier_registry(scope,b"QueryHandlers",b'{"params":{"scope":"builtin"}}'))["handlers"]
         take(lib.atelier_log(scope, b"info", b"check", None))
         plain = request(b"Plain")
+        assert plain["policy"] == "durable"
+        assert request(b"Plain", delivery="volatile")["policy"] == "volatile"
         child = plain["data"]
         assert child["data"]["echo_from"] == "order.echo", child
         deadline = time.monotonic() + 5

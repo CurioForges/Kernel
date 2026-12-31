@@ -855,8 +855,10 @@ mod tests {
             message_type: kind.into(),
             delivery: if kind == "LogEvent" {
                 DeliveryPolicy::Ephemeral
+            } else if kind == "Volatile" {
+                DeliveryPolicy::Volatile
             } else {
-                DeliveryPolicy::from_message_type(kind)
+                DeliveryPolicy::Durable
             },
             params: json!({"index":i}),
             timestamp: 0,

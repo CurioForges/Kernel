@@ -1,5 +1,5 @@
 use atelier_kernel::{
-    AtelierKernel, ContractStatus, DeliveryPolicy, DomainToKernelFrame, KERNEL_STORAGE_TARGET,
+    AtelierKernel, ContractStatus, MessageDelivery, DomainToKernelFrame, KERNEL_STORAGE_TARGET,
     KernelToDomainFrame, MSG_STORAGE_INSERT, OutboundMessage,
 };
 use rusqlite::{Connection, params};
@@ -140,7 +140,7 @@ fn kernel_daily_storage_roundtrip(path: &Path) {
                     seq: domain.next_seq(),
                     targets: vec![KERNEL_STORAGE_TARGET.into()],
                     message_type: MSG_STORAGE_INSERT.into(),
-                    delivery: Some(DeliveryPolicy::Durable),
+                    delivery: Some(MessageDelivery::Durable),
                     params,
                     data,
                 }),

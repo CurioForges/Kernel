@@ -7,8 +7,8 @@
 //!   I3 有界性：非持久终态不留常驻状态，提交去重索引有界。
 
 use atelier_kernel::{
-    AtelierKernel, ContractStatus as S, DeliveryPolicy, DomainToKernelFrame, KernelToDomainFrame as F,
-    MSG_DELIVERY_VOLATILE, OutboundMessage,
+    AtelierKernel, ContractStatus as S, MessageDelivery, DomainToKernelFrame, KernelToDomainFrame as F,
+    OutboundMessage,
 };
 use serde_json::json;
 use std::time::Duration;
@@ -98,7 +98,7 @@ fn sdk_declared_policy_overrides_string_inference() {
     let worker = k.attach_domain("decl_worker");
     crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Run"])]));
 
-    // message_type "Run" 会被字符串推断为 Durable；SDK 声明 Volatile 必须覆盖它。
+    // "Run" selects the handler contract. Delivery is explicit.
     let outbound = OutboundMessage {
         context: serde_json::Value::Null,
         session: None,
@@ -106,7 +106,7 @@ fn sdk_declared_policy_overrides_string_inference() {
         seq: 1,
         targets: vec!["decl_worker.run".into()],
         message_type: "Run".into(),
-        delivery: Some(DeliveryPolicy::Volatile),
+        delivery: Some(MessageDelivery::Volatile),
         params: json!({}),
         data: json!({}),
     };
@@ -146,13 +146,14 @@ fn i3_nondurable_terminal_leaves_no_resident_state() {
     crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile"])]));
 
     for seq in 1..=100u64 {
-        let id = sender.send_one_with_seq(
+        let id = sender.send_with_seq_and_delivery(
             seq,
             vec!["i3_worker.run".into()],
-            MSG_DELIVERY_VOLATILE,
+            "Volatile",
             json!({}),
             json!({}),
-        );
+            MessageDelivery::Volatile,
+        ).remove(0);
         let F::Deliver(m) = worker.recv_frame_timeout(Duration::from_secs(5)).unwrap() else {
             panic!("expected delivery")
         };
@@ -189,13 +190,14 @@ fn i1_live_and_historical_rows_never_coexist_on_disk() {
         let sender = k.attach_domain("i1_disk_sender");
         let worker = k.attach_domain("i1_disk_worker");
         crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile", "Run"])]));
-        id = sender.send_one_with_seq(
+        id = sender.send_with_seq_and_delivery(
             1,
             vec!["i1_disk_worker.run".into()],
-            MSG_DELIVERY_VOLATILE,
+            "Volatile",
             json!({}),
             json!({}),
-        );
+            MessageDelivery::Volatile,
+        ).remove(0);
         let F::Deliver(m) = worker.recv_frame_timeout(Duration::from_secs(5)).unwrap() else {
             panic!("expected delivery")
         };
