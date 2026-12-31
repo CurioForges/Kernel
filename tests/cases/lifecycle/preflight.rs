@@ -35,7 +35,17 @@ impl Root {
     }
 
     fn cleanup_rejected_probe_dirs(&self, stderr: &str) {
-        let remaining = self.probe_dirs();
+        // A rejected object root can intentionally be an ordinary file, not
+        // a directory. Inspect only directories in this rejected fixture.
+        let object_root = self.0.join("files");
+        let mut roots: Vec<&Path> = vec![&self.0];
+        match fs::metadata(&object_root) {
+            Ok(metadata) if metadata.is_dir() => roots.push(&object_root),
+            Ok(_) => {},
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            Err(error) => panic!("inspect rejected object root: {error}"),
+        }
+        let remaining = crate::preflight_fixture::pending_probe_dirs(&roots);
         if !remaining.is_empty() {
             assert!(report(stderr).iter().any(|entry| {
                 entry["check_id"] == "E20" && entry["status"] == "unverified"
@@ -45,7 +55,7 @@ impl Root {
             // scratch remains; never delete anything from a running probe.
             for path in remaining { fs::remove_dir_all(path).unwrap(); }
         }
-        self.assert_no_probe_dirs();
+        assert!(crate::preflight_fixture::pending_probe_dirs(&roots).is_empty());
     }
 
     // Ready is not an E20 cleanup receipt when a documented deadline expires.
