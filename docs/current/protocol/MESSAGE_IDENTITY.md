@@ -14,7 +14,7 @@ The submission needs at least one target. Fan-out and active identities have no
 separate count admission limit. Each child has its own envelope with the complete
 deduplicated target list. All children reference one immutable encoded request
 payload in memory. Each delivery still transfers the payload bytes, and each
-durable delivery persists them with its own identity.
+durable delivery persists them with its own identity when normally dispatched. An assembled offline durable target retains the original identity, causal context and a live ledger record until readiness. The passive pool is owned by source domain and generation and keyed by target logical domain. Source retirement/disconnection or target deassembly terminates undelivered messages; restart does not replay the pool.
 
 For a positive `seq`, the ledger first looks up the active submission and its
 generation history. Active identity includes the entire ordered child list from

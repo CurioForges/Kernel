@@ -201,7 +201,7 @@ The SDK identifies each system push by the delivery frame's `target` and `messag
 | `kernel.notify` | `NotifyEvent` |
 | `kernel.observer` | `ObservationEvent` (the client also recognizes `KernelStats` here) |
 
-System pushes use `DeliveryPolicy::Ephemeral`.
+System pushes use `DeliveryPolicy::Ephemeral`, an internal policy. Business requests select delivery durable (default) or volatile; message_type describes the operation, not its policy.
 - Zero receipt frames: Domains never report receipt acknowledgements (`received`, `started`, `completed`) for system push events.
 - Explicit subscription: entries in `events` only register **local** listeners; they do not subscribe. A domain receives events only after it calls `subscribe_logs` / `subscribe_telemetry` / `subscribe_notify` / `subscribe_observer`, and should call the matching `unsubscribe_*` when done. There is no automatic subscription at `run` startup.
 - Automatic teardown: When a subscriber domain terminates or faults, the kernel automatically unregisters its subscriptions to prevent stale subscriptions or memory leaks.

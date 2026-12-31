@@ -823,7 +823,11 @@ impl KernelLedger {
     ) -> (DeliveryRecord, bool) {
         let gate = self.message_gate(id);
         let _mutation = gate.lock();
-        let policy = DeliveryPolicy::resolve(target, kind);
+        let policy = if parse_target_address(target).is_some_and(|(domain, _)| domain == crate::core::protocol::KERNEL_DOMAIN_ID) {
+            DeliveryPolicy::resolve(target, kind)
+        } else {
+            DeliveryPolicy::from_message_type(kind)
+        };
         self.record_initial_target_state_locked(
             id, logical_id, seq, source, target, kind, policy, status, data,
         )
@@ -912,6 +916,7 @@ impl KernelLedger {
         contract: Arc<crate::handler_contracts::MessageContract>,
         target_instance: u64,
         frame: &crate::core::packet::Packet,
+        parked: bool,
     ) -> (DeliveryRecord, bool) {
         let now = now_millis();
         let r = DeliveryRecord {
@@ -927,6 +932,12 @@ impl KernelLedger {
             created_at: now,
             updated_at: now,
         };
+        let r = if parked {
+            let existing = self.state.lock().nucleus.get(&msg.message_id).map(message_metadata)
+                .expect("parked delivery has a live ledger record");
+            debug_assert_eq!(existing.status, ContractStatus::Sent);
+            existing
+        } else { r };
         let streaming = contract.chunk.is_some();
         {
             let mut b = self.bindings.lock();
@@ -945,6 +956,7 @@ impl KernelLedger {
         // 每个 message_id 只会被 accept 一次：id 由提交分配当场生成、fanout 目标已去重、
         // outbox 重放走自己的表不经过 accept。所以这里只需要 O(1) 的 active 守卫，
         // 不再扫描审计历史——真正的重复写入由 messages 主键冲突显式失败。
+        if !parked {
         if let Some(existing) = self.state.lock().nucleus.get(&msg.message_id).cloned() {
             return (record_from_message(&existing), false);
         }
@@ -959,12 +971,13 @@ impl KernelLedger {
             ContractStatus::Sent,
             None,
         );
+        }
         if msg.delivery == DeliveryPolicy::Durable {
             #[cfg(test)]
             let _persist = crate::payload_tests::sample("admit");
             // 持久化成功先于投递（C3）：账本行与完整信封同一事务落盘。
             let result = self.persistence.commit(Write::Admit(
-                r.clone(), channel.to_owned(), channel_seq, frame.clone(),
+                r.clone(), channel.to_owned(), channel_seq, frame.clone(), parked,
             ));
             if let Err(e) = result {
                 return (self.mark_unpersisted_failure(&r, e), false);

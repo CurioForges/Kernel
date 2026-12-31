@@ -8,7 +8,7 @@
 
 use atelier_kernel::{
     AtelierKernel, ContractStatus as S, DeliveryPolicy, DomainToKernelFrame, KernelToDomainFrame as F,
-    MSG_DELIVERY_VOLATILE, OutboundMessage,
+    OutboundMessage,
 };
 use serde_json::json;
 use std::time::Duration;
@@ -146,13 +146,12 @@ fn i3_nondurable_terminal_leaves_no_resident_state() {
     crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile"])]));
 
     for seq in 1..=100u64 {
-        let id = sender.send_one_with_seq(
+        let id = sender.send_with_seq_and_policy(
             seq,
             vec!["i3_worker.run".into()],
-            MSG_DELIVERY_VOLATILE,
+            "Volatile",
             json!({}),
-            json!({}),
-        );
+            json!({}), atelier_client::MessagePolicy::Volatile).remove(0);
         let F::Deliver(m) = worker.recv_frame_timeout(Duration::from_secs(5)).unwrap() else {
             panic!("expected delivery")
         };
@@ -189,13 +188,12 @@ fn i1_live_and_historical_rows_never_coexist_on_disk() {
         let sender = k.attach_domain("i1_disk_sender");
         let worker = k.attach_domain("i1_disk_worker");
         crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile", "Run"])]));
-        id = sender.send_one_with_seq(
+        id = sender.send_with_seq_and_policy(
             1,
             vec!["i1_disk_worker.run".into()],
-            MSG_DELIVERY_VOLATILE,
+            "Volatile",
             json!({}),
-            json!({}),
-        );
+            json!({}), atelier_client::MessagePolicy::Volatile).remove(0);
         let F::Deliver(m) = worker.recv_frame_timeout(Duration::from_secs(5)).unwrap() else {
             panic!("expected delivery")
         };

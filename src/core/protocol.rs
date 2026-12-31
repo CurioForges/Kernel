@@ -228,9 +228,6 @@ pub const MSG_STORAGE_OBJECT_DELETE: &str = "StorageObjectDelete";
 pub const MSG_STORAGE_OBJECT_LIST: &str = "StorageObjectList";
 
 /// Built-in domain message delivery persistence / QoS types.
-pub const MSG_DELIVERY_DURABLE: &str = "Durable";
-pub const MSG_DELIVERY_VOLATILE: &str = "Volatile";
-pub const MSG_DELIVERY_EPHEMERAL: &str = "Ephemeral";
 
 /// Metadata descriptor for a registered domain handler (`<domain>.<handler>`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,7 +246,7 @@ pub struct HandlerDescriptor {
     pub status: DomainStatus,
 }
 
-/// Delivery persistence policy resolved from `message_type` for domain messages.
+/// Internal ledger persistence policy. Business routing selects only durable or volatile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum DeliveryPolicy {
@@ -294,15 +291,14 @@ impl DeliveryPolicy {
         if target == KERNEL_TELEMETRY_TARGET {
             return Self::Ephemeral;
         }
-        Self::from_message_type(message_type)
+        Self::Durable
     }
 
-    /// Maps a `message_type` string to its `DeliveryPolicy`.
-    /// Defaults custom business message types to `Durable` for backwards compatibility.
-    pub fn from_message_type(message_type: &str) -> Self {
-        if message_type.eq_ignore_ascii_case(MSG_DELIVERY_VOLATILE) {
+    /// Mapping used by direct internal ledger and outbox fixtures, not business routing.
+    pub(crate) fn from_message_type(message_type: &str) -> Self {
+        if message_type.eq_ignore_ascii_case("Volatile") {
             Self::Volatile
-        } else if message_type.eq_ignore_ascii_case(MSG_DELIVERY_EPHEMERAL) {
+        } else if message_type.eq_ignore_ascii_case("Ephemeral") {
             Self::Ephemeral
         } else {
             Self::Durable
@@ -329,7 +325,7 @@ pub enum DomainStatus {
 #[serde(rename_all = "snake_case")]
 pub enum ContractStatus {
     // --- Standard 4-Stage Lifecycle Receipts ---
-    /// Stage 1: The target outbox accepted the message (or the kernel accepted it for direct handling).
+    /// Stage 1: The kernel accepted the message, including a durable message parked for an offline assembled domain.
     /// This does not require a physical pipe write. See Constitution C3.
     Sent,
     /// Stage 2: The target reports receipt.
@@ -511,7 +507,7 @@ pub struct OutboundMessage {
     pub targets: Vec<String>,
     /// Message type (business message type or kernel storage CRUD type).
     pub message_type: String,
-    /// Delivery policy declared by the SDK (business domains do not set this).
+    /// Business delivery intent: omitted means durable; volatile is explicit. Ephemeral is internal.
     #[serde(default)]
     pub delivery: Option<DeliveryPolicy>,
     /// Upper-layer contract parameter list (JSON Object).

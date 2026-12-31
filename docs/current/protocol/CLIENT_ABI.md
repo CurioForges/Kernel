@@ -50,7 +50,9 @@ See [two runnable Python domains](../examples/README.md) and the five standalone
 
 ## Requests and delivery
 
-`atelier_request(scope, target, message_type, body, chunk)` returns a completed receipt. Pass NULL for an empty body. The body groups `params` and `data` (each defaults to an empty object), optional `timeout_ms` and optional `session`. For a batch use `atelier_fanout` with a JSON array of targets. It sends once and returns ordered per-target outcomes. Result correlation and retention belong to the client. Receipt IDs remain available for logs and identity.
+`atelier_request(scope, target, message_type, body, chunk)` returns a completed receipt. Pass NULL for an empty body. The body groups `params` and `data` (each defaults to an empty object), optional `timeout_ms`, optional `session` and optional `delivery`. For a batch use `atelier_fanout` with a JSON array of targets. It sends once and returns ordered per-target outcomes. Result correlation and retention belong to the client. Receipt IDs remain available for logs and identity.
+
+For business requests, the JSON body or fanout input field `delivery` is `"durable"` by default or explicitly `"volatile"`; `"ephemeral"` is not a business option. All generated bindings use the same option. The message type and invocation modes remain independent. Built-in facilities select their own internal policies. Durable requests to assembled offline domains wait in a passive routing pool until readiness; volatile requests fail immediately. Neither policy parks messages for unassembled targets. Source retirement/disconnection and target deassembly fail undelivered requests. Restart settles old in-flight durable requests without replay.
 
 The two axes are independent. Register them per message. The kernel binds the declared combination at delivery.
 

@@ -451,6 +451,8 @@ struct Body {
     data: Value,
     timeout_ms: Option<u64>,
     session: Option<Value>,
+    #[serde(default)]
+    delivery: crate::MessagePolicy,
 }
 fn empty() -> Value {
     json!({})
@@ -479,6 +481,7 @@ impl Request {
     async fn submit(self, s: Scope, b: Arc<Bridge>) -> Result<Value> {
         let mut options = RequestOptions::from(self.body.timeout_ms.map(Duration::from_millis));
         options.session = self.body.session;
+        options.policy = self.body.delivery;
         if let Some(cb) = self.chunk {
             options = options.try_on_chunk(move |data| {
                 let context = s.clone();
@@ -693,7 +696,7 @@ pub extern "C" fn atelier_describe(scope: u64) -> *mut c_char {
                 "interaction_mode":{"enum":["ordinary","session"],"default":"ordinary"},
                 "result_mode":{"enum":["single","stream"],"default":"single","stream_requires":["chunk_schema","example.chunk"]}
             }},
-            "request":{"required":["scope","target","message_type"],"body":"facility input plus optional session",
+            "request":{"required":["scope","target","message_type"],"body":"facility input plus optional session and delivery", "message_policy":{"field":"delivery","enum":["durable","volatile"],"default":"durable"},
                 "session":{"ordinary":"omit session","open":{"operation":"open"},"call":{"operation":"call","session_id":"string"},"close":{"operation":"close","session_id":"string"},"requires":"both participants subscribe to domain events; close with SessionClose"},
                 "delivery":{"single":"NULL chunk","stream":"provide chunk callback"},"async":"atelier_begin takes done callback, returns id for atelier_cancel"}
         }))
@@ -714,12 +717,13 @@ pub unsafe extern "C" fn atelier_fanout(
         let timeout = body.timeout_ms.map(Duration::from_millis);
         let ids = b
             .domain
-            .send_many(
+            .send_many_with_policy(
                 &names,
                 &text(message_type)?,
                 body.params,
                 body.data,
                 timeout,
+                body.delivery,
             )
             .await?;
         Ok(Value::Array(
@@ -740,4 +744,17 @@ pub unsafe extern "C" fn atelier_fanout(
                 .collect(),
         ))
     })
+}
+
+#[cfg(test)]
+#[test]
+fn business_delivery_is_a_two_value_body_option() {
+    for (body, expected) in [
+        (json!({}), crate::MessagePolicy::Durable),
+        (json!({"delivery":"durable"}), crate::MessagePolicy::Durable),
+        (json!({"delivery":"volatile"}), crate::MessagePolicy::Volatile),
+    ] {
+        assert_eq!(serde_json::from_value::<Body>(body).unwrap().delivery, expected);
+    }
+    assert!(serde_json::from_value::<Body>(json!({"delivery":"ephemeral"})).is_err());
 }

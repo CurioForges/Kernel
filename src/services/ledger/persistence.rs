@@ -18,7 +18,7 @@ const HISTORY_INTERVAL: Duration = Duration::from_secs(1);
 const GROUP_SIZE: usize = 64;
 
 pub(super) enum Write {
-    Admit(DeliveryRecord, String, u64, Packet),
+    Admit(DeliveryRecord, String, u64, Packet, bool),
     Live(DeliveryRecord),
     Rejected(DeliveryRecord),
     Terminal(DeliveryRecord, Option<Payload>),
@@ -34,8 +34,13 @@ impl Write {
 
     fn apply(&self, db: &Connection, daily: bool) -> Result<(), StorageError> {
         match self {
-            Self::Admit(record, channel, seq, frame) => {
-                write_messages_tx(db, record)?;
+            Self::Admit(record, channel, seq, frame, parked) => {
+                if *parked {
+                    let valid: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE message_id=?1 AND status='sent' AND policy='durable') AND NOT EXISTS(SELECT 1 FROM kernel_outbox WHERE delivery_id=?1)", [&record.message_id], |row| row.get(0))?;
+                    if !valid { return Err(std::io::Error::other("parked delivery missing or already dispatched").into()); }
+                } else {
+                    write_messages_tx(db, record)?;
+                }
                 crate::services::outbox::insert_frame(db, channel, *seq, frame)
             }
             Self::Live(record) => write_messages_tx(db, record),

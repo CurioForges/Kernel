@@ -278,12 +278,11 @@ fn slow_observer_spills_while_business_deliveries_continue() {
             Some(json!({"payload":"x".repeat(1024)})),
         );
     }
-    sender.send(
+    sender.send_with_policy(
         vec!["worker.run".into()],
         "Ephemeral",
         json!({}),
-        json!({"still":"running"}),
-    );
+        json!({"still":"running"}), atelier_client::MessagePolicy::Volatile);
     assert!(
         worker
             .drain_frames()
@@ -338,7 +337,7 @@ fn observation_larger_than_history_budget_reaches_the_live_subscriber() {
     let receipt = crate::receipt_fixture::terminal(&observer, Some(&subscription));
     assert_eq!(receipt.status, ContractStatus::Completed, "{receipt:?}");
     crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]));
-    let ids = sender.send(vec!["worker.run".into()], "Ephemeral", json!({}), json!({}));
+    let ids = sender.send_with_policy(vec!["worker.run".into()], "Ephemeral", json!({}), json!({}), atelier_client::MessagePolicy::Volatile);
     worker.drain_frames();
     sender.drain_frames();
     let payload = json!({"text":"x".repeat(300_000)});
@@ -411,12 +410,11 @@ time.sleep(15)
             Some(json!({"payload":"x".repeat(1024)})),
         );
     }
-    sender.send(
+    sender.send_with_policy(
         vec!["worker.run".into()],
         "Ephemeral",
         json!({}),
-        json!({"proof":true}),
-    );
+        json!({"proof":true}), atelier_client::MessagePolicy::Volatile);
     let delivered = worker
         .drain_frames()
         .iter()

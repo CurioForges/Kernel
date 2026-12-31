@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use atelier_kernel::{
     AtelierKernel, ContractStatus, DomainProcessSpec, DomainStatus, KERNEL_LOGGER_TARGET,
-    KERNEL_NOTIFY_TARGET, KERNEL_TELEMETRY_TARGET, KernelToDomainFrame, MSG_DELIVERY_DURABLE,
-    MSG_DELIVERY_EPHEMERAL, MSG_DELIVERY_VOLATILE, MSG_QUERY_LOGS, MSG_QUERY_PROGRESS,
+    KERNEL_NOTIFY_TARGET, KERNEL_TELEMETRY_TARGET, KernelToDomainFrame,
+    MSG_QUERY_LOGS, MSG_QUERY_PROGRESS,
     MSG_STORAGE_DELETE, MSG_STORAGE_QUERY, check_constitution,
 };
 use serde_json::json;
@@ -212,7 +212,7 @@ fn host_shutdown_drains_admitted_native_work_after_closing_admission() {
     assert_eq!(crate::receipt_fixture::terminal(&caller, Some(&ids[0])).status, ContractStatus::Completed);
     host.join().unwrap();
     assert_eq!(router.domain_status("kernel"), Some(DomainStatus::Stopped));
-    assert_eq!(router.ledger().get_persisted_record(&ids[0]).unwrap().status, ContractStatus::Completed);
+    assert!(router.ledger().get_persisted_record(&ids[0]).is_none(), "the infrastructure chooses its own volatile policy");
 }
 
 #[test]
@@ -255,7 +255,7 @@ fn blocked_storage_writer_leaves_existing_reads_and_same_source_routes_available
     let worker = kernel.attach_domain("worker");
     let registration = worker.register_handlers(&[crate::handler_fixture::handler(
         "work",
-        &[MSG_DELIVERY_VOLATILE],
+        &["Volatile"],
     )]);
     crate::receipt_fixture::registered(&worker, &registration);
     let seed = caller.storage_insert(json!({"record_id":"seed","permanent":true}), json!({"v":1}));
@@ -272,7 +272,7 @@ fn blocked_storage_writer_leaves_existing_reads_and_same_source_routes_available
         }
     }
 
-    let ordinary = caller.send_one(vec!["worker.work".into()], MSG_DELIVERY_VOLATILE, json!({}), json!({}));
+    let ordinary = caller.send_with_policy(vec!["worker.work".into()], "Volatile", json!({}), json!({}), atelier_client::MessagePolicy::Volatile).remove(0);
     let KernelToDomainFrame::Deliver(delivery) = worker.recv_frame_timeout(Duration::from_secs(5)).unwrap() else {
         panic!("expected the same caller's ordinary message while its write was waiting");
     };
@@ -1318,7 +1318,7 @@ fn test_delivery_persistence_message_types_durable_volatile_ephemeral() {
         // 1. Durable message: persisted in SQLite `kernel_ledger` and retained in memory
         durable_id = sender.send_one(
             vec!["worker.run".to_string()],
-            MSG_DELIVERY_DURABLE,
+            "Durable",
             json!({}),
             json!({"job": "durable-1"}),
         );
@@ -1356,12 +1356,11 @@ fn test_delivery_persistence_message_types_durable_volatile_ephemeral() {
         );
 
         // 2. Volatile message: retained in memory, NEVER written to SQLite `kernel_ledger`
-        volatile_id = sender.send_one(
+        volatile_id = sender.send_with_policy(
             vec!["worker.run".to_string()],
-            MSG_DELIVERY_VOLATILE,
+            "Volatile",
             json!({}),
-            json!({"job": "volatile-1"}),
-        );
+            json!({"job": "volatile-1"}), atelier_client::MessagePolicy::Volatile).remove(0);
         assert!(kernel.ledger().get_persisted_record(&volatile_id).is_none());
         worker.report_receipt(&volatile_id, "worker.run", ContractStatus::Received, None);
         worker.report_receipt(&volatile_id, "worker.run", ContractStatus::Started, None);
@@ -1380,43 +1379,15 @@ fn test_delivery_persistence_message_types_durable_volatile_ephemeral() {
         );
         assert!(kernel.ledger().get_persisted_record(&volatile_id).is_none());
 
-        // 3. Ephemeral message: tracked in memory while in-flight, NEVER written to SQLite,
-        // and automatically evicted from memory once Completed.
+        // Internal ephemeral operations retain their independent nonpersistent policy.
         ephemeral_id = sender.send_one(
-            vec!["worker.run".to_string()],
-            MSG_DELIVERY_EPHEMERAL,
-            json!({}),
-            json!({"token": "stream-1"}),
+            vec!["kernel.runtime".into()], "QueryRuntime", json!({}), json!({}),
         );
-        assert!(
-            kernel
-                .ledger()
-                .get_record(&ephemeral_id, "worker.run")
-                .is_some(),
-            "Ephemeral message must be tracked in-memory while in-flight"
-        );
-        assert!(
-            kernel
-                .ledger()
-                .get_persisted_record(&ephemeral_id)
-                .is_none(),
-            "Ephemeral message must never be persisted to SQLite"
-        );
-        worker.report_receipt(&ephemeral_id, "worker.run", ContractStatus::Received, None);
-        worker.report_receipt(&ephemeral_id, "worker.run", ContractStatus::Started, None);
-        worker.report_receipt(
-            &ephemeral_id,
-            "worker.run",
-            ContractStatus::Completed,
-            Some(json!({"ok": "ephemeral"})),
-        );
-        assert!(
-            kernel
-                .ledger()
-                .get_record(&ephemeral_id, "worker.run")
-                .is_none(),
-            "Ephemeral message must be evicted from in-memory ledger upon reaching terminal status"
-        );
+        let receipt = crate::receipt_fixture::terminal(&sender, Some(&ephemeral_id));
+        assert_eq!(receipt.policy, atelier_kernel::DeliveryPolicy::Ephemeral);
+        assert_eq!(receipt.status, ContractStatus::Completed);
+        assert!(kernel.ledger().get_record(&ephemeral_id, "kernel.runtime").is_none());
+        assert!(kernel.ledger().get_persisted_record(&ephemeral_id).is_none());
         assert_eq!(kernel.ledger().persisted_count(), 1);
     }
 
@@ -1441,7 +1412,7 @@ fn test_delivery_persistence_message_types_durable_volatile_ephemeral() {
     assert!(
         reopened
             .ledger()
-            .get_record(&ephemeral_id, "worker.run")
+            .get_record(&ephemeral_id, "kernel.runtime")
             .is_none()
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -1494,7 +1465,7 @@ fn test_concurrent_multidomain_stress() {
     let barrier = Arc::new(Barrier::new(num_workers + num_senders));
     let mut worker_handles = Vec::new();
     for (w_name, client) in workers {
-        let expected_deliveries = (num_senders * msgs_per_sender) / num_workers;
+        let expected_deliveries = (num_senders * msgs_per_sender * 2 / 3) / num_workers;
         let probe = Arc::clone(&kernel);
         let start = Arc::clone(&barrier);
         worker_handles.push(std::thread::spawn(move || {
@@ -1578,18 +1549,16 @@ fn test_concurrent_multidomain_stress() {
 
             for i in 0..msgs_per_sender {
                 let target_worker = (s_idx + i) % num_workers;
-                let target = format!("worker_{target_worker}.process");
+                let target = if i % 3 == 2 { "kernel.runtime".to_owned() } else { format!("worker_{target_worker}.process") };
                 let msg_type = match i % 3 {
-                    0 => MSG_DELIVERY_DURABLE,
-                    1 => MSG_DELIVERY_VOLATILE,
-                    _ => MSG_DELIVERY_EPHEMERAL,
+                    0 => "Durable",
+                    1 => "Volatile",
+                    _ => "QueryRuntime",
                 };
-                let mid = client.send_one(
-                    vec![target.clone()],
-                    msg_type,
-                    json!({"sender": s_idx, "idx": i}),
-                    json!({"payload": i}),
-                );
+                let policy = if i % 3 == 1 { atelier_client::MessagePolicy::Volatile } else { atelier_client::MessagePolicy::Durable };
+                let params = if i % 3 == 2 { json!({}) } else { json!({"sender": s_idx, "idx": i}) };
+                let data = if i % 3 == 2 { json!({}) } else { json!({"payload": i}) };
+                let mid = client.send_with_policy(vec![target.clone()], msg_type, params, data, policy).remove(0);
                 match i % 3 {
                     0 => durable_ids.push((mid, target)),
                     1 => volatile_ids.push((mid, target)),
@@ -2820,4 +2789,294 @@ while True:
         std::thread::sleep(Duration::from_millis(30));
     }
     assert!(stop_done, "StopDomain must complete");
+}
+
+
+#[test]
+fn issue125_offline_assembly_pending_delivery_and_policy() {
+    use atelier_client::MessagePolicy;
+    use atelier_kernel::{DeliveryPolicy, DomainToKernelFrame, OutboundMessage};
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("kernel.db");
+    let kernel = AtelierKernel::open_with_db(&path).unwrap();
+    let source = kernel.attach_domain("pending_source");
+    let script = format!(r#"
+{PY_IPC_PREAMBLE}
+ipc_out.write(b"".join(_encode_frame({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":[fixture_handler("run", "Work", "Ephemeral")]}},"data":{{}}}})))
+ipc_out.write(b"".join(_encode_frame({{"frame_type":"ready"}})))
+ipc_out.flush()
+while True:
+    frame = _read_frame(ipc_in)
+    if frame.get("frame_type") == "deliver":
+        for stage in ("received","started"):
+            ipc_out.write(b"".join(_encode_frame({{"frame_type":"receipt","message_id":frame["message_id"],"target":frame["target"],"status":stage,"data":None}})))
+        mid = frame["message_id"]
+        ipc_out.write(b"".join(_encode_frame({{"frame_type":"log","context":{{"event":"handler_enter","message_id":mid}},"record":{{}}}})))
+        ipc_out.write(b"".join(_encode_frame({{"frame_type":"log","context":{{"message_id":mid}},"record":{{"level":"info","message":"issue125 dispatched"}}}})))
+        ipc_out.write(b"".join(_encode_frame({{"frame_type":"receipt","message_id":mid,"target":frame["target"],"status":"completed","data":frame["data"]}})))
+        ipc_out.write(b"".join(_encode_frame({{"frame_type":"log","context":{{"event":"handler_exit","message_id":mid,"status":"completed"}},"record":{{}}}})))
+        ipc_out.flush()
+"#);
+    let spec = DomainProcessSpec {
+        domain_id: "park_target".into(), command: python_cmd().into(),
+        args: vec!["-c".into(), script], auto_restart: false, ..Default::default()
+    };
+    let wait_ready = || {
+        let started = std::time::Instant::now();
+        while kernel.router().domain_status("park_target") != Some(DomainStatus::Active) {
+            assert!(kernel.supervisor().get_pid("park_target").is_some(), "target exited before ready");
+            assert!(started.elapsed() < Duration::from_secs(60), "no readiness progress");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    kernel.spawn_process_domain(spec.clone()).unwrap();
+    wait_ready();
+    let durable = source.send_one(vec!["park_target.run".into()], "Work", json!({}), json!({"online":true}));
+    let terminal = crate::receipt_fixture::terminal(&source, Some(&durable));
+    assert_eq!(terminal.policy, DeliveryPolicy::Durable);
+    assert_eq!(terminal.status, ContractStatus::Completed);
+    let volatile = source.send_with_policy(vec!["park_target.run".into()], "Work", json!({}), json!({"online":true}), MessagePolicy::Volatile).remove(0);
+    let terminal = crate::receipt_fixture::terminal(&source, Some(&volatile));
+    assert_eq!(terminal.policy, DeliveryPolicy::Volatile);
+    assert_eq!(terminal.status, ContractStatus::Completed);
+    assert!(kernel.ledger().get_persisted_record(&volatile).is_none());
+    let named = source.send_one(vec!["park_target.run".into()], "Ephemeral", json!({}), json!({}));
+    assert_eq!(crate::receipt_fixture::terminal(&source, Some(&named)).policy, DeliveryPolicy::Durable);
+
+    let rejected = kernel.router().handle_frame_for_instance(source.domain_id(), source.instance_id(),
+        DomainToKernelFrame::Send(OutboundMessage { context: json!({}), session: None, accepts_stream: false,
+            seq: source.next_seq(), targets: vec!["park_target.run".into()], message_type: "Work".into(),
+            delivery: Some(DeliveryPolicy::Ephemeral), params: json!({}), data: json!({}) })).unwrap().remove(0);
+    assert_eq!(crate::receipt_fixture::terminal(&source, Some(&rejected)).status, ContractStatus::ContractInvalid);
+
+    assert!(kernel.supervisor().stop_process_domain("park_target"));
+    let parent_caller = kernel.attach_domain("parent_caller");
+    crate::receipt_fixture::registered(&source, &source.register_handlers(&[crate::handler_fixture::handler("root", &["Parent"])]));
+    let parent = parent_caller.send_one(vec!["pending_source.root".into()], "Parent", json!({}), json!({}));
+    assert!(source.drain_frames().iter().any(|f| matches!(f, KernelToDomainFrame::Deliver(m) if m.message_id == parent)));
+    source.report_receipt(&parent, "pending_source.root", ContractStatus::Received, None);
+    source.report_receipt(&parent, "pending_source.root", ContractStatus::Started, None);
+    let log_context = |context, record| kernel.router().handle_frame_for_instance(source.domain_id(), source.instance_id(),
+        serde_json::from_value(json!({"frame_type":"log","context":context,"record":record})).unwrap());
+    log_context(json!({"event":"handler_enter","message_id":parent}), json!({}));
+    log_context(json!({"message_id":parent}), json!({"level":"info","message":"issue125 parent"}));
+    let live_logs = kernel.logger().subscribe();
+    let parked = kernel.router().handle_frame_for_instance(source.domain_id(), source.instance_id(),
+        DomainToKernelFrame::Send(OutboundMessage { context: json!({"message_id":parent}), session: None, accepts_stream: false,
+            seq: source.next_seq(), targets: vec!["park_target.run".into()], message_type: "Work".into(),
+            delivery: None, params: json!({}), data: json!({"parked":123}) })).unwrap().remove(0);
+    source.report_receipt(&parent, "pending_source.root", ContractStatus::Completed, Some(json!({})));
+    log_context(json!({"event":"handler_exit","message_id":parent,"status":"completed"}), json!({}));
+    assert_eq!(kernel.ledger().get_persisted_record(&parked).unwrap().status, ContractStatus::Sent);
+    let temporary = source.send_with_policy(vec!["park_target.run".into()], "Work", json!({}), json!({}), MessagePolicy::Volatile).remove(0);
+    let expired = crate::receipt_fixture::terminal(&source, Some(&temporary));
+    assert_eq!(expired.status, ContractStatus::TargetInvalid);
+    assert!(kernel.ledger().get_persisted_record(&temporary).is_none());
+
+    let invalid = source.send_one(vec!["park_target.absent".into()], "Work", json!({}), json!({}));
+    assert_eq!(kernel.ledger().get_persisted_record(&invalid).unwrap().status, ContractStatus::Sent);
+    for policy in [MessagePolicy::Durable, MessagePolicy::Volatile] {
+        let missing = source.send_with_policy(vec!["unassembled.run".into()], "Work", json!({}), json!({}), policy).remove(0);
+        assert_eq!(crate::receipt_fixture::terminal(&source, Some(&missing)).status, ContractStatus::TargetInvalid);
+    }
+    kernel.supervisor().respawn_domain("park_target").unwrap();
+    wait_ready();
+    let receipt = kernel.ledger().get_persisted_record(&parked).unwrap();
+    let logical = receipt.logical_id;
+    let receipts = crate::receipt_fixture::through_terminal(&source, Some(&parked));
+    let phases: Vec<_> = receipts.iter().filter_map(|frame| match frame {
+        KernelToDomainFrame::Receipt(r) if r.message_id == parked => {
+            assert_eq!(r.logical_id, logical);
+            Some(r.status)
+        }, _ => None
+    }).collect();
+    assert_eq!(phases, [ContractStatus::Received, ContractStatus::Started, ContractStatus::Completed],
+        "Sent was already read while collecting the immediate temporary rejection; do not resend it");
+    let completed = kernel.ledger().get_persisted_record(&parked).unwrap();
+    assert_eq!(completed.status, ContractStatus::Completed);
+    assert_eq!(completed.data, Some(json!({"parked":123})));
+    let causal = loop {
+        let log = live_logs.recv_timeout(Duration::from_secs(10)).expect("target log not emitted");
+        if let Some(causal) = log.causal && causal["message_id"] == parked { break causal; }
+    };
+    assert_eq!(causal["source_message_id"], parent, "original causal parent survives parked dispatch");
+    // The invalid handler received a terminal rejection only at publication.
+    let started = std::time::Instant::now();
+    loop {
+        let invalid_receipt = kernel.ledger().get_persisted_record(&invalid).unwrap();
+        if invalid_receipt.status.is_terminal() {
+            assert_eq!(invalid_receipt.status, ContractStatus::TargetInvalid);
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "invalid handler result made no progress");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    assert!(kernel.supervisor().stop_process_domain("park_target"));
+    let orphan = source.send_one(vec!["park_target.run".into()], "Work", json!({}), json!({}));
+    let replacement = kernel.attach_domain("pending_source");
+    assert_eq!(kernel.ledger().get_persisted_record(&orphan).unwrap().status, ContractStatus::ExecutionFailed);
+    let next = replacement.send_one(vec!["park_target.run".into()], "Work", json!({}), json!({}));
+    assert_eq!(kernel.ledger().get_persisted_record(&next).unwrap().status, ContractStatus::Sent);
+    // Detaching a stopped domain does remove its assembly record, even if the legacy boolean reports no running process.
+    kernel.supervisor().detach_process_domain("park_target");
+    assert_eq!(crate::receipt_fixture::terminal(&replacement, Some(&next)).status, ContractStatus::ExecutionFailed);
+    let missing = replacement.send_one(vec!["park_target.run".into()], "Work", json!({}), json!({}));
+    assert_eq!(crate::receipt_fixture::terminal(&replacement, Some(&missing)).status, ContractStatus::TargetInvalid);
+    kernel.spawn_process_domain(spec.clone()).unwrap();
+    wait_ready();
+    assert!(kernel.supervisor().stop_process_domain("park_target"));
+    let interrupted = replacement.send_one(vec!["park_target.run".into()], "Work", json!({}), json!({"old":true}));
+    assert_eq!(kernel.ledger().get_persisted_record(&interrupted).unwrap().status, ContractStatus::Sent);
+    drop(replacement);
+    drop(parent_caller);
+    drop(source);
+    drop(kernel);
+    let reopened = AtelierKernel::open_with_db(&path).unwrap();
+    assert_eq!(reopened.ledger().get_persisted_record(&interrupted).unwrap().status, ContractStatus::ExecutionFailed);
+    reopened.spawn_process_domain(spec).unwrap();
+    let started = std::time::Instant::now();
+    while reopened.router().domain_status("park_target") != Some(DomainStatus::Active) {
+        assert!(reopened.supervisor().get_pid("park_target").is_some());
+        assert!(started.elapsed() < Duration::from_secs(60), "no readiness progress");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let next = reopened.attach_domain("after_restart");
+    let id = next.send_one(vec!["park_target.run".into()], "Work", json!({}), json!({"new":true}));
+    assert_eq!(crate::receipt_fixture::terminal(&next, Some(&id)).status, ContractStatus::Completed);
+    assert_eq!(reopened.ledger().get_persisted_record(&interrupted).unwrap().status, ContractStatus::ExecutionFailed);
+    assert!(reopened.observer().snapshot().iter().all(|event| event.message_id != interrupted));
+}
+
+
+#[test]
+fn issue125_source_rolling_cutover_retires_only_undispatched_messages() {
+    let directory = tempfile::tempdir().unwrap();
+    let kernel = AtelierKernel::open_with_db(directory.path().join("kernel.db")).unwrap();
+    let driver = kernel.attach_domain("rolling_driver");
+    let peer = kernel.attach_domain("online_peer");
+    crate::receipt_fixture::registered(&peer, &peer.register_handlers(&[crate::handler_fixture::handler("run", &["Work"])]));
+    let echo = format!(r#"
+{PY_IPC_PREAMBLE}
+def send(frame):
+    ipc_out.write(b"".join(_encode_frame(frame)))
+    ipc_out.flush()
+send({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":[fixture_handler("run","Work")]}},"data":{{}}}})
+send({{"frame_type":"ready"}})
+while True:
+    frame = _read_frame(ipc_in)
+    if frame.get("frame_type") == "deliver":
+        for status in ("received","started","completed"):
+            send({{"frame_type":"receipt","message_id":frame["message_id"],"target":frame["target"],"status":status,"data":frame["data"] if status=="completed" else None}})
+"#);
+    let source_script = format!(r#"
+{PY_IPC_PREAMBLE}
+def send(frame):
+    ipc_out.write(b"".join(_encode_frame(frame)))
+    ipc_out.flush()
+send({{"frame_type":"send","seq":1,"targets":["kernel.registry"],"message_type":"RegisterHandlers","params":{{"handlers":[fixture_handler("kick","Kick","Crash")]}},"data":{{}}}})
+send({{"frame_type":"ready"}})
+seq=1
+parent=None
+children={{}}
+while True:
+    frame = _read_frame(ipc_in)
+    if frame.get("frame_type") == "deliver" and frame["target"] == "rolling_source.kick":
+        if frame["message_type"] == "Crash":
+            os._exit(7)
+        parent = frame["message_id"]
+        for status in ("received","started"):
+            send({{"frame_type":"receipt","message_id":parent,"target":frame["target"],"status":status,"data":None}})
+        children={{}}
+        seq+=1
+        send({{"frame_type":"send","seq":seq,"targets":["park_target.run","online_peer.run"],"message_type":"Work","params":{{}},"data":frame["data"]}})
+    if frame.get("frame_type") == "receipt" and frame.get("message_type")=="Work" and frame.get("status")=="sent" and parent:
+        children[frame["target"]]=frame["message_id"]
+        if len(children)==2:
+            send({{"frame_type":"receipt","message_id":parent,"target":"rolling_source.kick","status":"completed","data":children}})
+            parent=None
+"#);
+    let make_spec = |name: &str, script: String| DomainProcessSpec {
+        domain_id: name.into(), command: python_cmd().into(), args: vec!["-c".into(), script],
+        auto_restart: false, ..Default::default()
+    };
+    let target = make_spec("park_target", echo);
+    let origin = make_spec("rolling_source", source_script);
+    let wait_ready = |domain: &str| {
+        let started = std::time::Instant::now();
+        while kernel.router().domain_status(domain) != Some(DomainStatus::Active) {
+            assert!(kernel.supervisor().get_pid(domain).is_some(), "process exited before ready");
+            assert!(started.elapsed() < Duration::from_secs(60), "no readiness progress");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    kernel.spawn_process_domain(target).unwrap();
+    wait_ready("park_target");
+    assert!(kernel.supervisor().stop_process_domain("park_target"));
+    kernel.spawn_process_domain(origin.clone()).unwrap();
+    wait_ready("rolling_source");
+    let kick = |mark: &str| {
+        let id = driver.send_one(vec!["rolling_source.kick".into()], "Kick", json!({}), json!({"mark":mark}));
+        let receipt = crate::receipt_fixture::terminal(&driver, Some(&id));
+        assert_eq!(receipt.status, ContractStatus::Completed);
+        let data = receipt.data.unwrap();
+        (data["park_target.run"].as_str().unwrap().to_owned(), data["online_peer.run"].as_str().unwrap().to_owned())
+    };
+    let (old_pending, old_dispatched) = kick("old");
+    let KernelToDomainFrame::Deliver(old_delivery) = peer.recv_frame_timeout(Duration::from_secs(10)).unwrap() else { panic!("old delivery missing") };
+    assert_eq!(old_delivery.message_id, old_dispatched);
+    peer.report_receipt(&old_dispatched, "online_peer.run", ContractStatus::Received, None);
+    peer.report_receipt(&old_dispatched, "online_peer.run", ContractStatus::Started, None);
+    let before = kernel.router().domain_instance_id("rolling_source").unwrap();
+    kernel.supervisor().update_process_domain("rolling_source", Some(origin), None, Duration::from_secs(60)).unwrap();
+    let after = kernel.router().domain_instance_id("rolling_source").unwrap();
+    assert_ne!(before, after);
+    let old = kernel.ledger().get_persisted_record(&old_pending).unwrap();
+    assert_eq!(old.status, ContractStatus::ExecutionFailed);
+    assert_eq!(old.data.unwrap()["execution_outcome"], "not_dispatched");
+    assert_eq!(kernel.ledger().get_record(&old_dispatched, "online_peer.run").unwrap().status, ContractStatus::Started);
+    peer.report_receipt(&old_dispatched, "online_peer.run", ContractStatus::Completed, Some(json!({"mark":"old"})));
+    assert_eq!(kernel.ledger().get_persisted_record(&old_dispatched).unwrap().status, ContractStatus::Completed);
+
+    let (new_pending, new_dispatched) = kick("new");
+    assert_ne!(new_pending, old_pending);
+    assert_eq!(kernel.ledger().get_persisted_record(&new_pending).unwrap().status, ContractStatus::Sent);
+    let KernelToDomainFrame::Deliver(new_delivery) = peer.recv_frame_timeout(Duration::from_secs(10)).unwrap() else { panic!("new delivery missing") };
+    assert_eq!(new_delivery.message_id, new_dispatched);
+    peer.report_receipt(&new_dispatched, "online_peer.run", ContractStatus::Completed, Some(json!({})));
+    kernel.supervisor().respawn_domain("park_target").unwrap();
+    wait_ready("park_target");
+    let started = std::time::Instant::now();
+    loop {
+        let record = kernel.ledger().get_persisted_record(&new_pending).unwrap();
+        if record.status.is_terminal() {
+            assert_eq!(record.status, ContractStatus::Completed);
+            assert_eq!(record.data, Some(json!({"mark":"new"})));
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "new pending message made no progress");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(kernel.ledger().get_persisted_record(&old_pending).unwrap().status, ContractStatus::ExecutionFailed);
+    assert!(kernel.observer().snapshot().iter().all(|event|
+        event.message_id != old_pending || !matches!(event.status, ContractStatus::Received | ContractStatus::Started | ContractStatus::Completed)));
+    assert!(kernel.supervisor().stop_process_domain("park_target"));
+    let (crashed_pending, crashed_delivered) = kick("crash");
+    let KernelToDomainFrame::Deliver(delivered) = peer.recv_frame_timeout(Duration::from_secs(10)).unwrap() else { panic!("crash delivery missing") };
+    assert_eq!(delivered.message_id, crashed_delivered);
+    peer.report_receipt(&crashed_delivered, "online_peer.run", ContractStatus::Completed, Some(json!({})));
+    let crash = driver.send_one(vec!["rolling_source.kick".into()], "Crash", json!({}), json!({}));
+    assert_eq!(crate::receipt_fixture::terminal(&driver, Some(&crash)).status, ContractStatus::ExecutionFailed);
+    let started = std::time::Instant::now();
+    loop {
+        let record = kernel.ledger().get_persisted_record(&crashed_pending).unwrap();
+        if record.status.is_terminal() {
+            assert_eq!(record.status, ContractStatus::ExecutionFailed);
+            assert_eq!(record.data.unwrap()["execution_outcome"], "not_dispatched");
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "source exit cleanup did not progress");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
 }

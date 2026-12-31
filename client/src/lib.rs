@@ -86,14 +86,28 @@ pub struct SessionContext {
 
 type ChunkConsumer<'a> = Box<dyn FnMut(Value) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> + Send + 'a>;
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MessagePolicy {
+    #[default]
+    Durable,
+    Volatile,
+}
+
 #[derive(Default)]
 pub struct RequestOptions<'a> {
     pub timeout: Option<Duration>,
+    pub policy: MessagePolicy,
     session: Option<Value>,
     on_chunk: Option<ChunkConsumer<'a>>,
 }
 
 impl<'a> RequestOptions<'a> {
+    pub fn with_policy(mut self, policy: MessagePolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+
     pub fn in_session(mut self, session_id: impl Into<String>) -> Self {
         self.session = Some(json!({"operation": "call", "session_id": session_id.into()}));
         self
@@ -420,7 +434,11 @@ impl AtelierDomain {
     /// Return message IDs in deduplicated target order. An empty target list is invalid_request.
     /// The timeout covers both enqueue and initial receipts. None sets no deadline.
     pub async fn send_many(&self, targets: &[&str], message_type: &str, params: Value, data: Value, timeout: Option<Duration>) -> Result<Vec<String>> {
-        self.submit(targets, message_type, params, data, timeout, None).await
+        self.send_many_with_policy(targets, message_type, params, data, timeout, MessagePolicy::Durable).await
+    }
+
+    pub async fn send_many_with_policy(&self, targets: &[&str], message_type: &str, params: Value, data: Value, timeout: Option<Duration>, policy: MessagePolicy) -> Result<Vec<String>> {
+        self.submit(targets, message_type, params, data, timeout, policy, None).await
     }
 
     async fn submit(
@@ -430,6 +448,7 @@ impl AtelierDomain {
         params: Value,
         data: Value,
         timeout: Option<Duration>,
+        policy: MessagePolicy,
         invocation: Option<InvocationSubmission<'_>>,
     ) -> Result<Vec<String>> {
         let mut seen = HashSet::new();
@@ -451,6 +470,9 @@ impl AtelierDomain {
                 "message_type": message_type, "params": params, "data": data,
                 "context": self.causal_context(),
             });
+            if policy == MessagePolicy::Volatile {
+                frame["delivery"] = json!(policy);
+            }
             if let Some(invocation) = invocation {
                 if let Some(tracking) = invocation.seq {
                     *tracking = Some(seq);
@@ -518,7 +540,7 @@ impl AtelierDomain {
         &self, target: &str, message_type: &str, params: Value, data: Value,
         options: impl Into<RequestOptions<'a>>,
     ) -> Result<Receipt> {
-        let RequestOptions { timeout, session, mut on_chunk } = options.into();
+        let RequestOptions { timeout, policy, session, mut on_chunk } = options.into();
         let interaction = on_chunk.is_some() || session.as_ref().is_some_and(|s| s["operation"] != "close");
         let mut invocation = InvocationGuard { domain: self.clone(), seq: None, terminal: !interaction };
         let (chunks, mut increments) = match on_chunk {
@@ -528,7 +550,7 @@ impl AtelierDomain {
             }
             None => (None, None),
         };
-        let id = self.submit(&[target], message_type, params, data, timeout, Some(InvocationSubmission {
+        let id = self.submit(&[target], message_type, params, data, timeout, policy, Some(InvocationSubmission {
             seq: interaction.then_some(&mut invocation.seq), chunks, session,
         })).await?.remove(0);
         let _request = RequestGuard(self.clone(), id.clone());

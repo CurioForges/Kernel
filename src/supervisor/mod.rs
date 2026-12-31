@@ -96,6 +96,10 @@ impl DomainState {
         Some(process)
     }
 
+    pub(crate) fn accepts_offline_messages(&self) -> bool {
+        self.assembled && !self.assembly_blocked
+    }
+
     pub(crate) fn pid(&self) -> Option<u32> {
         self.process.as_ref().map(|p| p.pid).or(self.cleanup_pid)
     }
@@ -1277,6 +1281,7 @@ impl DomainSupervisor {
                 return DetachOutcome::AssemblyPersistenceFailed;
             }
         }
+        control.state.lock().assembled = false;
         self.inner.router.remove_domain(id);
         // Publish absence only after all name-based cleanup has completed.
         self.inner.domains.write().remove(id);
@@ -1603,6 +1608,10 @@ impl DomainSupervisor {
             }
         };
         self.inner.router.finish_cutover_sessions(invalidated);
+        if let Some(old) = &previous {
+            self.inner.router.fail_pending_source(id, old.instance_id, "source_generation_replaced");
+        }
+        self.inner.router.deliver_pending_target(id, generation);
         let old_pid = previous.as_ref().map(|process| process.pid);
         if let Some(mut old) = previous {
             let old_instance = old.instance_id;

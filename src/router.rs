@@ -1,6 +1,7 @@
 use crate::services::logs::causal::{Node, Parent};
 use crate::diag::process_diagnostics::ProcessDiagnostics;
 use crate::core::packet::{Payload, Request};
+mod offline;
 mod sessions;
 mod subscriptions;
 use sessions::{Participant, Session, Sessions};
@@ -88,6 +89,13 @@ struct DomainEntry {
     rolling_observation: Option<Arc<()>>,
 }
 
+impl DomainEntry {
+    fn owns_pending_source(&self, origin: u64) -> bool {
+        (self.instance_id == origin && self.pipe_tx.is_some())
+            || self.candidate.as_ref().is_some_and(|candidate| candidate.instance_id == origin)
+    }
+}
+
 struct LockedSession<'a> {
     context: SessionContext,
     state: parking_lot::MutexGuard<'a, Sessions>,
@@ -125,6 +133,7 @@ pub struct KernelRouter {
     observer_subscribers: Arc<RwLock<HashSet<String>>>,
     domain_events: DomainEvents,
     sessions: Mutex<Sessions>,
+    pending: Mutex<offline::PendingPool>,
     system_events: crate::services::outbox::SystemFrameSender,
     /// Shutdown signal for the background fanout and delivery workers.
     stop_fanout: Arc<AtomicBool>,
@@ -179,6 +188,7 @@ impl KernelRouter {
             observer_subscribers,
             domain_events: DomainEvents::new(system_events.clone()),
             sessions: Mutex::new(Sessions::new()),
+            pending: Mutex::default(),
             system_events,
             stop_fanout,
             log_pump_handle: Mutex::new(pump_handle),
@@ -331,7 +341,8 @@ impl KernelRouter {
             routes.remove(&format!("{domain_id}.{h}"));
         }
         entry.handlers.clear();
-        if let Some(candidate) = entry.candidate.take() {
+        let replaced_candidate = entry.candidate.take();
+        if let Some(candidate) = &replaced_candidate {
             self.domain_events.unsubscribe(domain_id, candidate.instance_id);
         }
         if let Some(declaration) = entry.association_declaration.take() {
@@ -346,6 +357,11 @@ impl KernelRouter {
             .record_domain_state(domain_id, instance_id, DomainStatus::Spawning, None);
 
         self.remove_subscriptions(domain_id, instance_id);
+        drop(routes);
+        drop(domains);
+        if let Some(candidate) = replaced_candidate {
+            self.fail_pending_source(domain_id, candidate.instance_id, "source_candidate_replaced");
+        }
 
         instance_id
     }
@@ -376,14 +392,17 @@ impl KernelRouter {
                 association_predecessor_pending: false,
                 rolling_observation: None,
             });
-        if let Some(candidate) = entry.candidate.replace(CandidateEntry {
+        let replaced = entry.candidate.replace(CandidateEntry {
             instance_id: candidate_instance_id,
             pipe_tx,
             handlers: HashMap::new(),
             ready: false,
             association_declaration: None,
             on_registered: None,
-        }) {
+        });
+        drop(domains);
+        if let Some(candidate) = replaced {
+            self.fail_pending_source(domain_id, candidate.instance_id, "source_candidate_replaced");
             self.domain_events.unsubscribe(domain_id, candidate.instance_id);
         }
         candidate_instance_id
@@ -405,6 +424,7 @@ impl KernelRouter {
     pub fn commit_candidate(&self, domain_id: &str, candidate_instance_id: u64) -> bool {
         let gate = self.domain_gate(domain_id);
         let _domain_guard = gate.lock();
+        let previous = self.domain_instance_id(domain_id);
         let committed = self.with_candidate_association_snapshot(domain_id, candidate_instance_id, |snapshot| {
             let committed = self.commit_candidate_locked(domain_id, candidate_instance_id, false, || true)?;
             self.activate_domain_events(domain_id, candidate_instance_id, &committed.2, Vec::new, snapshot);
@@ -412,6 +432,11 @@ impl KernelRouter {
         });
         if let Some((_, observation, invalidated)) = committed {
             self.finish_cutover_sessions(invalidated);
+            drop(_domain_guard);
+            if let Some(old) = previous.filter(|old| *old != candidate_instance_id) {
+                self.fail_pending_source(domain_id, old, "source_generation_replaced");
+            }
+            self.deliver_pending_target(domain_id, candidate_instance_id);
             self.observe_candidate_publication(domain_id, candidate_instance_id, &observation);
             true
         } else {
@@ -427,6 +452,7 @@ impl KernelRouter {
     ) -> Option<Arc<PreparedAssociationDeclaration>> {
         let gate = self.domain_gate(domain_id);
         let _domain_guard = gate.lock();
+        let previous = self.domain_instance_id(domain_id);
         let (declaration, observation, invalidated) =
             self.with_candidate_association_snapshot(domain_id, candidate_instance_id, |snapshot| {
                 let committed = self.publish_managed_candidate_locked(domain_id, candidate_instance_id, || true)?;
@@ -434,6 +460,11 @@ impl KernelRouter {
                 Some(committed)
             })?;
         self.finish_cutover_sessions(invalidated);
+        drop(_domain_guard);
+        if let Some(old) = previous.filter(|old| *old != candidate_instance_id) {
+            self.fail_pending_source(domain_id, old, "source_generation_replaced");
+        }
+        self.deliver_pending_target(domain_id, candidate_instance_id);
         self.observe_candidate_publication(domain_id, candidate_instance_id, &observation);
         Some(declaration)
     }
@@ -677,6 +708,7 @@ impl KernelRouter {
             })
         };
         if let Some(candidate) = candidate {
+            self.fail_pending_source(domain, generation, "source_candidate_aborted");
             candidate.pipe_tx.close();
             self.remove_subscriptions(domain, generation);
             self.ledger
@@ -700,6 +732,7 @@ impl KernelRouter {
                     .map(|i| e.draining.remove(i))
             })
         };
+        self.fail_pending_source(domain_id, instance_id, "source_generation_retired");
         if let Some(old) = old {
             old.pipe_tx.close();
             self.ledger.retire_execution_scopes(instance_id);
@@ -921,6 +954,10 @@ impl KernelRouter {
         if entry.rolling_observation.is_none() {
             self.observer.record_domain_state(domain, generation, DomainStatus::Active, None);
         }
+        drop(routes);
+        drop(domains);
+        drop(_publication);
+        self.deliver_pending_target(domain, generation);
         Ok("active")
     }
 
@@ -1129,6 +1166,8 @@ impl KernelRouter {
             Some("targets")
         } else if outbound.message_type.trim().is_empty() {
             Some("message_type")
+        } else if outbound.delivery == Some(DeliveryPolicy::Ephemeral) {
+            Some("delivery")
         } else if !outbound.params.is_object() {
             Some("params")
         } else {
@@ -1146,9 +1185,12 @@ impl KernelRouter {
                 .collect()
         };
         let policy_of = |target: &str| {
-            outbound
-                .delivery
-                .unwrap_or_else(|| crate::core::protocol::DeliveryPolicy::resolve(target, &outbound.message_type))
+            let resolved = DeliveryPolicy::resolve(target, &outbound.message_type);
+            if parse_target_address(target).is_some_and(|(domain, _)| domain == crate::core::protocol::KERNEL_DOMAIN_ID) {
+                resolved
+            } else {
+                outbound.delivery.filter(|p| *p != DeliveryPolicy::Ephemeral).unwrap_or(resolved)
+            }
         };
         // 纯 Ephemeral 提交不做高水位过期判定（C3:56：同序号重放视为新的瞬态投递）。
         let dedup_required = targets
@@ -1217,9 +1259,7 @@ impl KernelRouter {
                 };
                 if receipts.is_empty() {
                     // 结果已随终态回收：从观察器还原真实终态，而不是一律报告失败。
-                    let delivery = outbound.delivery.unwrap_or_else(|| {
-                        crate::core::protocol::DeliveryPolicy::resolve(target, &outbound.message_type)
-                    });
+                    let delivery = policy_of(target);
                     let (status, data, raw) = match self.observer.terminal_for_replay(id) {
                         Some(o) => (o.event.status, o.event.details, o.raw),
                         None => (
@@ -1271,9 +1311,7 @@ impl KernelRouter {
                 target: target.clone(), kernel: self.ledger.instance_id().into(),
                 parent: parent.clone(),
             });
-            let delivery = outbound.delivery.unwrap_or_else(|| {
-                crate::core::protocol::DeliveryPolicy::resolve(target, &outbound.message_type)
-            });
+            let delivery = policy_of(target);
             let kernel_msg = KernelMessage {
                 session: None,
                 result_mode: Default::default(),
@@ -1316,7 +1354,7 @@ impl KernelRouter {
                 self.send_receipt(authenticated_domain, record.to_receipt());
             } else {
                 self.dispatch_domain_target(
-                    authenticated_domain, outbound.seq, kernel_msg, outbound.accepts_stream, outbound.session.as_ref(), &mut request, &payload,
+                    authenticated_domain, outbound.seq, kernel_msg, outbound.accepts_stream, outbound.session.as_ref(), &mut request, &payload, None,
                 );
             }
         }
@@ -1395,7 +1433,14 @@ impl KernelRouter {
         operation: Option<&SessionOperation>,
         request: &mut Request,
         payload: &Payload,
+        pending: Option<u64>,
     ) {
+        if pending.is_none() && msg.delivery == DeliveryPolicy::Durable
+            && !matches!(operation, Some(SessionOperation::Close { .. }))
+            && self.try_park(&msg, seq, accepts_stream, operation, payload)
+        {
+            return;
+        }
         let mut sessions = operation.map(|_| self.sessions.lock());
         if let Some(SessionOperation::Close { session_id }) = operation {
             self.close_session(source_domain, seq, &msg, session_id, sessions.as_deref_mut().unwrap());
@@ -1405,6 +1450,23 @@ impl KernelRouter {
         let _publication = gate.lock();
         let target = msg.target.clone();
 
+        // Previously parked delivery is serialized by the source generation's
+        // existing ingress gate, not by the global route directory across I/O.
+        if let Some(origin) = pending {
+            let domains = self.domains.read();
+            let Some((target_domain, _)) = parse_target_address(&target) else { return; };
+            if !domains.get(target_domain).is_some_and(|entry| entry.status == DomainStatus::Active && entry.pipe_tx.is_some()) {
+                return;
+            }
+            if !self.pending.lock().remove(target_domain, &msg.message_id).is_some() {
+                return;
+            }
+            if !domains.get(source_domain).is_some_and(|entry| entry.owns_pending_source(origin)) {
+                drop(domains);
+                self.finish_pending(&msg, ContractStatus::ExecutionFailed, json!({"error":"source_generation_replaced","execution_outcome":"not_dispatched"}));
+                return;
+            }
+        }
         // Snapshot the pipe and contract under the same locks as registration and cutover.
         let route = {
             let domains = self.domains.read();
@@ -1488,6 +1550,10 @@ impl KernelRouter {
         let (target_pipe, contract, instance, context, opening, native) = match validate() {
             Ok(route) => route,
             Err((status, error)) => {
+                if pending.is_some() {
+                    self.finish_pending(&msg, status, error);
+                    return;
+                }
                 let (rec, created) = self.ledger.record_initial_target_state_locked(
                     &msg.message_id, &msg.logical_id, seq, source_domain, &target,
                     &msg.message_type, msg.delivery, status, Some(error),
@@ -1510,9 +1576,14 @@ impl KernelRouter {
         let (sent_rec, created) = match target_pipe.accept(
             &self.ledger, &msg, seq, contract, instance, payload.clone(),
             (native && msg.targets.len() == 1).then_some(request),
+            pending.is_some(),
         ) {
             Ok(result) => result,
             Err(error) => {
+                if pending.is_some() {
+                    self.finish_pending(&msg, ContractStatus::ExecutionFailed, json!({"error":"target_output_unavailable","reason":error.0}));
+                    return;
+                }
                 let (mut failed, _) = self.ledger.record_initial_target_state_locked(
                     &msg.message_id,
                     &msg.logical_id,
@@ -1576,6 +1647,8 @@ impl KernelRouter {
             return;
         }
 
+        // A parked message already published Sent when accepted by the kernel.
+        if pending.is_some() { return; }
         // Emit Stage 1 (`Sent`) receipt to sender and observer.
         self.observer.emit(
             source_domain,
@@ -1739,6 +1812,7 @@ impl KernelRouter {
             };
             let gate = self.ledger.message_gate(&id);
             let _publication = gate.lock();
+            if self.cancel_pending_id(domain, instance, &id) { continue; }
             self.fail_interaction_locked(&id, Some(instance), "invocation_cancelled", json!({
                 "error": "invocation_cancelled", "execution_outcome": "unknown",
             }), session.as_mut());
@@ -2035,20 +2109,24 @@ impl KernelRouter {
                 None
             }
         };
+        self.fail_pending_target(domain_id, "target_deassembled");
         let observer_removed = self.observer.remove_domain_state(domain_id);
         let Some(entry) = removed_entry else {
             return observer_removed;
         };
+        self.fail_pending_source(domain_id, entry.instance_id, "source_deassembled");
         self.remove_subscriptions(domain_id, entry.instance_id);
         self.ledger.retire_execution_scopes(entry.instance_id);
         if let Some(tx) = entry.pipe_tx {
             tx.close();
         }
         if let Some(candidate) = entry.candidate {
+            self.fail_pending_source(domain_id, candidate.instance_id, "source_deassembled");
             self.remove_subscriptions(domain_id, candidate.instance_id);
             candidate.pipe_tx.close();
         }
         for draining in entry.draining {
+            self.fail_pending_source(domain_id, draining.instance_id, "source_deassembled");
             self.ledger.retire_execution_scopes(draining.instance_id);
             self.remove_subscriptions(domain_id, draining.instance_id);
             draining.pipe_tx.close();
@@ -2102,6 +2180,7 @@ impl KernelRouter {
             };
             if let Some(pipe) = inactive {
                 drop(sessions);
+                self.fail_pending_source(domain_id, expected, "source_generation_disconnected");
                 pipe.close();
                 self.ledger.retire_execution_scopes(expected);
                 self.remove_subscriptions(domain_id, expected);
@@ -2167,6 +2246,7 @@ impl KernelRouter {
 
         self.cancel_sessions_deliveries(&invalidated, "generation_disconnected");
         drop(sessions);
+        self.fail_pending_source(domain_id, generation, "source_generation_disconnected");
         self.remove_subscriptions(domain_id, generation);
         self.ledger.retire_execution_scopes(generation);
 

@@ -11,7 +11,7 @@ fn fanout_passes_the_old_target_bound_and_preserves_first_seen_order() {
     targets.extend((0..1024).map(|i| format!("missing{i}.run")));
     let mut submitted = targets.clone();
     submitted.push("worker.run".into());
-    let ids = sender.send_with_seq(42, submitted, "Volatile", json!({}), json!({"payload":7}));
+    let ids = sender.send_with_seq_and_policy(42, submitted, "Volatile", json!({}), json!({"payload":7}), atelier_client::MessagePolicy::Volatile);
     assert_eq!(ids.len(), targets.len());
     assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), targets.len());
     let frames = worker.drain_frames();
@@ -233,14 +233,14 @@ fn malformed_submission_has_two_ids_and_replays_without_new_identity() {
 
 #[test]
 fn issue69_active_and_completed_identities_outlive_the_old_boundary() {
-    for (kind, keeps_history) in [("Ephemeral", false), ("Volatile", true), ("Run", true)] {
+    for (kind, policy) in [("Volatile", atelier_client::MessagePolicy::Volatile), ("Run", atelier_client::MessagePolicy::Durable)] {
         let k = AtelierKernel::new_in_memory().unwrap();
         let sender = k.attach_domain("sender");
         let worker = k.attach_domain("worker");
         crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &[kind])]));
 
         let targets = vec!["missing.run".into(), "worker.run".into()];
-        let send = |seq| sender.send_with_seq(seq, targets.clone(), kind, json!({}), json!({}));
+        let send = |seq| sender.send_with_seq_and_policy(seq, targets.clone(), kind, json!({}), json!({}), policy);
         let ids = send(1);
         let deliveries = worker.drain_frames();
         let [F::Deliver(original)] = deliveries.as_slice() else {
@@ -251,7 +251,7 @@ fn issue69_active_and_completed_identities_outlive_the_old_boundary() {
 
         // Keep the original in flight. Later submissions finish at ingress one by one.
         for seq in 3..=2_051 {
-            sender.send_with_seq(seq, vec!["missing.run".into()], kind, json!({}), json!({}));
+            sender.send_with_seq_and_policy(seq, vec!["missing.run".into()], kind, json!({}), json!({}), policy);
             sender.drain_frames();
         }
         assert_eq!(k.ledger().retention_counts()["submissions"], 1);
@@ -275,7 +275,7 @@ fn issue69_active_and_completed_identities_outlive_the_old_boundary() {
         sender.drain_frames();
         assert_eq!(k.ledger().retention_counts()["submissions"], 0);
         let next_ids = send(1);
-        if keeps_history {
+        {
             assert_eq!(next_ids, ids);
             assert!(worker.drain_frames().is_empty());
             sender.drain_frames();
@@ -297,10 +297,6 @@ fn issue69_active_and_completed_identities_outlive_the_old_boundary() {
             );
             assert_eq!(k.ledger().counters().0, before);
             assert!(worker.drain_frames().is_empty());
-        } else {
-            assert_ne!(next_ids, ids);
-            assert!(matches!(worker.drain_frames().as_slice(), [F::Deliver(msg)]
-                if msg.message_id == next_ids[1] && msg.logical_id != original.logical_id));
         }
     }
 }
@@ -353,35 +349,13 @@ fn issue69_mixed_submission_keeps_ids_in_either_target_order() {
 fn issue69_completed_ephemeral_resubmission_allocates_a_fresh_identity() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let sender = k.attach_domain("eph_sender");
-
-    // 路径 A：入口即终态（TargetInvalid），不经过 Nucleus::advance
-    let first = sender.send_with_seq(1, vec!["missing.x".into()], "Ephemeral", json!({}), json!({}));
-    sender.drain_frames();
-    let again = sender.send_with_seq(1, vec!["missing.x".into()], "Ephemeral", json!({}), json!({}));
-    sender.drain_frames();
-    assert_ne!(
-        first, again,
-        "ephemeral that terminated at ingress must not replay its old identity"
-    );
-
-    // 路径 B：正常投递后终态（由 Ledger 结算）
-    let worker = k.attach_domain("eph_worker");
-    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]));
-    let a = sender.send_with_seq(7, vec!["eph_worker.run".into()], "Ephemeral", json!({}), json!({}));
-    let F::Deliver(m) = worker.recv_frame_timeout(std::time::Duration::from_secs(5)).unwrap() else {
-        panic!("expected delivery")
-    };
-    worker.report_receipt(&m.message_id, &m.target, S::Completed, Some(json!({"ok": 1})));
-    let b = sender.send_with_seq(7, vec!["eph_worker.run".into()], "Ephemeral", json!({}), json!({}));
-    assert_ne!(a, b, "completed ephemeral must allocate a fresh identity");
-
-    // 反向守卫：**在途**期间同 seq 重提仍必须复用原身份（C3:56 的另一半），
-    // 否则回收就过度了，会把还在跑的瞬态消息去重能力砍掉。
-    let c = sender.send_with_seq(11, vec!["eph_worker.run".into()], "Ephemeral", json!({}), json!({}));
-    let F::Deliver(m2) = worker.recv_frame_timeout(std::time::Duration::from_secs(5)).unwrap() else {
-        panic!("expected second delivery")
-    };
-    let c_again = sender.send_with_seq(11, vec!["eph_worker.run".into()], "Ephemeral", json!({}), json!({}));
-    assert_eq!(c, c_again, "in-flight ephemeral replay must reuse the identity");
-    worker.report_receipt(&m2.message_id, &m2.target, S::Completed, Some(json!({"ok": 2})));
+    let query = || sender.send_with_seq(1, vec!["kernel.runtime".into()], "QueryRuntime", json!({}), json!({}));
+    let first = query();
+    let first_receipt = crate::receipt_fixture::terminal(&sender, Some(&first[0]));
+    assert_eq!(first_receipt.status, S::Completed);
+    assert_eq!(first_receipt.policy, atelier_kernel::DeliveryPolicy::Ephemeral);
+    let again = query();
+    assert_ne!(first, again, "completed internal ephemeral must allocate a fresh identity");
+    assert_eq!(crate::receipt_fixture::terminal(&sender, Some(&again[0])).status, S::Completed);
+    assert!(k.ledger().get_persisted_record(&first[0]).is_none());
 }

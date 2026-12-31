@@ -81,6 +81,11 @@ impl DomainPipeClient {
         self.send_with_seq(seq, targets, message_type, params, data)
     }
 
+    pub fn send_with_policy(&self, targets: Vec<String>, message_type: impl Into<String>, params: Value, data: Value, policy: atelier_client::MessagePolicy) -> Vec<String> {
+        let _submission = self.submit.lock();
+        self.send_with_seq_and_policy(self.next_seq(), targets, message_type, params, data, policy)
+    }
+
     /// Sends a message using an explicit domain-local sequence number `seq` (for testing idempotency).
     pub fn send_with_seq(
         &self,
@@ -90,6 +95,10 @@ impl DomainPipeClient {
         params: Value,
         data: Value,
     ) -> Vec<String> {
+        self.send_with_seq_and_policy(seq, targets, message_type, params, data, atelier_client::MessagePolicy::Durable)
+    }
+
+    pub fn send_with_seq_and_policy(&self, seq: u64, targets: Vec<String>, message_type: impl Into<String>, params: Value, data: Value, policy: atelier_client::MessagePolicy) -> Vec<String> {
         let context = HANDLER_CONTEXT.with_borrow(|active| {
             active.as_ref().filter(|(client, _)| std::ptr::eq(*client, self))
                 .map_or_else(|| json!({"root":true}), |(_, id)| json!({"message_id": id}))
@@ -101,7 +110,10 @@ impl DomainPipeClient {
             seq,
             targets,
             message_type: message_type.into(),
-            delivery: None,
+            delivery: match policy {
+                atelier_client::MessagePolicy::Durable => None,
+                atelier_client::MessagePolicy::Volatile => Some(crate::core::protocol::DeliveryPolicy::Volatile),
+            },
             params,
             data,
         };

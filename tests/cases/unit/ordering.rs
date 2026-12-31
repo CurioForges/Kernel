@@ -1,5 +1,5 @@
 use atelier_kernel::{
-    AtelierKernel, ContractStatus as S, KernelToDomainFrame as F, MSG_DELIVERY_VOLATILE,
+    AtelierKernel, ContractStatus as S, KernelToDomainFrame as F,
 };
 use serde_json::json;
 use std::{sync::Arc, thread, time::Duration};
@@ -31,12 +31,11 @@ fn fast_concurrent_replies_preserve_caller_and_observer_order() {
             let kernel = Arc::clone(&kernel);
             thread::spawn(move || {
                 for _ in 0..PER_SENDER {
-                    let id = client.send_one(
+                    let id = client.send_with_policy(
                         vec!["fast_worker.echo".into()],
-                        MSG_DELIVERY_VOLATILE,
+                        "Volatile",
                         json!({}),
-                        json!({}),
-                    );
+                        json!({}), atelier_client::MessagePolicy::Volatile).remove(0);
                     let mut actual = Vec::new();
                     for _ in 0..4 {
                         let F::Receipt(receipt) =
@@ -80,12 +79,11 @@ fn immediate_target_fault_cannot_publish_failure_before_sent() {
             ));
             router.mark_domain_faulted("fault_worker", "immediate protocol pipe EOF");
         });
-        let id = sender.send_one(
+        let id = sender.send_with_policy(
             vec!["fault_worker.run".into()],
-            MSG_DELIVERY_VOLATILE,
+            "Volatile",
             json!({}),
-            json!({}),
-        );
+            json!({}), atelier_client::MessagePolicy::Volatile).remove(0);
         let mut statuses = Vec::new();
         for _ in 0..2 {
             let F::Receipt(receipt) = sender.recv_frame_timeout(Duration::from_secs(10)).unwrap()
@@ -131,13 +129,12 @@ fn duplicate_submission_replay_cannot_regress_live_receipts() {
     });
     for seq in 100..132 {
         let send = || {
-            sender.send_one_with_seq(
+            sender.send_with_seq_and_policy(
                 seq,
                 vec!["replay_worker.run".into()],
-                MSG_DELIVERY_VOLATILE,
+                "Volatile",
                 json!({}),
-                json!({}),
-            )
+                json!({}), atelier_client::MessagePolicy::Volatile).remove(0)
         };
         let id = send();
         for _ in 0..8 {
@@ -180,13 +177,12 @@ fn replay_after_terminal_returns_definite_receipt_instead_of_silence() {
     let worker = kernel.attach_domain("replay_expired_worker");
     crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile"])]));
 
-    let id = sender.send_one_with_seq(
+    let id = sender.send_with_seq_and_policy(
         7,
         vec!["replay_expired_worker.run".into()],
-        MSG_DELIVERY_VOLATILE,
+        "Volatile",
         json!({}),
-        json!({}),
-    );
+        json!({}), atelier_client::MessagePolicy::Volatile).remove(0);
     let F::Deliver(msg) = worker.recv_frame_timeout(Duration::from_secs(5)).unwrap() else {
         panic!("expected delivery")
     };
@@ -204,13 +200,12 @@ fn replay_after_terminal_returns_definite_receipt_instead_of_silence() {
     assert!(saw_terminal, "first submission must publish a terminal receipt");
 
     // 结果已随终态回收；重放同一 seq 必须得到明确结论
-    let replayed = sender.send_one_with_seq(
+    let replayed = sender.send_with_seq_and_policy(
         7,
         vec!["replay_expired_worker.run".into()],
-        MSG_DELIVERY_VOLATILE,
+        "Volatile",
         json!({}),
-        json!({}),
-    );
+        json!({}), atelier_client::MessagePolicy::Volatile).remove(0);
     assert_eq!(replayed, id, "replay must return the original identities");
     let receipt = loop {
         let frame = sender

@@ -2619,7 +2619,7 @@ fn sdk_payload_matrix() {
         }
         let mut cases = vec![(65536, "Volatile", 2, 1), (17*mib, "Durable", 1, 1)];
         if full {
-            cases.extend([(32*mib, "Volatile", 1, 1), (64*mib, "Ephemeral", 1, 1),
+            cases.extend([(32*mib, "Volatile", 1, 1), (64*mib, "Volatile", 1, 1),
                 (96*mib, "Durable", 1, 1), (17*mib, "Durable", 2, 1)]);
             cases.extend([(17*mib, "Durable", 1, 2); 3]);
         }

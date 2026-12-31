@@ -210,8 +210,8 @@ class AtelierDomain:
     async def list_objects(self, owner=None):
         return (await self.request("kernel.storage","StorageObjectList",dict(owner=owner)))["data"]
 
-    async def request(self, target, message_type, params=None, data={}, *, session=None, on_chunk=None, timeout=None):
-        body = dict(params=params or {},data=data)
+    async def request(self, target, message_type, params=None, data={}, *, session=None, on_chunk=None, timeout=None, delivery="durable"):
+        body = dict(params=params or {},data=data,delivery=delivery)
         if session:
             body["session"] = session
         if timeout is not None:
@@ -226,9 +226,9 @@ class AtelierDomain:
             take(lib.atelier_cancel(scope,job))
             raise
 
-    async def fanout(self, targets, message_type, params, data, timeout=None):
+    async def fanout(self, targets, message_type, params, data, timeout=None, *, delivery="durable"):
         items = take(await asyncio.to_thread(lib.atelier_fanout,self.scope.get(),encode(targets),
-                     message_type.encode(),encode(dict(params=params,data=data,timeout_ms=int(timeout*1000) if timeout else None))))
+                     message_type.encode(),encode(dict(params=params,data=data,timeout_ms=int(timeout*1000) if timeout else None,delivery=delivery))))
         return items
 
     def open_session(self, target, message_type, params=None, data={}):

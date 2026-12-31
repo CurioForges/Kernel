@@ -82,7 +82,7 @@ fn business_read_fault_ends_only_the_affected_real_transport() {
     crate::receipt_fixture::registered(&healthy, &healthy.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
 
     let durable = sender.send_one(vec!["broken.run".into()], "Durable", json!({}), json!({}));
-    let fallback = sender.send_one(vec!["broken.run".into()], "Volatile", json!({}), json!({}));
+    let fallback = sender.send_with_policy(vec!["broken.run".into()], "Volatile", json!({}), json!({}), atelier_client::MessagePolicy::Volatile).remove(0);
     assert!(sender.drain_frames().iter().any(|frame| {
         matches!(frame, Frame::Receipt(r) if r.message_id == fallback && r.status == ContractStatus::Sent)
     }));
@@ -231,12 +231,11 @@ fn unread_real_process_spools_durable_work_without_blocking_other_domains() {
     let db = rusqlite::Connection::open(&path).unwrap();
     let bytes:i64=db.query_row("SELECT coalesce(sum(length(frame)),0) FROM kernel_outbox WHERE delivery_id IS NOT NULL",[],|r|r.get(0)).unwrap();
     assert!(bytes > 30 * 1024 * 1024, "payload not spooled: {bytes}");
-    sender.send(
+    sender.send_with_policy(
         vec!["fast.run".into()],
         "Ephemeral",
         json!({}),
-        json!({"responsive":true}),
-    );
+        json!({"responsive":true}), atelier_client::MessagePolicy::Volatile);
     assert!(
         fast.drain_frames()
             .iter()
@@ -281,12 +280,11 @@ fn transient_backlog_preserves_delivery_without_persistent_ledger_upgrade() {
     crate::receipt_fixture::registered(&slow, &slow.register_handlers(&[crate::handler_fixture::handler("run", &["Volatile"])]));
     let mut ids = Vec::new();
     for _ in 0..100 {
-        ids.extend(sender.send(
+        ids.extend(sender.send_with_policy(
             vec!["slow.run".into()],
             "Volatile",
             json!({}),
-            json!({"payload":"x".repeat(65536)}),
-        ));
+            json!({"payload":"x".repeat(65536)}), atelier_client::MessagePolicy::Volatile));
         sender.drain_frames();
     }
     assert_eq!(k.router().domain_status("slow"), Some(DomainStatus::Active));
@@ -319,12 +317,11 @@ fn real_transient_backlog_keeps_generation_alive() {
     let pid = k.supervisor().get_pid("slow_budget").unwrap();
     let sender = k.attach_domain("sender");
     for _ in 0..128 {
-        sender.send(
+        sender.send_with_policy(
             vec!["slow_budget.run".into()],
             "Volatile",
             json!({}),
-            json!({"payload":"x".repeat(65536)}),
-        );
+            json!({"payload":"x".repeat(65536)}), atelier_client::MessagePolicy::Volatile);
         sender.drain_frames();
     }
     assert_eq!(k.supervisor().get_pid("slow_budget"), Some(pid));
@@ -335,7 +332,7 @@ fn real_transient_backlog_keeps_generation_alive() {
     );
     let fast = k.attach_domain("fast");
     crate::receipt_fixture::registered(&fast, &fast.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]));
-    sender.send(vec!["fast.run".into()], "Ephemeral", json!({}), json!({}));
+    sender.send_with_policy(vec!["fast.run".into()], "Ephemeral", json!({}), json!({}), atelier_client::MessagePolicy::Volatile);
     assert!(
         fast.drain_frames()
             .iter()

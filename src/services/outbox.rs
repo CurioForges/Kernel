@@ -393,6 +393,7 @@ impl PipeSender {
         target_instance: u64,
         payload: Payload,
         local: Option<&mut Request>,
+        parked: bool,
     ) -> Result<(crate::services::ledger::DeliveryRecord, bool), QueueError> {
         let mut state = self.0.state.lock();
         if self.0.is_closed() || state.drain {
@@ -402,7 +403,7 @@ impl PipeSender {
         let frame = Packet::new(KernelToDomainFrame::Deliver(msg.clone()), Some(payload))
             .map_err(|e| QueueError(e.to_string()))?;
         let (record, created) = ledger.record_delivery(
-            msg, seq, &self.0.channel, channel_seq, contract, target_instance, &frame,
+            msg, seq, &self.0.channel, channel_seq, contract, target_instance, &frame, parked,
         );
         if created {
             state.business_seq += 1;

@@ -1,7 +1,4 @@
-use atelier_kernel::{
-    AtelierKernel, ContractStatus, DeliveryPolicy, DomainToKernelFrame, KERNEL_STORAGE_TARGET,
-    KernelToDomainFrame, MSG_STORAGE_INSERT, OutboundMessage,
-};
+use atelier_kernel::{AtelierKernel, ContractStatus, KernelToDomainFrame};
 use rusqlite::{Connection, params};
 use serde_json::json;
 use std::{path::Path, sync::Barrier, time::Duration};
@@ -124,34 +121,29 @@ fn kernel_daily_storage_roundtrip(path: &Path) {
     let domain = kernel.attach_domain("wal_probe");
     domain.drain_frames();
 
-    // Built-in StorageInsert defaults to Volatile. This regression explicitly
-    // requests the supported Durable policy so there is actual persisted
-    // terminal history for the concurrent Ledger reader to check.
+    let caller = kernel.attach_domain("wal_caller");
+    crate::receipt_fixture::registered(&domain, &domain.register_handlers(&[
+        crate::handler_fixture::handler("insert", &["Write"])]));
+    // The native storage policy is chosen by the kernel; a durable business
+    // invocation performs the write in its owner domain.
     let insert = |params, data| {
-        kernel
-            .router()
-            .handle_frame_for_instance(
-                domain.domain_id(),
-                domain.instance_id(),
-                DomainToKernelFrame::Send(OutboundMessage {
-                    context: serde_json::Value::Null,
-                    session: None,
-                    accepts_stream: false,
-                    seq: domain.next_seq(),
-                    targets: vec![KERNEL_STORAGE_TARGET.into()],
-                    message_type: MSG_STORAGE_INSERT.into(),
-                    delivery: Some(DeliveryPolicy::Durable),
-                    params,
-                    data,
-                }),
-            )
-            .unwrap()
-            .into_iter()
-            .next()
-            .unwrap()
+        let id = caller.send_one(vec!["wal_probe.insert".into()], "Write", params, data);
+        let delivery = loop {
+            if let KernelToDomainFrame::Deliver(msg) = domain.recv_frame_timeout(Duration::from_secs(10)).unwrap() {
+                assert_eq!(msg.message_id, id);
+                break msg;
+            }
+        };
+        domain.report_receipt(&id, &delivery.target, ContractStatus::Received, None);
+        domain.report_receipt(&id, &delivery.target, ContractStatus::Started, None);
+        let write = domain.storage_insert(delivery.params, delivery.data);
+        let result = crate::receipt_fixture::terminal(&domain, Some(&write));
+        assert_eq!(result.status, ContractStatus::Completed);
+        domain.report_receipt(&id, &delivery.target, ContractStatus::Completed, result.data);
+        id
     };
     let initial = insert(json!({"record_id":"baseline"}), json!({"value":-1}));
-    assert!(crate::receipt_fixture::through_terminal(&domain, Some(&initial)).iter().any(|frame| matches!(
+    assert!(crate::receipt_fixture::through_terminal(&caller, Some(&initial)).iter().any(|frame| matches!(
         frame, KernelToDomainFrame::Receipt(r)
         if r.message_id == initial && r.status == ContractStatus::Completed
     )));
@@ -181,7 +173,7 @@ fn kernel_daily_storage_roundtrip(path: &Path) {
                 json!({"record_id":format!("row-{i}"),"category":"wal"}),
                 json!({"value":i}),
             );
-            ok &= crate::receipt_fixture::through_terminal(&domain, Some(&id)).iter().any(|frame| {
+            ok &= crate::receipt_fixture::through_terminal(&caller, Some(&id)).iter().any(|frame| {
                 matches!(
                     frame, KernelToDomainFrame::Receipt(r)
                     if r.message_id == id && r.status == ContractStatus::Completed
@@ -249,6 +241,7 @@ fn kernel_daily_storage_roundtrip(path: &Path) {
     }
     drop(business);
     drop(db);
+    drop(caller);
     drop(domain);
     drop(kernel);
     let reopened = AtelierKernel::open_with_db(path.canonicalize().unwrap()).unwrap();
