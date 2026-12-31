@@ -13,7 +13,7 @@ The final owner-approved scope (#52, #98 and #71, 2026-12-31) is independent of 
 | Linux ARM64 (AArch64) | Optional supplementary native verification when resources are available; not a release gate or guaranteed supported distribution | FUSE; verify the actual runner and artifact |
 | macOS (all architectures), Windows ARM64 | Removed from adaptation, test matrix and release targets | No installation or adaptation commitment |
 
-The two mandatory platforms must have real native execution evidence, not cross-compilation. The existing workflow definitions still include older build or test targets; #52 owns the separate workflow alignment and final evidence. A previous preview archive, conditional compilation path, successful build or excluded platform test does not extend this support scope. Final acceptance and release authorization remain separate.
+The two mandatory platforms must have real native execution evidence, not cross-compilation. The responsibility-scoped qualification in #52 validates the two mandatory native platforms. A previous preview archive, conditional compilation path, successful build or excluded platform test does not extend this support scope. Final acceptance and release authorization remain separate.
 
 ## Published versions and distribution
 

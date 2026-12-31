@@ -69,14 +69,14 @@ def archive_paths(root):
     return {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
 
 
-def verify_snapshot(folder):
+def verify_snapshot(folder, ref=None):
     tag = folder.name
     meta = read_json(folder / "snapshot.json")
     is_legacy = tag == LEGACY
     source_root = "docs" if is_legacy else CURRENT.as_posix()
     if meta.get("source_root") != source_root:
         raise ValueError(f"Unexpected source directory for {tag}")
-    rev = git("rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}").decode().strip()
+    rev = git("rev-parse", "--verify", ref or f"refs/tags/{tag}^{{commit}}").decode().strip()
     if is_legacy and meta.get("source_commit") != rev:
         raise ValueError("v0.0.9 must be restored from the verified release tag")
     origin = git("ls-tree", "-r", "--name-only", rev, "--", source_root).decode().splitlines()
@@ -129,6 +129,24 @@ def guard(base):
             if extra:
                 raise ValueError(f"Unexpected legacy archive files: {sorted(map(str, extra))}")
             changed -= migration
+    # A release PR may add exactly one new snapshot, bound to its committed
+    # version transition and current documentation tree. Existing snapshots
+    # remain immutable. No public tag is needed before the release is merged.
+    if changed and baseline:
+        version_pattern = re.compile(r'^version = "([^"]+)"$', re.MULTILINE)
+        before = version_pattern.search(git("show", f"{base}:Cargo.toml").decode())
+        after = version_pattern.search(git("show", "HEAD:Cargo.toml").decode())
+        if before and after and before[1] != after[1]:
+            tag = "v" + after[1]
+            prefix = VERSIONS / tag
+            if TAG.fullmatch(tag) and not git("ls-tree", base, "--", prefix.as_posix()).strip():
+                new_files = {prefix / f for f in archive_paths(prefix)}
+                allowed = {prefix / f for f in ("README.md", "pages.json", "snapshot.json")}
+                allowed.update(prefix / "source" / f for f in archive_paths(prefix / "source"))
+                if new_files == allowed and {Path(n) for n in changed} == allowed:
+                    verify_snapshot(prefix, "HEAD")
+                    print(f"Verified new release snapshot {tag}; existing snapshots unchanged")
+                    changed.clear()
     if changed:
         raise ValueError("Normal pull requests cannot modify frozen docs: " + ", ".join(sorted(changed)))
     print("Frozen documentation guard passed")

@@ -75,6 +75,23 @@ class SnapshotTests(unittest.TestCase):
         self.write("docs/versions/v0.1.1/README.md", "# Unexpected archive\n")
         self.snap("guard", "HEAD", fail=True, reason="docs/versions/v0.1.1/README.md")
 
+    def test_new_release_snapshot_before_public_tag(self):
+        self.prepare_release()
+        base = self.git("rev-parse", "HEAD").strip()
+        self.write("Cargo.toml", '[package]\nname = "fixture"\nversion = "0.1.1"\n')
+        self.write("docs/current/README.md", "# Updated reference\n")
+        self.git("add", "Cargo.toml", "docs/current/README.md")
+        self.git("commit", "-qm", "Prepare release documentation")
+        self.snap("create", "v0.1.1")
+        self.git("add", "docs/versions/v0.1.1")
+        self.git("commit", "-qm", "Release snapshot")
+        self.snap("guard", base)
+        self.write("docs/versions/v0.1.1/source/README.md", "# Inaccurate\n")
+        self.snap("guard", base, fail=True, reason="Snapshot differs")
+        self.git("restore", "docs/versions/v0.1.1/source/README.md")
+        self.write("docs/versions/v0.1.0/source/README.md", "# Altered old snapshot\n")
+        self.snap("guard", base, fail=True, reason="Normal pull requests cannot modify frozen docs")
+
     def test_manifest_is_checked_against_tag(self):
         self.prepare_release()
         self.write("docs/versions/v0.1.0/pages.json", '[["Start","index","Renamed","README.md"]]\n')
