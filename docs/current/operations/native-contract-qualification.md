@@ -39,8 +39,8 @@ python -m unittest ci.tests.test_native_contracts
 The runner records checked-out revision, native OS/CPU and Rust toolchain, package and executable
 SHA-256, phase logs with digests and real elapsed time, exact Rust test names, and one status per
 candidate. Core or package-only diagnostic runs never satisfy the full matrix. The independent gate
-checks both platforms, revision, coverage file hash, expected phases and exit codes, logs and exact
-witness names. A missing, failed, skipped, unavailable or not-implemented required witness blocks the
+checks both platforms, tested revision and its coverage file identity (independent of CRLF/LF), expected phases and exit codes, logs and exact
+witness names. The gate recomputes the current coverage map from the verified original logs and records both map identities; a mapping-only correction can be evaluated against the actual tested revision without relabeling evidence. A missing, failed, skipped, unavailable or not-implemented required witness blocks the
 gate; the optional ARM lane cannot substitute for either required platform. A CI job cancelled or
 stopped by its runner may leave no completed report, which also blocks qualification. No duration
 threshold defines successful product behavior; time is a recorded metric.

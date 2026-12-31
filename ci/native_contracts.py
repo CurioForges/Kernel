@@ -14,6 +14,19 @@ def sha(path):
     with path.open("rb") as f:
         return hashlib.file_digest(f,"sha256").hexdigest()
 
+def map_digest(data):
+    return hashlib.sha256(data.replace(b"\r\n",b"\n")).hexdigest()
+
+
+def source_map_digests(revision):
+    # The native reports identify the mapping at their actual tested revision,
+    # including earlier checkouts whose line endings were CRLF. Gate coverage
+    # is always independently recomputed from the current mapping and raw logs.
+    data=subprocess.check_output(["git","show",f"{revision}:ci/native_contract_coverage.tsv"],cwd=ROOT)
+    lf=data.replace(b"\r\n",b"\n")
+    return {hashlib.sha256(lf).hexdigest(),hashlib.sha256(lf.replace(b"\n",b"\r\n")).hexdigest()}
+
+
 def rows():
     with MAP.open(encoding="utf-8",newline="") as f:
         result=list(csv.DictReader(f,delimiter="\t"))
@@ -74,7 +87,7 @@ def run(target,out,profile):
         raise SystemExit("qualify a committed source revision, not a dirty tree")
     report={"format":1,"revision":subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),
             "platform":target,"native_platform":native_platform(),"host":platform.platform(),"profile":profile,
-            "coverage_sha256":sha(MAP),"phases":{},"tests":{},"artifacts":{}}
+            "coverage_sha256":map_digest(MAP.read_bytes()),"phases":{},"tests":{},"artifacts":{}}
     def save():
         report["coverage"]=evaluate(target,report["phases"],report["tests"])
         (out/"report.json").write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
@@ -153,6 +166,12 @@ def gate(paths,revision,out):
     received={}
     errors=[]
     coverage={}
+    executed_maps={}
+    try:
+        source_maps=source_map_digests(revision)
+    except subprocess.CalledProcessError:
+        source_maps=set()
+        errors.append("tested revision mapping not available")
     for p in paths:
         r=json.loads(p.read_text(encoding="utf-8"))
         target=r.get("platform")
@@ -161,8 +180,9 @@ def gate(paths,revision,out):
         received[target]=r
         if target not in REQUIRED:
             continue
-        if r.get("revision")!=revision or r.get("coverage_sha256")!=sha(MAP) or r.get("profile")!="full" or r.get("native_platform")!=target:
+        if r.get("revision")!=revision or r.get("coverage_sha256") not in source_maps or r.get("profile")!="full" or r.get("native_platform")!=target:
             errors.append(f"{target}: wrong revision, coverage identity, profile or native host")
+        executed_maps[target]=r.get("coverage_sha256")
         phases=r.get("phases",{})
         tests={}
         for name in PHASES:
@@ -181,7 +201,7 @@ def gate(paths,revision,out):
         if not any("runtime-" in x for x in r.get("artifacts",{})):
             errors.append(f"{target}: package digest missing")
     errors.extend("missing required platform: "+x for x in sorted(REQUIRED-received.keys()))
-    verdict={"revision":revision,"required":sorted(REQUIRED),"received":sorted(received),"passed":not errors,"errors":errors,"coverage":coverage}
+    verdict={"revision":revision,"required":sorted(REQUIRED),"received":sorted(received),"passed":not errors,"errors":errors,"coverage":coverage,"evaluated_map_sha256":map_digest(MAP.read_bytes()),"executed_map_sha256":executed_maps}
     out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(verdict,indent=2)+"\n",encoding="utf-8")
     print(json.dumps(verdict,indent=2))

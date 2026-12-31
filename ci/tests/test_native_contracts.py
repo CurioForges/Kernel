@@ -17,8 +17,11 @@ class GateTests(unittest.TestCase):
                    {"id":"F08","contract":"old mechanism","linux":"NA","windows":"NA","scope":"removed"}]
         self.patcher=patch.object(n,"rows",return_value=self.rows)
         self.patcher.start()
+        self.map_patcher=patch.object(n,"source_map_digests",return_value={n.sha(n.MAP)})
+        self.map_patcher.start()
     def tearDown(self):
         self.patcher.stop()
+        self.map_patcher.stop()
         self.tmp.cleanup()
     def report(self,target,verdict="ok",revision=None,profile="full"):
         root=self.root/target
@@ -51,6 +54,14 @@ class GateTests(unittest.TestCase):
         self.gate(self.report("windows-x86_64"),self.report("linux-aarch64"),passed=False)
     def test_no_required_coverage_from_ignored(self):
         self.gate(self.report("windows-x86_64",verdict="ignored"),self.report("linux-x86_64"),passed=False)
+    def test_map_line_endings_normalize(self):
+        self.assertEqual(n.map_digest(b"a\nb\n"),n.map_digest(b"a\r\nb\r\n"))
+    def test_wrong_source_mapping(self):
+        a=self.report("windows-x86_64")
+        data=json.loads(a.read_text())
+        data["coverage_sha256"]="c"*64
+        a.write_text(json.dumps(data),encoding="utf-8")
+        self.gate(a,self.report("linux-x86_64"),passed=False)
     def test_wrong_revision(self):
         self.gate(self.report("windows-x86_64",revision="c"*40),self.report("linux-x86_64"),passed=False)
     def test_subset_is_not_full(self):
