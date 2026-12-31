@@ -248,7 +248,7 @@ fn print_help() {
     println!("  --cli             Run interactive CLI REPL frontend domain");
     println!("  --auto, -a        Run automated 7-stage kernel verification suite and exit");
     println!(
-        "  --check [path]    Check domain sources or a process spec; add --db to inspect an existing database"
+        "  --check [path]    Check Python/JS/Rust/Go/C sources, go.mod or a process spec; add --db to inspect an existing database"
     );
     println!("  --init <dir>      Generate a sample domain and its process spec");
     #[cfg(windows)]

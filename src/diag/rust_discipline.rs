@@ -130,8 +130,6 @@ impl<'ast> Visit<'ast> for PatternNames<'_> {
 struct Check<'a> {
     path: &'a Path,
     root: &'a Path,
-    source: &'a str,
-    native: bool,
     scopes: Vec<Scope>,
     report: &'a mut ConstitutionReport,
     seen: BTreeSet<(String, usize, String)>,
@@ -223,14 +221,6 @@ impl Check<'_> {
         }
     }
 
-    fn exempt(&self, s: proc_macro2::Span) -> bool {
-        self.native
-            || self
-                .source
-                .lines()
-                .nth(s.start().line.saturating_sub(1))
-                .is_some_and(|l| l.contains("native-file:"))
-    }
     fn inclusion(&mut self, s: &syn::LitStr) {
         fn norm(p: &Path) -> PathBuf {
             let mut out = PathBuf::new();
@@ -269,29 +259,6 @@ fn literal(e: &Expr) -> Option<&syn::LitStr> {
         Expr::Reference(x) => literal(&x.expr),
         Expr::Paren(x) => literal(&x.expr),
         _ => None,
-    }
-}
-fn fs_path(p: &[String]) -> bool {
-    matches!(p, [library, module, ..] if matches!(library.as_str(), "std" | "tokio") && module == "fs")
-}
-
-fn fs_arguments(p: &[String]) -> std::ops::Range<usize> {
-    if !fs_path(p) {
-        return 0..0;
-    }
-    match &p[2..] {
-        [operation] => match operation.as_str() {
-            "copy" | "rename" => 0..2,
-            "read" | "read_to_string" | "write" | "remove_file" | "remove_dir"
-            | "remove_dir_all" => 0..1,
-            _ => 0..0,
-        },
-        [kind, operation] => match (kind.as_str(), operation.as_str()) {
-            ("File", "open" | "create" | "create_new") => 0..1,
-            ("OpenOptions", "open") => 1..2,
-            _ => 0..0,
-        },
-        _ => 0..0,
     }
 }
 impl<'ast> Visit<'ast> for Check<'_> {
@@ -432,47 +399,6 @@ impl<'ast> Visit<'ast> for Check<'_> {
         }
         visit::visit_lit_str(self, s);
     }
-    fn visit_expr_call(&mut self, e: &'ast syn::ExprCall) {
-        if let Expr::Path(p) = &*e.func {
-            let v = self.resolve(&p.path);
-            let paths = fs_arguments(&v);
-            if !paths.is_empty() && !self.exempt(e.span()) {
-                for index in paths {
-                    if let Some(s) = e.args.get(index).and_then(literal).filter(|s|s.value().starts_with("vfs://")) {
-                        self.issue("C4",s.span(),format!("{} uses a removed vfs:// hook. Open the relative access_path or write a relative TMP",v.join("::")));
-                    }
-                }
-            }
-        }
-        visit::visit_expr_call(self, e);
-    }
-    fn visit_expr_method_call(&mut self, e: &'ast syn::ExprMethodCall) {
-        if e.method == "open" && !self.exempt(e.span()) {
-            let mut r = &*e.receiver;
-            while let Expr::MethodCall(m) = r {
-                r = &m.receiver;
-            }
-            if let Expr::Call(c) = r {
-                if let Expr::Path(p) = &*c.func {
-                    let path = self.resolve(&p.path);
-                    if fs_path(&path)
-                        && matches!(&path[2..], [kind, method]
-                        if matches!((kind.as_str(), method.as_str()), ("OpenOptions", "new") | ("File", "options")))
-                    {
-                        if let Some(s) = e.args.first().and_then(literal).filter(|s|s.value().starts_with("vfs://")) {
-                            self.issue(
-                                "C4",
-                                s.span(),
-                                "open a relative access_path or TMP instead of vfs://"
-                                    .into(),
-                            );
-                        }
-                    }
-                }
-            }
-        }
-        visit::visit_expr_method_call(self, e);
-    }
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
         let n = m
             .path
@@ -514,7 +440,6 @@ pub(super) fn scan(
     path: &Path,
     root: &Path,
     source: &str,
-    native: bool,
     report: &mut ConstitutionReport,
 ) {
     let file = match syn::parse_file(source) {
@@ -532,8 +457,6 @@ pub(super) fn scan(
     let mut c = Check {
         path,
         root,
-        source,
-        native,
         scopes: vec![Scope::from_items(&file.items, true)],
         report,
         seen: BTreeSet::new(),

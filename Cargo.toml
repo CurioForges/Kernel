@@ -41,6 +41,10 @@ oxc_semantic = "0.152"
 oxc_span = "0.152"
 syn = { version = "2.0.119", features = ["full", "visit"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
+tree-sitter = "0.26.13"
+tree-sitter-go = "0.25.0"
+tree-sitter-c = "0.24.2"
+tree-sitter-gomod-orchard = "0.5.8"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

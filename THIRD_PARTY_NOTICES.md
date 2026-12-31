@@ -209,6 +209,7 @@ each crate's notices and separately bundled native code before the next release.
 | stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 | 954f335b8baf, 5e05b024f653 |
 | stacker | 0.1.25 | MIT OR Apache-2.0 | 954f335b8baf, 84e1bbfebd74 |
 | static_assertions | 1.1.0 | MIT OR Apache-2.0 | 283ea6cc2997, 95a6a71a30f3 |
+| streaming-iterator | 0.1.9 | MIT OR Apache-2.0 | 6dc0e068dcf3, 9f29876c9277 |
 | strum | 0.28.0 | MIT | 26da0e99dd33 |
 | strum_macros | 0.28.0 | MIT | 26da0e99dd33 |
 | subtle | 2.6.1 | BSD-3-Clause | 24fa06d8eae3 |
@@ -224,6 +225,11 @@ each crate's notices and separately bundled native code before the next release.
 | toml_datetime | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | 4498464c2864 |
 | toml_edit | 0.25.22+spec-1.1.0 | MIT OR Apache-2.0 | 4498464c2864 |
 | toml_parser | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 | 4498464c2864 |
+| tree-sitter | 0.26.13 | MIT | f32c5526bd03 |
+| tree-sitter-c | 0.24.2 | MIT | ed00a4624e3b |
+| tree-sitter-go | 0.25.0 | MIT | ed00a4624e3b |
+| tree-sitter-gomod-orchard | 0.5.8 | MIT | 89de726ef5ce |
+| tree-sitter-language | 0.1.7 | MIT | f32c5526bd03 |
 | typenum | 1.20.1 | MIT OR Apache-2.0 | db11fec99467, 65dc2a869ff7, 87ebb37988ef |
 | unicode-general-category | 1.1.0 | Apache-2.0 | 6dc0e068dcf3 |
 | unicode-id-start | 1.5.0 | (MIT OR Apache-2.0) AND Unicode-3.0 | 85ad950cce87, 30fefc3a7d6a, 361d79129578 |
