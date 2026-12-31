@@ -580,3 +580,46 @@ fn fixture_process() {
         announce(format_args!("{pinned} {current}"));
     }
 }
+
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn native_publication_word_has_read_only_aligned_reader_view() {
+    let mut publisher = Publisher::new().unwrap();
+    let reader = reader_of(&publisher);
+    let PublicationWord::Shared(owner) = &publisher.word else {
+        panic!("expected native publication mapping");
+    };
+    assert!(owner.word_ptr().is_aligned());
+    assert!(reader.word_ptr().is_aligned());
+    assert_eq!(std::mem::size_of::<AtomicU64>(), 8);
+    #[cfg(target_os = "linux")]
+    {
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let protection = |ptr: *mut AtomicU64| {
+            let address = ptr as usize;
+            maps.lines().find_map(|line| {
+                let mut fields = line.split_whitespace();
+                let (start, end) = fields.next()?.split_once('-')?;
+                let start = usize::from_str_radix(start, 16).ok()?;
+                let end = usize::from_str_radix(end, 16).ok()?;
+                (start <= address && address < end).then(|| fields.next().unwrap().to_owned())
+            }).unwrap()
+        };
+        assert!(protection(owner.word_ptr()).starts_with("rw"));
+        assert!(protection(reader.word_ptr()).starts_with("r-"));
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, PAGE_READONLY, PAGE_READWRITE, VirtualQuery};
+        let protection = |ptr: *mut AtomicU64| {
+            let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+            assert_ne!(unsafe { VirtualQuery(ptr.cast(), &mut info, std::mem::size_of_val(&info)) }, 0);
+            info.Protect
+        };
+        assert_eq!(protection(owner.word_ptr()), PAGE_READWRITE);
+        assert_eq!(protection(reader.word_ptr()), PAGE_READONLY);
+    }
+    let old = reader.view().pin().unwrap();
+    let committed = publisher.execute::<&str>(old, &mut []).unwrap();
+    assert_eq!(reader.view().pin(), Some(committed.version));
+}

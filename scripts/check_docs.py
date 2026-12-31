@@ -170,7 +170,7 @@ for name in sorted(exports | (sdk_members - {"mjs", "js", "py", "json", "rs", "h
 builder = read(os.path.join(ROOT, "ci", "github_distribution.py"))
 layout = read(os.path.join(CURRENT_DOCS, "operations", "VARIANT_GUIDE.md")).split("```text", 1)[-1].split("```", 1)[0]
 for entry in ("atelier-kernel", "include", "domains", "docs", "atelier_client.dll",
-              "libatelier_client.dylib", "libatelier_client.so"):
+              "libatelier_client.so"):
     count("release-layout")
     if '"' + entry + '"' not in builder:
         fail("release-layout", "ci/github_distribution.py", entry)

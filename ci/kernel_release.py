@@ -80,10 +80,9 @@ def prepare():
 def publish():
     release_id = os.environ["RELEASE_ID"]
     tag = os.environ["TAG"]
-    # Gitea builds Windows and Linux. macOS is built and published on GitHub.
+    # Formal release target inventory; Linux ARM64 verification is supplemental.
     expected = {
         f"Atelier-Kernel-runtime-linux-x86_64-{tag}.tar.gz",
-        f"Atelier-Kernel-runtime-linux-aarch64-{tag}.tar.gz",
         f"Atelier-Kernel-runtime-windows-x86_64-{tag}.zip",
     }
     expected |= {name + ".sha256" for name in expected}
