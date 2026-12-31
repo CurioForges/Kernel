@@ -20,58 +20,34 @@ fn literal<'ast>(expr: &Expression<'ast>) -> Option<(&'ast str, Span)> {
 }
 
 #[derive(Clone, Copy)]
-enum Native<'ast> {
-    Fs,
-    FsPromises,
-    FileOperation(&'ast str),
+enum Native {
     Process,
     Env,
 }
 
-impl<'ast> Native<'ast> {
+impl Native {
     fn module(name: &str) -> Option<Self> {
         match name {
-            "fs" | "node:fs" => Some(Self::Fs),
-            "fs/promises" | "node:fs/promises" => Some(Self::FsPromises),
             "process" | "node:process" => Some(Self::Process),
             _ => None,
         }
     }
 
-    fn member(self, name: &'ast str) -> Option<Self> {
+    fn member(self, name: &str) -> Option<Self> {
         match (self, name) {
             (Self::Process, "env") => Some(Self::Env),
-            (Self::Fs, "promises") => Some(Self::FsPromises),
-            (Self::Fs | Self::FsPromises, method)
-                if matches!(
-                    method.strip_suffix("Sync").unwrap_or(method),
-                    "open"
-                        | "readFile"
-                        | "writeFile"
-                        | "appendFile"
-                        | "createReadStream"
-                        | "createWriteStream"
-                        | "rm"
-                        | "unlink"
-                        | "rename"
-                        | "stat"
-                        | "access"
-                ) =>
-            {
-                Some(Self::FileOperation(method))
-            }
             _ => None,
         }
     }
 }
 
-struct Bindings<'a, 'ast> {
+struct Bindings<'a> {
     scoping: &'a Scoping,
-    native: HashMap<SymbolId, Native<'ast>>,
+    native: HashMap<SymbolId, Native>,
 }
 
-impl<'ast> Bindings<'_, 'ast> {
-    fn is_require(&self, expr: &Expression<'ast>) -> bool {
+impl Bindings<'_> {
+    fn is_require<'ast>(&self, expr: &Expression<'ast>) -> bool {
         let expr = expr.without_parentheses();
         self.global(expr, "require")
             || expr.as_member_expression().is_some_and(|member| {
@@ -80,18 +56,18 @@ impl<'ast> Bindings<'_, 'ast> {
             })
     }
 
-    fn global(&self, expr: &Expression<'ast>, name: &str) -> bool {
+    fn global<'ast>(&self, expr: &Expression<'ast>, name: &str) -> bool {
         matches!(expr.without_parentheses(), Expression::Identifier(id)
             if id.name == name && self.symbol(id).is_none())
     }
 
-    fn symbol(&self, id: &IdentifierReference<'ast>) -> Option<SymbolId> {
+    fn symbol<'ast>(&self, id: &IdentifierReference<'ast>) -> Option<SymbolId> {
         self.scoping
             .get_reference(id.reference_id.get()?)
             .symbol_id()
     }
 
-    fn value(&self, expr: &Expression<'ast>) -> Option<Native<'ast>> {
+    fn value<'ast>(&self, expr: &Expression<'ast>) -> Option<Native> {
         let expr = expr.without_parentheses();
         match expr {
             Expression::Identifier(id) => match self.symbol(id) {
@@ -110,7 +86,7 @@ impl<'ast> Bindings<'_, 'ast> {
         }
     }
 
-    fn bind(&mut self, id: &BindingIdentifier<'ast>, native: Native<'ast>) {
+    fn bind<'ast>(&mut self, id: &BindingIdentifier<'ast>, native: Native) {
         if let Some(symbol) = id.symbol_id.get() {
             if !self.scoping.symbol_is_mutated(symbol)
                 && self.scoping.symbol_redeclarations(symbol).is_empty()
@@ -120,7 +96,7 @@ impl<'ast> Bindings<'_, 'ast> {
         }
     }
 
-    fn bind_pattern(&mut self, pattern: &BindingPattern<'ast>, native: Native<'ast>) {
+    fn bind_pattern<'ast>(&mut self, pattern: &BindingPattern<'ast>, native: Native) {
         match pattern {
             BindingPattern::BindingIdentifier(id) => self.bind(id, native),
             BindingPattern::ObjectPattern(obj) => {
@@ -145,7 +121,7 @@ fn member_key<'ast>(key: &PropertyKey<'ast>, computed: bool) -> Option<&'ast str
     }
 }
 
-impl<'ast> Visit<'ast> for Bindings<'_, 'ast> {
+impl<'ast> Visit<'ast> for Bindings<'_> {
     fn visit_import_declaration(&mut self, decl: &ImportDeclaration<'ast>) {
         if let (Some(module), Some(specifiers)) =
             (Native::module(decl.source.value.as_str()), &decl.specifiers)
@@ -177,13 +153,13 @@ impl<'ast> Visit<'ast> for Bindings<'_, 'ast> {
     }
 }
 
-struct Check<'a, 'src, 'ast> {
+struct Check<'a, 'src> {
     source: &'a mut SourceCheck<'src>,
     depth: usize,
-    bindings: Bindings<'a, 'ast>,
+    bindings: Bindings<'a>,
 }
 
-impl Check<'_, '_, '_> {
+impl Check<'_, '_> {
     fn module(&mut self, specifier: &str, span: Span) {
         if matches!(
             specifier.split('/').next(),
@@ -231,7 +207,7 @@ impl Check<'_, '_, '_> {
     }
 }
 
-impl<'ast> Visit<'ast> for Check<'_, '_, 'ast> {
+impl<'ast> Visit<'ast> for Check<'_, '_> {
     fn visit_import_declaration(&mut self, decl: &ImportDeclaration<'ast>) {
         self.module(decl.source.value.as_str(), decl.source.span);
         walk::walk_import_declaration(self, decl);
@@ -263,19 +239,6 @@ impl<'ast> Visit<'ast> for Check<'_, '_, 'ast> {
                 .and_then(literal)
             {
                 self.module(source, span);
-            }
-        }
-        if let Some(Native::FileOperation(method)) = self.bindings.value(&call.callee) {
-            let paths = if matches!(method, "rename" | "renameSync") {
-                2
-            } else {
-                1
-            };
-            for argument in call.arguments.iter().take(paths) {
-                if let Some((path, span)) = argument.as_expression().and_then(literal) {
-                    self.source
-                        .file_operation(call.span.start, span.start, method, path);
-                }
             }
         }
         walk::walk_call_expression(self, call);
@@ -346,9 +309,6 @@ pub(super) fn scan(source: &mut SourceCheck<'_>, depth: usize, ext: &str) {
             source.issue(offset, "M6", format!("JavaScript syntax error: {error}"));
         }
         return;
-    }
-    for comment in &parsed.program.comments {
-        source.native_comment(comment.span.start, comment.span.end);
     }
     let mut bindings = Bindings {
         scoping: semantic.semantic.scoping(),

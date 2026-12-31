@@ -103,8 +103,8 @@ atelier-kernel --check .
 | **M1** | **域标识与路由注册律** | `domain_id` 必须为非空 ASCII 字母、数字或 `_`，且在变体内全局唯一；处理器名非空且不含 `.`，注册后生成 `<domain_id>.<handler>` | ✓ 校验 `domain_id`合法性与唯一性 | 运行时 [`KernelRouter`](../../../src/router.rs) 强校验 |
 | **M2** | **端点即身份律（防伪造）** | 一切入站消息、回执、日志的发送域身份由消息到达的专用 outbound 端点决定，域无法在帧内声明他人身份；回执上报的目标 `<domain>.<handler>` 首段必须等于该端点所属 `domain_id` | — | 运行时 [`KernelLedger`](../../../src/services/ledger.rs) 越权拒收（`UnauthorizedTarget`） |
 | **M3** | **写权随域走（写隔离、读共享）** | 域只能提交本域 `store_<source_domain>` 的写入。内核可在同一事务内依据各成员域明确授权且有效的[原子数据关联](../capabilities/atomic-data-associations.md)，派生指定字段的等值同步写。`StorageQuery` 支持只读跨域查询。已认证域可通过 `StorageAssociationQuery` 发现和查询已提交的关联元数据 | — | 运行时 [`DomainStorageEngine`](../../../src/services/storage.rs) 校验写域和关联授权 |
-| **M4** | **进程即边界律（禁跨域私调与直连库）** | 各域为独立子进程，严禁在域源码中跨目录相对 `import` / `require` 其他域的私有文件，严禁业务域绕过 `kernel.storage` 直接读写内核 SQLite 数据库文件 | ✓ 检查已知跨域相对导入与直接 SQLite 访问，覆盖范围见[域源码静态检查](../operations/cli.md#域源码静态检查) | OS 独立进程地址空间物理隔离 |
-| **M5** | **协议端点纯净律（专用端点专管）** | 内核与域通过专用命名端点（`ATELIER_IPC_IN` / `ATELIER_IPC_OUT`）收发 [长度前缀协议帧](../capabilities/transport.md#帧格式)，与 `stdout/stderr` 物理隔离；严禁业务域代码绕过统一客户端私自连接、读取或篡改这些端点 | ✓ 静态扫描业务域源码私自访问 `ATELIER_IPC_*`（旧 fd/HANDLE 名同在禁止列表） | 统一客户端独占端点，帧损坏沿传输故障路径处理，业务契约拒绝仍使用 `ContractInvalid` |
+| **M4** | **进程即边界律（禁跨域私调与直连库）** | 各域为独立子进程，严禁在域源码中跨目录导入或包含其他域的私有源码（包括 import、require、include 及可确定的本地模块依赖），严禁业务域绕过 `kernel.storage` 直接读写内核 SQLite 数据库文件 | ✓ 检查 Python、JavaScript、Rust、Go、C 已知跨域私有源码依赖与直接 SQLite 访问，覆盖范围见[域源码静态检查](../operations/cli.md#域源码静态检查) | OS 独立进程地址空间物理隔离 |
+| **M5** | **协议端点纯净律（专用端点专管）** | 内核与域通过专用命名端点（`ATELIER_IPC_IN` / `ATELIER_IPC_OUT`）收发 [长度前缀协议帧](../capabilities/transport.md#帧格式)，与 `stdout/stderr` 物理隔离；严禁业务域代码绕过统一客户端私自连接、读取或篡改这些端点 | ✓ 五种语言静态扫描业务域源码私自访问 `ATELIER_IPC_*`（旧 fd/HANDLE 名同在禁止列表） | 统一客户端独占端点，帧损坏沿传输故障路径处理，业务契约拒绝仍使用 `ContractInvalid` |
 | **M6** | **规格显式律** | 单域 `DomainProcessSpec` 严禁未知字段，域身份、命令、环境和工作目录由内核校验。 | ✓ 检查单域规格和声明的入口文件 | 由 Supervisor 统一执行进程规格校验 |
 | **M7** | **两层存储防漂移律** | 内核核心表（`messages`、`audit`、`hub_logs`、`store_<domain>`）固定为上层契约列结构，启动时校验实表列结构完整性；实表结构漂移立即报错，绝不静默改表 | ✓ 若存在数据库文件则校验表结构 | 启动期与建表期 `PRAGMA table_info` 结构防漂移校验 |
 
@@ -178,4 +178,4 @@ Durable 接纳与终态允许与其他消息的可靠账本写入共用一次提
 
 ### Rust 客户端 C4 语言适配
 
-Rust 与其他语言使用相同的[原生文件契约](../protocol/CLIENT_ABI.md#c4)。标准文件 API 直接打开相对路径。Drop 不承担异步归档。M4、M5 仍独立适用。
+Rust 与其他语言使用相同的[原生文件契约](../protocol/CLIENT_ABI.md#c4)。标准文件 API 直接打开相对路径。Drop 不承担异步归档。C4 文件对象只由运行时公开契约及虚拟文件系统处理，不设源码静态判据或源码豁免体系；M4、M5 仍独立适用。

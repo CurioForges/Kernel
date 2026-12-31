@@ -48,19 +48,19 @@ Check the control reply's `ok` flag; read its error information when false. For 
 
 ## 域源码静态检查
 
-`atelier-kernel --check [PATH]` 接受单域进程规格、源码目录或单个域源码文件，缺省检查当前目录。附加 `--db <路径>` 可只读检查已有的实例库。内核内置三种解析器，检查源码时无需启动域进程或安装 Node.js、Python。目录扫描沿用现有范围，跳过旧 SDK 副本、依赖、构建和测试目录及已有测试文件命名。扫描扩展名为 `.py`、`.js`、`.mjs`、`.cjs` 和 `.rs`。业务 `.ts` 源码不属于此扫描范围。
+`atelier-kernel --check [PATH]` 接受单域进程规格、源码目录或单个域源码文件，缺省检查当前目录。附加 `--db <路径>` 可只读检查已有的实例库。内核内嵌五种语言的成熟语法解析器，检查时无需启动域进程，也无需安装 Python、Node.js、Go、C 或 Rust 工具链。目录扫描沿用现有范围，跳过旧 SDK 副本、依赖、构建和测试目录及已有测试文件命名（包含 Go 的 `*_test.go`）。扫描扩展名为 `.py`、`.js`、`.mjs`、`.cjs`、`.rs`、`.go`、`.c`、`.h`，以及 `go.mod`；TypeScript 不在范围内。
 
-| 规则 | Python（Ruff） | Node.js（Oxc） | Rust（syn） |
-| --- | --- | --- | --- |
-| M4 域边界 | 越出域根的相对导入、显式 `sqlite3` 导入及常见字面量动态导入 | 越出域根的字面量相对加载，覆盖 `require`、`import`、`import()` 与再导出。识别 `sqlite3`、`better-sqlite3` 和 `node:sqlite` | 显式 SQLite 或内核 crate 导入和路径、越域的字面量 `include` 和 `#[path]` |
-| M5 专用 IPC | `os.environ`、`os.environb` 及已知 `os` 环境 API 的字面量保留键 | `process.env` 的静态属性访问及常见解构，包含从 `node:process` 的直接导入 | AST 中 `ATELIER_IPC_` 开头的字符串字面量及 `env!`、`option_env!` 的显式键 |
-| C4 文件操作 | 普通相对路径可直接使用，识别残留的 `vfs://` 调用 | 标准 fs 直接打开相对路径，识别同一旧前缀 | 标准文件 API 可直接使用，识别同一旧前缀 |
+| 规则 | Python（Ruff） | JavaScript（Oxc） | Rust（syn） | Go（Tree-sitter Go / go.mod） | C（Tree-sitter C） |
+| --- | --- | --- | --- | --- | --- |
+| M4 域边界 | 越过域根的相对导入、明确 sqlite3 导入或直接动态导入 | 越过域根的模块加载或导出、已知 SQLite 模块 | 已知 SQLite/内核 crate 及越域 include、#[path] | 已知 SQLite 驱动导入或 database/sql.Open 静态 SQLite 驱动；识别已知域模块 import、直接 require 和本地 replace | 已知 SQLite 头文件及常见直接函数调用、可确定的跨域私有头文件/源码 include |
+| M5 专用 IPC | os 环境 API 静态键 | process.env 静态键及解构 | AST 中 ATELIER_IPC_ 字符串及 env!/option_env! | os.Getenv、LookupEnv、Setenv、Unsetenv 静态键 | 已知 C / Windows 环境 API 静态键 |
+| M6 | 读取或解析失败，报告文件、行号 | 同左 | 同左 | 同左 | 同左 |
 
-合法原生资产可在域根的 `.atelier-c4-native` 中按**源码相对路径**声明，也可在操作所在行附 `native-file:` 注释。声明只豁免 C4。源码读取或解析失败会给出 `M6` 诊断，源码诊断包含文件和行号。有诊断时退出码为 `1`，已执行的各项检查未发现违规时为 `0`。
+源码根按 `domains/<域>` 识别；独立 Rust / Go 项目按相应 Cargo.toml / go.mod 识别，独立 C 源码目录以显式扫描目录为根（单文件则以其所在目录为根）。运行时 C4 工作目录不是源码根。Go 的已知模块来自扫描范围内的 go.mod 和同一 domains 目录下各域根的 go.mod；不访问远程依赖或自动解析 go.work、构建标签和 module cache。cgo 紧邻 import C 的注释前言由同一 C 解析器检查（不解析 #cgo 构建参数）；精确匹配随内核分发的公共 ABI 声明内容的头文件视为已知公开制品，不把其 C++ 条件链接包装误判为业务源码语法错误。C 的引号 include 使用包含文件的目录，绝对路径可检查；宏与编译器 include search path 需额外构建上下文。合法公开 C ABI 头文件、公共依赖和域内引用不视为跨域私有引用。静态可确认的另一域路径才报告 M4；未知依赖不能推断为违规。
 
-`.mjs` 按 ES 模块解析，`.cjs` 按 CommonJS 解析，`.js` 支持两类模块语法。源码检查不读取包的模块配置或解析依赖。变量路径、间接调用、复杂别名、跨文件数据流和 Rust 宏展开需要另行审查。退出码 `0` 只表示已执行的检查未发现违规。
+源码检查不再对标准文件 API 或 C4 路径字面量执行 C4 静态门禁。C4 文件对象的公开消息契约、运行时引用校验以及原生虚拟文件系统仍然有效。源码读取或解析失败给出 M6 诊断，有违规时退出码 1，已执行检查没有发现违规时为 0。
 
-Python 根据所在词法作用域识别内置名称与显式导入，局部同名业务绑定按其自身作用域处理。JavaScript 依据 Oxc 符号区分同名变量，重绑定的别名不再推定为标准库。Rust 在词法作用域中区分显式导入和同名局部绑定，包括函数及闭包参数、匹配分支和循环或条件中的模式绑定。涉及分支或执行顺序的动态重绑定需要另行审查。
+源码检查不是编译器、完整依赖图或安全沙箱。动态路径、宏、编译条件、复杂或间接的别名及字面量转义不能可靠静态判定时不作结论；Go 对可能遮蔽导入别名的调用保守处理。Python 使用词法作用域，JavaScript 使用 Oxc 符号，Rust 使用 syn 的语法树和词法作用域。Go/C 使用 Tree-sitter 语法树的已知节点，而非字符串搜索；不执行源代码、不调用编译器。涉及分支或执行顺序的动态重绑定需要另行审查。
 
 持久内核宿主启动时执行[环境预检](preflight.md)。诊断经标准错误流输出，便于与正常 CLI 返回值分别读取。
 
