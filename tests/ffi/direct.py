@@ -146,6 +146,23 @@ def check(scope, data):
             assert {"purpose","params_schema","data_schema","result_schema","example"} <= message.keys()
         assert [{k:v for k,v in row.items() if k!="method"} for row in rows] == take(
             lib.atelier_registry(scope,b"QueryHandlers",b'{"params":{"scope":"builtin"}}'))["handlers"]
+        # Validate the live machine-readable descriptions rather than a copied catalog.
+        statuses = description["response"]["statuses"]
+        assert "native handler processing" in statuses["contract_invalid"]
+        assert {"runtime_error", "file_io", "unknown_message", "local_wait_failed"} <= statuses.keys()
+        assert description["handler"]["messages"]["schema_extension"]["x-atelier-c4"]["value"] is True
+        assert description["run_options"]["storage_associations"]["items"]["required"] == ["group_id","record_id","path"]
+        assert "source generation" in description["request"]["delivery_semantics"]["durable"]
+        assert "ordinary single-result only" in description["fanout"]["mode"]
+        by_type = {m["message_type"]: m for row in rows for m in row["contract"]["messages"] if "message_type" in m}
+        assert "Always uses ephemeral" in by_type["StorageAssociationQuery"]["purpose"]
+        for kind in ["StorageInsert", "StorageUpdate"]:
+            assert by_type[kind]["params_schema"]["properties"]["permanent"]["default"] is False
+        assert "does not renew records" in by_type["StorageQuery"]["purpose"]
+        assert "params are not injected" in by_type["TelemetryEvent"]["purpose"]
+        props = by_type["QueryLogs"]["result_schema"]["properties"]["logs"]["items"]["properties"]["causal"]["properties"]
+        assert {"group_id", "parent_group_id", "period_id", "parent_period_id", "source_message_id"} <= props.keys()
+        assert "records_missed" in by_type["QueryRuntime"]["result_schema"]["properties"]["logging"]["properties"]
         take(lib.atelier_log(scope, b"info", b"check", None))
         plain = request(b"Plain")
         assert plain["policy"] == "durable"

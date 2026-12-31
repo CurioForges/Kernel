@@ -87,7 +87,9 @@ This is one entry of `params.handlers` for a handler with an empty `params` and 
 - [Handler discovery](#handler-discovery) exposes the published contract and its active generation.
   Examples and purpose text are visible to authorized discovery clients. Use example data suitable for sharing.
 - `contract_invalid` means registration was rejected or a business message failed admission.
-  Admission errors apply per fan-out child and the rejected child is never delivered.
+  A built-in handler may also return this status during native input processing after Started
+  (for example, an invalid discovery view). Only admission rejections prove the rejected child
+  was never delivered; inspect the receipt stages and details.
   `response_contract_invalid` means a handler reported success with a result that failed
   validation. The operation may have taken effect. Neither the kernel nor the native client retries it.
   Error details include `error`, `target`, `message_type`, `field` and `schema_path` without
@@ -275,7 +277,8 @@ for result shapes, matching and snapshot scope.
 The client submits complete domain declarations and forwards association queries
 and revision conditions to `kernel.storage`. Any authenticated domain can omit
 `group_id` to discover all groups as `{"groups":[...]}` or pass a group ID to read
-its committed metadata. The storage transaction owns write authorization, alignment
+its committed metadata. StorageAssociationQuery always uses Ephemeral infrastructure delivery,
+regardless of the caller's business delivery intent. The storage transaction owns write authorization, alignment
 and synchronized writes. See [atomic data associations](../capabilities/atomic-data-associations.md).
 
 Request context is a read-only snapshot of the current kernel envelope identity:

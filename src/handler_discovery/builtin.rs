@@ -260,8 +260,8 @@ fn registry() -> Vec<Value> {
     vec![
         query(
             MSG_REGISTER_HANDLERS,
-            "Compile a nonempty batch of strict business contracts and publish it atomically for the calling generation. Candidate routes stay private until cutover. Schemas use JSON Schema 2020-12 with bounded local references. Each example must validate.",
-            object(&[], json!({"handlers":{"description":"Batch of named handler contracts. The registration compiler checks the whole batch and returns detailed registration errors."}})),
+            "Compile a nonempty batch of strict business contracts and publish it atomically for the calling generation. Candidate routes stay private until cutover. Schemas use JSON Schema 2020-12 with bounded local references. Each example must validate. Each handler has a nonempty purpose and positive version. x-atelier-c4:true declares a published C4 reference; the kernel checks owner, virtual_path, matching relative access_path, and rejects physical_path only in the declared slot. Registration examples need valid logical names but no live object.",
+            object(&[], json!({"handlers":{"description":format!("Batch of named handler contracts. The registration compiler checks the whole batch and returns detailed registration errors. Current limits: {} handlers per batch, {} serialized bytes per batch, {} messages per handler, {} serialized bytes per schema; only bounded local references.", crate::handler_contracts::MAX_HANDLERS, crate::handler_contracts::MAX_REGISTRATION_BYTES, crate::handler_contracts::MAX_MESSAGES, crate::handler_contracts::MAX_SCHEMA_BYTES)}})),
             object(
                 &["domain", "status", "registered_routes", "handlers"],
                 json!({
@@ -289,7 +289,7 @@ fn registry() -> Vec<Value> {
         ),
         query(
             MSG_QUERY_HANDLERS,
-            "Describe registered business and built-in handlers. Default full/business preserves the legacy response. Candidate generations are private. Empty string filters are unset; message_type selects targets declaring that literal type, preserving each matching contract in full.",
+            "Describe registered business and built-in handlers. Default full/business preserves the legacy response. Candidate generations are private. Empty string filters are unset; message_type selects targets declaring that literal type, preserving each matching contract in full. A response exceeding the discovery budget returns handler_discovery_limit; request directory or narrow the filters.",
             object(
                 &[],
                 json!({"view":{"examples":["directory","full"],"default":"full"},
@@ -360,7 +360,7 @@ fn storage() -> Vec<Value> {
         "type":"object",
         "x-atelier-rejection-code":"invalid_storage_query",
         "properties":{"domain":string(),"target_domain":string(),"record_id":string(),
-            "category":string(),"filter":{"type":"object"},"page":boolean(),"limit":{"type":"integer","minimum":0,"description":"Defaults to 500 for lists and pages only."},
+            "category":string(),"filter":{"type":"object"},"page":boolean(),"limit":{"type":"integer","minimum":0,"description":"Defaults to 500 for lists and pages only. For the nonpaged list, limit=0 returns at most one matching record; paging requires a positive limit."},
             "order_by":page_order,"cursor":{"type":["string","null"]},"aggregate":{"enum":["count","exists"]}},
         "examples":[{"category":"jobs","aggregate":"count"},{"record_id":"r1","aggregate":"exists"}],
         "dependentSchemas":{"aggregate":{"properties":{
@@ -377,7 +377,7 @@ fn storage() -> Vec<Value> {
             object(
                 &[],
                 json!({"domain":string(),"target_domain":string(),"record_id":string(),"category":string(),
-                    "upsert":{"type":"boolean","default":true},"permanent":boolean(),"expected_revision":association_revisions()}),
+                    "upsert":{"type":"boolean","default":true},"permanent":{"type":"boolean","default":false,"description":"true inserts or promotes to permanent storage; false or omitted preserves an existing permanent record and otherwise uses the temporary lifecycle."},"expected_revision":association_revisions()}),
             ),
             json!(true),
             json!({"type":"object","required":["domain","record_id","inserted"],"properties":{
@@ -394,7 +394,7 @@ fn storage() -> Vec<Value> {
         ),
         query(
             MSG_STORAGE_QUERY,
-            "Query the calling or selected domain's store. Filter keys match data or params. Lists use created_at/record_id order by default. Paging supports signed cursors, selected ordering and a 2 MiB page budget. List and page count is the number of returned items. Aggregate count or exists returns only domain and the requested field for all matches in one read snapshot. Invalid modes or combinations with limit, page, order_by or cursor yield invalid_storage_query.",
+            "Query the calling or selected domain's store. Filter keys match data or params. Lists use created_at/record_id order by default. Paging supports signed cursors, selected ordering and a 2 MiB page budget. List and page count is the number of returned items. Returning a temporary business record renews its activity; aggregate count or exists returns only domain and the requested field for all matches in one read snapshot and does not renew records. Temporary records expire after three days of inactivity, using UTC daily storage; permanent records do not expire. Historical log reads are independent and do not renew logs. Invalid modes or combinations with limit, page, order_by or cursor yield invalid_storage_query.",
             query_params,
             json!({"type":"object","required":["domain"],"properties":{
                 "domain":string(),"count":count(),"exists":boolean(),"items":array(record),"has_more":boolean(),"next_cursor":{"type":["null","string"]}},
@@ -410,7 +410,7 @@ fn storage() -> Vec<Value> {
             object(
                 &["record_id"],
                 json!({"domain":string(),"target_domain":string(),"record_id":id,"patch":{"type":"boolean","default":true},
-                    "permanent":boolean(),"expected_revision":association_revisions()}),
+                    "permanent":{"type":"boolean","default":false,"description":"true inserts or promotes to permanent storage; false or omitted preserves an existing permanent record and otherwise uses the temporary lifecycle."},"expected_revision":association_revisions()}),
             ),
             json!(true),
             json!({"type":"object","required":["record_id","updated_count"],"properties":{
@@ -501,13 +501,40 @@ fn association_query() -> Value {
         {"domain":"worker","record_id":"r1","path":"/state","authorized":true},
     ]});
     message(MSG_STORAGE_ASSOCIATION_QUERY,
-        "Discover all association groups and member bindings as groups (empty when none), or pass group_id for one group's state, revision and bindings. Any authenticated domain can read committed metadata, including offline members and suspended groups. An unknown group returns association_not_found. Uses ephemeral delivery by default.",
+        "Discover all association groups and member bindings as groups (empty when none), or pass group_id for one group's state, revision and bindings. Any authenticated domain can read committed metadata, including offline members and suspended groups. An unknown group returns association_not_found. Always uses ephemeral infrastructure delivery; caller business delivery intent does not override this policy.",
         params, exact(json!({})), result,
         example(json!({"group_id":"job-status"}), json!({}), active))
 
 }
 
 fn logger() -> Vec<Value> {
+    // Description-only properties preserve the existing validator:
+    // sparse/unverified context and future extra fields remain accepted.
+    let causal = json!({"type":"object","description":"Optional kernel-assigned context on actual accepted logs, not message receipts. A log without context omits causal; unverified context can contain only event and attribution. Group/parent identities are fixed when the log is accepted. Rebuild display groups from returned logs; no separate causal-tree query.","properties":{
+            "event":{"description":"log for actual log records."},
+            "attribution":{"description":"root, verified or unverified; unverified does not establish a parent."},
+            "message_id":{"description":"Current executing message ID (string, when established)."},
+            "logical_id":{"description":"Logical submission ID shared by the message's targets (string)."},
+            "kernel_instance":{"description":"Kernel instance identity (string)."},
+            "source_message_id":{"description":"Direct source message ID, string or null; not necessarily the effective display parent."},
+            "source_route":{"description":"Direct source handler route, string or null."},
+            "source_period_instance":{"description":"Direct source explicit period instance, integer or null."},
+            "source_domain":{"description":"Authenticated submitting domain (string)."},
+            "source_generation":{"description":"Source generation, integer or null."},
+            "target":{"description":"Current message target (string)."},
+            "producer_domain":{"description":"Authenticated log producer (string)."},
+            "producer_generation":{"description":"Producer generation (integer)."},
+            "producer_route":{"description":"Current handler or explicit named period route (string)."},
+            "attempt":{"description":"Current message and execution generation identity (string)."},
+            "period_id":{"description":"Actual producing period ID (string); for a handler root the message ID."},
+            "period_instance":{"description":"Explicit named child period instance (integer); omitted for implicit handler period."},
+            "period_name":{"description":"Explicit named period name (string); omitted for implicit handler period."},
+            "sequence":{"description":"Journal-accepted log sequence within the kernel instance (integer)."},
+            "event_id":{"description":"Unique log event identity, instance plus sequence (string)."},
+            "group_id":{"description":"First accepted event ID of the producing period under its current effective parent (string). Consecutive outputs sharing that parent share this group."},
+            "parent_group_id":{"description":"Nearest ancestor with an accepted log group, string or null if none."},
+            "parent_period_id":{"description":"Period ID of that effective ancestor, string or null if none."}
+        }});
     let properties = json!({
         "source_domain":{"type":["string","null"]},"id":{"type":["integer","null"]},
         "ts":{"type":"number"},"level":string(),"layer":string(),"component":string(),
@@ -515,7 +542,7 @@ fn logger() -> Vec<Value> {
         "key":{"type":["string","null"]},"frac":{"type":["number","null"]},
         "waiting":boolean(),"done":boolean(),
                 "state":{"enum":["running","completed","failed","cancelled",null]},
-        "causal":{"type":"object","description":"Log context with direct source, period and group identities, and nullable effective parent identities fixed at journal acceptance"},
+        "causal":causal,
         "lifecycle":object(&["operation_id","operation","generation","pid","stage"],json!({
             "operation_id":string(),"operation":string(),"generation":{"type":["integer","null"]},
             "pid":{"type":["integer","null"]},"stage":string()
@@ -546,7 +573,7 @@ fn logger() -> Vec<Value> {
     vec![
         query(
             MSG_QUERY_LOGS,
-            "Read persisted logs newest-first. Filter by message_id or by message_id and period_instance for one explicit period. Use next_before_id to continue while has_more is true.",
+            "Read persisted logs newest-first across the retained UTC day files; history reads do not renew their default three-day retention. Filter by message_id or by message_id and period_instance for one explicit period. Use next_before_id to continue while has_more is true, retaining the same filters. Causal metadata belongs to actual log records and supports direct group reconstruction.",
             object(
                 &[],
                 json!({"limit":{"type":"integer","minimum":1,"default":200,
@@ -649,7 +676,7 @@ fn stream(target: &str) -> Vec<Value> {
             MSG_SUBSCRIBE_NOTIFY,
             MSG_UNSUBSCRIBE_NOTIFY,
             MSG_SYSTEM_NOTIFY_EVENT,
-            "Send a notification under a caller-selected type. severity (alias level) defaults to info. The first of text, greeting or message supplies the log text, with message type as fallback.",
+            "Send a notification under a caller-selected type. severity (alias level) defaults to info. The first of text, greeting or message supplies the log text, with message type as fallback. The delivered result acknowledges kernel handling, not that a subscriber exists or consumed the event.",
             object(&[], json!({"severity":{"description":"Severity string, defaults to info."},"level":{"description":"Alias for severity."}})),
             object(
                 &["status", "notification_type", "source"],
@@ -698,7 +725,7 @@ fn stream(target: &str) -> Vec<Value> {
         }),
         event(
             event_type,
-            "Live event delivered to subscribers with the publisher's params.",
+            "Live event delivered to subscribers. The native listener receives only event data, not its outer envelope. For telemetry, nonempty object data is forwarded with missing metric_name/source_domain filled in but params are not injected; other values are wrapped with params/data. Notification data includes params and details.",
             json!(true),
             data,
             json!({}),
@@ -749,7 +776,7 @@ fn runtime() -> Vec<Value> {
         json!({
             "count":count(),"domains":array(domain.clone()),"domain":{"oneOf":[domain,{"type":"null"}]},
             "ledger":{"type":"object"},"observations":object(&["dropped_total"],json!({"dropped_total":count()})),
-            "logging":object(&["persistence_error"],json!({"persistence_error":{"type":["string","null"]}})),
+            "logging":object(&["persistence_error"],json!({"persistence_error":{"type":["string","null"]},"records_missed":{"description":"Number of missed log records (integer)"}})),
         }),
     );
     let output = json!({"count":0,"domains":[],"domain":null,"ledger":{
@@ -758,7 +785,7 @@ fn runtime() -> Vec<Value> {
         "submissions":1,"submission_capacity":null,"logical_groups":1,"logical_capacity":1,
         "child_links":1,"child_capacity":1
     },"observations":{"dropped_total":0},
-        "logging":{"persistence_error":null}});
+        "logging":{"persistence_error":null,"records_missed":0}});
     [MSG_QUERY_RUNTIME, MSG_QUERY_DOMAIN_ASSEMBLY].into_iter().map(|name| {
         message(name,"Read the topology, process state and runtime counts. domain/domain_id can be supplied in params or data.",
             domain_selector(), json!({"description":"Optional fallback domain/domain_id object; other data is ignored."}),

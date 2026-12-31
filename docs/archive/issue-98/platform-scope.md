@@ -52,3 +52,51 @@ No status, error reason, path, capacity, timeout, generated ABI signature or res
 - Before correction: actual live atelier_describe returned "local capacity exhausted"; on Windows a direct request on a never-connected client or after shutdown returned local_backpressure, submitted=false, message_id=null; after handle close, client_closed. The existing EOF and bounded writer tests both passed.
 - After correction: `cargo build --locked -p atelier-client` and `cargo test --locked -p atelier-client --lib` passed on Windows x86_64 and native Debian x86_64 (19/19 each, including header and metadata identity). Reused the unchanged kernel release fixture, using the newly built native DLL/SO in an isolated actual registered domain. atelier_describe returned the exact corrected description on both hosts via CLI call. The never-connected and shutdown requests still had exactly the same local_backpressure outcome and stats; closed handle still client_closed. No production processes or data used.
 - The source-containing PR now triggers the ordinary Linux x64 quick check, not a full platform matrix. Final #52 remains independent.
+
+## Full live self-description alignment (owner authorization 19:05)
+
+Re-reviewed the 38 exported ABI functions and the nine built-in handler catalogs (39 message/frame/event entries) against the actual client, handler compiler, Router, Ledger, Storage, Logger, Observer and Supervisor. The owner approved correcting and completing the machine-readable descriptions without changing the running mechanism or ABI.
+
+- Corrected error status semantics: ContractInvalid can be a native handler rejection after Started, not just admission rejection. Documented reachable local runtime and filesystem errors, uncertain local outcomes, optional receipt and Ready-result listeners, and log transport-write versus persistence confirmation.
+- Corrected telemetry event data semantics and notification acknowledgement; native listener callbacks receive data, not the outer envelope. StorageAssociationQuery selects Ephemeral independently of requested delivery intent.
+- Exposed existing storage permanence/default/renewal semantics, actual ordinary limit=0 behavior, and log history retention. Added descriptions for actual causal fields and runtime logging.records_missed; causal field subschemas are deliberately annotation-only so sparse/unverified context and existing validation behavior are unchanged.
+- Completed the #125 waiting contract, ordinary single-result fanout with target deduplication, startup storage association declarations, handler registration compiler budgets and C4 schema extension. Registration budget descriptions use existing compiler constants, not a second set of limits. Changed only visibility of two existing constants. No changes to actual handler validation, routing, IPC, file operations, lifecycle, receipt status or public signatures.
+- Aligned the corresponding current contract prose, without editing historical preview snapshots. Added live native ABI description assertions to the existing tests/ffi/direct.py consumer.
+
+### Evidence (same updated source on Windows x86_64 and native Debian x86_64)
+
+Rust 1.97.1, locked dependencies; source hashes matched across native hosts for client/src/abi/direct.rs, src/handler_contracts.rs, src/handler_discovery/builtin.rs and tests/ffi/direct.py. No production data or domain was modified.
+
+| Command / evidence | Windows | Native Debian |
+| --- | --- | --- |
+| cargo test --locked --lib handler_discovery::builtin::tests | 2 passed | 2 passed |
+| cargo test --locked -p atelier-client --lib | 19 passed | 19 passed |
+| cargo test --locked --test reliability storage_pages_keep_exact_json_matches_and_ties_before_and_after_maintenance | 1 passed | 1 passed |
+| cargo test --locked --lib issue113_day_files_renew_only_returned_records_and_preserve_permanent_upserts | 1 passed | 1 passed |
+| cargo build --locked -p atelier_kernel -p atelier-client | passed | passed |
+| Compare actual CLI handlers --builtin --view full --json from unchanged pre-change executable and new executable, ignoring non-validating annotations only | 39 identical operation keys/validation constraints | 39 identical operation keys/validation constraints |
+| Run an isolated real kernel, attach actual Python ctypes domain using new native library, invoke via kernel CLI, check live atelier_describe and behavior | passed | passed |
+
+The isolated live invocation reused the new description assertions from the normal tests/ffi/direct.py consumer (the full multi-language consumer matrix was not rerun). It independently obtained the complete catalog from the registered domain; all nine facility entries matched live registry discovery. It then exercised the actual native APIs and compared real log fields to the returned description.
+
+Identical native results on both platforms:
+
+```json
+{
+  "abi":{"major":2,"minor":0},
+  "facilities":9,
+  "association_policies":["ephemeral","ephemeral"],
+  "invalid_native_stages":["sent","received","started","contract_invalid"],
+  "limit0_count":1,
+  "records_missed":0,
+  "telemetry":[
+    {"metric_name":"Metric","source_domain":"doc_audit","value":1},
+    {"data":7,"metric_name":"Metric","params":{"marker":"publisher"},"source_domain":"doc_audit"}
+  ],
+  "real_causal_field_count":21
+}
+```
+
+The invalid native operation was QueryHandlers with an unsupported view. A real persisted handler log contained event_id, group_id, parent_group_id, period_id, parent_period_id, source_message_id and all other observed fields, each described by the live catalog. This verifies actual data shape, not a mock. Existing functional storage tests independently establish permanent promotion and read renewal rather than imposing new behavior. Native Debian default Rust 1.92 could not compile current dependencies; the already-installed 1.97.1 toolchain succeeded. An embedded-test preflight diagnostic remained unverified under the existing watchdog; the functional storage assertions completed successfully.
+
+Documentation checks (113 Markdown, existing ABI and links), 38 exports x four generated binding coverage and deterministic generation, and diff check passed. Full release acceptance (#52), additional architecture review and release/deployment are separate tasks, not claimed here.
