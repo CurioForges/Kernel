@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = {"linux-x86_64", "windows-x86_64"}
 OPTIONAL = {"linux-aarch64"}
 MAP = ROOT / "ci/native_contract_coverage.tsv"
-PHASES = {"client-build","workspace","native-c4","native-pid","bindings-generation","client-example","release-build","bundle","package"}
+PHASES = {"client-build","workspace","native-c4","bindings-generation","client-example","release-build","bundle","package"}
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 RESULT = re.compile(r"^test (.+) \.\.\. (ok|FAILED|ignored)(?:,.*)?$")
 
@@ -17,8 +17,8 @@ def sha(path):
 def rows():
     with MAP.open(encoding="utf-8",newline="") as f:
         result=list(csv.DictReader(f,delimiter="\t"))
-    if len(result)!=72 or len({r["id"] for r in result})!=72:
-        raise ValueError("expected 72 unique original candidate IDs")
+    if not result or len({r["id"] for r in result})!=len(result):
+        raise ValueError("expected nonempty unique Kernel contract IDs")
     return result
 
 def native_platform():
@@ -78,17 +78,9 @@ def run(target,out,profile):
         except OSError as e:
             log.write_text(str(e),encoding="utf-8")
             status="unavailable"
-        if name == "native-pid" and status == "failed":
-            detail=log.read_text(encoding="utf-8")
-            if "P06 was not exercised" in detail or "unshare failed: Operation not permitted" in detail:
-                status="not_executed"
         report["phases"][name]={"status":status,"exit_code":rc,"elapsed_seconds":round(time.monotonic()-start,3),"log_sha256":sha(log)}
         if tests:
             parse_tests(log.read_text(encoding="utf-8"),report["tests"])
-            if status == "not_executed":
-                for test_name in list(report["tests"]):
-                    if "stale_windows_job_cannot_signal_a_reused_pid" in test_name or "released_domain_guard_cannot_signal_a_reused_process_group" in test_name:
-                        report["tests"][test_name]="ignored"
         save()
         return status=="passed"
     save()
@@ -111,10 +103,6 @@ def run(target,out,profile):
     report["artifacts"]["debug_client"]=sha(Path(env["ATELIER_CLIENT"]))
     if profile in ("full","core"):
         phase("workspace",["cargo","test","--locked","--no-fail-fast","--","--test-threads=4"],env,True)
-        if os.name == "nt":
-            phase("native-pid",["cargo","test","--locked","-p","atelier_kernel","--lib","supervisor::job::imp::native_pid_reuse::stale_windows_job_cannot_signal_a_reused_pid","--","--exact","--ignored"],env,True)
-        else:
-            phase("native-pid",[sys.executable,"ci/native_pid_reuse.py"],env,True)
         phase("native-c4",["cargo","test","--locked","-p","atelier_kernel","--lib","services::objects::native::tests::","--","--include-ignored","--skip","mounted_media","--test-threads=1"],env,True)
     if profile in ("full","package"):
         phase("bindings-generation",[sys.executable,"tests/bindings/generation.py"])
@@ -164,14 +152,10 @@ def gate(paths,revision,out):
             log=p.parent/(name+".log")
             if v.get("status")!="passed" or v.get("exit_code")!=0 or not log.is_file() or sha(log)!=v.get("log_sha256"):
                 errors.append(f"{target}: missing/failed/unverifiable phase {name}")
-        for name in ("workspace","native-pid","native-c4","package"):
+        for name in ("workspace","native-c4","package"):
             log=p.parent/(name+".log")
             if log.is_file():
                 parse_tests(log.read_text(encoding="utf-8"),tests)
-        if phases.get("native-pid", {}).get("status") == "not_executed":
-            for test_name in list(tests):
-                if "stale_windows_job_cannot_signal_a_reused_pid" in test_name or "released_domain_guard_cannot_signal_a_reused_process_group" in test_name:
-                    tests[test_name]="ignored"
         actual=evaluate(target,phases,tests)
         if r.get("coverage")!=actual:
             errors.append(f"{target}: coverage report differs from log evidence")

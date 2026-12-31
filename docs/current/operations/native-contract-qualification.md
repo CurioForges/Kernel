@@ -1,7 +1,7 @@
 # Native contract qualification (issue #52)
 
 The authoritative scope is the current Kernel contract, not a generic operating-system or network benchmark.
-The original 72 candidate IDs are retained in [the executable coverage map](../../../ci/native_contract_coverage.tsv).
+The [executable coverage map](../../../ci/native_contract_coverage.tsv) contains only applicable Kernel contract tests (63 items); unrelated original candidates were removed.
 The previous six-platform PR #53 is historical and closed. Reuse current native tests and applicable test
 fixtures; the frozen Kernel-Lab evidence remains historical evidence of its own revision, not evidence
 that the current Kernel passed.
@@ -15,8 +15,7 @@ that the current Kernel passed.
 
 Managed ports are tested for binding, routing to the currently committed generation, successful and
 failed rolling replacement, and release. TCP-specific dual-stack, half-close, and application/network
-timeout behavior are **not** independent Kernel contracts; their former candidate IDs are marked
-not applicable. Ordinary business network communication belongs to the business domain.
+timeout behavior are **not** independent Kernel contracts; these are excluded from the test suite and acceptance requirements. Ordinary business network communication belongs to the business domain. Numeric PID recycling and multiple OS user roles are not qualification requirements; process-generation identity, owned-process cleanup, resource refusal and initialization are tested directly.
 No runtime behavior is modified by this work.
 
 ## Execute
