@@ -17,3 +17,6 @@ mod wal_checkpoint;
 
 #[path = "cases/receipt_fixture.rs"]
 mod receipt_fixture;
+
+#[path = "cases/preflight_fixture.rs"]
+mod preflight_fixture;
