@@ -9,15 +9,26 @@ use std::{
 fn python() -> &'static str {
     if cfg!(windows) { "python" } else { "python3" }
 }
+// Deferred observer callbacks enter in delivery order but may finish out of order.
+// This report belongs to one kernel stream; its newest revision is the state authority.
+fn latest_snapshot(bytes: &[u8]) -> Option<Value> {
+    bytes.split(|b| *b == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .filter(|value| value["revision"].as_u64().is_some())
+        .max_by_key(|value| value["revision"].as_u64().unwrap())
+}
+
+#[test]
+fn snapshot_selection_uses_revision_not_callback_completion_order() {
+    let report = b"{\"revision\":899}\n{\"revision\":912}\n{\"revision\":902}\n{\"revision\":896}\n{\"revision\":901}\n";
+    assert_eq!(latest_snapshot(report).unwrap()["revision"], 912);
+}
+
 fn wait_snapshot(path: &Path, check: impl Fn(&Value) -> bool) -> Value {
     let until = Instant::now() + Duration::from_secs(12);
     loop {
         if let Ok(s) = std::fs::read(path) {
-            if let Some(v) = s
-                .split(|b| *b == b'\n')
-                .rev()
-                .find_map(|line| serde_json::from_slice::<Value>(line).ok())
-            {
+            if let Some(v) = latest_snapshot(&s) {
                 if check(&v) {
                     return v;
                 }
