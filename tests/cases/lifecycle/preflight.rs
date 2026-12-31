@@ -220,6 +220,28 @@ fn invalid_root_gates_boot_and_a_corrected_path_allows_restart() {
     assert!(!root.0.join("kernel.db").exists());
     assert_eq!(fs::read(root.0.join("files")).unwrap(), b"occupied");
 
+    // The first, rejected host has exited. Its isolated probe may have
+    // reported unconfirmed cleanup before exit. Do not attribute its scratch
+    // directories to the independently started, corrected host.
+    let rejected_probes: Vec<_> = fs::read_dir(&root.0)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(".atelier-preflight-"))
+        .map(|entry| entry.path())
+        .collect();
+    if !rejected_probes.is_empty() {
+        assert!(report(&stderr).iter().any(|entry| {
+            entry["check_id"] == "E20"
+                && entry["status"] == "unverified"
+                && entry["reason"] == "cleanup_not_confirmed"
+        }), "rejected host left scratch without reporting unconfirmed cleanup: {rejected_probes:?}\n{stderr}");
+        println!("rejected host reported unconfirmed cleanup: {rejected_probes:?}");
+        // These are test-owned artifacts of a process that already exited.
+        for path in rejected_probes {
+            fs::remove_dir_all(path).unwrap();
+        }
+    }
+
     fs::remove_file(root.0.join("files")).unwrap();
     let mut host = start(&root, &["--headless", "--db", "kernel.db", "--root", "files"]);
     wait_ready(
