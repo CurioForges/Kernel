@@ -853,7 +853,9 @@ mod tests {
             .into(),
             targets: vec!["worker.run".into()],
             message_type: kind.into(),
-            delivery: if kind == "LogEvent" {
+            delivery: if kind == "LogEvent" || kind == "Ephemeral" {
+                // Internal transport coverage explicitly selects the infrastructure
+                // strategy; business message-type resolution no longer exposes it.
                 DeliveryPolicy::Ephemeral
             } else {
                 DeliveryPolicy::from_message_type(kind)
@@ -1082,7 +1084,7 @@ mod tests {
             match transient_rx.try_recv().unwrap() {
                 KernelToDomainFrame::Deliver(m) => assert_eq!(m.params["index"], i),
                 _ => panic!(),
-            }
+            };
             transient_rx.acknowledge().unwrap();
         }
         let mut large = frame("Ephemeral", 1501);
