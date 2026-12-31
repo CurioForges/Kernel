@@ -263,13 +263,19 @@ fn unread_real_process_spools_durable_work_without_blocking_other_domains() {
         )
         .unwrap();
     assert_eq!(pending, 0);
-    sender.send(vec!["slow.run".into()], "Durable", json!({}), json!({}));
-    assert!(
-        sender
-            .drain_frames()
-            .iter()
-            .any(|f| matches!(f,Frame::Receipt(r) if r.status==ContractStatus::TargetInvalid))
-    );
+    sender.drain_frames();
+    // A stopped, still assembled domain now parks durable work, without
+    // resurrecting its old-generation outbox. Temporary work still fails.
+    let parked = sender.send_one(vec!["slow.run".into()], "Durable", json!({}), json!({}));
+    assert_eq!(k.ledger().get_persisted_record(&parked).unwrap().status, ContractStatus::Sent);
+    assert_eq!(db.query_row("SELECT count(*) FROM kernel_outbox WHERE delivery_id=?1", [&parked], |r| r.get::<_,i64>(0)).unwrap(), 0);
+    let temporary = sender.send_with_policy(vec!["slow.run".into()], "Durable", json!({}), json!({}),
+        atelier_client::MessagePolicy::Volatile).remove(0);
+    assert_eq!(crate::receipt_fixture::terminal(&sender, Some(&temporary)).status, ContractStatus::TargetInvalid);
+    assert!(k.ledger().get_persisted_record(&temporary).is_none());
+    k.supervisor().detach_process_domain("slow");
+    assert_eq!(crate::receipt_fixture::terminal(&sender, Some(&parked)).status, ContractStatus::ExecutionFailed);
+    assert_eq!(k.ledger().get_persisted_record(&parked).unwrap().status, ContractStatus::ExecutionFailed);
 }
 
 #[test]
