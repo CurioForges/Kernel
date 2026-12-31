@@ -88,3 +88,9 @@ Windows `f35eb28` 首轮失败 9 项（`payload_tests::shared_payload`、`servic
 Windows 原 `cargo fmt --check` 未通过：对照原 master 检查同样存在 94 个文件格式差异，初始实现涉及 95 个文件；未进行全仓无关格式重写，故格式检查不计通过。`git diff --check` 及接口/文档检查通过。尚未执行 macOS、ARM、长跑及正式发布部署；本工单按双原生平台及 PR 快检验收。
 
 发行包指纹：Windows `6946c0c731858da8a16509acdad7f28750dfc58f494ca537a0cf2d4b9b6cc693`，Debian `f4e325474966daae9534ca8cbf5af4872aa98a4e71305628304c3536f7176330`。两端原始记录保留；本次仅独立 PR，未合并、发布、部署或迁移业务域。
+
+## PR 快检后测试夹具补正
+
+- 原同头 Linux x64 快检 [52938787055](https://github.com/CurioForges/Kernel/actions/runs/52938787055) 唯一失败 `ledger::completed_durable_history_keeps_results_on_disk_without_live_identity_growth`，`ledger.rs:252`，实际 `child_links=0`，基线 `1`。主干与旧 PR 测试文件 blob 同为 `7459257ef61a9186ddf81e4ccedb86a9b67c669c`；Router 先发布终态回执再回收活跃绑定，原夹具在注册回执收到后、绑定回收前采样可得到瞬时基线。此处是旧测试基线竞态，不是已验证的产品缺陷。
+- 测试补丁 `c4678b60a53e70a8c70b00f8fd003dced3111601` 仅将 `retention_counts` 的基线采样移到处理器注册前，保留所有原断言，未修改产品源码、测试目标或正式契约。
+- 业主于 2026-12-31 17:35（UTC+08:00）明确批准：既有同产品 Windows 与原生 Debian 全量及发行包验证结果有效，此纯测试补丁**不重复本地验收**，直接转待审运行新的单 Linux x64 快检。该补丁的双平台本地复验未执行，不计通过；以新快检实际结果另行记录。未授权合并任一方案。
