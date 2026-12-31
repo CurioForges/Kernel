@@ -1,16 +1,16 @@
 # QueryLogs cursor pages
 
-The existing `kernel.logger` / `QueryLogs` request remains in use. No new handler, session table or cursor owner is introduced. Python and Node query methods preserve existing positional arguments and add an optional cursor.
+The existing `kernel.logger` / `QueryLogs` request remains in use. No new handler, session table or cursor owner is introduced. Use `atelier_logger(scope, "QueryLogs", input)` with the cursor in input.params; generated language bindings forward the same ABI.
 
-## Wire request
+## Query parameters (input.params)
 
 ```json
 {"limit": 200, "before_id": 12345, "domain_id": "engines", "operation_id": "OPERATION_UUID"}
 ```
 
-Omit `before_id` (or use null) for the newest page. It must otherwise be a positive signed 64-bit integer. `limit` defaults to 200, must be positive, and is capped at 2000. Existing `level`, `layer`, `component`, `phase`, `since_ts`, and domain aliases remain available. Optional `operation_id` matches the kernel-assigned `lifecycle.operation_id` exactly. The optional `lifecycle` object also carries the operation, PID, generation and stage. Existing rows without association metadata remain available through the other filters. Cursor IDs belong to the same database and unchanged filters; begin at the newest page after changing filters.
+Omit `before_id` (or use null) for the newest page. It must otherwise be a positive signed 64-bit integer. `limit` defaults to 200, must be positive, and is capped at 2000. Existing `level`, `layer`, `component`, `phase`, `since_ts`, `until_ts`, keyword/query and domain aliases remain available. Use the live QueryLogs description for every parameter, including logical_id, message_id and period_instance. Optional `operation_id` matches the kernel-assigned `lifecycle.operation_id` exactly. The optional `lifecycle` object also carries the operation, PID, generation and stage. Existing rows without association metadata remain available through the other filters. Cursor IDs belong to the same database and unchanged filters; begin at the newest page after changing filters.
 
-## Wire response
+## Completed data
 
 ```json
 {"logs": [], "total": 0, "has_more": false, "next_before_id": null}
@@ -22,7 +22,7 @@ Omit `before_id` (or use null) for the newest page. It must otherwise be a posit
 
 向 `atelier_logger` 传入 `QueryLogs` 和 `{"params":{"limit":200}}`。读取 `ok` 中的页。若 `has_more` 为真，把该页的 `next_before_id` 作为下一次查询的 `params.before_id`。
 
-**参数名必须用内核字段名（snake_case）**：`before_id`、`limit`、`since_ts`、`level`、`layer`、`component`、`phase`、`domain_id`、`operation_id`。SDK 把 params 原样转给内核，不做 camelCase 转换 —— 传 `beforeId` 会被内核当成未知字段**静默忽略**，返回的是最新一页而不是游标页。`query_observer` 的 `message_id` / `source_domain` 同理。
+**参数名必须用内核字段名（snake_case）**：`before_id`、`limit`、`since_ts`、`level`、`layer`、`component`、`phase`、`domain_id`、`operation_id`。SDK 把 params 原样转给内核，不做 camelCase 转换 —— 不要使用 `beforeId`；按实际公开 Schema 提交 snake_case。`query_observer` 的 `message_id` / `source_domain` 同理。
 
 返回值就是内核响应的 `data`：`{logs, total, has_more, next_before_id}`。
 
@@ -39,9 +39,8 @@ Page JSON has a 2 MiB budget including space for metadata. Reaching the byte bud
 ## Validation
 
 - Five Rust regression groups cover traversal beyond 2000 rows, identical text/timestamps, filters, concurrent append, restart continuation, empty/exact-last pages, invalid input, byte-budget continuation, oversized records and journal backlog.
-- A real-kernel Python/Node integration verifies the query methods, page metadata and invalid-cursor errors.
-- The native integration is included in the existing three-platform main CI SDK step.
-- Web integration and deployment are intentionally outside this change. Existing Web-only history window limits remain until its owner connects the new SDK fields.
+- The current native client accesses the same operation via `atelier_logger`. Historical Python/Node SDK evidence belongs to its tested revision.
+- Current acceptance is recorded for exact candidate commits; this document does not assert final #52 platform acceptance or Web deployment.
 
 ## Message and period observations
 
@@ -62,6 +61,6 @@ The authenticated endpoint supplies the domain and generation. The kernel verifi
 
 The independent journal serializes parent selection and publication. Only a successful append makes a period eligible. Progress, console-only records and failed appends do not qualify. An accepted child retains lightweight ancestry even if the caller exits. The last dependent release frees it. Real-time subscribers receive the accepted metadata. A failure reported by `records_missed` can leave a gap.
 
-For example, in A → B → C → D, if only A and D log, D records A as parent and C as direct sender. If B logs later, the next D output records B. Earlier D outputs keep their original parent and group IDs. Consecutive outputs from the same period under the same parent group share a group ID. Consumers can use the causal fields of the returned logs to build their own views.
+For example, in A → B → C → D, if only A and D log, D records A as parent and C as direct sender. If B logs later, the next D output records B. Earlier D outputs keep their original parent and group IDs. Consecutive outputs from the same period under the same parent group share a group ID. Consumers reconstruct display cards from actual log records using group_id and parent_group_id (retain the true source_message_id). Do not recursively query message or period ancestors; no standalone causal-tree query is exported. A log group is not a message receipt or a period-completion proof.
 
 Historical records remain available through history filters, including `status` and `execution_generation`. History filtered by causal context also reports `coverage`, `records_missed` and `period_ends_unknown` evidence for legacy period records.

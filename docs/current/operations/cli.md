@@ -46,7 +46,7 @@ This opt-in help describes the installed kernel's guarantees, their precondition
 
 Check the control reply's `ok` flag; read its error information when false. For a processor call, `completed` supplies the authoritative business `data` under the processor contract. Consume it directly. Other terminal statuses report failure; a local argument or IPC error can end the call without a receipt. See [Completed and producer authority](../protocol/SDK_CONTRACT.md#completed-and-producer-authority). Storage and process supervision options on unmerged branches are not part of this reference.
 
-## 域源码静态检查（开发分支，未随 v0.0.9 发布）
+## 域源码静态检查
 
 `atelier-kernel --check <路径>` 接受单域进程规格、源码目录或单个域源码文件，缺省检查当前目录。附加 `--db <路径>` 可只读检查已有的实例库。内核内置三种解析器，检查源码时无需启动域进程或安装 Node.js、Python。目录扫描沿用现有范围，跳过 SDK 副本、依赖、构建和测试目录及已有测试文件命名。扫描扩展名为 `.py`、`.js`、`.mjs`、`.cjs` 和 `.rs`。业务 `.ts` 源码不属于此扫描范围。
 
@@ -63,6 +63,10 @@ Check the control reply's `ok` flag; read its error information when false. For 
 Python 根据所在词法作用域识别内置名称与显式导入，局部同名业务绑定按其自身作用域处理。JavaScript 依据 Oxc 符号区分同名变量，重绑定的别名不再推定为标准库。Rust 在词法作用域中区分显式导入和同名局部绑定，包括函数及闭包参数、匹配分支和循环或条件中的模式绑定。涉及分支或执行顺序的动态重绑定需要另行审查。
 
 持久内核宿主启动时执行[环境预检](preflight.md)。诊断经标准错误流输出，便于与正常 CLI 返回值分别读取。
+
+## Storage maintenance
+
+Stop the host using the selected instance before `atelier-kernel --db ./data/atelier_kernel.db --rebuild-storage-indexes`. See [index maintenance](../capabilities/storage-indexes.md).
 
 ## Domain client
 

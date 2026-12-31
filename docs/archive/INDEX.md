@@ -6,7 +6,7 @@
 
 ## 发版说明
 
-[旧发行说明目录](releases) 仅供追溯；当前发行见 [v0.0.9 文档](../versions/v0.0.9/README.md)。
+[旧发行说明目录](releases) 仅供追溯；已发布预览见 [v0.0.10 文档](../versions/v0.0.10/README.md)，当前开发契约见 [文档入口](../current/README.md)。
 
 | 文档 | 内容 |
 | :--- | :--- |
@@ -15,6 +15,8 @@
 | [RELEASE_NOTES_v0.2.0.md](RELEASE_NOTES_v0.2.0.md) / [RELEASE_0.2.0.md](RELEASE_0.2.0.md) | v0.2.0：传输改为命名端点、SDK 收敛为单层 15 能力 |
 
 ## 可靠性审查与验收
+
+- [#98 当前文档全量对齐验收记录](issue-98/README.md)（基线、逐文件清单和双平台实际示例验证）。
 
 | 文档 | 内容 |
 | :--- | :--- |
@@ -27,8 +29,8 @@
 | [CORE_RELIABILITY_FIX_ACCEPTANCE.md](CORE_RELIABILITY_FIX_ACCEPTANCE.md) | 六项修复的验收记录 |
 | [RELIABILITY_STATUS.md](RELIABILITY_STATUS.md) | 当时的可靠性状态与已知边界 |
 | [PROCESS_REAPING_INVESTIGATION.md](PROCESS_REAPING_INVESTIGATION.md) | 进程回收状态提前清空的专项调查 |
-| [process-reaping-fix.md](process-reaping-fix.md) | 进程回收可见性的专项修复记录（缺陷证据、实现、回归）；当前契约见 [进程回收](../versions/v0.0.9/capabilities/process-reaping.md) |
-| [process-diagnostics-patch.md](process-diagnostics-patch.md) | 每代际进程诊断的本地补丁记录（基线、部署前置、当时的验证状态）；当前接口见 [进程诊断事件](../versions/v0.0.9/capabilities/process-diagnostics.md) |
+| [process-reaping-fix.md](process-reaping-fix.md) | 进程回收可见性的专项修复记录（缺陷证据、实现、回归）；当前契约见 [进程回收](../current/capabilities/process-reaping.md) |
+| [process-diagnostics-patch.md](process-diagnostics-patch.md) | 每代际进程诊断的本地补丁记录（基线、部署前置、当时的验证状态）；当前接口见 [进程诊断事件](../current/capabilities/process-diagnostics.md) |
 
 ## 重构与迁移方案
 
@@ -36,15 +38,15 @@
 | :--- | :--- | :--- |
 | [KERNEL_CONVERGENCE.md](KERNEL_CONVERGENCE.md) | 内核收敛重构基线（三表一入口） | 已落地 |
 | [ledger-core-rewrite.md](ledger-core-rewrite.md) | 账本换骨对照表 | 已终止；§8 记录 C3:54 的落地过程 |
-| [named-endpoint-migration.md](named-endpoint-migration.md) | 从 fd/HANDLE 迁移到命名端点 | 已落地，现行机制见 [capabilities/transport.md](../versions/v0.0.9/capabilities/transport.md) |
+| [named-endpoint-migration.md](named-endpoint-migration.md) | 从 fd/HANDLE 迁移到命名端点 | 已落地，现行机制见 [capabilities/transport.md](../current/capabilities/transport.md) |
 | [STORAGE_QUERY_PROJECTION_REVIEW.md](STORAGE_QUERY_PROJECTION_REVIEW.md) | StorageQuery 顶层字段投影契约审查 | 方案记录，未作为已实现能力 |
-| [storage-query-aggregates-plan.md](storage-query-aggregates-plan.md) | StorageQuery 精确计数、存在性查询与索引路径改进 | 待实施，不是发行能力 |
+| [storage-query-aggregates-plan.md](storage-query-aggregates-plan.md) | StorageQuery 精确计数、存在性查询与索引路径改进 | 当时的计划；当前契约见 [StorageQuery](../current/capabilities/storage-query-pagination.md) |
 
 ## SDK 分析
 
 | 文档 | 内容 |
 | :--- | :--- |
-| [SDK_ANATOMY.md](SDK_ANATOMY.md) | 旧 SDK 的能力、结构与耦合分析；"收敛为单层"的方向已落地为现行 15 能力单文件 SDK |
+| [SDK_ANATOMY.md](SDK_ANATOMY.md) | 旧 SDK 的能力、结构与耦合分析；"收敛为单层"的当时落地为 15 能力单文件 SDK；现行入口改为 [C ABI 2.0](../current/protocol/CLIENT_ABI.md) |
 
 ## 已实施方案与专项审查
 

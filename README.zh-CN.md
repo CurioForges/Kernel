@@ -14,13 +14,13 @@
 
 内核提供命名端点 IPC、消息路由与投递回执、持久账本、按域存储与文件对象、结构化日志和进程监督。[Completed 回执](docs/current/protocol/SDK_CONTRACT.md#completed-and-producer-authority)权威确认处理器已完成契约定义的操作。内核可以挂载、停止或滚动更新业务域，调用这些域的应用代码不用跟着改。
 
-适合在一台主机上运行多个独立演进的业务域，尤其是同时用到 Python、Node.js 和 Rust 时。小型单进程工具通常不必引入它。它不是分布式集群调度器、容器编排器，也不是操作系统安全沙箱。
+适合在一台主机上运行多个独立演进的业务域，尤其是同时用到 Python、Node.js、C、Go 和 Rust 时。小型单进程工具通常不必引入它。它不是分布式集群调度器、容器编排器，也不是操作系统安全沙箱。
 
 ## 快速开始
 
-从 [v0.0.9 发行页](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9) 下载 Windows x64、Linux x64、Linux ARM64 或 macOS ARM64 的预编译包。下载无需 GitHub 或 Gitea 令牌。[快速开始](docs/versions/v0.0.9/README.md)说明如何核对 SHA-256、安装包内的 Python SDK 并验证处理器注册；也可选择执行一次真实消息往返；也说明如何用 `cargo build --locked --release` 从源码构建。
+最近已发布的是 [v0.0.10 预览版](https://github.com/CurioForges/Kernel/releases/tag/v0.0.10)，请参阅[冻结版本说明](docs/versions/v0.0.10/README.md)。旧版 SDK 不要与新内核开发版混用。尚未发布的 0.1.0 候选请按[当前快速开始](docs/current/operations/QUICKSTART.md)操作。受管域依赖真实 C4 挂载：Linux FUSE 或 Windows WinFsp；macOS 能构建不等于支持启动业务域。最终平台验收及 0.1.0 发版尚未完成。
 
-维护者请使用 [Gitea 与 GitHub 的手动发版入口](docs/current/operations/GITHUB_DISTRIBUTION.md#manual-release-entry-points)；合并与标签镜像不会自动发版。
+维护者请使用 [Gitea 与 GitHub 的手动发版入口](docs/current/operations/GITHUB_DISTRIBUTION.md#release-entry-points)；合并与标签镜像不会自动发版。
 
 ## 原生客户端
 

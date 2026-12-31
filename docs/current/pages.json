@@ -37,6 +37,12 @@
   ],
   [
     "Guides",
+    "native-c4",
+    "Native C4 files",
+    "capabilities/native-c4.md"
+  ],
+  [
+    "Guides",
     "atomic-data-associations",
     "Atomic data associations",
     "capabilities/atomic-data-associations.md"
@@ -60,6 +66,12 @@
     "operations/control-plane.md"
   ],
   [
+    "Guides",
+    "preflight",
+    "Startup preflight",
+    "operations/preflight.md"
+  ],
+  [
     "Reference",
     "client",
     "Native client ABI",
@@ -68,7 +80,7 @@
   [
     "Reference",
     "contract",
-    "SDK and message contract",
+    "Domain message contract",
     "protocol/SDK_CONTRACT.md"
   ],
   [

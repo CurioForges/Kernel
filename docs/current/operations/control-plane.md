@@ -3,7 +3,7 @@
 新实例以零域启动。内核从该实例数据库恢复先前装配成功的域，安装方使用现有生命周期操作接入和更新业务域。控制通道可以在业务域尚未就绪时使用。
 
 - 实现：`src/frontend/control.rs`
-- 传输：复用 `src/edge/endpoint.rs` 的命名端点（Windows 命名管道 / Unix `AF_UNIX`），**不开放任何 TCP 端口**
+- 传输：复用 `src/edge/endpoint.rs` 的命名端点（Windows 命名管道 / Unix `AF_UNIX`），**控制通道不开放任何 TCP 端口**（对外网络由业务域、托管端口转发负责；内核不内置 HTTP 服务）
 - 定位：控制平面**不属于域**。它不经过消息面、不占账本、不产生四阶段回执，直接调用 supervisor / router / observer
 
 ---
@@ -49,7 +49,7 @@ UTF-8、一行一个 JSON、`\n` 分隔（`\r\n` 也接受）。
 ```
 
 - 空行被忽略。
-- 单条管理请求和 CLI 提交的规格文件需要实际可用的内存和 I/O 资源，无固定字节上限。
+- 单条管理请求和 CLI 提交的规格文件需要实际可用的内存和 I/O 资源，无固定帧字节上限。处理器声明、Ready 元数据与发现投影等特定契约仍有各自的边界，不能与传输帧上限混淆。
 - 无法解析的行回 `invalid_frame` 后**继续服务**，不因此断开。
 
 ---
@@ -69,7 +69,7 @@ UTF-8、一行一个 JSON、`\n` 分隔（`\r\n` 也接受）。
 
 ### 3.1 `attach` 的 `spec`
 
-使用 `DomainProcessSpec`（：`domain_id` / `command` / `args` / `env` / `ports` / `windows_job` / `auto_restart` / `max_restarts` / `restart_delay_ms`），并复用同一套校验：M1（`domain_id` 为 ASCII 字母数字下划线）、C1（`env` 不得含 `ATELIER_IPC_*` 等保留键）、M6（`ports` 名字唯一且端口非零）。工作目录固定在该域的 C4 根。入口脚本和外部运行环境使用绝对路径。
+使用 `DomainProcessSpec`（`domain_id` / `command` / `args` / `env` / `ports` / `windows_job` / `auto_restart` / `max_restarts` / `restart_delay_ms`），并复用同一套校验：M1（`domain_id` 为 ASCII 字母数字下划线）、C1（`env` 不得含 `ATELIER_IPC_*` 等保留键）、M6（`ports` 名字唯一且端口非零）。工作目录固定在该域的 C4 根。入口脚本和外部运行环境使用绝对路径。
 
 Windows 默认尝试把域及其后代纳入独立 Job Object。需要退出该管理的域可在自己的启动或 attach/update 规格顶层设置 `"windows_job": false`。设置随新进程代际生效。主动停域时内核按快照尽力清理后代，已脱离父子链的进程可能遗漏，内核崩溃时也无法保证自动回收。该选项不修改外层 Job 或系统设置，Unix 忽略此字段。
 
@@ -120,7 +120,7 @@ Full business text includes a request envelope built from the registered example
 
 - 解析 `control handlers` stdout 的脚本、CI 检查和服务封装追加 `--view full --json --scope business`，并保留现有域或目标过滤器。
 - 只需要地址或状态的 JSON 消费者可显式选择 `--view directory --json`。读取 `handlers[].contract` 的消费者需保留 `--view full`。
-- 直接发送控制面 JSON 或调用 SDK 的消费者保留现有参数即可。仓库内没有依赖旧 stdout 的脚本，控制 CLI 的集成测试已显式选择 JSON。
+- 直接发送控制面 JSON 或通过当前 ABI 调用的消费者按公开契约传递参数。仓库内没有依赖旧 stdout 的脚本，控制 CLI 的集成测试已显式选择 JSON。
 
 ## 4. 错误码
 
@@ -165,7 +165,7 @@ Full business text includes a request envelope built from the registered example
 | C1 端点身份 | 不变。域仍各自持有自己的端点 |
 | C2 两层消息 | 不变。控制平面不属于域，不产生消息 |
 | C3 四阶段回执 | 不变。控制命令走 supervisor API，不进账本 |
-| C4 `files_root` | 不变，但依赖"空域启动也必须完成 C4 根登记"（见 §1 第 3 点） |
+| C4 挂载根 | 不变，但依赖"空域启动也必须完成 C4 根登记"（见 §1 第 3 点） |
 | M6 显式配置 | 不变。动态 `spec` 走同一套校验 |
 | B2 认知隔离 | 不破坏：控制平面按 `domain_id` 操作，不读域实现 |
 

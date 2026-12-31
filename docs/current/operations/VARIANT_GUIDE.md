@@ -16,7 +16,8 @@ atelier-kernel-runtime-<os>-<arch>/
 ├── atelier_client.dll                    # 2. Windows 客户端（另附 atelier_client.dll.lib），Linux 为 libatelier_client.so，macOS 为 libatelier_client.dylib
 ├── README.md                             # 3. 内核介绍与最高准则
 ├── docs/                                 # 4. 宪法、架构、能力与 客户端文档（入口 docs/INDEX.md），含 kernel.svg 图标
-├── include/                              # atelier.h
+├── include/                              # atelier.h、atelier-abi.json
+├── bindings/                             # Rust、Python、Node.js、Go 生成绑定
 └── domains/                              # 示例
 ```
 
@@ -51,7 +52,7 @@ my-product-variant/
 
 用 `--db` 选择实例、用 `--root` 指定 C4 根。启动一个带控制管道的内核，以 `control attach --spec FILE` 逐条提交单域规格。应用通过注册和启动握手后，内核保存规格并发布路由。内核重启后根据同一数据库恢复。参见 [快速开始](QUICKSTART.md) 与 [两域示例](../examples/README.md#attach-the-two-domains)。
 
-`send` 返回消息 ID。需要处理器执行结果时用 `request` 或按同一 ID 等待终态。详见 [消息与回执](../protocol/MESSAGE_IDENTITY.md)。
+使用 `atelier_request` 等待单个目标终态，或 `atelier_begin` 注册完成回调；`atelier_fanout` 返回逐目标结果。回执中的 message_id 用于关联；公共 ABI 没有独立按 ID 重取已释放结果槽的方法。详见 [消息与回执](../protocol/MESSAGE_IDENTITY.md)。
 
 ---
 
@@ -59,6 +60,7 @@ my-product-variant/
 
 | 参数 | 说明 |
 | :--- | :--- |
+| `--rebuild-storage-indexes` | 停止使用该数据库的内核后回填字段并构建登记的缺失索引 |
 | `--control-pipe <name>` | 启用本机控制通道，供启动方逐条 `attach` 业务域 |
 | `--control-token <token>` | 控制通道握手令牌（在 `hello` 里比对）；省略则不校验 |
 | `--db <path>` | 控制通道模式下的账本路径（**必填**），也可用于单次 CLI 调用选择账本对应的内核。相对路径按当前进程的工作目录解析 |
@@ -68,7 +70,8 @@ my-product-variant/
 | `--smoke-test` | 恢复实例已装配的域，等应用和处理器就绪后退出 |
 | `--smoke-probe <domain.handler> <message-type> <expected-log>` | 配合 `--smoke-test`，执行指定消息的契约示例，校验四阶段回执和该域在探针发出后写入 `hub_logs` 的指定日志，不接受无关启动日志 |
 | `call <domain>.<handler> '<JSON>'` | 向正在运行的内核发起一次本机调用，输出终态回执。旧写法可省略 `call` |
-| `--envelope` | 单次 CLI 调用使用消息信封，显式填写 `message_type`、`params` 和 `data` |
+| `--stream` | 普通流式调用，输出逐增量及终态 JSON 行 |
+| `--envelope` | 单次 CLI 调用使用消息信封，显式填写 `message_type`、可选 `delivery`、`params` 和 `data` |
 | `--cli` | 从选定实例恢复示例域，并接入终端交互式 REPL 前端 |
 | `--auto` / `-a` | 等实例中已装配的 `order` 和 `inventory` 示例域就绪后运行自动演练 |
 | `--version` / `-v` | 查看内核版本号 |
@@ -89,7 +92,7 @@ my-product-variant/
 ./atelier-kernel call sample_py.ping '{"text":"hello"}' --db ./demo/kernel.db
 ```
 
-普通 JSON 作为消息的 `data`，处理器名作为默认 `message_type`，`params` 默认为 `{}`。需要显式填写消息类型或参数时，CLI 加 `--envelope`。例如 `{"message_type":"Echo","params":{"trace":true},"data":{"text":"hello"}}`。
+普通 JSON 作为消息的 `data`，处理器名作为默认 `message_type`，`params` 默认为 `{}`。需要显式填写消息类型、交付策略或参数时，CLI 加 `--envelope`；delivery 默认 durable，可填 volatile。例如 `{"message_type":"Echo","params":{"trace":true},"data":{"text":"hello"}}`。
 
 CLI 等待内核的终态回执并将其以 JSON 写入标准输出。`completed` 退出码为 0，其他终态退出码为 1。合法地址对应的域或处理器不存在时，内核返回 `target_invalid`。
 
@@ -103,10 +106,10 @@ CLI 等待内核的终态回执并将其以 JSON 写入标准输出。`completed
 
 | 操作 | `message_type` | ABI 操作 | 权限规则 |
 | :--- | :--- | :--- | :--- |
-| **新增/覆盖** | `StorageInsert` | `storage_insert` | **仅限本域表**（传入其他 `domain` 参数将被拒绝并返回 `ExecutionFailed`） |
-| **局部/全量更新** | `StorageUpdate` | `storage_update` | **仅限本域表**（默认 `patch: true` 递归合并内层 `data` JSON，支持业务结构无感演进） |
-| **删除** | `StorageDelete` | `storage_delete` | **仅限本域表**（按 `record_id` 或 `category` 删除） |
-| **查询** | `StorageQuery` | `storage_query` | **可查本域或跨域只读**：不传 `domain` 时查本域表；传 `domain="order"` 时只读查询 `store_order` 表 |
+| **新增/覆盖** | `StorageInsert` | `atelier_storage` | **仅限本域表**（传入其他 `domain` 参数将被拒绝并返回 `ExecutionFailed`） |
+| **局部/全量更新** | `StorageUpdate` | `atelier_storage` | **仅限本域表**（默认 `patch: true` 递归合并内层 `data` JSON，支持业务结构无感演进） |
+| **删除** | `StorageDelete` | `atelier_storage` | **仅限本域表**（按 `record_id` 或 `category` 删除） |
+| **查询** | `StorageQuery` | `atelier_storage` | **可查本域或跨域只读**：不传 `domain` 时查本域表；传 `domain="order"` 时只读查询 `store_order` 表 |
 
 持久宿主的新业务记录默认是 TMP。通过现有 `StorageInsert` 或 `StorageUpdate` 的
 `params.permanent: true` 正式注册。正式注册与写入、条件版本和关联传播一起提交，
@@ -123,7 +126,7 @@ CLI 等待内核的终态回执并将其以 JSON 写入标准输出。`completed
 
 ## 五、内核统一接管的多语言日志体系（Unified Multi-State Logging）
 
-Atelier Kernel 内建了与 `atelier-core` 一脉相承的黑匣子日志基础设施。不仅能跨语言统一接管子进程日志，还原生支持**多状态结构化日志**：
+Atelier Kernel 内建独立的结构化日志基础设施。不仅能跨语言统一接管子进程日志，还原生支持**多状态结构化日志**：
 
 ### 域的独立环境变量
 
@@ -160,16 +163,16 @@ JSON 的 `env` 必须是字符串到字符串映射，不能用 null、数组或
 
 ### 2. 多状态日志形态（Multi-State Log Patterns）
 
-Python/Node 的常用日志方法：`logger.debug` / `info` / `warn` / `error`。多状态是通过**关键字参数**表达的——它们都是 `LogRecord` 字段，直接透传给内核。
+五种语言调用均通过 `atelier_log(scope, level, message, fields)`（生成绑定提供相同接口）。多状态通过 fields JSON 对象表达，不需要旧 SDK 的 logger 对象或关键字参数。
 
 | 日志形态 | 用法 | 去向 | 特性与用途 |
 | :--- | :--- | :--- | :--- |
-| **分级日志** | `logger.info(msg, layer=..., component=...)` | 控制台 + 实时订阅 + `hub_logs` | 记录事实与业务状态。 |
-| **生命周期起止配对** | `logger.info(msg, phase="start")` / `phase="finish"` | 控制台 + 实时订阅 + `hub_logs` | 结构化字段 `phase` 原生配对同一操作起止，无需靠正则猜文本前缀。 |
-| **临时实时进度** | `logger.info(msg, ephemeral=True, key=..., frac=..., waiting=..., done=...)` | **仅实时订阅** | 前端按 `key` 原地更新进度条，`frac`∈[0,1]，`waiting=True` 渲等待脉冲，`done=True` 清除。**不落 `hub_logs`**，防止高频刷屏膨胀数据库。 |
+| **分级日志** | `atelier_log(scope, "info", msg, fields)`，fields 含 layer/component | 控制台 + 实时订阅 + `hub_logs` | 记录事实与业务状态。 |
+| **生命周期起止配对** | fields 中可写 `{"phase":"start"}` / `{"phase":"finish"}` | 控制台 + 实时订阅 + `hub_logs` | phase 是日志字段，不自动制造开始/完成事实；实际因果分组见[日志契约](../capabilities/log-query-pagination.md#message-and-period-observations)。 |
+| **临时实时进度** | fields 含 `{"ephemeral":true,"key":"job","frac":0.5,"waiting":false}` | **仅实时订阅** | 前端按 `key` 原地更新进度条，`frac`∈[0,1]，`waiting:true` 渲等待脉冲，`done:true` 清除。**不落 `hub_logs`**，防止高频刷屏膨胀数据库。 |
 | **显式进度终态** | 同上再加 `state="completed" \| "failed" \| "cancelled"` | **仅实时订阅** | 显式状态优先于 `done`；终态会把该 `key` 从活动进度表移除。见 [进度状态](../capabilities/progress.md)。 |
-| **控制台刷屏过滤** | `logger.debug(msg, console_only=True)` | **仅终端控制台** | 引擎心跳与高频调试，既不入库也不推送。 |
-| **子进程裸输出兜底** | 域内第三方库裸 `print` 或未捕获 tracebacks | 控制台 + 实时订阅 + `hub_logs` | 内核 supervisor 异步文本泵自动截获 `stderr`，标记为 `layer: "SUBPROC"` 并统一接管。 |
+| **控制台刷屏过滤** | fields 为 `{"console_only":true}` | **仅终端控制台** | 引擎心跳与高频调试，既不入库也不推送。 |
+| **子进程裸输出兜底** | 域内第三方库裸 `print` 或未捕获 tracebacks | 控制台 + 实时订阅 + `hub_logs` | 内核 supervisor 异步文本泵自动截获 `stdout` / `stderr`，标记为 `layer: "SUBPROCESS"` 并统一接管。 |
 
 ### 3. 结构化日志
 
@@ -185,13 +188,13 @@ Python/Node 的常用日志方法：`logger.debug` / `info` / `warn` / `error`�
 
 # 异步调用契约
 
-公开方法和语言差异以 [客户端操作](../protocol/SDK_CONTRACT.md#client-operations) 为准。`request` 成功时返回一个目标的完整 `completed` 回执，直接使用其中的 `data`；受理、收到及开始执行均是非终态。
+公开方法和语言差异以 [客户端操作](../protocol/SDK_CONTRACT.md#client-operations) 为准。`atelier_request` 成功时返回一个目标的完整 `completed` 回执，直接使用其中的 `data`；受理、收到及开始执行均是非终态。
 
 `transport_closed` 只表示 SDK 观察到本地传输断开并结束等待。没有收到权威回执时，不能据此证明内核已记录终态，也不能证明远端未产生副作用。按 [本地等待与内核终态](../protocol/SDK_CONTRACT.md#local-transport-safeguards) 和 [消息身份与重启语义](../protocol/MESSAGE_IDENTITY.md) 判断，不盲目重发。
 
 # Waiting by ID
 
-需要在一次本地等待超时后继续读取同一个结果时，按 [SDK 的发送、等待与结果所有权](../protocol/SDK_CONTRACT.md#client-operations) 选用接口。不要因超时换一个操作身份重发。
+业务方使用 `atelier_begin` 保持完成回调，按需要设置本地时限。当前公共 ABI 不暴露旧 SDK 的 send/wait_result。等待结束且结果未知时，按[结果所有权](../protocol/SDK_CONTRACT.md#result-ownership)保留已有身份并遵循生产域的公开恢复契约，不盲目重发。
 
 ### 滚动更新复用已提交规格
 

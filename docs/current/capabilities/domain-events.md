@@ -8,7 +8,7 @@ The subscription receipt returns `subscription_id`. The first `DomainEvent` fram
 
 Each frame carries `event_id`, `subscription_id`, `sequence`, `timestamp` (Unix milliseconds) and `recipient` (`domain_id`, `instance_id`). Sequence starts at one and increases in delivery order within a subscription. Snapshot items and changes carry `object` with `type` and `id`, plus the object `state`. Changes include the producer's `event_type` and `cause`. A fact delivered to several participants has one event ID and each subscription assigns its own sequence. Async callbacks can overlap and finish in a different order. Apply state in sequence if callback completion order matters.
 
-A rolling candidate can subscribe during its SDK startup hook. Its snapshot begins at the state installed by the successful cutover. A failed candidate has no snapshot, and the new generation needs its own subscription. Exit and retirement end the generation's subscription. Event delivery uses the shared Outbox and physical transport failure path. After reconnecting, subscribe to get current state. There is no history, cross-generation replay, or application completion acknowledgment.
+A rolling candidate can subscribe during its native client startup hook. Its snapshot begins at the state installed by the successful cutover. A failed candidate has no snapshot, and the new generation needs its own subscription. Exit and retirement end the generation's subscription. Event delivery uses the shared Outbox and physical transport failure path. After reconnecting, subscribe to get current state. There is no history, cross-generation replay, or application completion acknowledgment.
 
 ## Managed port bindings
 

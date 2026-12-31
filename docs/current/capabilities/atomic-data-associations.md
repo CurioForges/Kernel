@@ -4,7 +4,7 @@
 
 ## Ready 声明
 
-域完成注册和 `on_start` 后，用 Ready 的 `storage_associations` 提交该代的全部本域位置。每个位置只需 `group_id`、`record_id` 和 `path`。内核从认证管道识别域，按相同组 ID 自动聚合。
+域完成注册和启动回调后，客户端用 Ready 的 `storage_associations` 提交该代的全部本域位置。每个位置只需 `group_id`、`record_id` 和 `path`。内核从认证管道识别域，按相同组 ID 自动聚合。
 
 ~~~json
 {"frame_type":"ready","storage_associations":[{"group_id":"job-status","record_id":"r1","path":"/state"}]}
@@ -18,7 +18,7 @@
 
 候选初始化期间旧代继续服务。内核在新代接任后提交关联，切换过程不依赖绑定成功。相同且已确认的声明无需重写。省略清单或传空列表会释放该域原位置。候选启动失败保留原绑定。进程停止、退出或卸载不会自行解绑，已绑定副本继续同步。
 
-原代通过普通代际 IPC 接收一次 `ready_result`，其中 `association_status` 是 `applied` 或 `rejected`，`association_warnings` 是结构化原因。可定位的错误包括 `group_id`、`record_id`、`path` 和 `detail`。没有关联工作的隐式 Ready 可省略应答。调用方应在发送 Ready 前注册回调，可以在 `on_start` 中注册，回调由启动后的接收循环调度。普通接入和处理器注册不以等待该结果为条件。滚动更新发起方同时通过控制回执看到已有告警。
+原代通过普通代际 IPC 接收一次 `ready_result`，其中 `association_status` 是 `applied` 或 `rejected`，`association_warnings` 是结构化原因。可定位的错误包括 `group_id`、`record_id`、`path` 和 `detail`。没有关联工作的隐式 Ready 可省略应答。调用方应在发送 Ready 前注册回调，可在启动前通过 `atelier_on` 注册，回调由启动后的接收循环调度。普通接入和处理器注册不以等待该结果为条件。滚动更新发起方同时通过控制回执看到已有告警。
 
 ## 查询、写入和回收
 
