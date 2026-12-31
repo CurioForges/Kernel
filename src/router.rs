@@ -96,6 +96,22 @@ struct LockedSession<'a> {
 pub(crate) struct CutoverSessions<'a> {
     state: parking_lot::MutexGuard<'a, Sessions>,
     invalidated: Vec<String>,
+    target_domain: String,
+    target_generation: u64,
+    retired_source: Option<(String, u64)>,
+}
+
+/// A durable submission admitted while its assembled target is offline.
+/// There is deliberately no consumer or retry state: activation and retirement
+/// are the only events that remove these entries.
+struct PendingDelivery {
+    source_generation: u64,
+    seq: u64,
+    message: KernelMessage,
+    accepts_stream: bool,
+    operation: Option<SessionOperation>,
+    request: Request,
+    payload: Payload,
 }
 
 /// Core Atelier Kernel Router: manages domain routes, generates message IDs,
@@ -125,6 +141,8 @@ pub struct KernelRouter {
     observer_subscribers: Arc<RwLock<HashSet<String>>>,
     domain_events: DomainEvents,
     sessions: Mutex<Sessions>,
+    /// Passive durable staging owned by (source domain, source generation).
+    pending: Mutex<HashMap<(String, u64), Vec<PendingDelivery>>>,
     system_events: crate::services::outbox::SystemFrameSender,
     /// Shutdown signal for the background fanout and delivery workers.
     stop_fanout: Arc<AtomicBool>,
@@ -179,6 +197,7 @@ impl KernelRouter {
             observer_subscribers,
             domain_events: DomainEvents::new(system_events.clone()),
             sessions: Mutex::new(Sessions::new()),
+            pending: Mutex::new(HashMap::new()),
             system_events,
             stop_fanout,
             log_pump_handle: Mutex::new(pump_handle),
@@ -489,8 +508,9 @@ impl KernelRouter {
                 && publish()
             {
                 if let Some(candidate) = entry.candidate.take() {
+                    let retired_instance_id = entry.instance_id;
                     let invalidated = self.invalidate_generation_sessions(
-                        &mut sessions, entry.instance_id, "generation_replaced",
+                        &mut sessions, retired_instance_id, "generation_replaced",
                     );
                     if let Some(old_pipe) = entry.pipe_tx.take() {
                         if entry.instance_id > 0 {
@@ -527,7 +547,12 @@ impl KernelRouter {
                     let pending = Arc::downgrade(&observation);
                     entry.rolling_observation = Some(observation);
                     return Some((entry.association_declaration.clone(), pending, CutoverSessions {
-                        state: sessions, invalidated,
+                        state: sessions,
+                        invalidated,
+                        target_domain: domain_id.to_owned(),
+                        target_generation: candidate_instance_id,
+                        retired_source: (retired_instance_id != candidate_instance_id)
+                            .then_some((domain_id.to_owned(), retired_instance_id)),
                     }));
                 }
             }
@@ -586,7 +611,14 @@ impl KernelRouter {
 
     pub(crate) fn finish_cutover_sessions(&self, cutover: CutoverSessions<'_>) {
         self.cancel_sessions_deliveries(&cutover.invalidated, "generation_replaced");
+        let retired_source = cutover.retired_source.clone();
+        let target_domain = cutover.target_domain.clone();
+        let target_generation = cutover.target_generation;
         drop(cutover);
+        if let Some((domain, generation)) = retired_source {
+            self.retire_pending_source(&domain, generation);
+        }
+        self.release_pending_for_target(&target_domain, target_generation);
     }
 
     pub(crate) fn stage_association_declaration(
@@ -679,6 +711,7 @@ impl KernelRouter {
         if let Some(candidate) = candidate {
             candidate.pipe_tx.close();
             self.remove_subscriptions(domain, generation);
+            self.retire_pending_source(domain, generation);
             self.ledger
                 .clear_session_dedup_for_domain(&format!("{domain}#{generation}"));
             true
@@ -724,6 +757,7 @@ impl KernelRouter {
             }
         }
         self.remove_subscriptions(domain_id, instance_id);
+        self.retire_pending_source(domain_id, instance_id);
         self.ledger
             .clear_session_dedup_for_domain(&format!("{domain_id}#{instance_id}"));
     }
@@ -921,6 +955,10 @@ impl KernelRouter {
         if entry.rolling_observation.is_none() {
             self.observer.record_domain_state(domain, generation, DomainStatus::Active, None);
         }
+        drop(routes);
+        drop(domains);
+        drop(_publication);
+        self.release_pending_for_target(domain, generation);
         Ok("active")
     }
 
@@ -1316,7 +1354,7 @@ impl KernelRouter {
                 self.send_receipt(authenticated_domain, record.to_receipt());
             } else {
                 self.dispatch_domain_target(
-                    authenticated_domain, outbound.seq, kernel_msg, outbound.accepts_stream, outbound.session.as_ref(), &mut request, &payload,
+                    authenticated_domain, outbound.seq, kernel_msg, outbound.accepts_stream, outbound.session.as_ref(), &mut request, &payload, false,
                 );
             }
         }
@@ -1384,8 +1422,8 @@ impl KernelRouter {
         true
     }
 
-    /// Validates and routes a message targeting a business domain handler (`"<domain>.<handler>"`).
-    /// If the target does not exist or is not Active, does NOT send the message and immediately returns `TargetInvalid`.
+    /// Validates and routes a business message. A durable message for an assembled
+    /// offline domain is passively staged; an unassembled target still fails at once.
     fn dispatch_domain_target(
         &self,
         source_domain: &str,
@@ -1395,6 +1433,7 @@ impl KernelRouter {
         operation: Option<&SessionOperation>,
         request: &mut Request,
         payload: &Payload,
+        resuming: bool,
     ) {
         let mut sessions = operation.map(|_| self.sessions.lock());
         if let Some(SessionOperation::Close { session_id }) = operation {
@@ -1403,13 +1442,32 @@ impl KernelRouter {
         }
         let gate = self.ledger.message_gate(&msg.message_id);
         let _publication = gate.lock();
+        if resuming && !self.ledger.is_staged(&msg.message_id) {
+            // Source retirement or target detachment won the race and settled it.
+            return;
+        }
+        if resuming {
+            let source_live = self.ledger.source_instance(&msg.message_id).is_some_and(|generation| {
+                self.domains.read().get(source_domain).is_some_and(|entry| {
+                    (entry.instance_id == generation && entry.pipe_tx.is_some())
+                        || entry.candidate.as_ref().is_some_and(|candidate| candidate.instance_id == generation)
+                })
+            });
+            if !source_live {
+                self.settle_staged_locked(source_domain, seq, &msg, ContractStatus::ExecutionFailed, json!({
+                    "error": "pending_source_retired",
+                    "reason": "source generation retired before target activation",
+                }));
+                return;
+            }
+        }
         let target = msg.target.clone();
 
         // Snapshot the pipe and contract under the same locks as registration and cutover.
-        let route = {
+        let (route, assembled_offline) = {
             let domains = self.domains.read();
             let routes = self.routes.read();
-            routes.get(&target).and_then(|domain| {
+            let route = routes.get(&target).and_then(|domain| {
                 let entry = domains.get(domain)?;
                 let (_, handler) = parse_target_address(&target)?;
                 if entry.status != DomainStatus::Active {
@@ -1417,8 +1475,74 @@ impl KernelRouter {
                 }
                 let contract = entry.handlers.get(handler)?.message(&msg.message_type);
                 Some((entry.pipe_tx.clone()?, contract, entry.instance_id, domain == crate::core::protocol::KERNEL_DOMAIN_ID))
-            })
+            });
+            let assembled_offline = parse_target_address(&target)
+                .and_then(|(domain, _)| domains.get(domain))
+                .is_some_and(|entry| entry.status != DomainStatus::Active);
+            (route, assembled_offline)
         };
+
+        if route.is_none() && assembled_offline && msg.delivery == DeliveryPolicy::Durable {
+            if !resuming {
+                let (record, created) = self.ledger.record_initial_target_state_locked(
+                    &msg.message_id, &msg.logical_id, seq, source_domain, &target,
+                    &msg.message_type, msg.delivery, ContractStatus::Sent, None,
+                );
+                if created && record.status == ContractStatus::Sent {
+                    self.ledger.mark_staged(&msg.message_id, true);
+                    let pending = PendingDelivery {
+                        source_generation: self.ledger.source_instance(&msg.message_id).unwrap_or_default(),
+                        seq,
+                        message: msg.clone(),
+                        accepts_stream,
+                        operation: operation.cloned(),
+                        request: request.clone(),
+                        payload: payload.clone(),
+                    };
+                    if self.stage_pending(pending) {
+                        self.observer.emit(
+                            source_domain, &target, &msg.message_id, &msg.logical_id, seq,
+                            &msg.message_type, ContractStatus::Sent, None,
+                        );
+                        self.send_receipt(source_domain, record.to_receipt());
+                        return;
+                    }
+                    // Activation won the race before insertion. Release through the
+                    // normal path immediately rather than leaving an orphaned entry.
+                    drop(_publication);
+                    self.dispatch_domain_target(
+                        source_domain, seq, msg, accepts_stream, operation, request, payload, true,
+                    );
+                    return;
+                }
+                self.observer.emit(
+                    source_domain, &target, &msg.message_id, &msg.logical_id, seq,
+                    &msg.message_type, record.status, record.data.clone(),
+                );
+                self.send_receipt(source_domain, record.to_receipt());
+                return;
+            }
+            // The target went offline again after extraction but before routing.
+            // Reinsert the same pending identity; activation remains the only trigger.
+            let pending = PendingDelivery {
+                source_generation: self.ledger.source_instance(&msg.message_id).unwrap_or_default(),
+                seq,
+                message: msg.clone(),
+                accepts_stream,
+                operation: operation.cloned(),
+                request: request.clone(),
+                payload: payload.clone(),
+            };
+            if self.stage_pending(pending) {
+                return;
+            }
+            drop(_publication);
+            self.dispatch_domain_target(
+                source_domain, seq, msg, accepts_stream, operation, request, payload, true,
+            );
+            return;
+        }
+
         let validate = || {
             let Some((pipe, contract, instance, native)) = route else {
                 return Err((ContractStatus::TargetInvalid, json!({
@@ -1488,16 +1612,20 @@ impl KernelRouter {
         let (target_pipe, contract, instance, context, opening, native) = match validate() {
             Ok(route) => route,
             Err((status, error)) => {
-                let (rec, created) = self.ledger.record_initial_target_state_locked(
-                    &msg.message_id, &msg.logical_id, seq, source_domain, &target,
-                    &msg.message_type, msg.delivery, status, Some(error),
-                );
-                if created || rec.status == ContractStatus::ExecutionFailed {
-                    self.observer.emit(
-                        source_domain, &target, &msg.message_id, &msg.logical_id, seq,
-                        &msg.message_type, rec.status, rec.data.clone(),
+                if resuming {
+                    self.settle_staged_locked(source_domain, seq, &msg, status, error);
+                } else {
+                    let (rec, created) = self.ledger.record_initial_target_state_locked(
+                        &msg.message_id, &msg.logical_id, seq, source_domain, &target,
+                        &msg.message_type, msg.delivery, status, Some(error),
                     );
-                    self.send_receipt(source_domain, rec.to_receipt());
+                    if created || rec.status == ContractStatus::ExecutionFailed {
+                        self.observer.emit(
+                            source_domain, &target, &msg.message_id, &msg.logical_id, seq,
+                            &msg.message_type, rec.status, rec.data.clone(),
+                        );
+                        self.send_receipt(source_domain, rec.to_receipt());
+                    }
                 }
                 return;
             }
@@ -1513,6 +1641,9 @@ impl KernelRouter {
         ) {
             Ok(result) => result,
             Err(error) => {
+                if resuming {
+                    self.ledger.mark_staged(&msg.message_id, false);
+                }
                 let (mut failed, _) = self.ledger.record_initial_target_state_locked(
                     &msg.message_id,
                     &msg.logical_id,
@@ -1576,18 +1707,140 @@ impl KernelRouter {
             return;
         }
 
-        // Emit Stage 1 (`Sent`) receipt to sender and observer.
-        self.observer.emit(
-            source_domain,
-            &target,
-            &msg.message_id,
-            &msg.logical_id,
-            seq,
-            &msg.message_type,
-            ContractStatus::Sent,
-            None,
-        );
-        self.send_receipt(source_domain, sent_rec.to_receipt());
+        // Staging already emitted Sent with this same identity. Activation publishes
+        // only subsequent target receipts, not a second admission event.
+        if !resuming {
+            self.observer.emit(
+                source_domain,
+                &target,
+                &msg.message_id,
+                &msg.logical_id,
+                seq,
+                &msg.message_type,
+                ContractStatus::Sent,
+                None,
+            );
+            self.send_receipt(source_domain, sent_rec.to_receipt());
+        }
+    }
+
+    /// Inserts only if the target is still assembled and offline. Activation uses
+    /// the same passive-pool lock when extracting, closing the activation race.
+    fn stage_pending(&self, pending: PendingDelivery) -> bool {
+        let Some((target_domain, _)) = parse_target_address(&pending.message.target) else {
+            return false;
+        };
+        let mut pool = self.pending.lock();
+        let offline = self.domains.read().get(target_domain)
+            .is_some_and(|entry| entry.status != DomainStatus::Active);
+        if !offline {
+            return false;
+        }
+        pool.entry((pending.message.source_domain.clone(), pending.source_generation))
+            .or_default()
+            .push(pending);
+        true
+    }
+
+    fn release_pending_for_target(&self, target_domain: &str, target_generation: u64) {
+        let mut released = Vec::new();
+        {
+            let mut pool = self.pending.lock();
+            let active = self.domains.read().get(target_domain).is_some_and(|entry| {
+                entry.status == DomainStatus::Active && entry.instance_id == target_generation
+            });
+            if !active {
+                return;
+            }
+            for entries in pool.values_mut() {
+                let mut retained = Vec::with_capacity(entries.len());
+                for pending in entries.drain(..) {
+                    if parse_target_address(&pending.message.target)
+                        .is_some_and(|(domain, _)| domain == target_domain)
+                    {
+                        released.push(pending);
+                    } else {
+                        retained.push(pending);
+                    }
+                }
+                *entries = retained;
+            }
+            pool.retain(|_, entries| !entries.is_empty());
+        }
+        for pending in released {
+            let PendingDelivery {
+                source_generation: _, seq, message, accepts_stream, operation, mut request, payload,
+            } = pending;
+            let source = message.source_domain.clone();
+            self.dispatch_domain_target(
+                &source, seq, message, accepts_stream, operation.as_ref(), &mut request, &payload, true,
+            );
+        }
+    }
+
+    fn retire_pending_source(&self, source_domain: &str, source_generation: u64) {
+        let pending = self.pending.lock()
+            .remove(&(source_domain.to_owned(), source_generation))
+            .unwrap_or_default();
+        self.fail_pending(pending, "pending_source_retired", "source generation retired before delivery");
+    }
+
+    fn fail_pending_for_target(&self, target_domain: &str) {
+        let mut failed = Vec::new();
+        {
+            let mut pool = self.pending.lock();
+            for entries in pool.values_mut() {
+                let mut retained = Vec::with_capacity(entries.len());
+                for pending in entries.drain(..) {
+                    if parse_target_address(&pending.message.target)
+                        .is_some_and(|(domain, _)| domain == target_domain)
+                    {
+                        failed.push(pending);
+                    } else {
+                        retained.push(pending);
+                    }
+                }
+                *entries = retained;
+            }
+            pool.retain(|_, entries| !entries.is_empty());
+        }
+        self.fail_pending(failed, "pending_target_detached", "target domain was detached before delivery");
+    }
+
+    fn fail_pending(&self, pending: Vec<PendingDelivery>, code: &str, reason: &str) {
+        for pending in pending {
+            let gate = self.ledger.message_gate(&pending.message.message_id);
+            let _publication = gate.lock();
+            if !self.ledger.is_staged(&pending.message.message_id) {
+                continue;
+            }
+            let source = pending.message.source_domain.clone();
+            self.settle_staged_locked(
+                &source, pending.seq, &pending.message, ContractStatus::ExecutionFailed,
+                json!({"error": code, "reason": reason}),
+            );
+        }
+    }
+
+    /// Caller holds the message gate. This advances the original Sent row instead
+    /// of allocating a replacement failure record during activation or cleanup.
+    fn settle_staged_locked(
+        &self, source_domain: &str, seq: u64, msg: &KernelMessage,
+        status: ContractStatus, error: Value,
+    ) {
+        let Some((owner, _)) = parse_target_address(&msg.target) else {
+            return;
+        };
+        if let ReceiptTransition::Advanced { receipt, .. } = self.ledger.advance_status_locked(
+            owner, &msg.message_id, &msg.target, status, Some(error), &mut None,
+        ) {
+            self.ledger.mark_staged(&msg.message_id, false);
+            self.observer.emit(
+                source_domain, &msg.target, &msg.message_id, &msg.logical_id, seq,
+                &msg.message_type, receipt.status, receipt.data.clone(),
+            );
+            self.send_receipt(source_domain, receipt);
+        }
     }
 
     /// Processes an inbound receipt (`Received`, `Started`, `Completed`, `ExecutionFailed`) reported by `reporting_domain`.
@@ -2046,13 +2299,17 @@ impl KernelRouter {
         }
         if let Some(candidate) = entry.candidate {
             self.remove_subscriptions(domain_id, candidate.instance_id);
+            self.retire_pending_source(domain_id, candidate.instance_id);
             candidate.pipe_tx.close();
         }
         for draining in entry.draining {
             self.ledger.retire_execution_scopes(draining.instance_id);
             self.remove_subscriptions(domain_id, draining.instance_id);
+            self.retire_pending_source(domain_id, draining.instance_id);
             draining.pipe_tx.close();
         }
+        self.retire_pending_source(domain_id, entry.instance_id);
+        self.fail_pending_for_target(domain_id);
         true
     }
     fn mark_domain_faulted_locked(
@@ -2122,6 +2379,7 @@ impl KernelRouter {
                     );
                     self.send_receipt(&source, receipt);
                 }
+                self.retire_pending_source(domain_id, expected);
                 self.ledger
                     .clear_session_dedup_for_domain(&format!("{domain_id}#{expected}"));
                 return true;
@@ -2191,6 +2449,7 @@ impl KernelRouter {
             );
             self.send_receipt(&source_domain, receipt);
         }
+        self.retire_pending_source(domain_id, generation);
         self.ledger
             .clear_session_dedup_for_domain(&format!("{domain_id}#{generation}"));
         true
@@ -2305,10 +2564,10 @@ impl Drop for KernelRouter {
 #[cfg(test)]
 mod generation_acceptance_tests {
     use super::*;
-    fn register(router: &KernelRouter, generation: u64, name: &str) -> Vec<String> {
+    fn register_for(router: &KernelRouter, domain: &str, generation: u64, name: &str) -> Vec<String> {
         router
             .handle_frame_for_instance(
-                "worker",
+                domain,
                 generation,
                 DomainToKernelFrame::Send(OutboundMessage {
                     context: serde_json::Value::Null,
@@ -2323,6 +2582,10 @@ mod generation_acceptance_tests {
                 }),
             )
             .unwrap()
+    }
+
+    fn register(router: &KernelRouter, generation: u64, name: &str) -> Vec<String> {
+        register_for(router, "worker", generation, name)
     }
 
     #[test]
@@ -2470,6 +2733,81 @@ mod generation_acceptance_tests {
             Some(DomainStatus::Active)
         );
         assert_eq!(k.router().active_routes(), vec!["worker.old"]);
+    }
+
+    #[test]
+    fn rolling_source_retires_only_its_own_staged_messages() {
+        let k = crate::AtelierKernel::new_in_memory().unwrap();
+        let old = k.attach_domain("source");
+        let target = k.attach_domain("offline_target");
+        let old_id = old.send_one(
+            vec!["offline_target.run".into()], "Durable", json!({}), json!({"owner":"old"}),
+        );
+
+        let (tx, rx) = crate::services::outbox::channel(k.ledger().db_conn.as_ref().unwrap().clone());
+        let generation = k.router().attach_candidate_pipe("source", tx);
+        let registration = register_for(k.router(), "source", generation, "noop");
+        let new = crate::DomainPipeClient::new("source".into(), generation, k.router().clone(), Mutex::new(rx));
+        crate::receipt_fixture::registered(&new, &registration[0]);
+        let new_id = new.send_one_with_seq(
+            2,
+            vec!["offline_target.run".into()], "Durable", json!({}), json!({"owner":"new"}),
+        );
+        assert_eq!(
+            k.ledger().get_record(&new_id, "offline_target.run").unwrap().status,
+            ContractStatus::Sent,
+        );
+        assert!(k.router().commit_candidate("source", generation));
+
+        let old_receipt = crate::receipt_fixture::terminal(&old, Some(&old_id));
+        assert_eq!(old_receipt.status, ContractStatus::ExecutionFailed);
+        assert_eq!(old_receipt.data.unwrap()["error"], "pending_source_retired");
+        assert_eq!(
+            k.ledger().get_record(&new_id, "offline_target.run").unwrap().status,
+            ContractStatus::Sent,
+        );
+
+        assert_eq!(k.router().pending.lock().values().map(Vec::len).sum::<usize>(), 1);
+        assert!(k.ledger().is_staged(&new_id));
+        let registration = target.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]);
+        let frames = crate::receipt_fixture::through_terminal(&target, Some(&registration));
+        let delivered = frames.into_iter().find_map(|frame| match frame {
+            KernelToDomainFrame::Deliver(message) => Some(message),
+            _ => None,
+        }).or_else(|| {
+            match target.recv_frame_timeout(std::time::Duration::from_secs(5)).unwrap() {
+                KernelToDomainFrame::Deliver(message) => Some(message),
+                _ => None,
+            }
+        }).expect("target activation releases the new generation's message");
+        assert_eq!(delivered.message_id, new_id);
+        assert_eq!(delivered.data, json!({"owner":"new"}));
+        assert!(target.drain_frames().iter().all(|frame| !matches!(frame, KernelToDomainFrame::Deliver(_))));
+    }
+
+    #[test]
+    fn source_fault_and_target_detach_settle_staged_messages() {
+        let k = crate::AtelierKernel::new_in_memory().unwrap();
+        let sender = k.attach_domain("staged_source");
+        let _target = k.attach_domain("staged_target");
+        let source_failed = sender.send_one(
+            vec!["staged_target.run".into()], "Durable", json!({}), json!({}),
+        );
+        assert!(k.router().mark_domain_faulted("staged_source", "test source crash"));
+        assert_eq!(
+            k.ledger().get_record(&source_failed, "staged_target.run").unwrap().status,
+            ContractStatus::ExecutionFailed,
+        );
+
+        let other = k.attach_domain("detach_source");
+        let target_failed = other.send_one(
+            vec!["staged_target.run".into()], "Durable", json!({}), json!({}),
+        );
+        assert!(k.router().remove_domain("staged_target"));
+        let receipt = crate::receipt_fixture::terminal(&other, Some(&target_failed));
+        assert_eq!(receipt.status, ContractStatus::ExecutionFailed);
+        assert_eq!(receipt.data.unwrap()["error"], "pending_target_detached");
+        assert!(k.router().pending.lock().is_empty());
     }
 }
 
