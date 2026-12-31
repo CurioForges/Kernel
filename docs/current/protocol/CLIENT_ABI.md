@@ -52,6 +52,8 @@ See [two runnable Python domains](../examples/README.md) and the five standalone
 
 `atelier_request(scope, target, message_type, body, chunk)` returns a completed receipt. Pass NULL for an empty body. The body groups `params` and `data` (each defaults to an empty object), optional `timeout_ms` and optional `session`. For a batch use `atelier_fanout` with a JSON array of targets. It sends once and returns ordered per-target outcomes. Result correlation and retention belong to the client. Receipt IDs remain available for logs and identity.
 
+Business messages have exactly two delivery choices: ordinary and caller-defined message types are `Durable` by default; the explicit `Volatile` message type is temporary and retains sequence deduplication. `Ephemeral` is an internal infrastructure strategy, not a third business choice. A durable message for an assembled but offline domain is admitted to passive staging and released by that domain's activation. A volatile message fails immediately in the same state. An unassembled domain rejects both. Activation rechecks the live handler contract and preserves the original message ID, logical ID and causal identity. Source-generation retirement or target detachment settles an unreleased staged message as `ExecutionFailed`; kernel restart uses the existing no-automatic-replay recovery.
+
 The two axes are independent. Register them per message. The kernel binds the declared combination at delivery.
 
 | `interaction_mode` | `result_mode` | Caller |
