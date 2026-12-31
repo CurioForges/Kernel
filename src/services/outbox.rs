@@ -853,7 +853,7 @@ mod tests {
             .into(),
             targets: vec!["worker.run".into()],
             message_type: kind.into(),
-            delivery: if kind == "LogEvent" {
+            delivery: if matches!(kind, "LogEvent" | "Ephemeral") {
                 DeliveryPolicy::Ephemeral
             } else if kind == "Volatile" {
                 DeliveryPolicy::Volatile

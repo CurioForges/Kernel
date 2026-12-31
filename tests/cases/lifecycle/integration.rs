@@ -184,14 +184,13 @@ fn host_shutdown_drains_admitted_native_work_after_closing_admission() {
     let router = kernel.router().clone();
     let hub = kernel.object_hub().clone();
     let lock = hub.lock();
-    let ids = router.handle_frame_for_instance(caller.domain_id(), caller.instance_id(), DomainToKernelFrame::Send(OutboundMessage {
-        context: json!({"root":true}), session: None, accepts_stream: false, seq: caller.next_seq(),
-        targets: vec![KERNEL_STORAGE_TARGET.into()], message_type: MSG_STORAGE_OBJECT_LIST.into(),
-        delivery: Some(MessageDelivery::Durable), params: json!({}), data: json!({}),
-    })).unwrap();
+    let id = caller.send_one_with_delivery(
+        vec![KERNEL_STORAGE_TARGET.into()], MSG_STORAGE_OBJECT_LIST, json!({}), json!({}),
+        MessageDelivery::Durable,
+    );
     loop {
         if matches!(caller.recv_frame_timeout(Duration::from_secs(5)).unwrap(), KernelToDomainFrame::Receipt(r)
-            if r.message_id == ids[0] && r.status == ContractStatus::Started) {
+            if r.message_id == id && r.status == ContractStatus::Started) {
             break;
         }
     }
@@ -208,10 +207,12 @@ fn host_shutdown_drains_admitted_native_work_after_closing_admission() {
     };
     drop(lock);
     assert!(admission_closed);
-    assert_eq!(crate::receipt_fixture::terminal(&caller, Some(&ids[0])).status, ContractStatus::Completed);
+    let receipt = crate::receipt_fixture::terminal(&caller, Some(&id));
+    assert_eq!(receipt.status, ContractStatus::Completed);
+    assert_eq!(receipt.policy, DeliveryPolicy::Volatile);
     host.join().unwrap();
     assert_eq!(router.domain_status("kernel"), Some(DomainStatus::Stopped));
-    assert_eq!(router.ledger().get_persisted_record(&ids[0]).unwrap().status, ContractStatus::Completed);
+    assert!(router.ledger().get_persisted_record(&id).is_none());
 }
 
 #[test]

@@ -19,7 +19,7 @@ async def probe(msg):
     async def roundtrip(index):
         body = {"value": payload, "index": index}
         start = time.perf_counter()
-        items = await source.fanout(targets, kind, {"marker": "雪"}, body)
+        items = await source.fanout(targets, kind, {"marker": "雪"}, body, delivery=kind.lower())
         results = [item["ok"] for item in items]
         ids = [item["message_id"] for item in results]
         end = time.perf_counter()

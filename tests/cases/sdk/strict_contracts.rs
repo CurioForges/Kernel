@@ -2587,7 +2587,7 @@ fn sdk_payload_matrix() {
         let db = dir.path().join("matrix.db");
         let k = AtelierKernel::open_with_db_and_root(&db, dir.path().join("files")).unwrap();
         k.logger().set_console_enabled(false);
-        let messages: Vec<_> = ["Durable", "Volatile", "Ephemeral"].into_iter().map(|kind| json!({
+        let messages: Vec<_> = ["Durable", "Volatile"].into_iter().map(|kind| json!({
             "message_type":kind, "params_schema": {"type":"object"},
             "data_schema": {"type":"object"}, "result_schema": {"type":"object"},
             "example":{"params":{}, "data":{}, "result":{}}
@@ -2619,7 +2619,7 @@ fn sdk_payload_matrix() {
         }
         let mut cases = vec![(65536, "Volatile", 2, 1), (17*mib, "Durable", 1, 1)];
         if full {
-            cases.extend([(32*mib, "Volatile", 1, 1), (64*mib, "Ephemeral", 1, 1),
+            cases.extend([(32*mib, "Volatile", 1, 1), (64*mib, "Volatile", 1, 1),
                 (96*mib, "Durable", 1, 1), (17*mib, "Durable", 2, 1)]);
             cases.extend([(17*mib, "Durable", 1, 2); 3]);
         }

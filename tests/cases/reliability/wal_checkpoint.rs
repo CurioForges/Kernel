@@ -1,7 +1,4 @@
-use atelier_kernel::{
-    AtelierKernel, ContractStatus, MessageDelivery, DomainToKernelFrame, KERNEL_STORAGE_TARGET,
-    KernelToDomainFrame, MSG_STORAGE_INSERT, OutboundMessage,
-};
+use atelier_kernel::{AtelierKernel, ContractStatus, KernelToDomainFrame};
 use rusqlite::{Connection, params};
 use serde_json::json;
 use std::{path::Path, sync::Barrier, time::Duration};
@@ -122,33 +119,24 @@ fn kernel_daily_storage_roundtrip(path: &Path) {
     let kernel = AtelierKernel::open_with_db(path).unwrap();
     kernel.logger().set_console_enabled(false);
     let domain = kernel.attach_domain("wal_probe");
-    domain.drain_frames();
+    let worker = kernel.attach_domain("wal_peer");
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[
+        crate::handler_fixture::handler("record", &["Record"]),
+    ]));
 
-    // Built-in StorageInsert defaults to Volatile. This regression explicitly
-    // requests the supported Durable policy so there is actual persisted
-    // terminal history for the concurrent Ledger reader to check.
+    // Exercise a real storage write and a separate durable business delivery
+    // while the other connection reads committed Ledger history.
     let insert = |params, data| {
-        kernel
-            .router()
-            .handle_frame_for_instance(
-                domain.domain_id(),
-                domain.instance_id(),
-                DomainToKernelFrame::Send(OutboundMessage {
-                    context: serde_json::Value::Null,
-                    session: None,
-                    accepts_stream: false,
-                    seq: domain.next_seq(),
-                    targets: vec![KERNEL_STORAGE_TARGET.into()],
-                    message_type: MSG_STORAGE_INSERT.into(),
-                    delivery: Some(MessageDelivery::Durable),
-                    params,
-                    data,
-                }),
-            )
-            .unwrap()
-            .into_iter()
-            .next()
-            .unwrap()
+        let insert_id = domain.storage_insert(params, data);
+        assert_eq!(
+            crate::receipt_fixture::terminal(&domain, Some(&insert_id)).status,
+            ContractStatus::Completed,
+        );
+        let message_id = domain.send_one(vec!["wal_peer.record".into()], "Record", json!({}), json!({}));
+        let frame = worker.recv_frame_timeout(Duration::from_secs(10)).unwrap();
+        assert!(matches!(frame, KernelToDomainFrame::Deliver(message) if message.message_id == message_id));
+        worker.report_receipt(&message_id, "wal_peer.record", ContractStatus::Completed, Some(json!({})));
+        message_id
     };
     let initial = insert(json!({"record_id":"baseline"}), json!({"value":-1}));
     assert!(crate::receipt_fixture::through_terminal(&domain, Some(&initial)).iter().any(|frame| matches!(
@@ -192,7 +180,7 @@ fn kernel_daily_storage_roundtrip(path: &Path) {
         }
         (ids, ok, reader.join().unwrap())
     });
-    assert!(receipts_ok, "Durable storage receipts did not complete");
+    assert!(receipts_ok, "Durable business receipts did not complete");
     assert!(read_ok, "existing durable ledger reads differed");
     for id in ids.iter().chain(std::iter::once(&initial)) {
         assert_eq!(

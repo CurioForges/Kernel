@@ -139,7 +139,7 @@ fn exercise(size: usize, kind: &str, n: usize, stream: bool) {
     let targets = &["worker.left", "worker.right"][..n];
     let request = |seq| {
         json!({"frame_type":"send","seq":seq,"message_type":kind,"targets":targets,
-        "context":{"root":true},"accepts_stream":stream})
+        "context":{"root":true},"accepts_stream":stream,"delivery":kind.to_ascii_lowercase()})
     };
     let value = format!(" \"{}\\u96ea\" \n", "x".repeat(size));
     let payload = format!("{{ \"data\":{value}, \"params\": {{\"n\":1e0}} }}");
@@ -241,7 +241,7 @@ fn exercise(size: usize, kind: &str, n: usize, stream: bool) {
 fn shared_payload() {
     exercise(256, "Volatile", 2, false);
     exercise(256, "Durable", 1, true);
-    exercise(3 << 20, "Ephemeral", 1, true);
+    exercise(3 << 20, "Volatile", 1, true);
     exercise(3 << 20, "Durable", 2, false);
 }
 
