@@ -232,8 +232,10 @@ fn completed_durable_history_keeps_results_on_disk_without_live_identity_growth(
     let k = AtelierKernel::new_in_memory().unwrap();
     let sender = k.attach_domain("sender");
     let worker = k.attach_domain("worker");
-    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
+    // Registration publishes Completed before its live binding is retired.
+    // Take the idle baseline before submitting that registration, not between those events.
     let before = k.ledger().retention_counts();
+    crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Durable"])]));
     let payload = json!({"result":"x".repeat(65536)});
     let mut last = String::new();
     for _ in 0..256 {

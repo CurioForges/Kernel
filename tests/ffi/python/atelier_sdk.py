@@ -226,9 +226,10 @@ class AtelierDomain:
             take(lib.atelier_cancel(scope,job))
             raise
 
-    async def fanout(self, targets, message_type, params, data, timeout=None):
+    async def fanout(self, targets, message_type, params, data, timeout=None, *, delivery="durable"):
         items = take(await asyncio.to_thread(lib.atelier_fanout,self.scope.get(),encode(targets),
-                     message_type.encode(),encode(dict(params=params,data=data,timeout_ms=int(timeout*1000) if timeout else None))))
+                     message_type.encode(),encode(dict(params=params,data=data,delivery=delivery,
+                                                        timeout_ms=int(timeout*1000) if timeout else None))))
         return items
 
     def open_session(self, target, message_type, params=None, data={}):

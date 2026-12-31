@@ -900,7 +900,7 @@ fn a_session_bound_to_an_application_route_keeps_its_actual_receipt_owner() {
 #[test]
 fn native_sessions_require_both_subscriptions_and_cancel_only_the_closed_session() {
     use atelier_kernel::core::protocol::{SessionOperation};
-    use atelier_kernel::{DeliveryPolicy, DomainToKernelFrame, OutboundMessage};
+    use atelier_kernel::{DomainToKernelFrame, OutboundMessage};
 
     let root = tempfile::tempdir().unwrap();
     let db_path = root.path().join("kernel.db");
@@ -926,7 +926,7 @@ fn native_sessions_require_both_subscriptions_and_cancel_only_the_closed_session
                     session: Some(operation),
                     accepts_stream: false,
                     seq, targets: vec!["worker.work".into()],
-                    message_type: "Work".into(), delivery: Some(DeliveryPolicy::Volatile),
+                    message_type: "Work".into(), delivery: Some(atelier_kernel::MessageDelivery::Volatile),
                     params: json!({}), data: json!({}),
             }),
         ).unwrap().remove(0)
@@ -1039,7 +1039,7 @@ fn native_sessions_require_both_subscriptions_and_cancel_only_the_closed_session
                     session: None,
                     accepts_stream: false,
                     seq, targets: vec![target.into()], message_type: kind.into(),
-                    delivery: Some(DeliveryPolicy::Volatile), params, data: json!({}),
+                    delivery: Some(atelier_kernel::MessageDelivery::Volatile), params, data: json!({}),
                 }),
             ).unwrap();
             loop {
@@ -1282,7 +1282,7 @@ fn stream_increments_are_consumed_before_the_durable_terminal_receipt() {
     route_frame(&caller, DomainToKernelFrame::StreamCredit(position));
     assert!(producer.drain_frames().is_empty());
 
-    let (seq, queued) = open(Some(atelier_kernel::DeliveryPolicy::Volatile));
+    let (seq, queued) = open(Some(atelier_kernel::MessageDelivery::Volatile));
     route_frame(&caller, DomainToKernelFrame::CancelInvocation { seq });
     let cancelled = receipt(&caller, &queued, None);
     assert_eq!(cancelled.status, Status::ExecutionFailed);
@@ -2587,7 +2587,7 @@ fn sdk_payload_matrix() {
         let db = dir.path().join("matrix.db");
         let k = AtelierKernel::open_with_db_and_root(&db, dir.path().join("files")).unwrap();
         k.logger().set_console_enabled(false);
-        let messages: Vec<_> = ["Durable", "Volatile", "Ephemeral"].into_iter().map(|kind| json!({
+        let messages: Vec<_> = ["Durable", "Volatile"].into_iter().map(|kind| json!({
             "message_type":kind, "params_schema": {"type":"object"},
             "data_schema": {"type":"object"}, "result_schema": {"type":"object"},
             "example":{"params":{}, "data":{}, "result":{}}
@@ -2619,7 +2619,7 @@ fn sdk_payload_matrix() {
         }
         let mut cases = vec![(65536, "Volatile", 2, 1), (17*mib, "Durable", 1, 1)];
         if full {
-            cases.extend([(32*mib, "Volatile", 1, 1), (64*mib, "Ephemeral", 1, 1),
+            cases.extend([(32*mib, "Volatile", 1, 1), (64*mib, "Volatile", 1, 1),
                 (96*mib, "Durable", 1, 1), (17*mib, "Durable", 2, 1)]);
             cases.extend([(17*mib, "Durable", 1, 2); 3]);
         }

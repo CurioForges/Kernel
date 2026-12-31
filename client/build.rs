@@ -3,6 +3,9 @@ use serde_json::{json, Value};
 use std::{env, fs, path::PathBuf};
 use syn::{Item, Type};
 
+#[path = "src/delivery.rs"]
+mod delivery;
+
 fn main() {
     generate_header(&PathBuf::from(
         env::var_os("OUT_DIR").expect("Cargo OUT_DIR"),
@@ -24,6 +27,7 @@ fn generate_header(out: &std::path::Path) {
     }
     println!("cargo:rerun-if-changed=src/abi.rs");
     println!("cargo:rerun-if-changed=src/abi/direct.rs");
+    println!("cargo:rerun-if-changed=src/delivery.rs");
     let source = fs::read_to_string("src/abi.rs").unwrap()
         + &fs::read_to_string("src/abi/direct.rs").unwrap();
     let mut header = String::from(
@@ -81,6 +85,7 @@ fn generate_header(out: &std::path::Path) {
         let mut args = Vec::new();
         let mut parameters = Vec::new();
         let name = f.sig.ident.to_string();
+        let has_delivery = matches!(name.as_str(), "atelier_request" | "atelier_begin" | "atelier_fanout");
         for arg in f.sig.inputs {
             let FnArg::Typed(arg) = arg else {
                 unreachable!()
@@ -93,15 +98,26 @@ fn generate_header(out: &std::path::Path) {
         if args.is_empty() {
             args.push("void".into());
         }
+        if has_delivery {
+            let spec = delivery::MessageDelivery::describe();
+            let values = spec["enum"].as_array().unwrap().iter()
+                .map(|value| value.as_str().unwrap()).collect::<Vec<_>>().join(", ");
+            header.push_str(&format!(
+                "/* Optional JSON delivery: {values}. Default: {}. */\n",
+                spec["default"].as_str().unwrap(),
+            ));
+        }
         header.push_str(&format!("{result} {}({});\n", f.sig.ident, args.join(", ")));
         let ownership = match (name.as_str(), result) {
             ("atelier_ok" | "atelier_fail" | "atelier_defer", "char *") => "callback_result",
             (_, "char *") => "owned_envelope",
             (_, _) => "value",
         };
-        functions.push(
-            json!({"name": name, "return": result, "ownership": ownership, "params": parameters}),
-        );
+        let mut export = json!({"name": name, "return": result, "ownership": ownership, "params": parameters});
+        if has_delivery {
+            export["delivery"] = delivery::MessageDelivery::describe();
+        }
+        functions.push(export);
     }
     header.push_str("#ifdef __cplusplus\n}\n#endif\n#endif\n");
     fs::write(out.join("atelier.h"), &header).unwrap();

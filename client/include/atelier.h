@@ -32,7 +32,9 @@ char * atelier_emit(uint64_t scope, const char * value);
 char * atelier_period(uint64_t scope, const char * name, atelier_callback work);
 char * atelier_begin_period(uint64_t scope, const char * name, atelier_callback work, atelier_callback done);
 char * atelier_log(uint64_t scope, const char * level, const char * message, const char * fields);
+/* Optional JSON delivery: durable, volatile. Default: durable. */
 char * atelier_request(uint64_t scope, const char * target, const char * message_type, const char * body, atelier_callback chunk);
+/* Optional JSON delivery: durable, volatile. Default: durable. */
 char * atelier_begin(uint64_t scope, const char * target, const char * message_type, const char * body, atelier_callback chunk, atelier_callback done);
 char * atelier_cancel(uint64_t scope, uint64_t operation);
 char * atelier_registry(uint64_t scope, const char * operation, const char * input);
@@ -45,6 +47,7 @@ char * atelier_observer(uint64_t scope, const char * operation, const char * inp
 char * atelier_events(uint64_t scope, const char * operation, const char * input);
 char * atelier_supervisor(uint64_t scope, const char * operation, const char * input);
 char * atelier_describe(uint64_t scope);
+/* Optional JSON delivery: durable, volatile. Default: durable. */
 char * atelier_fanout(uint64_t scope, const char * targets, const char * message_type, const char * input);
 #ifdef __cplusplus
 }

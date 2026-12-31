@@ -57,6 +57,12 @@ message_id. Target receipts only need to report message_id; the kernel obtains
 logical_id from its authoritative ledger. Domain implementations cannot choose it.
 Native submission methods that return child message IDs provide them in target order.
 
+A durable child submitted while its assembled target is offline keeps its
+assigned identity and verified causal edge while it waits on the source
+generation. Repeating the same submission during that wait cannot create
+another delivery. The first receipt is the normal `Sent` or a terminal
+rejection. See [business message delivery](SDK_CONTRACT.md#business-message-delivery).
+
 This is session-scoped transport idempotency, not durable exactly-once execution:
 Durable facts and completed results are retained in SQLite and read on demand;
 Volatile/Ephemeral keep their nonpersistent policies. On kernel restart, every old

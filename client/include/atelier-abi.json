@@ -479,6 +479,13 @@
       "return": "char *"
     },
     {
+      "delivery": {
+        "default": "durable",
+        "enum": [
+          "durable",
+          "volatile"
+        ]
+      },
       "name": "atelier_request",
       "ownership": "owned_envelope",
       "params": [
@@ -521,6 +528,13 @@
       "return": "char *"
     },
     {
+      "delivery": {
+        "default": "durable",
+        "enum": [
+          "durable",
+          "volatile"
+        ]
+      },
       "name": "atelier_begin",
       "ownership": "owned_envelope",
       "params": [
@@ -857,6 +871,13 @@
       "return": "char *"
     },
     {
+      "delivery": {
+        "default": "durable",
+        "enum": [
+          "durable",
+          "volatile"
+        ]
+      },
       "name": "atelier_fanout",
       "ownership": "owned_envelope",
       "params": [

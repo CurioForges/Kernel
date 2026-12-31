@@ -1,6 +1,8 @@
 //! Shared domain client. No dependency on kernel implementation internals.
 #[doc(hidden)]
 pub mod wire;
+mod delivery;
+pub use delivery::MessageDelivery;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -89,6 +91,7 @@ type ChunkConsumer<'a> = Box<dyn FnMut(Value) -> Pin<Box<dyn Future<Output = Res
 #[derive(Default)]
 pub struct RequestOptions<'a> {
     pub timeout: Option<Duration>,
+    pub delivery: MessageDelivery,
     session: Option<Value>,
     on_chunk: Option<ChunkConsumer<'a>>,
 }
@@ -420,7 +423,17 @@ impl AtelierDomain {
     /// Return message IDs in deduplicated target order. An empty target list is invalid_request.
     /// The timeout covers both enqueue and initial receipts. None sets no deadline.
     pub async fn send_many(&self, targets: &[&str], message_type: &str, params: Value, data: Value, timeout: Option<Duration>) -> Result<Vec<String>> {
-        self.submit(targets, message_type, params, data, timeout, None).await
+        self.send_many_with_delivery(targets, message_type, params, data, timeout, MessageDelivery::default()).await
+    }
+
+    /// Submit to one target with an explicit business delivery intent.
+    pub async fn send_with_delivery(&self, target: &str, message_type: &str, params: Value, data: Value, timeout: Option<Duration>, delivery: MessageDelivery) -> Result<String> {
+        Ok(self.send_many_with_delivery(&[target], message_type, params, data, timeout, delivery).await?.remove(0))
+    }
+
+    /// Return message IDs in deduplicated target order with an explicit delivery intent.
+    pub async fn send_many_with_delivery(&self, targets: &[&str], message_type: &str, params: Value, data: Value, timeout: Option<Duration>, delivery: MessageDelivery) -> Result<Vec<String>> {
+        self.submit(targets, message_type, params, data, timeout, delivery, None).await
     }
 
     async fn submit(
@@ -430,6 +443,7 @@ impl AtelierDomain {
         params: Value,
         data: Value,
         timeout: Option<Duration>,
+        delivery: MessageDelivery,
         invocation: Option<InvocationSubmission<'_>>,
     ) -> Result<Vec<String>> {
         let mut seen = HashSet::new();
@@ -449,7 +463,7 @@ impl AtelierDomain {
             let mut frame = json!({
                 "frame_type": "send", "seq": seq, "targets": names,
                 "message_type": message_type, "params": params, "data": data,
-                "context": self.causal_context(),
+                "context": self.causal_context(), "delivery": delivery,
             });
             if let Some(invocation) = invocation {
                 if let Some(tracking) = invocation.seq {
@@ -518,7 +532,7 @@ impl AtelierDomain {
         &self, target: &str, message_type: &str, params: Value, data: Value,
         options: impl Into<RequestOptions<'a>>,
     ) -> Result<Receipt> {
-        let RequestOptions { timeout, session, mut on_chunk } = options.into();
+        let RequestOptions { timeout, delivery, session, mut on_chunk } = options.into();
         let interaction = on_chunk.is_some() || session.as_ref().is_some_and(|s| s["operation"] != "close");
         let mut invocation = InvocationGuard { domain: self.clone(), seq: None, terminal: !interaction };
         let (chunks, mut increments) = match on_chunk {
@@ -528,7 +542,7 @@ impl AtelierDomain {
             }
             None => (None, None),
         };
-        let id = self.submit(&[target], message_type, params, data, timeout, Some(InvocationSubmission {
+        let id = self.submit(&[target], message_type, params, data, timeout, delivery, Some(InvocationSubmission {
             seq: interaction.then_some(&mut invocation.seq), chunks, session,
         })).await?.remove(0);
         let _request = RequestGuard(self.clone(), id.clone());

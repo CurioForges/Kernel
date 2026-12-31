@@ -23,6 +23,8 @@ use crate::{
 #[derive(Deserialize)]
 struct Envelope {
     message_type: String,
+    #[serde(default)]
+    delivery: Option<crate::MessageDelivery>,
     #[serde(default = "empty_object")]
     params: Value,
     #[serde(default = "empty_object")]
@@ -41,6 +43,7 @@ fn outbound(
 ) -> serde_json::Result<OutboundMessage> {
     let Envelope {
         message_type,
+        delivery,
         params,
         data,
     } = if envelope {
@@ -48,6 +51,7 @@ fn outbound(
     } else {
         Envelope {
             message_type: handler.to_owned(),
+            delivery: None,
             params: empty_object(),
             data: serde_json::from_slice(body)?,
         }
@@ -58,7 +62,7 @@ fn outbound(
         accepts_stream: false,
         seq: 0,
         targets: vec![target],
-        delivery: None,
+        delivery,
         message_type,
         params,
         data,
