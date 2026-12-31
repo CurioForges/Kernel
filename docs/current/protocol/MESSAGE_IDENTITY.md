@@ -58,8 +58,7 @@ logical_id from its authoritative ledger. Domain implementations cannot choose i
 The internal Rust client returns allocated child IDs in target order; the public C ABI fanout returns ordered per-target outcomes.
 
 A durable child submitted while its assembled target is offline keeps its
-assigned identity and verified causal edge while it waits on the source
-generation. Repeating the same submission during that wait cannot create
+assigned identity and verified causal edge while it waits in the sending generation’s own target-indexed container. The Ledger persists the internal awaiting_target metadata; the container keeps the original payload until actual dispatch or settlement. Repeating the same submission during that wait cannot create
 another delivery. The first receipt is the normal `Sent` or a terminal
 rejection. See [business message delivery](SDK_CONTRACT.md#business-message-delivery).
 

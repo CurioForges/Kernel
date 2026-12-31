@@ -83,7 +83,7 @@ Windows 默认尝试把域及其后代纳入独立 Job Object。需要退出该�
 
 ### 3.3 `update` 不带 `spec`
 
-滚动更新期间旧代际继续服务。候选完成契约注册并报告应用启动成功后，内核切换业务路由、契约及已配置的端口。候选启动报错、退出或未能在期限内就绪时，更新失败并保留原服务代际。被拒绝的注册可在期限内重新提交。详见 [SDK 启动握手](../protocol/SDK_CONTRACT.md#application-startup-handshake)。
+滚动更新期间旧代际继续服务。候选完成契约注册并报告应用启动成功后，内核切换业务路由、契约及已配置的端口。候选启动报错、退出或未能在期限内就绪时，更新失败并保留原服务代际。被拒绝的注册可在期限内重新提交。详见 [原生客户端启动握手](../protocol/SDK_CONTRACT.md#application-startup-handshake)。
 
 目标没有活进程时，`update` 也要等注册、应用就绪和持久提交，成功时仍返回 `status:"started"` 和 `old_pid:null`。省略 `spec` 时采用上次提交的规格；首次失败且从未装配的域需要重新提交显式规格。
 
@@ -108,11 +108,11 @@ atelier-kernel control handlers --pipe NAME --scope all --view directory --json
 atelier-kernel handlers --builtin --target kernel.storage --message-type StorageQuery --json
 ```
 
-`control handlers` 现在默认向 stdout 写文本。无 `--target` 返回目录，有 `--target` 返回详情。用 `--view directory|full` 覆盖粒度，用 `--json` 输出原有控制回包。服务端错误（包括鉴权失败）使用 JSON 错误回包和非零退出码；本地参数或连接错误写 stderr。控制协议本身及 SDK 缺省仍为完整业务契约。
+`control handlers` 现在默认向 stdout 写文本。无 `--target` 返回目录，有 `--target` 返回详情。用 `--view directory|full` 覆盖粒度，用 `--json` 输出原有控制回包。服务端错误（包括鉴权失败）使用 JSON 错误回包和非零退出码；本地参数或连接错误写 stderr。控制协议本身及原生客户端缺省仍为完整业务契约。
 
 离线 `handlers --builtin` 无需实例或令牌。它支持相同的粒度、格式和 `--domain`、`--target`、`--handler`、`--message-type`。结果只包含内置描述，其 JSON envelope 的 `id` 为 null。运行实例上的内置发现沿用 Control Pipe 鉴权。详细文本将简单 Schema 显示为字段、类型、必填项和约束。组合、引用、条件等复杂 Schema 以 JSON 片段显示。查看帮助不会执行示例。
 
-Both discovery CLIs use an exact, case-sensitive `--message-type` filter. On matching targets, the directory lists only the selected literal type and the full view shows only that literal operation alongside any non-literal native frames or caller-defined operations. Directory capability flags remain visible. Other types do not select a target through a dispatcher fallback. Direct Control Pipe and SDK queries still return all operations of a matching contract.
+Both discovery CLIs use an exact, case-sensitive `--message-type` filter. On matching targets, the directory lists only the selected literal type and the full view shows only that literal operation alongside any non-literal native frames or caller-defined operations. Directory capability flags remain visible. Other types do not select a target through a dispatcher fallback. Direct Control Pipe and native registry queries still return all operations of a matching contract.
 
 Full business text includes a request envelope built from the registered example and a command template for POSIX shells and PowerShell 7.3+ with Standard or Windows native argument passing. Replace `KERNEL_DB` with the selected running kernel's database path. The same request can be built in JSON tools from the selected `contract.messages[]` entry's `message_type`, `example.params` and `example.data`. Review the operation before running the template. Built-in protocols have examples but have no business CLI invocation template.
 

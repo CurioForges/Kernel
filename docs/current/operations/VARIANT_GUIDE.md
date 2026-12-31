@@ -1,6 +1,6 @@
 # Atelier Kernel 发布包与产品变体（Variant）开发指南
 
-Windows 无界面内核为宿主提供 `Local\\AtelierKernelShutdown-<PID>` 命名事件。启动器发送该事件后，内核退出主循环并执行已有的 Supervisor 关闭和进程回收；这会中断仍在执行的任务。停止完成以内核进程实际退出为准。该入口是宿主管理接口，不改变域消息或 SDK。
+Windows 无界面内核为宿主提供 `Local\\AtelierKernelShutdown-<PID>` 命名事件。启动器发送该事件后，内核退出主循环并执行已有的 Supervisor 关闭和进程回收；这会中断仍在执行的任务。停止完成以内核进程实际退出为准。该入口是宿主管理接口，不改变域消息或 C ABI。
 
 本文档面向**变体组装者**与**业务域开发者**，说明如何直接使用 **Atelier Kernel 预编译运行包** 与 [统一客户端](../protocol/CLIENT_ABI.md) 构建新的产品变体，**使用 Python/Node.js 域无需安装 Rust 编译环境，也无需修改内核源码**；开发 Rust 域需要 Cargo，运行编译后的域不需要工具链。
 
@@ -155,7 +155,7 @@ Atelier Kernel 内建独立的结构化日志基础设施。不仅能跨语言�
 环境键不能是空字符串、不能含 `=` 或 NUL；值不能含 NUL；仅大小写不同的键同时出现会被拒绝。
 JSON 的 `env` 必须是字符串到字符串映射，不能用 null、数组或数值代替。
 运行态摘要显示真实 command/args，不返回 env 值；不要从该摘要重建完整 spec。
-监督接口参见 [客户端操作](../protocol/SDK_CONTRACT.md#client-operations)，不要把 SDK 方法和控制面操作名混用。
+监督接口参见 [客户端操作](../protocol/SDK_CONTRACT.md#client-operations)，不要把 C ABI 设施方法和控制面操作名混用。
 
 ### 1. 三大出口（Three Sinks）
 
@@ -192,7 +192,7 @@ JSON 的 `env` 必须是字符串到字符串映射，不能用 null、数组或
 
 公开方法和语言差异以 [客户端操作](../protocol/SDK_CONTRACT.md#client-operations) 为准。`atelier_request` 成功时返回一个目标的完整 `completed` 回执，直接使用其中的 `data`；受理、收到及开始执行均是非终态。
 
-`transport_closed` 只表示 SDK 观察到本地传输断开并结束等待。没有收到权威回执时，不能据此证明内核已记录终态，也不能证明远端未产生副作用。按 [本地等待与内核终态](../protocol/SDK_CONTRACT.md#local-transport-safeguards) 和 [消息身份与重启语义](../protocol/MESSAGE_IDENTITY.md) 判断，不盲目重发。
+`transport_closed` 只表示客户端观察到本地传输断开并结束等待。没有收到权威回执时，不能据此证明内核已记录终态，也不能证明远端未产生副作用。按 [本地等待与内核终态](../protocol/SDK_CONTRACT.md#local-transport-safeguards) 和 [消息身份与重启语义](../protocol/MESSAGE_IDENTITY.md) 判断，不盲目重发。
 
 # Waiting by ID
 
@@ -202,4 +202,4 @@ JSON 的 `env` 必须是字符串到字符串映射，不能用 null、数组或
 
 显式规格用于本次候选，省略规格则复用上次提交结果。普通候选失败保留旧规格和健康旧代际。
 
-域端口托管配置与SDK启动示例见 [端口绑定](../capabilities/port-bindings.md)。公开端口只在启动配置的ports绑定中声明，域使用SDK分配的内部端点。
+域端口托管配置与原生客户端启动示例见 [端口绑定](../capabilities/port-bindings.md)。公开端口只在启动配置的ports绑定中声明，域通过 atelier_bindings 读取内核分配的内部端点。

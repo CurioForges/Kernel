@@ -22,7 +22,7 @@ Omit `before_id` (or use null) for the newest page. It must otherwise be a posit
 
 向 `atelier_logger` 传入 `QueryLogs` 和 `{"params":{"limit":200}}`。读取 `ok` 中的页。若 `has_more` 为真，把该页的 `next_before_id` 作为下一次查询的 `params.before_id`。
 
-**参数名必须用内核字段名（snake_case）**：`before_id`、`limit`、`since_ts`、`level`、`layer`、`component`、`phase`、`domain_id`、`operation_id`。SDK 把 params 原样转给内核，不做 camelCase 转换 —— 不要使用 `beforeId`；按实际公开 Schema 提交 snake_case。`query_observer` 的 `message_id` / `source_domain` 同理。
+**参数名必须用内核字段名（snake_case）**：`before_id`、`limit`、`since_ts`、`level`、`layer`、`component`、`phase`、`domain_id`、`operation_id`。统一客户端把 params 原样转给内核，不做 camelCase 转换 —— 不要使用 `beforeId`；按实际公开 Schema 提交 snake_case。QueryObserver 的 `message_id` / `source_domain` 同理。
 
 返回值就是内核响应的 `data`：`{logs, total, has_more, next_before_id}`。
 

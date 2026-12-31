@@ -50,11 +50,11 @@ See [two runnable Python domains](../examples/README.md) and the five standalone
 
 ## Requests and delivery
 
-`atelier_request(scope, target, message_type, body, chunk)` returns a completed receipt. Pass NULL for an empty body. The body groups `params` and `data` (each defaults to an empty object), optional `timeout_ms`, optional `session`, and optional `delivery`. For a batch use `atelier_fanout` with a JSON array of targets. It sends once and returns ordered per-target outcomes. Result correlation and retention belong to the client. Receipt IDs remain available for logs and identity.
+`atelier_request(scope, target, message_type, body, chunk)` returns a completed receipt. Pass NULL for an empty body. The body groups `params` and `data` (each defaults to an empty object), optional `timeout_ms`, optional `session`, and optional `delivery`. For an ordinary single-result batch use `atelier_fanout` with a JSON array of targets. It has no chunk callback or session argument and returns ordered per-target outcomes after one submission; use request/begin for stream or session operations. Result correlation and retention belong to the client. Receipt IDs remain available for logs and identity.
 
 `atelier_request`, `atelier_begin` and `atelier_fanout` accept `"delivery":"durable"` (the default) or `"delivery":"volatile"` in the existing JSON body. The generated bindings use that same body. Both intents preserve deduplication. A durable submission to an assembled offline domain waits for target readiness. See [business message delivery](SDK_CONTRACT.md#business-message-delivery).
 
-The two axes are independent. Register them per message. The kernel binds the declared combination at delivery.
+The two axes are independent of each other and of the delivery intent. Register both per message. The kernel binds the declared combination at delivery.
 
 | `interaction_mode` | `result_mode` | Caller |
 |---|---|---|
