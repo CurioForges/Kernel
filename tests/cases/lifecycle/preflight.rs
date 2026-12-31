@@ -143,7 +143,7 @@ fn validate_boot_report(results: &[Value]) -> Result<(), String> {
             return Err(format!("missing initialization {component}"));
         }
     }
-    for entry in results {
+    for (position, entry) in results.iter().enumerate() {
         let phase = entry["phase"].as_str().unwrap();
         let probe_phase = matches!(phase, "prerequisites" | "services");
         let documented_deadline = probe_phase && expired(phase) && entry["status"] == "unverified"
@@ -154,7 +154,7 @@ fn validate_boot_report(results: &[Value]) -> Result<(), String> {
             && entry["reason"].as_str().is_some_and(|reason| !reason.is_empty());
         let resolved_initialization = phase == "initialize" && entry["status"] == "unverified"
             && entry["reason"] == "live_initialization_still_running"
-            && results.iter().any(|later| later["phase"] == phase
+            && results[position+1..].iter().any(|later| later["phase"] == phase
                 && later["check_id"] == entry["check_id"] && later["status"] == "passed");
         if entry["status"] != "passed" && !documented_deadline && !reported_warning && !resolved_initialization {
             return Err(format!("unexpected preflight observation: {entry}"));
@@ -191,12 +191,12 @@ fn fixture_report_requires_real_initialization_and_documented_deadline() {
     assert!(validate_boot_report(&records).is_ok());
     records.push(json!({"phase":"services","check_id":"E14","status":"warning","reason":"storage_service_failed"}));
     assert!(validate_boot_report(&records).is_ok());
-    records.push(json!({"phase":"initialize","check_id":"ledger","status":"unverified","reason":"live_initialization_still_running"}));
+    records.insert(0,json!({"phase":"initialize","check_id":"ledger","status":"unverified","reason":"live_initialization_still_running"}));
     assert!(validate_boot_report(&records).is_ok());
     records.push(json!({"phase":"services","check_id":"E10","status":"failed","reason":"os_operation_failed"}));
     assert!(validate_boot_report(&records).is_err());
     records.pop();
-    records[0]["status"] = json!("failed");
+    records[1]["status"] = json!("failed");
     assert!(validate_boot_report(&records).is_err());
 }
 
