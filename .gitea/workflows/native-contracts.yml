@@ -1,8 +1,6 @@
 name: Native contract qualification
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "15 3 * * 1"
 jobs:
   native:
     strategy:

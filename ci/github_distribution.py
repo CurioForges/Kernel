@@ -17,14 +17,12 @@ import zipfile
 
 PLATFORMS = {
     "linux-x86_64": "tar.gz",
-    "linux-aarch64": "tar.gz",
     "windows-x86_64": "zip",
-    "darwin-arm64": "tar.gz",
 }
 
 
 # Validation-only targets are not added to the configured release inventory.
-FORMATS = {**PLATFORMS, "windows-aarch64": "zip", "darwin-x86_64": "tar.gz"}
+FORMATS = {**PLATFORMS, "linux-aarch64": "tar.gz"}
 
 
 def stage_winfsp(stage):
@@ -45,7 +43,7 @@ def stage_winfsp(stage):
 
 def stage_client(stage, platform):
     windows = platform.startswith("windows")
-    lib = "atelier_client.dll" if windows else ("libatelier_client.dylib" if platform.startswith("darwin") else "libatelier_client.so")
+    lib = "atelier_client.dll" if windows else "libatelier_client.so"
     shutil.copy2(Path("target/release") / lib, stage / lib)
     if windows:
         shutil.copy2("target/release/atelier_client.dll.lib", stage / "atelier_client.dll.lib")

@@ -49,10 +49,6 @@ jobs:
             platform: windows-x86_64
           - runner: ubuntu-22.04
             platform: linux-x86_64
-          - runner: ubuntu-22.04-arm
-            platform: linux-aarch64
-          - runner: macos-15
-            platform: darwin-arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
@@ -87,11 +83,9 @@ jobs:
             python -c "from ci.github_distribution import Path, stage_winfsp; stage_winfsp(Path('target/debug'))"
             target/debug/atelier-kernel.exe --init "$RUNNER_TEMP/c4-init"
           fi
-          if [[ "$RUNNER_OS" != macOS ]]; then
-            cargo test --locked
-            cargo build --locked -p atelier-client --example domain
-            cargo test --locked --test rust_sdk_e2e -- --ignored --test-threads=1
-          fi
+          cargo test --locked
+          cargo build --locked -p atelier-client --example domain
+          cargo test --locked --test rust_sdk_e2e -- --ignored --test-threads=1
           cargo build --release --locked
       - name: Package and smoke test
         shell: bash

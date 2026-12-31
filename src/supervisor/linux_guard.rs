@@ -433,7 +433,7 @@ mod tests {
 #[cfg(test)]
 mod native_pid_reuse_tests {
     use super::*;
-    use std::{env, fs, io::Write, process::Stdio, thread};
+    use std::{env, fs, io::Write, process::Stdio};
 
     #[test]
     #[ignore = "requires the dedicated native Linux PID namespace fixture"]

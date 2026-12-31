@@ -15,3 +15,5 @@
 | 发行 | [发布与归档入口](release/README.md) |
 
 [文档维护规范](../versions/README.md) · [历史设计和验收归档](../archive/INDEX.md)
+
+[Native contract qualification](operations/native-contract-qualification.md)

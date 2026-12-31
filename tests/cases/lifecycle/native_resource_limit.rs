@@ -81,7 +81,11 @@ fn descriptor_limit_preserves_spawn_fault_and_allows_retry() {
     match refused {
         Err(SupervisorError::SpawnFailed { domain, source }) => {
             assert_eq!(domain, id);
-            assert_eq!(source.raw_os_error(), Some(libc::EMFILE));
+            let native = std::io::Error::from_raw_os_error(libc::EMFILE);
+            // C4 native mount is now the first resource admission step; its
+            // diagnostic preserves the OS error in context rather than raw_os_error.
+            assert!(source.raw_os_error() == Some(libc::EMFILE) ||
+                source.to_string().contains(&native.to_string()), "actual source: {source:?}");
         }
         other => panic!("wanted the real OS spawn error, got {other:?}"),
     }

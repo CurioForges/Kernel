@@ -78,7 +78,7 @@ jobs:
           subject = git("log", "-1", "--pretty=%s", notes_head)
           body = git("log", "-1", "--pretty=%b", notes_head)
           changes = git("log", "--pretty=- %s (%h)", f"{latest}..{notes_head}") if tags else ""
-          platform_note = "The macOS ARM64 runtime is built and published by GitHub Actions. Get it from the matching GitHub Release: https://github.com/CurioForges/Kernel/releases/tag/" + tag
+          platform_note = "Formal release targets: Windows x86_64 and Linux x86_64. Linux ARM64 is supplemental, not a release requirement."
           notes = "\n".join([subject, "", body, "", platform_note, "", f"### Changes since {latest}", changes]).strip()
           with open("release-notes.md", "w", encoding="utf-8") as f:
               f.write(notes + "\n")
@@ -120,10 +120,6 @@ jobs:
         include:
           - runner: linux-x64
             platform: linux-x86_64
-            python_shell: "python3 {0}"
-            ext: tar.gz
-          - runner: linux-arm64
-            platform: linux-aarch64
             python_shell: "python3 {0}"
             ext: tar.gz
           - runner: windows-x64

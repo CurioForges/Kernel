@@ -15,7 +15,7 @@ Windows 无界面内核为宿主提供 `Local\\AtelierKernelShutdown-<PID>` 命�
 ```text
 atelier-kernel-runtime-<os>-<arch>/
 ├── atelier-kernel                        # 1. 预编译 Rust 微内核可执行程序（Windows 下为 atelier-kernel.exe）
-├── atelier_client.dll                    # 2. Windows 客户端（另附 atelier_client.dll.lib），Linux 为 libatelier_client.so；旧打包器仍含 libatelier_client.dylib（已排除的 macOS 目标，待 #52 清理）
+├── atelier_client.dll                    # 2. Windows 客户端（另含 atelier_client.dll.lib）；Linux 为 libatelier_client.so。
 ├── README.md                             # 3. 内核介绍与最高准则
 ├── docs/                                 # 4. 宪法、架构、能力与 客户端文档（入口 docs/INDEX.md），含 kernel.svg 图标
 ├── include/                              # atelier.h、atelier-abi.json
