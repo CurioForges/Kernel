@@ -14,7 +14,7 @@ facility methods without duplicating IPC or business contracts.
 | Runtime | Local interface |
 |---|---|
 | Python | Import `Binding` from `bindings/python/atelier.py`. It loads the matching library, converts JSON, owns native results and supports asyncio callbacks and waits. |
-| Node.js | Use `bindings/node/index.cjs` with the declared Koffi dependency. Use the Async methods for waits requiring the JS event loop; preserve large integers with BigInt. |
+| Node.js | Use `bindings/node/index.cjs` with the declared Koffi dependency. Use the Async methods for waits requiring the JS event loop; preserve large integers with BigInt. Node requestAsync and periodAsync await the native begin completion without occupying a host worker for the full wait. The one-shot begin/period completion callback is released by the generated binding after its invocation returns (or native start rejection); other callback lifetimes remain unchanged. |
 | C | Include `include/atelier.h`, link against the matching native library and keep it alive. Use a JSON implementation that preserves integer IDs. |
 | Go | Use the `bindings/go` module with cgo, a native compiler and libffi. Create direct callback closures with `NewCallback` and release them after handle close and all calls complete. |
 | Rust | Use `bindings/rust` as a path dependency and the matching library. Direct generated declarations, owned results, callback panic boundary and optional Tokio blocking adapter are included. |

@@ -23,7 +23,7 @@ class Binding {
     const name = process.platform==="win32" ? "atelier_client.dll" : process.platform==="darwin" ? "libatelier_client.dylib" : "libatelier_client.so";
     const lib=ffi.load(library || process.env.ATELIER_CLIENT || path.resolve(__dirname,"../..",name));
     this.callbackType=ffi.pointer(ffi.proto("void *AtelierAction(uint64_t, const char *)"));
-    this.raw={}; this.pins=new Map(); this.handles=new Set(); this.active=0; this.pending=0; this.closedHandle=false;
+    this.raw={}; this.pins=new Map(); this.completions=new Set(); this.handles=new Set(); this.active=0; this.pending=0; this.closedHandle=false;
     const type = t => t==="char *" ? "void *" : t==="atelier_callback" ? this.callbackType : t;
     for (const [n,s] of Object.entries(signatures)) this.raw[n]=lib.func(n,type(s.return),s.params.map(p=>type(p.type)));
     if (this.raw.atelier_version() >>> 16 !== ABI_MAJOR) throw Error("Atelier ABI major version mismatch");
@@ -36,10 +36,8 @@ class Binding {
     if(Object.hasOwn(envelope,"error")) return this.fail(envelope.error);
     throw TypeError("not a native result envelope");
   }
-  callback(fn) {
-    if (typeof fn!=="function") throw TypeError("expected callback");
-    if (this.pins.has(fn)) return this.pins.get(fn);
-    const native=ffi.register((scope,data)=>{
+  _callbackHandler(fn, returned) {
+    return (scope,data)=>{
       try {
         const value=fn(BigInt(scope),parse(data));
         if (value && typeof value.then==="function") {
@@ -52,9 +50,36 @@ class Binding {
         }
         return this._result(value);
       } catch(e) { return this._failure(e); }
-    },this.callbackType);
+      finally { if(returned) returned(); }
+    };
+  }
+  callback(fn) {
+    if (typeof fn!=="function") throw TypeError("expected callback");
+    if (this.pins.has(fn)) return this.pins.get(fn);
+    const native=ffi.register(this._callbackHandler(fn),this.callbackType);
     this.pins.set(fn,native);
     return native;
+  }
+  // Native begin invokes done once. Its token belongs to one operation, even
+  // when the caller uses the same JavaScript function for concurrent begins.
+  _completion(fn) {
+    if(typeof fn!=="function") throw TypeError("expected completion callback");
+    const native=ffi.register(this._callbackHandler(fn,
+      ()=>setImmediate(()=>this._retireCompletion(native))),this.callbackType);
+    this.completions.add(native);
+    return native;
+  }
+  _retireCompletion(native) {
+    if(this.completions.delete(native)) ffi.unregister(native);
+  }
+  // Do not consume a libuv worker for the whole native request or period.
+  // Both operations have matching native begin variants; the completion
+  // envelope, not the local operation ID, settles the Promise.
+  _awaitCompletion(begin,values) {
+    return new Promise(resolve=>{
+      const started=this._call(begin,[...values,(_,envelope)=>{resolve(envelope);}]);
+      if(Object.hasOwn(started,"error")) resolve(started);
+    });
   }
   _arg(p,v) {
     if (v==null && p.nullable) return null;
@@ -79,15 +104,29 @@ class Binding {
   _releaseIfQuiescent() {
     if(this.closedHandle && !this.active && !this.pending && !this.handles.size) {
       for(const cb of this.pins.values()) ffi.unregister(cb);
-      this.pins.clear(); this.closedHandle=false;
+      this.pins.clear();
+      for(const cb of this.completions) this._retireCompletion(cb);
+      this.closedHandle=false;
     }
   }
   _invoke(n,values,async=false) {
-    const s=signatures[n], args=s.params.map((p,i)=>this._arg(p,values[i]));
+    if(async && n==="atelier_request")return this._awaitCompletion("atelier_begin",values);
+    if(async && n==="atelier_period")return this._awaitCompletion("atelier_begin_period",values);
+    const starts=n==="atelier_begin" || n==="atelier_begin_period";
+    // Starting the native operation is local and non-blocking; the asynchronous
+    // spelling need not consume a host worker either.
+    if(async && starts)return Promise.resolve(this._invoke(n,values,false));
+    let completion;
+    const s=signatures[n], args=s.params.map((p,i)=>
+      starts && p.name==="done" && values[i]!=null
+        ? (completion=this._completion(values[i])) : this._arg(p,values[i]));
     const finish = result => {
       if(s.ownership==="callback_result") return new Owned(this,result);
       if(s.ownership!=="owned_envelope") return result;
       const envelope=this._take(result);
+      // An explicit start rejection means native never retained done. A terminal
+      // failure after successful begin is still delivered by done.
+      if(completion && Object.hasOwn(envelope,"error"))this._retireCompletion(completion);
       if(Object.hasOwn(envelope,"ok")){
         if(n==="atelier_open") this.handles.add(BigInt(envelope.ok));
         if(n==="atelier_close") {
