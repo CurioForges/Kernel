@@ -265,12 +265,15 @@ fn unread_real_process_spools_durable_work_without_blocking_other_domains() {
         )
         .unwrap();
     assert_eq!(pending, 0);
-    sender.send(vec!["slow.run".into()], "Durable", json!({}), json!({}));
+    // A stopped but still assembled target accepts durable waiting; only volatile fails immediately.
+    let rejected = sender.send_one_with_delivery(
+        vec!["slow.run".into()], "Durable", json!({}), json!({}), MessageDelivery::Volatile,
+    );
     assert!(
         sender
             .drain_frames()
             .iter()
-            .any(|f| matches!(f,Frame::Receipt(r) if r.status==ContractStatus::TargetInvalid))
+            .any(|f| matches!(f,Frame::Receipt(r) if r.message_id == rejected && r.status==ContractStatus::TargetInvalid))
     );
 }
 
