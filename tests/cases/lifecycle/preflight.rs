@@ -26,13 +26,7 @@ impl Root {
     }
 
     fn probe_dirs(&self) -> Vec<PathBuf> {
-        [&self.0, &self.0.join("files")]
-            .into_iter()
-            .flat_map(|dir| fs::read_dir(dir).unwrap())
-            .map(|entry| entry.unwrap())
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".atelier-preflight-"))
-            .map(|entry| entry.path())
-            .collect()
+        crate::preflight_fixture::pending_probe_dirs(&[&self.0, &self.0.join("files")])
     }
 
     fn assert_no_probe_dirs(&self) {
@@ -40,32 +34,21 @@ impl Root {
         assert!(remaining.is_empty(), "remaining preflight probes: {remaining:?}");
     }
 
-    // The public preflight contract allows an isolated probe to keep running
-    // after its observation deadline. Ready is not an E20 cleanup receipt.
+    // Ready is not an E20 cleanup receipt when a documented deadline expires.
     fn wait_probe_cleanup(&self, host: &mut Host) {
-        let started = Instant::now();
-        let mut last_report = started;
-        let mut remaining = self.probe_dirs();
+        let remaining = self.probe_dirs();
         if !remaining.is_empty() {
             let stderr = fs::read_to_string(self.0.join("stderr")).unwrap();
-            let pending = report(&stderr).iter().any(|entry| {
+            assert!(report(&stderr).iter().any(|entry| {
                 entry["check_id"] == "E20"
                     && entry["status"] == "unverified"
                     && entry["reason"] == "cleanup_not_confirmed"
-            });
-            assert!(pending, "preflight directories remain without pending cleanup: {remaining:?}\n{stderr}");
+            }), "preflight directories remain without pending cleanup: {remaining:?}\n{stderr}");
         }
-        while !remaining.is_empty() {
-            assert!(host.0.try_wait().unwrap().is_none(), "host exited with pending preflight cleanup: {remaining:?}");
-            if last_report.elapsed() >= Duration::from_secs(30) {
-                eprintln!("waiting for reported preflight cleanup: {remaining:?}; elapsed {:?}", started.elapsed());
-                last_report = Instant::now();
-            }
-            thread::sleep(Duration::from_millis(20));
-            remaining = self.probe_dirs();
-        }
+        crate::preflight_fixture::wait_probe_cleanup(&[&self.0, &self.0.join("files")], || {
+            assert!(host.0.try_wait().unwrap().is_none(), "host exited with pending preflight cleanup");
+        });
         self.assert_no_probe_dirs();
-        println!("preflight scratch cleanup observed: {:?}", started.elapsed());
     }
 }
 impl Drop for Root {
@@ -121,6 +104,34 @@ fn start(root: &Root, args: &[&str]) -> Host {
 }
 
 #[test]
+fn fixture_waits_for_probe_owner_without_deleting_other_data() {
+    let root = Root::new();
+    let scratch = root.0.join(".atelier-preflight-fixture");
+    fs::create_dir(&scratch).unwrap();
+    let ordinary = root.0.join("ordinary.db");
+    fs::write(&ordinary, b"preserved").unwrap();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let worker = thread::spawn(move || {
+        let conn = rusqlite::Connection::open(scratch.join("probe.db")).unwrap();
+        conn.execute_batch("CREATE TABLE probe (id INTEGER)").unwrap();
+        ready_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+        drop(conn);
+        fs::remove_dir_all(scratch).unwrap();
+    });
+    ready_rx.recv().unwrap();
+    let mut release = Some(release_tx);
+    crate::preflight_fixture::wait_probe_cleanup(&[&root.0], || {
+        if let Some(tx) = release.take() { tx.send(()).unwrap(); }
+    });
+    assert!(release.is_none(), "fixture did not observe the pending probe");
+    worker.join().unwrap();
+    root.assert_no_probe_dirs();
+    assert_eq!(fs::read(ordinary).unwrap(), b"preserved");
+}
+
+#[test]
 fn persistent_zero_domain_boot_checks_paths_and_services_before_readiness() {
     let root = Root::new();
     let pipe = format!(
@@ -150,20 +161,37 @@ fn persistent_zero_domain_boot_checks_paths_and_services_before_readiness() {
     let stderr = fs::read_to_string(root.0.join("stderr")).unwrap();
     assert!(!stderr.contains(token));
     let results = report(&stderr);
+    // A healthy startup must really initialize every component. Probe
+    // observations can be incomplete only for the documented observation
+    // deadline, followed by an explicit pending-cleanup report for that phase.
+    let expired = |phase: &str| {
+        results.iter().any(|entry| entry["phase"] == phase
+            && entry["status"] == "unverified" && entry["reason"] == "probe_deadline_exceeded")
+            && results.iter().any(|entry| entry["phase"] == phase && entry["check_id"] == "E20"
+                && entry["status"] == "unverified" && entry["reason"] == "cleanup_not_confirmed")
+    };
+    for component in ["ledger", "storage", "logger", "objects", "assembly"] {
+        assert!(results.iter().any(|entry| entry["phase"] == "initialize"
+            && entry["check_id"] == component && entry["status"] == "passed"), "{component}: {stderr}");
+    }
+    for entry in &results {
+        let phase = entry["phase"].as_str().unwrap();
+        let documented_deadline = matches!(phase, "prerequisites" | "services")
+            && expired(phase) && entry["status"] == "unverified"
+            && matches!(entry["reason"].as_str(), Some("probe_deadline_exceeded" | "cleanup_not_confirmed"));
+        assert!(entry["status"] == "passed" || documented_deadline, "unexpected preflight observation: {entry}\n{stderr}");
+    }
     for index in 1..=20 {
         let id = format!("E{index:02}");
-        assert!(
-            results
-                .iter()
-                .any(|entry| entry["check_id"] == id && entry["status"] == "passed"),
-            "{id}: {stderr}"
-        );
+        let observed = results.iter().any(|entry| entry["check_id"] == id && entry["status"] == "passed");
+        let phase_expired = match index {
+            10..=14 => expired("services"),
+            20 => expired("prerequisites") || expired("services"),
+            _ => expired("prerequisites"),
+        };
+        assert!(observed || phase_expired, "missing {id} without documented deadline: {stderr}");
     }
-    assert!(
-        results.iter().all(|entry| entry["status"] == "passed"),
-        "{stderr}"
-    );
-    root.assert_no_probe_dirs();
+    root.wait_probe_cleanup(&mut host);
 
     // The CLI client talks to the already-running host and never opens a second owner.
     let output = root

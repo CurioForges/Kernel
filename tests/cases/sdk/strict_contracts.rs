@@ -1714,6 +1714,7 @@ fn registration_byte_budget_is_inclusive_and_atomic() {
     drop(split);
     drop(single);
     drop(k);
+    crate::preflight_fixture::wait_probe_cleanup(&[&dir, &dir.join("files")], || {});
     std::fs::remove_dir_all(dir).unwrap();
 }
 

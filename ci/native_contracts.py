@@ -207,7 +207,13 @@ def gate(paths,revision,out):
     print(json.dumps(verdict,indent=2))
     if errors: raise SystemExit(1)
 
+def configure_console():
+    # Hosted Windows runners may default to CP1252 even though child logs are UTF-8.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
 def main():
+    configure_console()
     p=argparse.ArgumentParser(description=__doc__)
     subs=p.add_subparsers(dest="command",required=True)
     r=subs.add_parser("run")
