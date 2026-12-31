@@ -1,6 +1,6 @@
 # Release notes
 
-Current documentation follows the checkout. The 0.1.0 candidate is not yet released; Cargo version changes and the frozen snapshot belong to the separately authorized release. The latest published preview is v0.0.10. Do not infer platform acceptance from a successful compilation or historical preview.
+This documentation describes Atelier Kernel 0.1.0. See the release page for published artifacts and checksums; a versioned checkout is not a publication claim. The v0.0.10 preview used an older ABI and remains documented separately. Native platform acceptance is backed by #52 and the [real three-domain integration report](../../archive/v0.1.0-integration/README.md).
 
 ## Platform support
 

@@ -46,7 +46,7 @@ The runtime archive names and root layout match Gitea. Each runtime archive
 contains the executable, the [native library and generated header](../protocol/CLIENT_ABI.md), generated Rust/Python/Node.js/Go bindings under `bindings/`, demos, docs and the unified Skill under `skills/atelier-kernel/`. Each runtime archive has a SHA-256 sidecar; GitHub also publishes a combined
 `SHA256SUMS.txt`.
 
-The latest published preview [v0.0.10](https://github.com/CurioForges/Kernel/releases/tag/v0.0.10) has four runtime archives and three old SDK artifacts; use its [versioned reference](../../versions/v0.0.10/README.md), not ABI 2.0 instructions.
+The historical preview [v0.0.10](https://github.com/CurioForges/Kernel/releases/tag/v0.0.10) has four runtime archives and three old SDK artifacts; use its [versioned reference](../../versions/v0.0.10/README.md), not ABI 2.0 instructions.
 
 Historical [GitHub Release v0.0.9](https://github.com/CurioForges/Kernel/releases/tag/v0.0.9) provides all four runtime archives, all three SDK packages and checksums. Gitea v0.0.9 publishes Windows and both Linux runtimes, but not the macOS runtime. The historical macOS ARM64 asset is available on that GitHub release only; it is not a current release target. Verify artifacts against the checksums from the same release host; independent builds do not have to be byte-identical. See the [v0.0.9 reference](../../versions/v0.0.9/README.md) for behavior and compatibility notes.
 
