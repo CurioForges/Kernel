@@ -57,6 +57,8 @@ message_id. Target receipts only need to report message_id; the kernel obtains
 logical_id from its authoritative ledger. Domain implementations cannot choose it.
 Native submission methods that return child message IDs provide them in target order.
 
+Passive staging does not allocate a second identity. A durable child admitted for an assembled offline target keeps its original logical_id, message_id, source generation and verified causal node. Activation submits that same envelope to normal routing; source retirement and target detachment settle the original child instead. The staged pool has no independent retry or replay role.
+
 This is session-scoped transport idempotency, not durable exactly-once execution:
 Durable facts and completed results are retained in SQLite and read on demand;
 Volatile/Ephemeral keep their nonpersistent policies. On kernel restart, every old

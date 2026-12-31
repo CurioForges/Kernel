@@ -1,4 +1,7 @@
-use atelier_kernel::{AtelierKernel, ContractStatus as S, KernelToDomainFrame as F};
+use atelier_kernel::{
+    AtelierKernel, ContractStatus as S, DeliveryPolicy, DomainToKernelFrame,
+    KernelToDomainFrame as F, OutboundMessage,
+};
 use serde_json::json;
 
 #[test]
@@ -233,7 +236,8 @@ fn malformed_submission_has_two_ids_and_replays_without_new_identity() {
 
 #[test]
 fn issue69_active_and_completed_identities_outlive_the_old_boundary() {
-    for (kind, keeps_history) in [("Ephemeral", false), ("Volatile", true), ("Run", true)] {
+    // The legacy "Ephemeral" business spelling is now durable by default.
+    for kind in ["Ephemeral", "Volatile", "Run"] {
         let k = AtelierKernel::new_in_memory().unwrap();
         let sender = k.attach_domain("sender");
         let worker = k.attach_domain("worker");
@@ -275,33 +279,27 @@ fn issue69_active_and_completed_identities_outlive_the_old_boundary() {
         sender.drain_frames();
         assert_eq!(k.ledger().retention_counts()["submissions"], 0);
         let next_ids = send(1);
-        if keeps_history {
-            assert_eq!(next_ids, ids);
-            assert!(worker.drain_frames().is_empty());
-            sender.drain_frames();
-            if kind == "Run" {
-                let receipt = k.ledger().receipts_for_message(&ids[1]).pop().unwrap();
-                assert_eq!(receipt.logical_id, original.logical_id);
-                assert_eq!(receipt.data, Some(json!({"original": true})));
-            } else {
-                assert!(k.ledger().get_persisted_record(&ids[1]).is_none());
-            }
-
-            let before = k.ledger().counters().0;
-            send(2);
-            let rejected = sender.drain_frames();
-            assert!(
-                matches!(rejected.as_slice(), [F::Receipt(first), F::Receipt(second)]
-                if [first, second].iter().all(|r| r.status == S::ContractInvalid
-                    && r.data.as_ref().unwrap()["error"] == "stale_submission"))
-            );
-            assert_eq!(k.ledger().counters().0, before);
-            assert!(worker.drain_frames().is_empty());
+        assert_eq!(next_ids, ids);
+        assert!(worker.drain_frames().is_empty());
+        sender.drain_frames();
+        if kind != "Volatile" {
+            let receipt = k.ledger().receipts_for_message(&ids[1]).pop().unwrap();
+            assert_eq!(receipt.logical_id, original.logical_id);
+            assert_eq!(receipt.data, Some(json!({"original": true})));
         } else {
-            assert_ne!(next_ids, ids);
-            assert!(matches!(worker.drain_frames().as_slice(), [F::Deliver(msg)]
-                if msg.message_id == next_ids[1] && msg.logical_id != original.logical_id));
+            assert!(k.ledger().get_persisted_record(&ids[1]).is_none());
         }
+
+        let before = k.ledger().counters().0;
+        send(2);
+        let rejected = sender.drain_frames();
+        assert!(
+            matches!(rejected.as_slice(), [F::Receipt(first), F::Receipt(second)]
+            if [first, second].iter().all(|r| r.status == S::ContractInvalid
+                && r.data.as_ref().unwrap()["error"] == "stale_submission"))
+        );
+        assert_eq!(k.ledger().counters().0, before);
+        assert!(worker.drain_frames().is_empty());
     }
 }
 
@@ -353,11 +351,31 @@ fn issue69_mixed_submission_keeps_ids_in_either_target_order() {
 fn issue69_completed_ephemeral_resubmission_allocates_a_fresh_identity() {
     let k = AtelierKernel::new_in_memory().unwrap();
     let sender = k.attach_domain("eph_sender");
+    let send = |seq, target: &str| {
+        k.router()
+            .handle_frame_for_instance(
+                sender.domain_id(),
+                sender.instance_id(),
+                DomainToKernelFrame::Send(OutboundMessage {
+                    context: json!({}),
+                    session: None,
+                    accepts_stream: false,
+                    seq,
+                    targets: vec![target.into()],
+                    message_type: "Ephemeral".into(),
+                    delivery: Some(DeliveryPolicy::Ephemeral),
+                    params: json!({}),
+                    data: json!({}),
+                }),
+            )
+            .unwrap()
+    };
 
+    // 内部基础设施仍可选择 Ephemeral；业务字符串入口不再选择该策略。
     // 路径 A：入口即终态（TargetInvalid），不经过 Nucleus::advance
-    let first = sender.send_with_seq(1, vec!["missing.x".into()], "Ephemeral", json!({}), json!({}));
+    let first = send(1, "missing.x");
     sender.drain_frames();
-    let again = sender.send_with_seq(1, vec!["missing.x".into()], "Ephemeral", json!({}), json!({}));
+    let again = send(1, "missing.x");
     sender.drain_frames();
     assert_ne!(
         first, again,
@@ -367,21 +385,21 @@ fn issue69_completed_ephemeral_resubmission_allocates_a_fresh_identity() {
     // 路径 B：正常投递后终态（由 Ledger 结算）
     let worker = k.attach_domain("eph_worker");
     crate::receipt_fixture::registered(&worker, &worker.register_handlers(&[crate::handler_fixture::handler("run", &["Ephemeral"])]));
-    let a = sender.send_with_seq(7, vec!["eph_worker.run".into()], "Ephemeral", json!({}), json!({}));
+    let a = send(7, "eph_worker.run");
     let F::Deliver(m) = worker.recv_frame_timeout(std::time::Duration::from_secs(5)).unwrap() else {
         panic!("expected delivery")
     };
     worker.report_receipt(&m.message_id, &m.target, S::Completed, Some(json!({"ok": 1})));
-    let b = sender.send_with_seq(7, vec!["eph_worker.run".into()], "Ephemeral", json!({}), json!({}));
+    let b = send(7, "eph_worker.run");
     assert_ne!(a, b, "completed ephemeral must allocate a fresh identity");
 
     // 反向守卫：**在途**期间同 seq 重提仍必须复用原身份（C3:56 的另一半），
     // 否则回收就过度了，会把还在跑的瞬态消息去重能力砍掉。
-    let c = sender.send_with_seq(11, vec!["eph_worker.run".into()], "Ephemeral", json!({}), json!({}));
+    let c = send(11, "eph_worker.run");
     let F::Deliver(m2) = worker.recv_frame_timeout(std::time::Duration::from_secs(5)).unwrap() else {
         panic!("expected second delivery")
     };
-    let c_again = sender.send_with_seq(11, vec!["eph_worker.run".into()], "Ephemeral", json!({}), json!({}));
+    let c_again = send(11, "eph_worker.run");
     assert_eq!(c, c_again, "in-flight ephemeral replay must reuse the identity");
     worker.report_receipt(&m2.message_id, &m2.target, S::Completed, Some(json!({"ok": 2})));
 }
