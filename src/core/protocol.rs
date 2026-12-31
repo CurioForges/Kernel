@@ -230,7 +230,6 @@ pub const MSG_STORAGE_OBJECT_LIST: &str = "StorageObjectList";
 /// Built-in domain message delivery persistence / QoS types.
 pub const MSG_DELIVERY_DURABLE: &str = "Durable";
 pub const MSG_DELIVERY_VOLATILE: &str = "Volatile";
-pub const MSG_DELIVERY_EPHEMERAL: &str = "Ephemeral";
 
 /// Metadata descriptor for a registered domain handler (`<domain>.<handler>`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -297,13 +296,12 @@ impl DeliveryPolicy {
         Self::from_message_type(message_type)
     }
 
-    /// Maps a `message_type` string to its `DeliveryPolicy`.
-    /// Defaults custom business message types to `Durable` for backwards compatibility.
+    /// Maps the two public business message types to their delivery policy.
+    /// `Ephemeral` remains an internal infrastructure strategy, not a public
+    /// business message type; every other caller-defined type is durable.
     pub fn from_message_type(message_type: &str) -> Self {
         if message_type.eq_ignore_ascii_case(MSG_DELIVERY_VOLATILE) {
             Self::Volatile
-        } else if message_type.eq_ignore_ascii_case(MSG_DELIVERY_EPHEMERAL) {
-            Self::Ephemeral
         } else {
             Self::Durable
         }
