@@ -1,8 +1,18 @@
-from demo import abi, handler, take, encode
+from atelier import Binding
 
-client = take(abi.atelier_open(encode(dict(abi=2, domain="sample_py"))))
+api = Binding()
 
-@handler(client, "ping", {
+
+def take(reply):
+    if "error" in reply:
+        raise RuntimeError(reply["error"])
+    return reply["ok"]
+
+
+client = take(api.open({"abi": 2, "domain": "sample_py"}))
+
+contract = {
+    "name": "ping",
     "purpose": "Record a health probe and echo its payload",
     "version": 1,
     "messages": [{
@@ -14,14 +24,19 @@ client = take(abi.atelier_open(encode(dict(abi=2, domain="sample_py"))))
                                          "received": {"type": "object"}}},
         "example": {"params": {}, "data": {}, "result": {"pong": True, "from": "sample_py", "received": {}}},
     }],
-})
-def on_ping(msg, scope):
-    take(abi.atelier_log(scope, b"info", b"Received ping", encode({"source":msg.source_domain})))
-    take(abi.atelier_storage(scope, b"StorageInsert", encode({"params":{"record_id":"last_ping", "category":"health"}, "data":msg.data})))
-    return {"pong": True, "from": "sample_py", "received": msg.data}
+}
+
+
+def on_ping(scope, msg):
+    take(api.log(scope, "info", "Received ping", {"source": msg["source_domain"]}))
+    take(api.storage(scope, "StorageInsert", {
+        "params": {"record_id": "last_ping", "category": "health"}, "data": msg["data"]
+    }))
+    return {"pong": True, "from": "sample_py", "received": msg["data"]}
 
 
 try:
-    take(abi.atelier_run(client, None, None, None))
+    take(api.handler(client, contract, on_ping))
+    take(api.run(client))
 finally:
-    take(abi.atelier_close(client))
+    take(api.close(client))

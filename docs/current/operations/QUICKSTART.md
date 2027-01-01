@@ -8,10 +8,11 @@ These instructions use the current development runtime and its matching client. 
 
 Windows source builds also require libclang for bindgen. The Windows runtime uses [WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos](https://github.com/winfsp/winfsp). Run `--init` from the complete package to reuse or install the driver and verify a real mount. See [C4 setup](../capabilities/native-c4.md).
 
-Build with Rust and a C toolchain for bundled SQLite. Keep the executable and matching native library together. The sample uses Python 3 with ctypes. Put `python` on PATH on Windows and `python3` on Unix. Use a fresh demo directory. No language package installation is needed.
+Build with Rust and a C toolchain for bundled SQLite. Keep the executable and matching native library together. The sample imports the official generated Python binding from the runtime's adjacent bindings/python directory. For a source build, generate the bindings as shown below before attaching the sample. Put `python` on PATH on Windows and `python3` on Unix. Use a fresh demo directory. No language package installation is needed.
 
 ```sh
 cargo build --locked --release
+python3 client/bindings/generate.py target/release/bindings
 ```
 
 Linux initialization requires access to `/dev/fuse` and mount permissions. For an unprivileged mount, install the system's fusermount3 helper. Initialization and managed domains require native C4. Select Windows x86_64 (WinFsp) or Linux x86_64 (FUSE); Linux ARM64 is optional supplementary validation only. macOS (all architectures) and Windows ARM64 are out of scope; do not follow current installation steps on them. See [platform support](../release/README.md#platform-support). Use the 0.1.0 executable and matching native client, not the older v0.0.10 SDK.

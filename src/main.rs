@@ -31,21 +31,22 @@ fn init_variant_skeleton(target_dir: &str) -> Result<(), Box<dyn std::error::Err
 
     let spec_path = root.join("sample_py.json");
     if !spec_path.exists() {
+        let executable = std::env::current_exe()?;
+        let binding_dir = executable.with_file_name("bindings").join("python");
         let spec = json!({
             "domain_id": "sample_py",
             "command": if cfg!(windows) {"python"} else {"python3"},
-            "env": {"ATELIER_CLIENT": std::env::current_exe()?.with_file_name(
-                format!("{}atelier_client{}",std::env::consts::DLL_PREFIX,std::env::consts::DLL_SUFFIX)
-            )},
+            "env": {
+                "ATELIER_CLIENT": executable.with_file_name(
+                    format!("{}atelier_client{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX)
+                ),
+                "PYTHONPATH": binding_dir,
+            },
             "args": ["-u", dunce::canonicalize(&domains_dir)?.join("sample_domain.py")],
         });
         fs::write(&spec_path, serde_json::to_vec_pretty(&spec)?)?;
     }
 
-    let demo = domains_dir.join("demo.py");
-    if !demo.exists() {
-        fs::write(demo, include_str!("../domains/demo.py"))?;
-    }
     let sample_py_path = domains_dir.join("sample_domain.py");
     if !sample_py_path.exists() {
         fs::write(&sample_py_path, SAMPLE_PY_DOMAIN)?;

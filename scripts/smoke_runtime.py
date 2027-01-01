@@ -49,6 +49,11 @@ def smoke(binary):
             print(f"{sys.platform}: C4 initialization rejection verified")
             return
         subprocess.run([binary, "--init", temp], env=env, check=True, timeout=60)
+        generated_spec = json.loads(spec.read_text(encoding="utf-8"))
+        binding_dir = Path(generated_spec["env"]["PYTHONPATH"])
+        assert binding_dir == Path(binary).parent / "bindings" / "python"
+        assert (binding_dir / "atelier.py").is_file(), "missing official generated Python binding"
+        assert not (root / "domains" / "demo.py").exists(), "duplicate hand-written FFI"
         subprocess.run([binary, "--check", str(spec)], env=env, check=True, timeout=60)
         pipe = f"atelier-smoke-{uuid.uuid4().hex}"
         control = [binary, "control"]

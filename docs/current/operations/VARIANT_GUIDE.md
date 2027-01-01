@@ -40,7 +40,6 @@ atelier-kernel-runtime-<os>-<arch>/
 my-product-variant/
 ├── sample_py.json            # 可传给 control attach 的单域规格
 └── domains/
-    ├── demo.py               # 示例 ctypes 声明与 JSON 转换
     └── sample_domain.py      # 示例业务域脚本
 ```
 
@@ -48,7 +47,7 @@ my-product-variant/
 
 ### 第 2 步：接入客户端
 
-同目录动态库名为 `atelier_client.dll`或 Linux 的 `libatelier_client.so`。示例规格已指向生成它的内核旁的客户端。按 [C ABI](../protocol/CLIENT_ABI.md) 的 `atelier_handler` 注册契约和回调，再调用 `atelier_run`。Python、Node、C、Go 与 Rust 都使用同一套函数。
+同目录动态库名为 `atelier_client.dll`或 Linux 的 `libatelier_client.so`。示例规格已指向生成它的内核旁的客户端和 bindings/python 中的正式生成绑定，不再生成手写 FFI 声明。按 [C ABI](../protocol/CLIENT_ABI.md) 的 `atelier_handler` 注册契约和回调，再调用 `atelier_run`。Python、Node、C、Go 与 Rust 都使用同一套函数。
 
 ### 第 3 步：启动实例并装配域
 
