@@ -7,6 +7,7 @@ mod history;
 mod persistence;
 use super::database::{DatabaseOwner, acquire_database_owner};
 use persistence::{Persistence, Write};
+pub(crate) use persistence::GROUP_SIZE as DELIVERY_GROUP_SIZE;
 use crate::services::logs::causal::Node;
 
 use std::collections::{HashMap, HashSet, hash_map::Entry};
@@ -121,6 +122,12 @@ pub struct DeliveryRecord {
     pub data: Option<Value>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+pub(crate) struct DeliveryAdmission {
+    record: DeliveryRecord,
+    staged: bool,
+    write: Option<Write>,
 }
 
 impl DeliveryRecord {
@@ -910,7 +917,7 @@ impl KernelLedger {
         (r, true)
     }
 
-    pub(crate) fn record_delivery(
+    pub(crate) fn prepare_delivery(
         &self,
         msg: &KernelMessage,
         seq: u64,
@@ -919,7 +926,7 @@ impl KernelLedger {
         contract: Arc<crate::handler_contracts::MessageContract>,
         target_instance: u64,
         frame: &crate::core::packet::Packet,
-    ) -> (DeliveryRecord, bool) {
+    ) -> Result<DeliveryAdmission, DeliveryRecord> {
         let now = now_millis();
         let mut r = DeliveryRecord {
             logical_id: msg.logical_id.clone(),
@@ -937,7 +944,7 @@ impl KernelLedger {
         let existing = self.state.lock().nucleus.get(&msg.message_id).map(message_metadata);
         let staged = if let Some(existing) = existing {
             if existing.status != ContractStatus::AwaitingTarget {
-                return (existing, false);
+                return Err(existing);
             }
             r.created_at = existing.created_at;
             true
@@ -959,41 +966,66 @@ impl KernelLedger {
             binding.contract = Some(contract);
             binding.logical_id = msg.logical_id.clone();
         }
-        if staged {
-            let result = self.persistence.commit(Write::Admit {
-                record: r.clone(), channel: channel.to_owned(), seq: channel_seq,
-                frame: frame.clone(), staged: true,
-            });
-            if let Err(e) = result {
-                return (self.mark_unpersisted_failure(&r, e), false);
-            }
-            self.state.lock().nucleus.advance_message(&msg.message_id, ContractStatus::Sent, None);
-            return (r, true);
+        if !staged {
+            self.state.lock().nucleus.put(
+                msg.message_id.clone(),
+                msg.logical_id.clone(),
+                msg.source_domain.clone(),
+                seq,
+                msg.target.clone(),
+                msg.message_type.clone(),
+                msg.delivery,
+                ContractStatus::Sent,
+                None,
+            );
         }
-        self.state.lock().nucleus.put(
-            msg.message_id.clone(),
-            msg.logical_id.clone(),
-            msg.source_domain.clone(),
-            seq,
-            msg.target.clone(),
-            msg.message_type.clone(),
-            msg.delivery,
-            ContractStatus::Sent,
-            None,
-        );
-        if msg.delivery == DeliveryPolicy::Durable {
+        let write = (msg.delivery == DeliveryPolicy::Durable).then(|| Write::Admit {
+            record: r.clone(),
+            channel: channel.into(),
+            seq: channel_seq,
+            frame: frame.clone(),
+            staged,
+        });
+        Ok(DeliveryAdmission { record: r, staged, write })
+    }
+
+    pub(crate) fn commit_delivery(&self, mut admission: DeliveryAdmission) -> (DeliveryRecord, bool) {
+        let result = if let Some(write) = admission.write.take() {
             #[cfg(test)]
             let _persist = crate::payload_tests::sample("admit");
             // 持久化成功先于投递（C3）：账本行与完整信封同一事务落盘。
-            let result = self.persistence.commit(Write::Admit {
-                record: r.clone(), channel: channel.to_owned(), seq: channel_seq,
-                frame: frame.clone(), staged: false,
-            });
-            if let Err(e) = result {
-                return (self.mark_unpersisted_failure(&r, e), false);
-            }
+            self.persistence.commit(write)
+        } else {
+            Ok(())
+        };
+        self.finish_delivery(admission, result)
+    }
+
+    pub(crate) fn commit_deliveries(
+        &self,
+        mut admissions: Vec<DeliveryAdmission>,
+    ) -> Vec<(DeliveryRecord, bool)> {
+        let results = self.persistence.commit_many(admissions.iter_mut().map(|admission| {
+            admission.write.take().expect("durable delivery admission")
+        }));
+        admissions.into_iter().zip(results).map(|(admission, result)| {
+            self.finish_delivery(admission, result)
+        }).collect()
+    }
+
+    fn finish_delivery(
+        &self,
+        admission: DeliveryAdmission,
+        result: Result<(), StorageError>,
+    ) -> (DeliveryRecord, bool) {
+        let DeliveryAdmission { record, staged, .. } = admission;
+        if let Err(error) = result {
+            return (self.mark_unpersisted_failure(&record, error), false);
         }
-        (r, true)
+        if staged {
+            self.state.lock().nucleus.advance_message(&record.message_id, ContractStatus::Sent, None);
+        }
+        (record, true)
     }
 
     pub(crate) fn fail_waiting_locked(

@@ -6,7 +6,7 @@ mod subscriptions;
 mod waiting;
 use sessions::{Participant, Session, Sessions};
 use waiting::{WaitingMessage, WaitingMessages};
-use crate::services::outbox::PipeSender;
+use crate::services::outbox::{DeliveryTarget, PipeSender, QueueError};
 use crate::handler_contracts::{self, Handlers};
 use crate::handler_discovery;
 use std::collections::{HashMap, HashSet};
@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 
-use crate::services::ledger::{CancelledDelivery, KernelLedger, ReceiptTransition, StreamChunkTransition};
+use crate::services::ledger::{CancelledDelivery, DELIVERY_GROUP_SIZE, DeliveryRecord, KernelLedger, ReceiptTransition, StreamChunkTransition};
 use crate::services::logs::logging::KernelLogHub;
 use crate::services::objects::ObjectHub;
 use crate::services::observer::KernelObserver;
@@ -37,6 +37,11 @@ use crate::services::storage::associations::PreparedAssociationDeclaration;
 
 struct ControlPermit {
     count: Arc<AtomicUsize>,
+}
+
+enum FanoutChild {
+    Delivery(DeliveryTarget),
+    Rejection(DeliveryRecord),
 }
 
 #[derive(Default)]
@@ -1292,6 +1297,7 @@ impl KernelRouter {
         let ingress_ts = now_millis();
         let mut request = Request { params: outbound.params, data: outbound.data };
         let payload = raw.unwrap_or_else(|| Arc::new(serde_json::to_string(&request).expect("JSON request")));
+        let mut group = Vec::new();
         for (target, message_id) in targets.iter().zip(&ids) {
             self.ledger.bind_causal_node(Node {
                 id: message_id.clone(), logical: logical_id.clone(),
@@ -1300,6 +1306,11 @@ impl KernelRouter {
                 parent: parent.clone(),
             });
             let delivery = policy_of(target);
+            // A transient child can share an outbox with a durable child.
+            // Flush earlier admissions before assigning that child's FIFO position.
+            if delivery != DeliveryPolicy::Durable || group.len() == DELIVERY_GROUP_SIZE {
+                self.admit_durable_group(authenticated_domain, outbound.seq, &mut group, &payload);
+            }
             let kernel_msg = KernelMessage {
                 session: None,
                 result_mode: Default::default(),
@@ -1342,11 +1353,42 @@ impl KernelRouter {
                 self.send_receipt(authenticated_domain, record.to_receipt());
             } else {
                 self.dispatch_domain_target(
-                    authenticated_domain, outbound.seq, kernel_msg, outbound.accepts_stream, outbound.session.as_ref(), &mut request, &payload, true,
+                    authenticated_domain, outbound.seq, kernel_msg, outbound.accepts_stream,
+                    outbound.session.as_ref(), &mut request, &payload, true,
+                    (targets.len() > 1 && delivery == DeliveryPolicy::Durable).then_some(&mut group),
                 );
             }
         }
+        self.admit_durable_group(authenticated_domain, outbound.seq, &mut group, &payload);
         ids
+    }
+
+    fn admit_durable_group(
+        &self, source: &str, seq: u64, group: &mut Vec<FanoutChild>, payload: &Payload,
+    ) {
+        if group.is_empty() {
+            return;
+        }
+        // These fresh identities have not been dispatched. Keep each gate until
+        // publishing its own admission result, including when a target exits.
+        let targets: Vec<_> = group.iter().filter_map(|child| match child {
+            FanoutChild::Delivery(target) => Some(target),
+            FanoutChild::Rejection(_) => None,
+        }).collect();
+        let gates: Vec<_> = targets.iter().map(|target| {
+            self.ledger.message_gate(&target.message.message_id)
+        }).collect();
+        let mut guards = gates.iter().map(|gate| gate.lock()).collect::<Vec<_>>().into_iter();
+        let mut results = PipeSender::accept_durable_group(&self.ledger, &targets, seq, payload).into_iter();
+        for child in group.drain(..) {
+            match child {
+                FanoutChild::Delivery(target) => {
+                    let _publication = guards.next().unwrap();
+                    self.publish_acceptance(source, seq, &target.message, results.next().unwrap());
+                }
+                FanoutChild::Rejection(record) => self.publish_delivery_receipt(source, record.to_receipt()),
+            }
+        }
     }
 
     fn emit_internal_stages(
@@ -1421,6 +1463,7 @@ impl KernelRouter {
         request: &mut Request,
         payload: &Payload,
         may_wait: bool,
+        group: Option<&mut Vec<FanoutChild>>,
     ) {
         let mut sessions = operation.map(|_| self.sessions.lock());
         if let Some(SessionOperation::Close { session_id }) = operation {
@@ -1468,7 +1511,11 @@ impl KernelRouter {
             );
             if !created {
                 waiting.lock().remove(owner, &msg.message_id);
-                self.publish_delivery_receipt(source_domain, record.to_receipt());
+                if let Some(group) = group {
+                    group.push(FanoutChild::Rejection(record));
+                } else {
+                    self.publish_delivery_receipt(source_domain, record.to_receipt());
+                }
             }
             return;
         }
@@ -1546,11 +1593,11 @@ impl KernelRouter {
                     &msg.message_type, msg.delivery, status, Some(error),
                 );
                 if created || rec.status == ContractStatus::ExecutionFailed {
-                    self.observer.emit(
-                        source_domain, &target, &msg.message_id, &msg.logical_id, seq,
-                        &msg.message_type, rec.status, rec.data.clone(),
-                    );
-                    self.send_receipt(source_domain, rec.to_receipt());
+                    if let Some(group) = group {
+                        group.push(FanoutChild::Rejection(rec));
+                    } else {
+                        self.publish_delivery_receipt(source_domain, rec.to_receipt());
+                    }
                 }
                 return;
             }
@@ -1559,31 +1606,53 @@ impl KernelRouter {
         msg.result_mode = if contract.chunk.is_some() { crate::core::protocol::ResultMode::Stream } else { Default::default() };
         msg.session = context;
 
+        if let Some(group) = group {
+            group.push(FanoutChild::Delivery(DeliveryTarget {
+                pipe: target_pipe, message: msg, contract, instance,
+            }));
+            return;
+        }
+
         // Reliable admission commits the record and complete envelope in the same transaction.
-        let (sent_rec, created) = match target_pipe.accept(
+        let accepted = target_pipe.accept(
             &self.ledger, &msg, seq, contract, instance, payload.clone(),
             (native && msg.targets.len() == 1).then_some(request),
-        ) {
-            Ok(result) => result,
+        );
+        if matches!(&accepted, Ok((_, true))) && let Some(session) = opening {
+            sessions.as_deref_mut().unwrap().insert(session.id.clone(), session);
+        }
+        self.publish_acceptance(source_domain, seq, &msg, accepted);
+    }
+
+    fn publish_acceptance(
+        &self,
+        source_domain: &str,
+        seq: u64,
+        msg: &KernelMessage,
+        accepted: Result<(DeliveryRecord, bool), QueueError>,
+    ) {
+        let target = &msg.target;
+        let record = match accepted {
+            Ok((record, _)) => record,
             Err(error) => {
                 let (mut failed, _) = self.ledger.record_initial_target_state_locked(
                     &msg.message_id,
                     &msg.logical_id,
                     seq,
                     source_domain,
-                    &target,
+                    target,
                     &msg.message_type,
                     msg.delivery,
                     ContractStatus::ExecutionFailed,
                     Some(json!({"error":"target_output_unavailable","reason":error.0})),
                 );
                 if !failed.status.is_terminal() {
-                    if let Some((owner, _)) = parse_target_address(&target) {
+                    if let Some((owner, _)) = parse_target_address(target) {
                         if let ReceiptTransition::Advanced { receipt, .. } =
                             self.ledger.advance_status_locked(
                                 owner,
                                 &msg.message_id,
-                                &target,
+                                target,
                                 ContractStatus::ExecutionFailed,
                                 Some(json!({"error":"target_output_unavailable","reason":error.0})),
                                 &mut None,
@@ -1595,52 +1664,12 @@ impl KernelRouter {
                         }
                     }
                 }
-                self.observer.emit(
-                    source_domain,
-                    &target,
-                    &msg.message_id,
-                    &msg.logical_id,
-                    seq,
-                    &msg.message_type,
-                    failed.status,
-                    failed.data.clone(),
-                );
-                self.send_receipt(source_domain, failed.to_receipt());
                 // The closed outbox already carries the generation's failure. The monitor
                 // revokes it outside source/message locks, avoiding A->B / B->A lock cycles.
-                return;
+                failed
             }
         };
-        if created && let Some(session) = opening {
-            sessions.as_deref_mut().unwrap().insert(session.id.clone(), session);
-        }
-        if !created {
-            self.observer.emit(
-                source_domain,
-                &target,
-                &msg.message_id,
-                &msg.logical_id,
-                seq,
-                &msg.message_type,
-                sent_rec.status,
-                sent_rec.data.clone(),
-            );
-            self.send_receipt(source_domain, sent_rec.to_receipt());
-            return;
-        }
-
-        // Emit Stage 1 (`Sent`) receipt to sender and observer.
-        self.observer.emit(
-            source_domain,
-            &target,
-            &msg.message_id,
-            &msg.logical_id,
-            seq,
-            &msg.message_type,
-            ContractStatus::Sent,
-            None,
-        );
-        self.send_receipt(source_domain, sent_rec.to_receipt());
+        self.publish_delivery_receipt(source_domain, record.to_receipt());
     }
 
     /// Processes an inbound receipt (`Received`, `Started`, `Completed`, `ExecutionFailed`) reported by `reporting_domain`.

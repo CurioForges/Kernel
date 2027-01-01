@@ -15,7 +15,7 @@ use crate::services::daily::Files;
 use crate::services::storage::StorageError;
 
 const HISTORY_INTERVAL: Duration = Duration::from_secs(1);
-const GROUP_SIZE: usize = 64;
+pub(crate) const GROUP_SIZE: usize = 64;
 
 pub(super) enum Write {
     Admit {
@@ -115,15 +115,34 @@ impl Persistence {
 
     pub(super) fn commit(&self, write: Write) -> Reply {
         let (reply, result) = mpsc::channel();
-        {
-            let mut pending = self.queue.pending.lock();
-            if pending.closing {
-                return Err(closed());
-            }
-            pending.requests.push_back(Request { write, reply });
-            self.queue.wake.notify_one();
-        }
+        self.enqueue([Request { write, reply }])?;
         result.recv().unwrap_or_else(|_| Err(closed()))
+    }
+
+    pub(super) fn commit_many(&self, writes: impl Iterator<Item = Write>) -> Vec<Reply> {
+        let mut results = Vec::new();
+        let requests = writes.map(|write| {
+            let (reply, result) = mpsc::channel();
+            results.push(result);
+            Request { write, reply }
+        }).collect::<Vec<_>>();
+        if requests.is_empty() {
+            return Vec::new();
+        }
+        if self.enqueue(requests).is_err() {
+            return results.into_iter().map(|_| Err(closed())).collect();
+        }
+        results.into_iter().map(|result| result.recv().unwrap_or_else(|_| Err(closed()))).collect()
+    }
+
+    fn enqueue(&self, requests: impl IntoIterator<Item = Request>) -> Reply {
+        let mut pending = self.queue.pending.lock();
+        if pending.closing {
+            return Err(closed());
+        }
+        pending.requests.extend(requests);
+        self.queue.wake.notify_one();
+        Ok(())
     }
 
     pub(super) fn project(&self, record: &DeliveryRecord, raw: Option<&Payload>) -> Reply {

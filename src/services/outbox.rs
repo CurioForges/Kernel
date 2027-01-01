@@ -1,13 +1,14 @@
 //! Per-generation transport queues. Durable payloads are spooled, never an unbounded RAM channel.
 use crate::core::protocol::{
-    DeliveryPolicy, KERNEL_EVENTS_TARGET, KernelToDomainFrame, MSG_SYSTEM_DOMAIN_EVENT,
+    DeliveryPolicy, KERNEL_EVENTS_TARGET, KernelMessage, KernelToDomainFrame, MSG_SYSTEM_DOMAIN_EVENT,
 };
+use crate::handler_contracts::MessageContract;
 use parking_lot::{Condvar, Mutex};
 
 use super::database::{DatabaseOwner, acquire_writer};
-use super::ledger::KernelLedger;
+use super::ledger::{DeliveryRecord, KernelLedger};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvError, RecvTimeoutError, TryRecvError};
@@ -97,6 +98,13 @@ pub(crate) fn check_persistent_frame(
 
 #[derive(Debug)]
 pub struct QueueError(pub String);
+
+pub(crate) struct DeliveryTarget {
+    pub(crate) pipe: PipeSender,
+    pub(crate) message: KernelMessage,
+    pub(crate) contract: Arc<MessageContract>,
+    pub(crate) instance: u64,
+}
 
 struct MemoryItem {
     frame: Packet,
@@ -386,24 +394,24 @@ impl PipeSender {
 
     pub(crate) fn accept(
         &self,
-        ledger: &crate::services::ledger::KernelLedger,
-        msg: &crate::core::protocol::KernelMessage,
+        ledger: &KernelLedger,
+        msg: &KernelMessage,
         seq: u64,
-        contract: Arc<crate::handler_contracts::MessageContract>,
+        contract: Arc<MessageContract>,
         target_instance: u64,
         payload: Payload,
         local: Option<&mut Request>,
-    ) -> Result<(crate::services::ledger::DeliveryRecord, bool), QueueError> {
+    ) -> Result<(DeliveryRecord, bool), QueueError> {
         let mut state = self.0.state.lock();
-        if self.0.is_closed() || state.drain {
-            return Err(QueueError("domain output disconnected".into()));
-        }
+        let frame = self.delivery_frame(&state, msg, payload)?;
         let channel_seq = state.business_seq;
-        let frame = Packet::new(KernelToDomainFrame::Deliver(msg.clone()), Some(payload))
-            .map_err(|e| QueueError(e.to_string()))?;
-        let (record, created) = ledger.record_delivery(
+        let admission = match ledger.prepare_delivery(
             msg, seq, &self.0.channel, channel_seq, contract, target_instance, &frame,
-        );
+        ) {
+            Ok(admission) => admission,
+            Err(record) => return Ok((record, false)),
+        };
+        let (record, created) = ledger.commit_delivery(admission);
         if created {
             state.business_seq += 1;
             if msg.delivery == DeliveryPolicy::Durable {
@@ -416,6 +424,68 @@ impl PipeSender {
         }
         Ok((record, created))
     }
+
+    pub(crate) fn accept_durable_group(
+        ledger: &KernelLedger,
+        targets: &[&DeliveryTarget],
+        seq: u64,
+        payload: &Payload,
+    ) -> Vec<Result<(DeliveryRecord, bool), QueueError>> {
+        // Keep each generation's sequence, pending count and close/drain boundary
+        // locked through the commit. All group admissions acquire pipes in channel order.
+        let pipes: BTreeMap<_, _> = targets.iter().map(|target| {
+            (target.pipe.channel_id(), &target.pipe)
+        }).collect();
+        let mut states: BTreeMap<_, _> = pipes.into_iter().map(|(channel, pipe)| {
+            (channel, pipe.0.state.lock())
+        }).collect();
+
+        let mut admissions = Vec::with_capacity(targets.len());
+        let prepared: Vec<_> = targets.iter().map(|target| {
+            let pipe = &target.pipe;
+            let channel = pipe.channel_id();
+            let state = states.get_mut(channel).unwrap();
+            let frame = match pipe.delivery_frame(state, &target.message, payload.clone()) {
+                Ok(frame) => frame,
+                Err(error) => return Some(Err(error)),
+            };
+            match ledger.prepare_delivery(
+                &target.message, seq, channel, state.business_seq, target.contract.clone(),
+                target.instance, &frame,
+            ) {
+                Ok(admission) => {
+                    // A failed child can leave a gap in the internal business sequence.
+                    state.business_seq += 1;
+                    admissions.push(admission);
+                    None
+                }
+                Err(record) => Some(Ok((record, false))),
+            }
+        }).collect();
+
+        let mut committed = ledger.commit_deliveries(admissions).into_iter();
+        targets.iter().zip(prepared).map(|(target, result)| {
+            result.unwrap_or_else(|| {
+                let (record, created) = committed.next().unwrap();
+                if created {
+                    states.get_mut(target.pipe.channel_id()).unwrap().pending += 1;
+                    target.pipe.0.wake.notify_one();
+                }
+                Ok((record, created))
+            })
+        }).collect()
+    }
+
+    fn delivery_frame(
+        &self, state: &State, msg: &KernelMessage, payload: Payload,
+    ) -> Result<Packet, QueueError> {
+        if self.0.is_closed() || state.drain {
+            return Err(QueueError("domain output disconnected".into()));
+        }
+        Packet::new(KernelToDomainFrame::Deliver(msg.clone()), Some(payload))
+            .map_err(|error| QueueError(error.to_string()))
+    }
+
     pub fn send(&self, frame: KernelToDomainFrame) -> Result<(), QueueError> {
         self.send_payload(frame, false, None)
     }
