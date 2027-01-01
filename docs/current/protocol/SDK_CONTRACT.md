@@ -195,6 +195,8 @@ For CLI usage and JSON migration see [Control Pipe handler discovery](../operati
 
 `kernel.logger.QueryLogs` returns retained terminal progress in the existing log page, with its progress key, state, value and verified producing-period identity. Use `QueryProgress` for the current active snapshot. See [progress state](../capabilities/progress.md).
 
+Use QueryLogs with `parent_group_id` for a single level of retained log groups or `group_id` for the raw history of one group. The same client method forwards both views. See [log groups and cursors](../capabilities/log-query-pagination.md#browse-log-groups).
+
 The host owns the `kernel` domain lifecycle. Domain management requests targeting `kernel` are rejected. Ordinary calls to its published handlers use the caller's normal causal context.
 
 ## Business message delivery

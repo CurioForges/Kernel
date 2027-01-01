@@ -3,3 +3,4 @@
 pub mod logging;
 pub(crate) mod causal;
 pub(crate) mod log_spool;
+pub(crate) mod history_groups;

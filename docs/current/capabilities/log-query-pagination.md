@@ -18,6 +18,23 @@ Omit `before_id` (or use null) for the newest page. It must otherwise be a posit
 
 `total` remains the number of records returned in this page, not the database total. If `has_more` is true, pass `next_before_id` unchanged to read older records. Records are ordered by decreasing database ID. A limit+1 lookahead identifies the last page without a COUNT scan or OFFSET. Concurrent appends cannot duplicate rows in older pages; after a host restart, the same database IDs remain usable.
 
+## Browse log groups
+
+Use the same QueryLogs handler and `input.params` for each view.
+
+| Params | Result |
+| --- | --- |
+| Omit `parent_group_id` and `group_id` | Ordinary raw history, including ungrouped logs |
+| `{"parent_group_id":null}` | True roots and separately marked groups whose recorded parent has no retained records |
+| `{"parent_group_id":"GROUP_ID"}` | Direct child groups of the specified ID, including when that parent is missing |
+| `{"group_id":"GROUP_ID"}` | Raw history for the specified group's own records, with the original row cursor |
+
+A group page returns `groups`, `total`, `has_more` and `next_before_group_id`. Each group has `group_id`, its recorded `parent_group_id`, `parent_missing`, `summary`, `log_count` and `child_group_count`. A true root has a null parent ID. A missing-parent group retains its non-null parent ID and has `parent_missing: true`. Parent presence is determined across the retained history, independently of the request filters.
+
+`summary` is the newest matching original record by database ID, with the same fields as a raw history record. `log_count` counts matching records in the group, including retained terminal progress. `child_group_count` counts distinct direct child groups with at least one matching record. History filters apply to both counts. Matching records across UTC days form a single group. A terminal with a group ID participates in that group's history even after its earlier ordinary records expire. Terminals without a group ID and other ungrouped records remain available in ordinary history.
+
+Group pages use descending lexical group ID order. This key stays fixed as records are appended to a group or expire. Pass `next_before_group_id` as `before_group_id` while `has_more` is true, keeping the parent selector and other filters. Retention and newly imported records can change page membership. Use `before_id` on raw pages and `before_group_id` on group pages. Supply just one of `group_id` or `parent_group_id`. The item and byte limits also apply to group pages.
+
 ## 客户端
 
 向 `atelier_logger` 传入 `QueryLogs` 和 `{"params":{"limit":200}}`。读取 `ok` 中的页。若 `has_more` 为真，把该页的 `next_before_id` 作为下一次查询的 `params.before_id`。
@@ -65,7 +82,7 @@ The authenticated endpoint supplies the domain and generation. The kernel verifi
 
 The independent journal serializes parent selection and publication. Only a successful append makes a period eligible. Progress, console-only records and failed appends do not qualify. An accepted child retains lightweight ancestry even if the caller exits. The last dependent release frees it. Real-time subscribers receive the accepted metadata. A failure reported by `records_missed` can leave a gap.
 
-For example, in A → B → C → D, if only A and D log, D records A as parent and C as direct sender. If B logs later, the next D output records B. Earlier D outputs keep their original parent and group IDs. Consecutive outputs from the same period under the same parent group share a group ID. Consumers reconstruct display cards from actual log records using group_id and parent_group_id (retain the true source_message_id). Do not recursively query message or period ancestors; no standalone causal-tree query is exported. A log group is not a message receipt or a period-completion proof.
+For example, in A → B → C → D, if only A and D log, D records A as parent and C as direct sender. If B logs later, the next D output records B. Earlier D outputs keep their original parent and group IDs. Consecutive outputs from the same period under the same parent group share a group ID. Consumers can display the roots and expand each group through QueryLogs using the recorded group IDs. The summary and raw records retain the true `source_message_id`. Use the original message receipt for outcomes.
 
 Historical records remain available through history filters, including `status` and `execution_generation`. History filtered by causal context also reports `coverage`, `records_missed` and `period_ends_unknown` evidence for legacy period records.
 
