@@ -127,10 +127,10 @@ fn load_driver() -> Result<(), String> {
 }
 
 use std::ffi::c_void;
-use std::os::windows::fs::{FileExt, MetadataExt};
+use std::os::windows::fs::FileExt;
 use std::time::SystemTime;
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, STATUS_END_OF_FILE,
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, FILETIME, STATUS_END_OF_FILE,
 };
 use winfsp::{
     FspError, Result as FspResult, U16CStr,
@@ -196,17 +196,26 @@ fn relative(raw: &U16CStr) -> FspResult<String> {
     }
     Ok(name)
 }
-fn attributes(meta: &fs::Metadata) -> FileInfo {
-    FileInfo {
-        file_attributes: meta.file_attributes(),
-        file_size: meta.file_size(),
-        allocation_size: meta.file_size().next_multiple_of(4096),
-        creation_time: meta.creation_time(),
-        last_access_time: meta.last_access_time(),
-        last_write_time: meta.last_write_time(),
-        change_time: meta.last_write_time(),
-        ..Default::default()
+fn file_info(file: &File) -> io::Result<FileInfo> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: file owns a live handle and info is writable for the call.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
     }
+    let combine = |high, low| (u64::from(high) << 32) | u64::from(low);
+    let time = |value: FILETIME| combine(value.dwHighDateTime, value.dwLowDateTime);
+    let file_size = combine(info.nFileSizeHigh, info.nFileSizeLow);
+    Ok(FileInfo {
+        file_attributes: info.dwFileAttributes,
+        file_size,
+        allocation_size: file_size.next_multiple_of(4096),
+        creation_time: time(info.ftCreationTime),
+        last_access_time: time(info.ftLastAccessTime),
+        last_write_time: time(info.ftLastWriteTime),
+        change_time: time(info.ftLastWriteTime),
+        index_number: combine(info.nFileIndexHigh, info.nFileIndexLow),
+        ..Default::default()
+    })
 }
 fn directory() -> FileInfo {
     FileInfo {
@@ -225,7 +234,7 @@ impl Handle {
     }
     fn info(&self, out: &mut FileInfo) -> FspResult<()> {
         *out = match &self.file {
-            Some(f) => attributes(&f.metadata()?),
+            Some(f) => file_info(f)?,
             None => directory(),
         };
         Ok(())
@@ -267,7 +276,9 @@ impl Volume {
         Ok(if meta.is_dir() { dir } else { op(&path)? })
     }
     fn info(&self, name: &str) -> FspResult<FileInfo> {
-        self.lookup(name, directory(), |path| Ok(attributes(&path.metadata()?)))
+        self.lookup(name, directory(), |path| {
+            file_info(&File::options().access_mode(0).open(path)?)
+        })
     }
     fn open_handle(
         &self,
