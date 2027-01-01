@@ -66,7 +66,7 @@ def src_text():
 SRC = src_text()
 CLI_SRC = "\n".join(
     read(os.path.join(ROOT, "src", file))
-    for file in ("main.rs", "discovery_cli.rs")
+    for file in ("main.rs", "discovery_cli.rs", "control_cli.rs")
 )
 ABI = read(os.path.join(ROOT, "client", "src", "abi.rs"))
 DIRECT = read(os.path.join(ROOT, "client", "src", "abi", "direct.rs"))
