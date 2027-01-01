@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 835" width="800" height="835" role="img" aria-labelledby="title desc">
+<title id="title">存储与关联组</title>
+<desc id="desc">Ready 声明关联，首个成功成员建立权威值，写入由事务原子同步。</desc>
+<style>
+svg{font-family:Arial,"Microsoft YaHei","Noto Sans CJK SC",sans-serif}
+.bg{fill:#f8fafc;stroke:#94a3b8}.card{fill:#fff;stroke:#a5b4c3}.primary{fill:#e0f2fe;stroke:#0369a1}.green{fill:#dcfce7;stroke:#15803d}.amber{fill:#fff7ed;stroke:#b45309}.quiet{fill:#f1f5f9;stroke:#64748b;stroke-dasharray:5 4}
+.title{font-size:29px;font-weight:700;fill:#0f172a}.subtitle{font-size:17px;fill:#475569}.head{font-size:21px;font-weight:700;fill:#0f172a}.body{font-size:17px;fill:#334155}.small{font-size:15px;fill:#475569}.edge{fill:none;stroke:#475569;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}.dash{stroke-dasharray:6 5}.legend{font-size:15px;fill:#334155}
+@media(prefers-color-scheme:dark){.bg{fill:#111827;stroke:#64748b}.card{fill:#1e293b;stroke:#64748b}.primary{fill:#0c4a6e;stroke:#7dd3fc}.green{fill:#14532d;stroke:#86efac}.amber{fill:#431407;stroke:#fdba74}.quiet{fill:#1e293b;stroke:#94a3b8}.title,.head{fill:#f8fafc}.subtitle,.body,.small,.legend{fill:#e2e8f0}.edge{stroke:#cbd5e1}}
+</style><defs><marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5 0 10z" fill="#64748b"/></marker></defs>
+<rect class="bg" x="1" y="1" width="798" height="833" rx="16"/>
+<text x="30" y="44" class="title" text-anchor="start">存储与关联组</text>
+<text x="30" y="72" class="subtitle" text-anchor="start">一次写入：源记录、权威值与副本在同一事务内提交</text>
+<g><rect class="primary" x="35" y="100" width="730" height="100" rx="12"/>
+<text x="50" y="129" class="head" text-anchor="start">业务域 A / B / C</text>
+<text x="50" y="155" class="body" text-anchor="start">各域写本域记录；跨域读取使用公开查询契约</text>
+<text x="50" y="178" class="body" text-anchor="start">Ready 声明 group_id / record_id / path（本域位置）</text>
+</g>
+<polyline points="400,200 400,229" class="edge" marker-end="url(#arr)"/>
+<g><rect class="green" x="35" y="229" width="730" height="123" rx="12"/>
+<text x="50" y="258" class="head" text-anchor="start">DomainStorageEngine · 关联组</text>
+<text x="50" y="284" class="body" text-anchor="start">首个成功成员提供初始权威值；后加入成员继承</text>
+<text x="50" y="307" class="body" text-anchor="start">写入核对成员资格、路径与类型及可选 expected_revision</text>
+<text x="50" y="330" class="body" text-anchor="start">生效关联独立于进程离线、更新及旧代退役</text>
+</g>
+<polyline points="400,352 400,380" class="edge" marker-end="url(#arr)"/>
+<g><rect class="primary" x="35" y="380" width="730" height="171" rx="12"/>
+<text x="50" y="409" class="head" text-anchor="start">单一 SQLite 事务边界</text>
+<text x="50" y="435" class="body" text-anchor="start">源记录 / 组权威值 / 已绑定副本</text>
+<text x="50" y="458" class="body" text-anchor="start">索引、版本与必要的投影同步提交</text>
+<text x="50" y="481" class="body" text-anchor="start">条件冲突或缺失字段：整个写入失败</text>
+<text x="50" y="504" class="body" text-anchor="start">读者只见提交前或提交后的状态</text>
+</g>
+<polyline points="400,551 400,567 210,567 210,585" class="edge" marker-end="url(#arr)"/>
+<polyline points="400,567 590,567 590,585" class="edge" marker-end="url(#arr)"/>
+<g><rect class="amber" x="35" y="585" width="350" height="132" rx="12"/>
+<text x="50" y="614" class="head" text-anchor="start">TMP 业务记录</text>
+<text x="50" y="640" class="body" text-anchor="start">按 UTC 日分片</text>
+<text x="50" y="663" class="body" text-anchor="start">有效读写续期；迁移分片</text>
+<text x="50" y="686" class="body" text-anchor="start">自动索引继承；默认 3 天</text>
+</g>
+<g><rect class="green" x="415" y="585" width="350" height="132" rx="12"/>
+<text x="430" y="614" class="head" text-anchor="start">正式业务记录</text>
+<text x="430" y="640" class="body" text-anchor="start">Insert / Update 声明 permanent</text>
+<text x="430" y="663" class="body" text-anchor="start">正式记录不自动过期</text>
+<text x="430" y="686" class="body" text-anchor="start">已有正式记录不会隐式降级</text>
+</g>
+<g><rect class="card" x="35" y="743" width="730" height="51" rx="12"/>
+<text x="50" y="772" class="head" text-anchor="start">关联元数据不随查询续期；五个连续空周期后可销毁组。</text>
+</g>
+<text x="30" y="810" class="legend" text-anchor="start">连线 = 逻辑数据 / 事务方向；两个存储种类是不同生命周期。</text>
+</svg>

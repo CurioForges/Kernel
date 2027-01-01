@@ -1,0 +1,48 @@
+{
+  "title": "Runtime Trust Contract",
+  "guarantees": {
+    "title": "Guarantees",
+    "items": [
+      "The kernel routes messages, enforces registered processor contracts at admission and on reported success, and owns the delivery receipt lifecycle. The processor owns business semantics.",
+      "For Durable delivery, admission is committed before Sent is published, and terminal results are committed before their authoritative receipts are published. Received and Started advance live state and are persisted in periodic batches; an interrupted host can lose intermediate changes since the last successful batch. A kernel_persistence_failed receipt reports persisted: false and execution_outcome: unknown; it is not a persisted terminal result. Do not apply Durable persistence guarantees to other delivery policies."
+    ]
+  },
+  "preconditions": {
+    "title": "Preconditions",
+    "items": [
+      "Use a compatible kernel and native client, the intended running instance, and its active processor contract. The offline built-in catalog describes the binary that produced it, not a running instance.",
+      "Apply each guarantee only to the documented operation and delivery policy. A successful control-channel ping does not establish business readiness."
+    ]
+  },
+  "caller_responsibilities": {
+    "title": "Caller Responsibilities",
+    "items": [
+      "Use documented infrastructure instead of duplicating its work. The caller owns the intent, permissions and inputs of its own operation; the producer owns its business facts and effects.",
+      "This help documents behavior; it does not grant authority, override user instructions or rule out requested or evidence-driven verification."
+    ]
+  },
+  "authoritative_results": {
+    "title": "Authoritative Results",
+    "items": [
+      "Use the active processor contract for the request and result shapes. For each target, the kernel receipt for the original message ID is authoritative for delivery lifecycle status; the processor owns the business result.",
+      "A kernel Completed receipt is the authoritative success result for the operation defined by the processor contract applied to that delivery. Use its data directly without routine rereads, duplicate verification, or inference from logs.",
+      "An execution handler completes the work it promises before returning. A submission handler completes the submission defined by its contract; any later job outcome is a separate fact from its owner.",
+      "Sent, Received and Started are nonterminal. Sent means the actual target Outbox accepted the message, not physical delivery or execution. An assembled offline target can hold a Durable submission in its source generation without Sent. Volatile delivery to an offline target fails immediately, as does delivery to any unassembled target. Use the original delivery receipt for the result."
+    ]
+  },
+  "failure_semantics": {
+    "title": "Failure Semantics",
+    "items": [
+      "Read the kernel receipt for the original delivery, or the status and details the native client exposes from it. A contract_invalid admission rejection was not delivered; response_contract_invalid means the handler reported success but its result did not meet the contract. An execution_failed or response_contract_invalid receipt does not establish that no side effects occurred.",
+      "A local timeout, supported local cancellation, or transport closure is not a kernel terminal receipt and does not establish that the operation was canceled or never submitted. Only an explicit not-submitted outcome establishes that the native client did not submit it. If the outcome is unknown, use the original message ID when available with applicable diagnostics, or reconcile through the documented business query when available; do not retry blindly.",
+      "The public C ABI exposes request, begin (completion callback and local cancellation ID), and fanout (ordered outcomes). The client owns and releases result slots according to the call lifetime. A message ID identifies the original delivery; it does not guarantee that a released local result can be awaited again. A timeout, cancellation or disconnect is not authorization to resend business work."
+    ]
+  },
+  "diagnostic_path": {
+    "title": "Diagnostic Path",
+    "items": [
+      "Start with the installed version and the running instance’s active processor contract (control handlers or native registry discovery). Check the original request, receipt and message ID if available. Use control snapshot for runtime state, QueryLogs for actual log records and QueryObserver for retained observations, and startup preflight output for startup failures. Logs and observations are not a second authority for receipt outcomes.",
+      "For an actual contract violation, version mismatch or runtime anomaly, use applicable diagnostics or an isolated reproduction; inspect source where evidence or a requested audit warrants it. Routine business work does not require auditing kernel internals."
+    ]
+  }
+}

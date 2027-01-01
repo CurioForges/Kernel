@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 950" width="800" height="950" role="img" aria-labelledby="title desc">
+<title id="title">Messages and processors</title>
+<desc id="desc">Registration publishes contracts; router admits durable/volatile deliveries and ledger owns receipt stages.</desc>
+<style>
+svg{font-family:Arial,"Microsoft YaHei","Noto Sans CJK SC",sans-serif}
+.bg{fill:#f8fafc;stroke:#94a3b8}.card{fill:#fff;stroke:#a5b4c3}.primary{fill:#e0f2fe;stroke:#0369a1}.green{fill:#dcfce7;stroke:#15803d}.amber{fill:#fff7ed;stroke:#b45309}.quiet{fill:#f1f5f9;stroke:#64748b;stroke-dasharray:5 4}
+.title{font-size:29px;font-weight:700;fill:#0f172a}.subtitle{font-size:17px;fill:#475569}.head{font-size:21px;font-weight:700;fill:#0f172a}.body{font-size:17px;fill:#334155}.small{font-size:15px;fill:#475569}.edge{fill:none;stroke:#475569;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}.dash{stroke-dasharray:6 5}.legend{font-size:15px;fill:#334155}
+@media(prefers-color-scheme:dark){.bg{fill:#111827;stroke:#64748b}.card{fill:#1e293b;stroke:#64748b}.primary{fill:#0c4a6e;stroke:#7dd3fc}.green{fill:#14532d;stroke:#86efac}.amber{fill:#431407;stroke:#fdba74}.quiet{fill:#1e293b;stroke:#94a3b8}.title,.head{fill:#f8fafc}.subtitle,.body,.small,.legend{fill:#e2e8f0}.edge{stroke:#cbd5e1}}
+</style><defs><marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5 0 10z" fill="#64748b"/></marker></defs>
+<rect class="bg" x="1" y="1" width="798" height="948" rx="16"/>
+<text x="30" y="44" class="title" text-anchor="start">Messages and processors</text>
+<text x="30" y="72" class="subtitle" text-anchor="start">Registration, admission, lifecycle and independent processor modes</text>
+<g><rect class="primary" x="35" y="100" width="730" height="100" rx="12"/>
+<text x="50" y="129" class="head" text-anchor="start">1   Register and publish</text>
+<text x="50" y="155" class="body" text-anchor="start">atelier_handler → atelier_run → RegisterHandlers</text>
+<text x="50" y="178" class="body" text-anchor="start">Ready publishes the authenticated generation and route</text>
+</g>
+<polyline points="400,200 400,225" class="edge" marker-end="url(#arr)"/>
+<g><rect class="primary" x="35" y="225" width="730" height="100" rx="12"/>
+<text x="50" y="254" class="head" text-anchor="start">2   Send and admit</text>
+<text x="50" y="280" class="body" text-anchor="start">atelier_request / atelier_begin → send; assign logical_id / message_id</text>
+<text x="50" y="303" class="body" text-anchor="start">Router validates route and declared JSON structure</text>
+</g>
+<polyline points="400,325 400,337 210,337 210,350" class="edge" marker-end="url(#arr)"/>
+<polyline points="400,337 590,337 590,350" class="edge" marker-end="url(#arr)"/>
+<g><rect class="amber" x="35" y="350" width="350" height="127" rx="12"/>
+<text x="50" y="379" class="head" text-anchor="start">Durable + target offline</text>
+<text x="50" y="405" class="body" text-anchor="start">Assembled target only: await</text>
+<text x="50" y="428" class="body" text-anchor="start">Source-generation waiting location</text>
+<text x="50" y="451" class="body" text-anchor="start">Target Ready triggers dispatch</text>
+</g>
+<g><rect class="green" x="415" y="350" width="350" height="127" rx="12"/>
+<text x="430" y="379" class="head" text-anchor="start">Online target</text>
+<text x="430" y="405" class="body" text-anchor="start">Durable or volatile: dispatch</text>
+<text x="430" y="428" class="body" text-anchor="start">Unassembled / missing route fails</text>
+<text x="430" y="451" class="body" text-anchor="start">Volatile offline → TargetInvalid</text>
+</g>
+<polyline points="385,409 415,409" class="edge" marker-end="url(#arr)"/>
+<polyline points="590,477 590,507" class="edge" marker-end="url(#arr)"/>
+<g><rect class="primary" x="35" y="507" width="730" height="104" rx="12"/>
+<text x="50" y="536" class="head" text-anchor="start">3   Target Outbox → deliver → handler</text>
+<text x="50" y="562" class="body" text-anchor="start">Sent → Received → Started → Completed (or terminal failure)</text>
+<text x="50" y="585" class="body" text-anchor="start">Ledger owns receipts; volatile has no persistent message history</text>
+</g>
+<polyline points="400,611 400,625 210,625 210,640" class="edge" marker-end="url(#arr)"/>
+<polyline points="400,625 590,625 590,640" class="edge" marker-end="url(#arr)"/>
+<g><rect class="card" x="35" y="640" width="350" height="123" rx="12"/>
+<text x="50" y="669" class="head" text-anchor="start">Interaction mode</text>
+<text x="50" y="695" class="body" text-anchor="start">ordinary: independent invocation</text>
+<text x="50" y="718" class="body" text-anchor="start">session: open / call / close</text>
+<text x="50" y="741" class="body" text-anchor="start">Generation-bound session identity</text>
+</g>
+<g><rect class="card" x="415" y="640" width="350" height="123" rx="12"/>
+<text x="430" y="669" class="head" text-anchor="start">Result mode</text>
+<text x="430" y="695" class="body" text-anchor="start">single: terminal data</text>
+<text x="430" y="718" class="body" text-anchor="start">stream: ordered, credited chunks</text>
+<text x="430" y="741" class="body" text-anchor="start">Terminal receipt remains required</text>
+</g>
+<g><rect class="green" x="35" y="793" width="730" height="114" rx="12"/>
+<text x="50" y="822" class="head" text-anchor="start">4   Consume the authoritative result</text>
+<text x="50" y="848" class="body" text-anchor="start">An interaction mode and a result mode form four combinations.</text>
+<text x="50" y="871" class="body" text-anchor="start">Local wait timeout is not remote failure or rollback.</text>
+<text x="50" y="894" class="body" text-anchor="start">No automatic retry; use producer result under its contract.</text>
+</g>
+<polyline points="210,763 210,777 400,777 400,793" class="edge" marker-end="url(#arr)"/>
+<polyline points="590,763 590,777 400,777 400,793" class="edge" marker-end="url(#arr)"/>
+<text x="30" y="925" class="legend" text-anchor="start">Arrows: execution path. Amber: passive wait, not an additional public receipt.</text>
+</svg>
