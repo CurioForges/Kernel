@@ -14,7 +14,7 @@ Build with Rust and a C toolchain for bundled SQLite. Keep the executable and ma
 cargo build --locked --release
 ```
 
-Linux initialization requires access to `/dev/fuse` and mount permissions. For an unprivileged mount, install the system's fusermount3 helper. Initialization and managed domains require native C4. Select Windows x86_64 (WinFsp) or Linux x86_64 (FUSE); Linux ARM64 is optional supplementary validation only. macOS (all architectures) and Windows ARM64 are out of scope; do not follow current installation steps on them. See [platform support](../release/README.md#platform-support). Use the candidate and matching client, not the older v0.0.10 SDK.
+Linux initialization requires access to `/dev/fuse` and mount permissions. For an unprivileged mount, install the system's fusermount3 helper. Initialization and managed domains require native C4. Select Windows x86_64 (WinFsp) or Linux x86_64 (FUSE); Linux ARM64 is optional supplementary validation only. macOS (all architectures) and Windows ARM64 are out of scope; do not follow current installation steps on them. See [platform support](../release/README.md#platform-support). Use the 0.1.0 executable and matching native client, not the older v0.0.10 SDK.
 
 With the kernel on PATH, initialize and check the demo, then leave the host running:
 

@@ -2,7 +2,7 @@
 
 Published entries below refer to repository tags, not to the historical architecture documents' own version numbers. Gitea remains the tag authority.
 
-## [Unreleased: 0.1.0 candidate](https://github.com/CurioForges/Kernel/compare/v0.0.10...master)
+## [0.1.0](https://github.com/CurioForges/Kernel/releases/tag/v0.1.0)
 
 - In-process kernel domain, native AK02 IPC, strict handler contracts and independent interaction/result modes.
 - One Rust client, C ABI 2.0 and generated bindings replace independent language SDKs. Built-in HTTP ingress is removed; the local CLI remains.

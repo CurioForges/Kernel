@@ -24,7 +24,7 @@ Open the project in Codex and select `$atelier-kernel`. For a running instance s
 
 ## Install the runtime
 
-Select Windows x86_64 or Linux x86_64 from the [distribution](GITHUB_DISTRIBUTION.md); verify its checksum and unpack the complete archive. Linux ARM64 is optional; macOS and Windows ARM64 are outside support. Windows checks WinFsp during initialization, asking for administrator authorization if installation is required. Linux requires FUSE and sufficient mount permissions. Use a matching executable, shared library and generated bindings. Current development uses ABI 2.0; the already published v0.0.10 preview predates it. For an unreleased checkout follow [the development build instructions](QUICKSTART.md) and generate bindings with `python client/bindings/generate.py <output>`. Do not mix preview binaries and current bindings.
+Select Windows x86_64 or Linux x86_64 from the [distribution](GITHUB_DISTRIBUTION.md); verify its checksum and unpack the complete archive. Linux ARM64 is optional; macOS and Windows ARM64 are outside support. Windows checks WinFsp during initialization, asking for administrator authorization if installation is required. Linux requires FUSE and sufficient mount permissions. Use a matching executable, shared library and generated bindings. 0.1.0 uses ABI 2.0; the v0.0.10 preview predates it. For a source checkout follow [the development build instructions](QUICKSTART.md) and generate bindings with `python client/bindings/generate.py <output>`. Do not mix preview binaries and current bindings.
 
 Use the executable from the selected package on PATH. Verify `--version` and `--help`. In a clean directory:
 
