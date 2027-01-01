@@ -85,6 +85,10 @@ Exactly nine facility exports (distinct from the 38 total ABI exports, including
 | `atelier_events` | kernel.events | SubscribeDomainEvents | domain_event |
 | `atelier_supervisor` | kernel.supervisor | StopDomain with `params.domain` | — |
 
+`atelier_logger` also serves `QueryLogs`, which can return terminal progress
+alongside ordinary logs in `ok.logs`. The record's existing progress fields
+carry the terminal state and value. See [progress state](../capabilities/progress.md).
+
 For `StorageInsert` and `StorageUpdate`, `params.permanent: true` registers
 the record permanently in the same transaction as the write. The existing
 `atelier_storage` function forwards this parameter with the write request.

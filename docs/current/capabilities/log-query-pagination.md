@@ -68,3 +68,9 @@ The independent journal serializes parent selection and publication. Only a succ
 For example, in A → B → C → D, if only A and D log, D records A as parent and C as direct sender. If B logs later, the next D output records B. Earlier D outputs keep their original parent and group IDs. Consecutive outputs from the same period under the same parent group share a group ID. Consumers reconstruct display cards from actual log records using group_id and parent_group_id (retain the true source_message_id). Do not recursively query message or period ancestors; no standalone causal-tree query is exported. A log group is not a message receipt or a period-completion proof.
 
 Historical records remain available through history filters, including `status` and `execution_generation`. History filtered by causal context also reports `coverage`, `records_missed` and `period_ends_unknown` evidence for legacy period records.
+
+### Terminal progress
+
+The same `logs` array includes retained progress with `ephemeral: true`, `done: true`, and `causal.event: "progress_terminal"`. The record preserves the submitted key and fraction, the normalized terminal state and the verified producing period. Its `id` follows the same cursor ordering and retention as ordinary logs. Ordinary log records retain their existing fields.
+
+Each verified producing period and key has one retained terminal. A terminal can refer to the period's existing `group_id` and parent fields. For a period with only progress, the record provides the period identity and omits the group identity. Progress never establishes a parent group for later logs. See [progress state](progress.md) for the record fields and activity semantics.

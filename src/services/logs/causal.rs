@@ -2,6 +2,7 @@
 use parking_lot::Mutex;
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -9,16 +10,29 @@ use std::sync::{
 
 /// Group adjacent outputs of one period while the selected parent group is unchanged.
 /// Sequence numbers are local to the kernel instance.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Group {
     first: u64,
     parent: Option<u64>,
+    parent_period: Option<Arc<str>>,
+}
+
+impl Group {
+    fn write_context(&self, meta: &mut Value) {
+        let kernel = meta["kernel_instance"].as_str().unwrap();
+        let group = format!("{kernel}:{}", self.first);
+        let parent = self.parent.map(|n| format!("{kernel}:{n}"));
+        meta["group_id"] = json!(group);
+        meta["parent_group_id"] = json!(parent);
+        meta["parent_period_id"] = json!(self.parent_period.as_deref());
+    }
 }
 
 pub(crate) struct Period {
     pub(crate) id: String,
     parent: Option<Arc<Period>>,
     accepted: Mutex<Option<Group>>,
+    pub(super) terminal_keys: Mutex<HashSet<String>>,
 }
 
 impl Period {
@@ -31,18 +45,18 @@ impl Period {
             id,
             parent,
             accepted: Mutex::new(None),
+            terminal_keys: Mutex::new(HashSet::new()),
         })
     }
 
     // Called under the journal append lock, including the subsequent commit and publish.
     pub(super) fn prepare(&self, meta: &mut Value) -> Group {
-        static SEQUENCE: AtomicU64 = AtomicU64::new(1);
-        let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let sequence = Self::assign_event(meta);
         let mut ancestor = self.parent.as_deref();
         let mut parent = None;
         while let Some(period) = ancestor {
-            if let Some(group) = *period.accepted.lock() {
-                parent = Some(group.first);
+            if let Some(first) = period.accepted.lock().as_ref().map(|group| group.first) {
+                parent = Some(first);
                 break;
             }
             ancestor = period.parent.as_deref();
@@ -50,21 +64,34 @@ impl Period {
         let group = self
             .accepted
             .lock()
+            .as_ref()
             .filter(|g| g.parent == parent)
-            .unwrap_or(Group {
+            .cloned()
+            .unwrap_or_else(|| Group {
                 first: sequence,
                 parent,
+                parent_period: ancestor.map(|p| Arc::from(p.id.as_str())),
             });
+        group.write_context(meta);
+        group
+    }
+
+    pub(super) fn prepare_terminal(&self, meta: &mut Value) {
+        Self::assign_event(meta);
+        meta["event"] = json!("progress_terminal");
+        if let Some(group) = self.accepted.lock().as_ref() {
+            group.write_context(meta);
+        }
+    }
+
+    fn assign_event(meta: &mut Value) -> u64 {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+        let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let kernel = meta["kernel_instance"].as_str().unwrap();
         let event_id = format!("{kernel}:{sequence}");
-        let group_id = format!("{kernel}:{}", group.first);
-        let parent_group = parent.map(|n| format!("{kernel}:{n}"));
         meta["sequence"] = json!(sequence);
         meta["event_id"] = json!(event_id);
-        meta["group_id"] = json!(group_id);
-        meta["parent_group_id"] = json!(parent_group);
-        meta["parent_period_id"] = json!(ancestor.map(|p| &p.id));
-        group
+        sequence
     }
 
     pub(super) fn publish(&self, group: Group) {

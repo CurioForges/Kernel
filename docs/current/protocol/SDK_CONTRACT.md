@@ -193,6 +193,8 @@ For CLI usage and JSON migration see [Control Pipe handler discovery](../operati
 
 `kernel.supervisor` StartDomain, RestartDomain, and UpdateDomain may return an `operation_id` in successful receipt data. A failed call can carry `data.diagnostics` alongside its existing error and reason. The client returns that payload in `error.data`. StopDomain retains its existing `completed` envelope and can include diagnostics when process cleanup remains incomplete. Use `kernel.logger.QueryLogs` with `operation_id` to retrieve associated lifecycle records and subprocess output through existing Logger access. See [process diagnostics](../capabilities/process-diagnostics.md).
 
+`kernel.logger.QueryLogs` returns retained terminal progress in the existing log page, with its progress key, state, value and verified producing-period identity. Use `QueryProgress` for the current active snapshot. See [progress state](../capabilities/progress.md).
+
 The host owns the `kernel` domain lifecycle. Domain management requests targeting `kernel` are rejected. Ordinary calls to its published handlers use the caller's normal causal context.
 
 ## Business message delivery

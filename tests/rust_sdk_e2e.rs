@@ -10,6 +10,8 @@ mod receipt_fixture;
 mod preflight_fixture;
 #[path = "cases/sdk/domain_events.rs"]
 mod domain_events;
+#[path = "cases/sdk/progress.rs"]
+mod progress;
 
 use atelier_kernel::{AtelierKernel, ContractStatus, DomainPipeClient, DomainProcessSpec, KernelToDomainFrame as F};
 use serde_json::{json,Value};

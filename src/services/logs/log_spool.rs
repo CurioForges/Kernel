@@ -1,5 +1,5 @@
 //! Durable append buffer independent from the application's SQLite writer lock.
-use crate::{core::protocol::LogRecord, services::storage::StorageError};
+use crate::{core::protocol::{LogRecord, ProgressState}, services::storage::StorageError};
 use crate::services::database::{DatabaseOwner, acquire_writer};
 use crate::services::daily::{Day, Files};
 use parking_lot::Mutex;
@@ -16,6 +16,42 @@ use std::{
 pub(super) const BATCH_BYTES: usize = 2 * 1024 * 1024;
 
 pub(crate) const CURSOR_COLUMNS: &[&str] = &["source_id", "last_seq"];
+
+// Stored in the existing causal JSON so retained day files need no schema migration.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct TerminalProgress {
+    key: String,
+    frac: Option<f64>,
+    state: ProgressState,
+}
+
+pub(super) fn restore_terminal(record: &mut LogRecord) -> serde_json::Result<()> {
+    if let Some(progress) = record.causal.as_mut().and_then(serde_json::Value::as_object_mut)
+        .and_then(|context| context.remove("terminal_progress"))
+    {
+        let progress: TerminalProgress = serde_json::from_value(progress)?;
+        record.ephemeral = true;
+        record.key = Some(progress.key);
+        record.frac = progress.frac;
+        record.done = true;
+        record.state = Some(progress.state);
+    }
+    Ok(())
+}
+
+fn history_context(record: &LogRecord) -> serde_json::Result<Option<String>> {
+    if record.ephemeral {
+        let mut context = record.causal.clone().unwrap();
+        context["terminal_progress"] = serde_json::to_value(TerminalProgress {
+            key: record.key.clone().unwrap(),
+            frac: record.frac,
+            state: record.state.unwrap(),
+        })?;
+        return serde_json::to_string(&context).map(Some);
+    }
+    record.causal.as_ref().map(serde_json::to_string).transpose()
+}
+
 fn spool_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(".log-spool.sqlite");
@@ -124,15 +160,32 @@ impl LogSpool {
     }
     pub fn append(
         &self, record: &mut LogRecord, period: Option<&super::causal::Period>,
-    ) -> Result<(), StorageError> {
+    ) -> Result<bool, StorageError> {
         let db = self.db.lock();
-        let pending = period.map(|p| (p, p.prepare(record.causal.as_mut().unwrap())));
+        let mut terminal = period.filter(|_| record.ephemeral).map(|p| {
+            (record.key.as_ref().unwrap(), p.terminal_keys.lock())
+        });
+        if terminal.as_ref().is_some_and(|(key, keys)| keys.contains(*key)) {
+            return Ok(false);
+        }
+        let pending = period.and_then(|p| {
+            let context = record.causal.as_mut().unwrap();
+            if record.ephemeral {
+                p.prepare_terminal(context);
+                None
+            } else {
+                Some((p, p.prepare(context)))
+            }
+        });
         db.execute("INSERT INTO pending_logs(record) VALUES(?1)", [serde_json::to_string(record)?])?;
         if let Some((period, group)) = pending {
             period.publish(group);
         }
+        if let Some((key, keys)) = terminal.as_mut() {
+            keys.insert((*key).clone());
+        }
         self.accepted.store(db.last_insert_rowid() as u64, Ordering::Release);
-        Ok(())
+        Ok(true)
     }
 
     pub fn diagnostic(&self, error: impl ToString) {
@@ -244,7 +297,7 @@ impl LogSpool {
                         r.phase,
                         r.source_domain,
                         r.lifecycle.as_ref().map(serde_json::to_string).transpose()?,
-                        r.causal.as_ref().map(serde_json::to_string).transpose()?
+                        history_context(r)?
                     ])?;
                     id = id.map(|id| id + 1);
                 }

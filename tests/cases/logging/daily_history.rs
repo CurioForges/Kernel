@@ -11,7 +11,6 @@ fn issue113_log_history_orders_by_global_id_and_reclaims_only_expired_days() {
     let logs = [
         (last_yesterday - 1.0, "older"),
         (midnight as f64 / 1000.0, "today"),
-        (last_yesterday, "late"),
     ];
     for (ts, text) in logs {
         store
@@ -22,6 +21,22 @@ fn issue113_log_history_orders_by_global_id_and_reclaims_only_expired_days() {
             })
             .unwrap();
     }
+    let period = Period::new("historical-period".into(), None);
+    let mut terminal = LogRecord {
+        causal: Some(serde_json::json!({
+            "kernel_instance":"test-kernel","period_id":period.id,"producer_domain":"worker",
+            "producer_generation":1
+        })),
+        ts: last_yesterday,
+        message: "late".into(),
+        ephemeral: true,
+        done: true,
+        state: Some(ProgressState::Failed),
+        key: Some("job".into()),
+        frac: Some(0.25),
+        ..Default::default()
+    };
+    store.emit_scoped(&mut terminal, Some(&period)).unwrap();
     store.flush(Duration::from_secs(5)).unwrap();
     let first = store
         .query_page(&LogQuery {
@@ -30,10 +45,15 @@ fn issue113_log_history_orders_by_global_id_and_reclaims_only_expired_days() {
         })
         .unwrap();
     assert_eq!(first.logs[0].message, "late");
+    assert_eq!(first.logs[0].state, Some(ProgressState::Failed));
     assert_eq!(first.next_before_id, first.logs[0].id);
     drop(store);
 
     let store = LogStore::open_checked(Some(&path), None, true).unwrap();
+    assert_eq!(
+        store.query_page(&LogQuery::default()).unwrap().logs[0].frac,
+        Some(0.25)
+    );
     let next = store
         .query_page(&LogQuery {
             limit: 10,

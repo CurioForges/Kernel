@@ -281,20 +281,23 @@ impl LogStore {
     }
 
     /// Accept a persistent record only after committing it to the independent disk journal.
-    /// Ephemeral and console-only records preserve their original no-persistence contract.
+    /// Direct store calls have no producing period and accept only ordinary history records.
     pub fn emit(&self, mut record: LogRecord) -> Result<(), StorageError> {
+        if record.console_only || record.ephemeral {
+            return Ok(());
+        }
         self.emit_scoped(&mut record, None)
     }
 
     fn emit_scoped(&self, record: &mut LogRecord, period: Option<&Period>) -> Result<(), StorageError> {
-        if record.console_only || record.ephemeral {
-            return Ok(());
+        match self.spool.append(record, period) {
+            Ok(true) => { let _ = self.tx.try_send(()); }
+            Ok(false) => {}
+            Err(error) => {
+                self.spool.append_failed(&error);
+                return Err(error);
+            }
         }
-        if let Err(error) = self.spool.append(record, period) {
-            self.spool.append_failed(&error);
-            return Err(error);
-        }
-        let _ = self.tx.try_send(());
         Ok(())
     }
 
@@ -472,7 +475,7 @@ impl LogStore {
             && source_generation.is_none() && producer_generation.is_none()
             && execution_generation.is_none()
         {
-            sql.push_str(" AND (causal IS NULL OR json_extract(causal,'$.event')='log')");
+            sql.push_str(" AND (causal IS NULL OR json_extract(causal,'$.event') IN ('log','progress_terminal'))");
         }
 
         if let Some(lvl) = level {
@@ -584,7 +587,7 @@ impl LogStore {
                     rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(error))
                 })
             }).transpose()?;
-            Ok(LogRecord {
+            let mut record = LogRecord {
                 causal,
                 lifecycle,
                 source_domain: row.get(7)?,
@@ -603,7 +606,11 @@ impl LogStore {
                 done: false,
                 state: None,
                 source_instance: None,
-            })
+            };
+            super::log_spool::restore_terminal(&mut record).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(error))
+            })?;
+            Ok(record)
         })?;
 
         let mut records = Vec::new();
@@ -808,7 +815,7 @@ impl KernelLogHub {
             return;
         }
 
-        // 2. Ephemeral Progress: in-memory tracking & SSE fanout (NEVER enters SQLite hub_logs)
+        // 2. Track live progress. Only a keyed terminal with a verified period enters history.
         if record.ephemeral {
             let state = record.state.unwrap_or(if record.done {
                 ProgressState::Completed
@@ -832,17 +839,16 @@ impl KernelLogHub {
                     progress_map.insert(key.clone(), record.clone());
                 }
             }
+            if let Some(period) = period.filter(|_| record.done && record.key.is_some()) {
+                self.persist(&mut record.clone(), Some(period));
+            }
             self.broadcast(record);
             return;
         }
 
         // 3. Accept into the durable journal before announcing a persistent live record.
-        if let Err(error) = self.recover_store().and_then(|store| store.emit_scoped(&mut record, period)) {
-            self.report_missed(1, error.to_string());
+        if !self.persist(&mut record, period) {
             return;
-        }
-        if self.failure.lock().take().is_some() {
-            eprintln!("kernel log persistence recovered; records missed: {}", self.missed());
         }
         {
             let mut recent = self.recent_logs.lock();
@@ -855,6 +861,17 @@ impl KernelLogHub {
         }
 
         self.broadcast(record);
+    }
+
+    fn persist(&self, record: &mut LogRecord, period: Option<&Period>) -> bool {
+        if let Err(error) = self.recover_store().and_then(|store| store.emit_scoped(record, period)) {
+            self.report_missed(1, error.to_string());
+            return false;
+        }
+        if self.failure.lock().take().is_some() {
+            eprintln!("kernel log persistence recovered; records missed: {}", self.missed());
+        }
+        true
     }
 
     fn broadcast(&self, record: LogRecord) {

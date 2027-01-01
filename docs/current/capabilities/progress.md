@@ -1,6 +1,6 @@
 # 进度状态
 
-进度是**瞬态日志的一种形态**，不是独立 API：用 `atelier_log` 的多状态字段表达。
+通过 `atelier_log` 上报进度，使用同一个 Logger 订阅实时更新、查询活动快照和读取终态历史。
 
 调用 `atelier_log(scope, level, message, fields)`，把进度字段放在 `fields`。下列对象展示调用时的三个实参值。以下依次是进度更新、完成和失败示例，后两种终态按实际结果选其一。
 
@@ -18,14 +18,14 @@
 - 非法 `state` 被拒绝，不会静默接受。
 - 活动身份是 `(内核绑定的 source_domain, key)`，因此不同域的同名 `key` 互不干扰。
 - 每次上报还会由内核记录**所属进程实例**（不序列化给域或前端）。域实例退出、崩溃、滚动更新或重启时，内核按该实例回收它的活动进度；in-process 域停止时按域回收。清理只移除旧实例，不会误删新实例刚写入的同域进度。
-- 普通日志不携带 `state`；不影响数据库 schema。
+## 读取进度
 
-## 边界（不要误解）
-
-- 进度事件是**瞬态且允许丢失**的，不落 `hub_logs`。
-- `atelier_logger` 的 `QueryProgress` 只返回**当前活动**条目，不是历史结果；某个 `key` 消失了表示"不再活动"，**不代表成功**。
-- 不提供订阅队列或重试管理 API。域进程实例退出时的 active progress 由内核自动回收；这不改变“进度事件可能丢失”和“查不到不代表成功”的语义。
+- `SubscribeLogs` 的实时副本允许丢失。运行中的进度更新只进入实时流和活动快照。
+- `QueryProgress` 返回当前活动条目。进程退出和终态更新都可能使条目消失，消失本身没有结果含义。
+- `QueryLogs` 在普通日志页面中返回真实终态，使用现有日志缓冲、游标和 72 小时保留期。Logger 为每个已验证产生周期及 `key` 保存首个成功接纳的终态。重复上报仍遵循原实时行为。无已验证周期或无 `key` 的进度沿用实时行为。
+- 历史终态携带 `ephemeral: true`、`done: true`、原 `key`、`frac` 和实际 `state`，以及 `causal.event: "progress_terminal"`。普通日志的 `ephemeral` 为 `false`，且省略 `state`。
+- `causal` 中的 `kernel_instance`、`producer_domain`、`producer_generation` 和 `period_id` 是原生周期身份。已有日志分组时，终态带回该分组及其父级身份。只上报进度的周期可留下真实终态，其记录省略 `group_id`。周期结束、域退出和内核重启本身都不会生成进度终态。
 
 ## 对应测试
 
-`tests/cases/lifecycle/integration.rs::test_unified_multi_state_logging_and_hub_logs_persistence` 覆盖：终态清理、显式状态优先、旧 `done` 兼容、`frac` 保留、来源隔离、非法值拒绝，以及两语言线上格式一致。
+`tests/cases/sdk/progress.rs` 通过原生 ABI 上报日志和进度，验证活动查询、终态归属、重复上报、读端重连和内核正常关闭重开后的历史恢复。

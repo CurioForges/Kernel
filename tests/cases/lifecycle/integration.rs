@@ -876,7 +876,7 @@ fn test_stale_instance_fault_does_not_revoke_new_domain_instance() {
 
 /// 6. Tests unified multi-state logging:
 ///    - Structured lifecycle logs with `phase` ("start" / "finish") persisted to `hub_logs`.
-///    - Ephemeral progress logs (`ephemeral: true`) tracked in-memory & fanned out via SSE, NEVER polluting `hub_logs`.
+///    - Unscoped progress is tracked in memory and fanned out live.
 ///    - `console_only: true` logs suppressed from both DB and subscribers.
 ///    - Raw pipe JSON frame ingestion for `frame_type: "log"`.
 #[test]
@@ -1003,11 +1003,11 @@ fn test_unified_multi_state_logging_and_hub_logs_persistence() {
         std::thread::sleep(Duration::from_millis(10));
     };
 
-    // Verify hub_logs contains only true historical logs, NOT ephemeral progress and NOT console_only!
+    // Unscoped progress and console-only records stay out of history.
     assert!(
         !stored_logs
             .iter()
-            .any(|l| l.message.contains("Downloading"))
+            .any(|l| l.ephemeral || l.message == "Download complete")
     );
     assert!(!stored_logs.iter().any(|l| l.message == "tick-heartbeat"));
 
