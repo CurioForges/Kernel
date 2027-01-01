@@ -7,7 +7,7 @@
 <p align="center">一个用 Rust 编写的单机微内核，用来运行由独立业务进程组成的应用。</p>
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="docs/versions/v0.1.0/source/operations/QUICKSTART.md">快速开始</a> · <a href="docs/current/operations/agent-skill.md#中文">Agent Skill 安装与示例</a> · <a href="docs/INDEX.md">文档索引</a> · <a href="https://github.com/CurioForges/Kernel/releases">发行版</a>
+  <a href="README.md">English</a> · <a href="docs/versions/v0.1.1/source/operations/QUICKSTART.md">快速开始</a> · <a href="docs/current/operations/agent-skill.md#中文">Agent Skill 安装与示例</a> · <a href="docs/INDEX.md">文档索引</a> · <a href="https://github.com/CurioForges/Kernel/releases">发行版</a>
 </p>
 
 ## 为什么用 Atelier Kernel？
@@ -22,7 +22,7 @@
 
 ## 快速开始
 
-**[v0.1.0](https://github.com/CurioForges/Kernel/releases/tag/v0.1.0) 已正式发布，是首个稳定版本。对外契约永久冻结。** 下载对应运行包与校验文件，按 [0.1.0 冻结快速开始](docs/versions/v0.1.0/source/operations/QUICKSTART.md) 操作。[正式平台范围](docs/current/release/README.md#platform-support)为 Windows x86_64 与 Linux x86_64，分别依赖 WinFsp 与 FUSE；Linux ARM64 仅可选补测，macOS 全架构与 Windows ARM64 不属于适配、测试或发布目标。[当前开发文档](docs/current/operations/QUICKSTART.md)随主干更新，[版本说明与勘误](docs/current/release/README.md)注明发版后的 CLI 和初始化示例差异。[v0.0.10 历史预览版](docs/versions/v0.0.10/README.md)使用旧 SDK，不能与 ABI 2.0 混用。
+**[v0.1.1](https://github.com/CurioForges/Kernel/releases/tag/v0.1.1) 是稳定维护版本。自 v0.1.0 起，对外契约永久冻结。** 在发布页确认可用后下载对应运行包与校验文件，按 [0.1.1 冻结快速开始](docs/versions/v0.1.1/source/operations/QUICKSTART.md) 操作。[正式平台范围](docs/current/release/README.md#platform-support)为 Windows x86_64 与 Linux x86_64，分别依赖 WinFsp 与 FUSE；Linux ARM64 仅可选补测，macOS 全架构与 Windows ARM64 不属于适配、测试或发布目标。[当前开发文档](docs/current/operations/QUICKSTART.md)随主干更新，[版本说明与勘误](docs/current/release/README.md)注明发版后的 CLI 和初始化示例差异。[v0.0.10 历史预览版](docs/versions/v0.0.10/README.md)使用旧 SDK，不能与 ABI 2.0 混用。
 
 维护者请按[正式发版流程](docs/current/operations/GITHUB_DISTRIBUTION.md#release-entry-points)，从 Gitea 手动发版入口启动，正式标签同步到 GitHub 后触发对应分发。普通 PR 合并不启动发版。
 

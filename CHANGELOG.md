@@ -2,6 +2,12 @@
 
 Published entries below refer to repository tags, not to the historical architecture documents' own version numbers. Gitea remains the tag authority.
 
+## [0.1.1](https://github.com/CurioForges/Kernel/releases/tag/v0.1.1)
+
+- Preserve ABI 2.0 and the permanently frozen public contract; extend existing QueryLogs with optional grouped paging and retained terminal progress.
+- Group durable fan-out admissions; correct Windows native C4 backing file identity within the accepted WinFsp boundary.
+- Initialize the Python example with generated bindings, support CLI attach parameters with explicit precedence, and improve Agent Skill instructions and release website automation.
+
 ## [0.1.0](https://github.com/CurioForges/Kernel/releases/tag/v0.1.0)
 
 - In-process kernel domain, native AK02 IPC, strict handler contracts and independent interaction/result modes.

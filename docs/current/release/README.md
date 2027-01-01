@@ -2,11 +2,15 @@
 
 [Atelier Kernel v0.1.0](https://github.com/CurioForges/Kernel/releases/tag/v0.1.0) was published on 2027-01-01 as the first stable release. The public contract is permanently frozen. The GitHub release contains Windows x86_64 and Linux x86_64 runtime archives with per-archive SHA-256 files and a combined checksum manifest. The v0.0.10 preview used an older ABI and remains documented separately. Native platform acceptance is backed by #52 and the [real three-domain integration report](../../archive/v0.1.0-integration/README.md).
 
+## v0.1.1 maintenance release
+
+[v0.1.1 release](https://github.com/CurioForges/Kernel/releases/tag/v0.1.1) and [frozen documentation](../../versions/v0.1.1/README.md). The published assets and checksums on each release host are authoritative for availability. The public ABI and existing contracts remain permanently frozen; the optional QueryLogs dimensions preserve existing requests. See [release notes](../../releases/RELEASE_0.1.1.md).
+
 ## Platform support
 
 The final owner-approved scope (#52, #98 and #71, 2026-12-31) is independent of historical release artifacts and the configured legacy workflows.
 
-| Platform | Status for 0.1.0 | Runtime prerequisite |
+| Platform | Stable release scope | Runtime prerequisite |
 | --- | --- | --- |
 | Windows x86_64 | Formal native adaptation and mandatory release validation | WinFsp; see [native C4](../capabilities/native-c4.md) |
 | Linux x86_64 | Formal native adaptation and mandatory release validation | FUSE (ordinary or actual passthrough where available) |
@@ -33,7 +37,7 @@ The published tag and its frozen documentation remain unchanged. These correctio
 | [Native client ABI](../../versions/v0.1.0/source/protocol/CLIENT_ABI.md) | ABI 2.0 is the stable public ABI; the “pre-release revision” wording was left before publication. |
 | [Constitution](../../versions/v0.1.0/source/architecture/CONSTITUTION.md) | Four receipt stages and nine built-in facilities are the current mechanism. The old “three-level ledger” label can be confused with the four receipt stages; “10 types” is stale. The contract body lists the nine facilities and actual stages. Static checking is only one part of enforcement. |
 
-Changes on master after the stable release, **not in the published v0.1.0 binaries**:
+Changes included in v0.1.1, **not in the published v0.1.0 binaries**:
 
 - [#142](https://github.com/CurioForges/Kernel/pull/142): the initialized Python example uses the matching generated binding instead of generating its own ctypes helper. v0.1.0 itself uses the original generated example and ABI 2.0.
 - [#147](https://github.com/CurioForges/Kernel/pull/147): `control attach` accepts explicit process parameters as an alternative to a file, with explicit parameters taking priority. The v0.1.0 CLI requires `--spec FILE` for first attachment. Both versions persist the effective spec in the instance database after successful assembly; neither rereads the original file on restart.
