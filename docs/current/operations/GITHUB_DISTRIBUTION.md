@@ -27,6 +27,10 @@ start a formal release.
   Historical tags retain their original workflow definitions. The tag, kernel
   and native client must agree on the version. GitHub creates neither version
   commits nor tags.
+  After the successful build and matching published Release, **Deploy Kernel website**
+  independently builds and verifies the default-branch website and deploys it to
+  GitHub Pages. Run `gh workflow run kernel-site-publish.yml --ref master --repo CurioForges/Kernel`
+  to update documentation alone without rebuilding or publishing Kernel artifacts.
 - **CI and mirrors:** Ordinary PRs do not start the full distribution build.
   Manual GitHub branch builds produce CI artifacts only. Website previews
   are unchanged. The CNB/GitLab mirror job copies already published Gitea
