@@ -8,6 +8,10 @@
 
 ---
 
+![滚动更新：当前代继续服务，候选登记 Ready 后切换，旧代进入排空与退役；失败候选回收，原路由不变。](../figures/rolling-zh.svg)
+
+图例：实线为正常接任路径，虚线为候选失败且不切换。源码：[Supervisor](../../../src/supervisor/mod.rs)、[装配](../../../src/supervisor/assembly.rs)、[Router](../../../src/router.rs)。
+
 ## 1. 什么时候会有控制通道
 
 只有带 `--control-pipe` 启动才有：

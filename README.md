@@ -18,6 +18,8 @@ The kernel supplies named-endpoint IPC, message routing and delivery receipts, a
 
 Use it when one host runs multiple independently evolving business domains, especially across Python, Node.js, C, Go and Rust. A small single-process tool will usually be simpler without it. It is not a distributed cluster scheduler, a container orchestrator, or an OS security sandbox.
 
+![Atelier Kernel architecture: business processes call generated language bindings and the native Rust client over AK02, reaching the kernel runtime and its infrastructure.](docs/current/figures/overview-en.svg)
+
 ## Quickstart
 
 **[v0.1.0](https://github.com/CurioForges/Kernel/releases/tag/v0.1.0) is the first stable release. The public contract is permanently frozen.** Download the matching runtime and checksum, and follow its [frozen quickstart](docs/versions/v0.1.0/source/operations/QUICKSTART.md). The [supported platform scope](docs/current/release/README.md#platform-support) is Windows x86_64 and Linux x86_64, using WinFsp and FUSE respectively. Linux ARM64 is optional supplementary verification, not a release gate; macOS (all architectures) and Windows ARM64 are outside the target scope. [Current development instructions](docs/current/operations/QUICKSTART.md) track master; [version notes and errata](docs/current/release/README.md) distinguish post-release CLI/sample changes. Historical [v0.0.10 preview](docs/versions/v0.0.10/README.md) uses the older SDK; do not mix it with ABI 2.0.

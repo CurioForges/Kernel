@@ -46,6 +46,10 @@ Page JSON has a 2 MiB budget including space for metadata. Reaching the byte bud
 
 Use `message_id` to read the imported logs of one invocation, including its direct periods. Add `period_instance` to select one explicit period. Message submission (including rejection), receipts, handler entry/exit, period management and restart settlement do not emit logs. A silent invocation has no log row. Use receipts for outcomes and the [observer](observation.md) for message activity.
 
+![Causal logs: A calls B, B calls C, C calls D; only A and D log, so D has A as its visible parent and C as its direct source. Ledger receipts are separate.](../figures/causal-en.svg)
+
+Solid arrows depict calls or log output; the dashed line depicts the visible log parent. Source: [ledger causal context](../../../src/services/ledger/causal.rs), [log causal grouping](../../../src/services/logs/causal.rs), [log journal](../../../src/services/logs/logging.rs), and [native client context](../../../client/src/causal.rs).
+
 ### What a log records
 
 The authenticated endpoint supplies the domain and generation. The kernel verifies the live handler, channel and active period. It preserves ordinary log content, including repeated identical messages. A scoped log carries the following fields inside `causal`.

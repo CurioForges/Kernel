@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 930" width="800" height="930" role="img" aria-labelledby="title desc">
+<title id="title">Atelier Kernel 整体架构</title>
+<desc id="desc">单机微内核 · 进程隔离 · 公开契约</desc>
+<style>
+svg{font-family:Arial,"Microsoft YaHei","Noto Sans CJK SC",sans-serif}
+.bg{fill:#f8fafc;stroke:#94a3b8}.card{fill:#fff;stroke:#a5b4c3}.primary{fill:#e0f2fe;stroke:#0369a1}.green{fill:#dcfce7;stroke:#15803d}.amber{fill:#fff7ed;stroke:#b45309}.quiet{fill:#f1f5f9;stroke:#64748b;stroke-dasharray:5 4}
+.title{font-size:29px;font-weight:700;fill:#0f172a}.subtitle{font-size:17px;fill:#475569}.head{font-size:21px;font-weight:700;fill:#0f172a}.body{font-size:17px;fill:#334155}.small{font-size:15px;fill:#475569}.edge{fill:none;stroke:#475569;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}.dash{stroke-dasharray:6 5}.legend{font-size:15px;fill:#334155}
+@media(prefers-color-scheme:dark){.bg{fill:#111827;stroke:#64748b}.card{fill:#1e293b;stroke:#64748b}.primary{fill:#0c4a6e;stroke:#7dd3fc}.green{fill:#14532d;stroke:#86efac}.amber{fill:#431407;stroke:#fdba74}.quiet{fill:#1e293b;stroke:#94a3b8}.title,.head{fill:#f8fafc}.subtitle,.body,.small,.legend{fill:#e2e8f0}.edge{stroke:#cbd5e1}}
+</style><defs><marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5 0 10z" fill="#64748b"/></marker></defs>
+<rect class="bg" x="1" y="1" width="798" height="928" rx="16"/>
+<text x="30" y="44" class="title" text-anchor="start">Atelier Kernel 整体架构</text>
+<text x="30" y="72" class="subtitle" text-anchor="start">单机微内核 · 进程隔离 · 公开契约</text>
+<g><rect class="card" x="35" y="100" width="730" height="78" rx="12"/>
+<text x="50" y="129" class="head" text-anchor="start">业务域 A / B / C …</text>
+<text x="50" y="155" class="body" text-anchor="start">独立进程；业务语义及结果由提供域负责</text>
+</g>
+<polyline points="400,178 400,204" class="edge" marker-end="url(#arr)" marker-start="url(#arr)"/>
+<g><rect class="primary" x="35" y="204" width="730" height="78" rx="12"/>
+<text x="50" y="233" class="head" text-anchor="start">生成绑定 + C ABI 2.0</text>
+<text x="50" y="259" class="body" text-anchor="start">C / Python / Node.js / Go / Rust</text>
+</g>
+<polyline points="400,282 400,308" class="edge" marker-end="url(#arr)" marker-start="url(#arr)"/>
+<g><rect class="primary" x="35" y="308" width="730" height="78" rx="12"/>
+<text x="50" y="337" class="head" text-anchor="start">统一 Rust 原生客户端</text>
+<text x="50" y="363" class="body" text-anchor="start">注册、回调、请求、回执与本地资源</text>
+</g>
+<polyline points="400,386 400,412" class="edge" marker-end="url(#arr)" marker-start="url(#arr)"/>
+<g><rect class="card" x="35" y="412" width="730" height="78" rx="12"/>
+<text x="50" y="441" class="head" text-anchor="start">AK02 双向 IPC</text>
+<text x="50" y="467" class="body" text-anchor="start">每个域代际的认证命名端点；非网络协议</text>
+</g>
+<polyline points="400,490 400,516" class="edge" marker-end="url(#arr)" marker-start="url(#arr)"/>
+<g><rect class="green" x="35" y="516" width="730" height="118" rx="12"/>
+<text x="50" y="545" class="head" text-anchor="start">内核运行时</text>
+<text x="50" y="571" class="body" text-anchor="start">Router：路由 / 合约 / 投递</text>
+<text x="50" y="594" class="body" text-anchor="start">Supervisor：装配 / 代际 / 排空</text>
+<text x="50" y="617" class="body" text-anchor="start">Ledger + Nucleus：消息生命周期权威</text>
+</g>
+<polyline points="400,634 400,660" class="edge" marker-end="url(#arr)" marker-start="url(#arr)"/>
+<g><rect class="primary" x="35" y="660" width="730" height="100" rx="12"/>
+<text x="50" y="689" class="head" text-anchor="start">基础设施（kernel.*）</text>
+<text x="50" y="715" class="body" text-anchor="start">registry · storage · logger · telemetry</text>
+<text x="50" y="738" class="body" text-anchor="start">notify · runtime · observer · events · supervisor</text>
+</g>
+<polyline points="400,760 400,786" class="edge" marker-end="url(#arr)" marker-start="url(#arr)"/>
+<g><rect class="card" x="35" y="786" width="730" height="78" rx="12"/>
+<text x="50" y="815" class="head" text-anchor="start">SQLite / C4 原生 VFS</text>
+<text x="50" y="841" class="body" text-anchor="start">消息、业务数据、日志及文件各归其责</text>
+</g>
+<text x="30" y="905" class="legend" text-anchor="start">实线双箭头：交互关系；分层是运行时逻辑视图，非导入图。</text>
+</svg>

@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 830" width="800" height="830" role="img" aria-labelledby="title desc">
+<title id="title">域装配与滚动更新</title>
+<desc id="desc">候选登记 Ready 后发布路由；失败丢弃；旧代排空和退役。</desc>
+<style>
+svg{font-family:Arial,"Microsoft YaHei","Noto Sans CJK SC",sans-serif}
+.bg{fill:#f8fafc;stroke:#94a3b8}.card{fill:#fff;stroke:#a5b4c3}.primary{fill:#e0f2fe;stroke:#0369a1}.green{fill:#dcfce7;stroke:#15803d}.amber{fill:#fff7ed;stroke:#b45309}.quiet{fill:#f1f5f9;stroke:#64748b;stroke-dasharray:5 4}
+.title{font-size:29px;font-weight:700;fill:#0f172a}.subtitle{font-size:17px;fill:#475569}.head{font-size:21px;font-weight:700;fill:#0f172a}.body{font-size:17px;fill:#334155}.small{font-size:15px;fill:#475569}.edge{fill:none;stroke:#475569;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}.dash{stroke-dasharray:6 5}.legend{font-size:15px;fill:#334155}
+@media(prefers-color-scheme:dark){.bg{fill:#111827;stroke:#64748b}.card{fill:#1e293b;stroke:#64748b}.primary{fill:#0c4a6e;stroke:#7dd3fc}.green{fill:#14532d;stroke:#86efac}.amber{fill:#431407;stroke:#fdba74}.quiet{fill:#1e293b;stroke:#94a3b8}.title,.head{fill:#f8fafc}.subtitle,.body,.small,.legend{fill:#e2e8f0}.edge{stroke:#cbd5e1}}
+</style><defs><marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5 0 10z" fill="#64748b"/></marker></defs>
+<rect class="bg" x="1" y="1" width="798" height="828" rx="16"/>
+<text x="30" y="44" class="title" text-anchor="start">域装配与滚动更新</text>
+<text x="30" y="72" class="subtitle" text-anchor="start">代际切换：当前代服务，候选独立启动，接任后排空旧代</text>
+<g><rect class="green" x="35" y="100" width="730" height="100" rx="12"/>
+<text x="50" y="129" class="head" text-anchor="start">当前代 G1 处于 Active</text>
+<text x="50" y="155" class="body" text-anchor="start">通过 Supervisor 装配并登记；Router 持有已发布路由</text>
+<text x="50" y="178" class="body" text-anchor="start">运行中的 G1 继续服务，新请求仍到 G1</text>
+</g>
+<polyline points="400,200 400,230" class="edge" marker-end="url(#arr)"/>
+<g><rect class="primary" x="35" y="230" width="730" height="100" rx="12"/>
+<text x="50" y="259" class="head" text-anchor="start">候选 G2 独立启动</text>
+<text x="50" y="285" class="body" text-anchor="start">新进程、认证端点、C4 挂载；注册完整处理器契约</text>
+<text x="50" y="308" class="body" text-anchor="start">Ready 前不接收普通业务投递</text>
+</g>
+<polyline points="400,330 400,345 210,345 210,366" class="edge" marker-end="url(#arr)"/>
+<polyline points="400,345 590,345 590,366" class="edge dash" marker-end="url(#arr)"/>
+<g><rect class="green" x="35" y="366" width="350" height="100" rx="12"/>
+<text x="50" y="395" class="head" text-anchor="start">候选 Ready / 门禁满足</text>
+<text x="50" y="421" class="body" text-anchor="start">进入接任事务</text>
+<text x="50" y="444" class="body" text-anchor="start">probe_handler 可选</text>
+</g>
+<g><rect class="amber" x="415" y="366" width="350" height="100" rx="12"/>
+<text x="430" y="395" class="head" text-anchor="start">候选失败</text>
+<text x="430" y="421" class="body" text-anchor="start">回收候选和资源</text>
+<text x="430" y="444" class="body" text-anchor="start">原 G1 路由继续有效</text>
+</g>
+<polyline points="210,466 210,500" class="edge" marker-end="url(#arr)"/>
+<g><rect class="primary" x="35" y="500" width="730" height="100" rx="12"/>
+<text x="50" y="529" class="head" text-anchor="start">原子切换 → G2 Active</text>
+<text x="50" y="555" class="body" text-anchor="start">新投递使用 G2 路由；旧 G1 进入 Draining</text>
+<text x="50" y="578" class="body" text-anchor="start">已送达 G1 的消息继续按既有排空规则收敛</text>
+</g>
+<polyline points="400,600 400,630" class="edge" marker-end="url(#arr)"/>
+<g><rect class="card" x="35" y="630" width="730" height="133" rx="12"/>
+<text x="50" y="659" class="head" text-anchor="start">旧 G1 退役</text>
+<text x="50" y="685" class="body" text-anchor="start">排空到期或完成：收敛残余消息及该代等待容器</text>
+<text x="50" y="708" class="body" text-anchor="start">回收进程 / IPC / 挂载名称；旧读句柄遵循 C4 语义</text>
+<text x="50" y="731" class="body" text-anchor="start">新代拥有自己的源代际等待容器和会话边界</text>
+</g>
+<text x="30" y="805" class="legend" text-anchor="start">实线 = 正常接任；虚线 = 候选失败且不切换。</text>
+</svg>

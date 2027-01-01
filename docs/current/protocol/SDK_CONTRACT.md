@@ -18,6 +18,10 @@ the message boundary. `DomainExecutionFailed` passes the domain's error payload 
 
 For business facts, use the Constitution’s [producer authority rule](../architecture/CONSTITUTION.md#producer-authority).
 
+![Messages and processors: registration and admission, durable waiting or volatile rejection, four-stage receipts, independent interaction and result modes.](../figures/messages-en.svg)
+
+Solid arrows show the execution path; the amber box denotes passive waiting, not a receipt. Source: [Router](../../../src/router.rs), [source-generation waiting](../../../src/router/waiting.rs), [Ledger](../../../src/services/ledger.rs), [sessions](../../../src/router/sessions.rs), and [native client](../../../client/src/lib.rs).
+
 ## Completed and producer authority
 
 A kernel `Completed` receipt is the authoritative success result for the operation

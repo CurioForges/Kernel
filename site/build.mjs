@@ -22,6 +22,7 @@ function href(href,edition,source){
  const found=within&&edition.pages.find(([, , ,s])=>s===within);
  if(found) return dest(found[1],edition)+(hash?'#'+hash:'');
  if(target==='docs/kernel.svg')return base+'assets/kernel.svg';
+ if(edition===current&&/^docs\/current\/figures\/[a-z0-9-]+\.svg$/.test(target))return base+'assets/figures/'+path.posix.basename(target);
  if(edition===current&&target==='docs/versions/README.md')return base+'docs/versions/';
  let kind='blob';
  if(edition===current){
@@ -84,4 +85,6 @@ save('docs/release-007/index.html',frame('Historical release · Atelier Kernel',
 save('.nojekyll','');
 fs.cpSync(path.join(root,'assets'),path.join(out,'assets'),{recursive:true});
 save('assets/kernel.svg',fs.readFileSync(path.join(repoRoot,'docs','kernel.svg')));
+for(const name of fs.readdirSync(path.join(repoRoot,'docs','current','figures')).filter(name=>/^[a-z0-9-]+\.svg$/.test(name)))
+ save('assets/figures/'+name,fs.readFileSync(path.join(repoRoot,'docs','current','figures',name)));
 console.log('Built homepage and '+editions.reduce((n,e)=>n+e.pages.length,0)+' docs pages under '+base);

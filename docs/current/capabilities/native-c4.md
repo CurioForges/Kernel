@@ -1,5 +1,9 @@
 # C4 原生文件访问
 
+![C4 原生挂载：域本地 TMP 显式提交为正式对象，接收域使用相对路径，替换与退役时旧打开句柄保留原版本。](../figures/c4-zh.svg)
+
+图例：橙色 TMP 与绿色正式对象区分生命周期，箭头为文件访问或提交方向。源码：[ObjectHub](../../../src/services/objects.rs)、[原生挂载](../../../src/services/objects/native.rs)、[Linux](../../../src/services/objects/native/linux.rs)、[Windows](../../../src/services/objects/native/windows.rs)、[TMP 回收](../../../src/services/objects/native/tmp.rs)。
+
 ## 域使用约定
 
 监督器将每个进程代际的启动工作目录固定在自己的 C4 根。子进程继承工作目录。配置解释器、脚本、依赖、模型和外部资产时使用独立可解析的路径。域规格不再接受 `working_dir`。内核不拦截绝对路径或禁止进程主动切换目录。
