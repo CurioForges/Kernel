@@ -719,6 +719,110 @@ fn control_cli_help_prints_valid_process_spec_and_current_defaults() {
 }
 
 #[test]
+fn control_cli_attach_parameters_persist_and_override_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("kernel.db");
+    let files = dir.path().join("files");
+    let script = dir.path().join("worker.py");
+    std::fs::write(&script, r#"
+import asyncio, os, sys
+from pathlib import Path
+from atelier_sdk import AtelierDomain
+d = AtelierDomain(os.environ["FIXTURE_DOMAIN"])
+Path(__file__).with_name(os.environ["FIXTURE_DOMAIN"] + ".observed").write_text(
+    sys.argv[1] + ":" + os.environ["FIXTURE_VALUE"])
+@d.handler("probe", {
+    "purpose":"Verify the submitted process arguments",
+    "version":1,
+    "messages":[{"message_type":"probe","params_schema":{"const":{}},
+        "data_schema":{"const":{}},"result_schema":{"type":"string"},
+        "example":{"params":{},"data":{},"result":"ok"}}]
+})
+def probe(msg):
+    return sys.argv[1] + ":" + os.environ["FIXTURE_VALUE"]
+asyncio.run(d.run_async())
+"#).unwrap();
+    let pipe = format!("cli-attach-{}", uuid::Uuid::new_v4().simple());
+    let open = || Arc::new(AtelierKernel::open_with_db_and_root(&db, &files).unwrap());
+    let cli = |args: &[&str]| {
+        let output = run_binary(&[&["control"][..], args, &["--pipe", &pipe][..]].concat(), None);
+        let reply: Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{args:?}: {error}: {output:?}"));
+        assert_eq!(reply["ok"], json!(output.status.success()));
+        reply
+    };
+    let root = format!("PYTHONPATH={}/tests/ffi/python", env!("CARGO_MANIFEST_DIR"));
+    let kernel = open();
+    let channel = control::spawn(&kernel, &pipe, None).unwrap();
+    let script = script.to_str().unwrap();
+    let direct = cli(&["attach", "--domain-id", "direct", "--command", "python3",
+        "--arg", "-u", "--arg", script, "--arg", "--help",
+        "--env", &root, "--env", "FIXTURE_DOMAIN=direct", "--env", "FIXTURE_VALUE=direct",
+        "--auto-restart", "false", "--max-restarts", "null", "--restart-delay-ms", "17"]);
+    assert_eq!(direct["ok"], true, "{direct}");
+    let spec_file = dir.path().join("one-time.json");
+    std::fs::write(&spec_file, json!({
+        "domain_id":"wrong", "command":"not-an-executable", "args":["wrong"],
+        "env":{"FIXTURE_DOMAIN":"wrong","FIXTURE_VALUE":"wrong"},
+        "auto_restart": false, "restart_delay_ms":31
+    }).to_string()).unwrap();
+    let mixed = cli(&["attach", "--spec", spec_file.to_str().unwrap(),
+        "--domain-id", "mixed", "--command", "python3", "--arg", "-u",
+        "--arg", script, "--arg", "override", "--env", &root,
+        "--env", "FIXTURE_DOMAIN=mixed", "--env", "FIXTURE_VALUE=override"]);
+    assert_eq!(mixed["ok"], true, "{mixed}");
+    let invalid = cli(&["attach", "--domain-id", "bad", "--command", "python3",
+        "--env", "ATELIER_IPC_BAD=1"]);
+    assert_eq!(invalid["error"], "invalid_spec", "{invalid}");
+    let until_active = |host: &AtelierKernel| {
+        let mut watch = ProgressWatch::new(Vec::new());
+        loop {
+            let routes = host.router().active_routes();
+            if routes.iter().any(|r| r == "direct.probe") && routes.iter().any(|r| r == "mixed.probe") {
+                break;
+            }
+            watch.observe(None, format!("{routes:?}"), "direct and mixed assembly commit");
+            assert!(watch.started.elapsed() < Duration::from_secs(120), "fixture stalled: {routes:?}");
+            thread::sleep(Duration::from_millis(15));
+        }
+    };
+    let check = |host: &AtelierKernel| {
+        let direct = host.supervisor().get_spec("direct").unwrap();
+        let mixed = host.supervisor().get_spec("mixed").unwrap();
+        assert_eq!(direct.args, ["-u", script, "--help"]);
+        assert_eq!(mixed.args, ["-u", script, "override"]);
+        assert_eq!(mixed.env["FIXTURE_VALUE"], "override");
+        assert_eq!(direct.env["FIXTURE_VALUE"], "direct");
+        assert!(!direct.auto_restart && !mixed.auto_restart);
+        assert_eq!(direct.max_restarts, None);
+        assert_eq!(direct.restart_delay_ms, 17);
+        assert_eq!(mixed.restart_delay_ms, 31);
+        assert_eq!(std::fs::read_to_string(dir.path().join("direct.observed")).unwrap(), "--help:direct");
+        assert_eq!(std::fs::read_to_string(dir.path().join("mixed.observed")).unwrap(), "override:override");
+        assert!(host.supervisor().get_spec("wrong").is_none());
+        assert!(host.supervisor().get_spec("bad").is_none());
+    };
+    until_active(&kernel);
+    check(&kernel);
+    // Delete the one-time input before update and restart: only the committed
+    // database spec can now provide the effective process parameters.
+    std::fs::remove_file(&spec_file).unwrap();
+    let updated = cli(&["update", "mixed"]);
+    assert_eq!(updated["ok"], true, "{updated}");
+    check(&kernel);
+    channel.close();
+    drop(kernel);
+    std::fs::remove_file(dir.path().join("direct.observed")).unwrap();
+    std::fs::remove_file(dir.path().join("mixed.observed")).unwrap();
+    let restored = open();
+    until_active(&restored);
+    check(&restored);
+    assert!(!spec_file.exists());
+    assert!(restored.supervisor().detach_process_domain("direct"));
+    assert!(restored.supervisor().detach_process_domain("mixed"));
+}
+
+#[test]
 fn control_accepts_a_large_valid_hello_through_the_local_client() {
     let kernel = Arc::new(AtelierKernel::new_in_memory().unwrap());
     let name = format!("atelier-control-large-{}", uuid::Uuid::new_v4().simple());

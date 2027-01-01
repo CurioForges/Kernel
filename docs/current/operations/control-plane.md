@@ -69,6 +69,17 @@ UTF-8、一行一个 JSON、`\n` 分隔（`\r\n` 也接受）。
 
 ### 3.1 `attach` 的 `spec`
 
+首次装配的规格只是一次性启动参数，不是内核持续读取的配置文件。CLI 可以直接提交参数，也可以使用 `--spec FILE`，两者可以组合：
+
+```text
+atelier-kernel control attach --pipe NAME --domain-id worker --command python3 --arg -u --arg /absolute/worker.py
+atelier-kernel control attach --pipe NAME --spec worker.json --command python3
+```
+
+显式 CLI 参数覆盖该 JSON 对应字段；未指定字段沿用 JSON 或内核原有默认值。重复 `--arg`、`--env NAME=VALUE`、`--port NAME=IP:PORT` 分别组成完整的 args、env、ports 字段（指定一组即替换该 JSON 字段）。其余选项见 `control attach --help`。两种输入均构造同一个公开 `spec` 对象，由内核执行既有校验。
+
+只有注册、启动握手及持久提交成功才算装配完成；此后实例数据库是唯一的装配规格权威。重启时不读取原 JSON 文件，省略 `--spec` 的滚动更新也使用已提交规格。修改或删除原文件不会修改已经装配的域。
+
 使用 `DomainProcessSpec`（`domain_id` / `command` / `args` / `env` / `ports` / `windows_job` / `auto_restart` / `max_restarts` / `restart_delay_ms`），并复用同一套校验：M1（`domain_id` 为 ASCII 字母数字下划线）、C1（`env` 不得含 `ATELIER_IPC_*` 等保留键）、M6（`ports` 名字唯一且端口非零）。工作目录固定在该域的 C4 根。入口脚本和外部运行环境使用绝对路径。
 
 Windows 默认尝试把域及其后代纳入独立 Job Object。需要退出该管理的域可在自己的启动或 attach/update 规格顶层设置 `"windows_job": false`。设置随新进程代际生效。主动停域时内核按快照尽力清理后代，已脱离父子链的进程可能遗漏，内核崩溃时也无法保证自动回收。该选项不修改外层 Job 或系统设置，Unix 忽略此字段。
