@@ -43,6 +43,6 @@ On Windows use `atelier-kernel.exe`. Read the [control plane](control-plane.md) 
 
 Linux 初始化需访问 /dev/fuse 并具备挂载权限。非特权挂载需安装 fusermount3。正式支持 Windows x86_64 与 Linux x86_64；Linux ARM64 仅可选补测，不阻塞发版；macOS 全架构及 Windows ARM64 不属于适配、测试和发布目标。详见[平台范围](../release/README.md#platform-support)。Windows 源码构建另需 libclang。完整 Windows 运行包首次执行 `--init` 时会复用或安装 WinFsp 并验证挂载，安装需要管理员授权。详见 [C4 部署](../capabilities/native-c4.md)。
 
-使用同一版本的内核和原生客户端。按上方步骤生成示例、检查单域规格，以指定的数据库和文件根启动实例。用 `control attach` 提交规格，待 `control snapshot` 显示 `active` 后调用处理器。重启时沿用同一个实例数据库，已装配的域会自动恢复。
+使用同一版本的内核和原生客户端。按上方步骤生成示例、检查单域规格，以指定的数据库和文件根启动实例。用 `control attach` 提交规格，待 `control snapshot` 显示 `active` 后调用处理器。JSON 是可选的一次性启动参数，不是持久配置；也可直接提供 CLI 参数，显式参数优先，详见[装配规格](control-plane.md)。装配成功后数据库持有规格，重启时沿用同一个实例数据库，已装配的域自动恢复，不读取原 JSON。
 
 离线自检前先关停该宿主。默认 `--smoke-test` 验证恢复域的应用就绪和处理器注册；在独立示例实例追加 `--smoke-probe sample_py.ping ping "Received ping"`，还会验证真实调用、四阶段回执及指定的持久日志。

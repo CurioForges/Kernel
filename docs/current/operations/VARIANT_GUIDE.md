@@ -38,7 +38,7 @@ atelier-kernel-runtime-<os>-<arch>/
 生成的目录结构如下：
 ```text
 my-product-variant/
-├── sample_py.json            # 可传给 control attach 的单域规格
+├── sample_py.json            # 可选的一次性装配规格，不是持久运行配置
 └── domains/
     └── sample_domain.py      # 示例业务域脚本
 ```
@@ -51,7 +51,7 @@ my-product-variant/
 
 ### 第 3 步：启动实例并装配域
 
-用 `--db` 选择实例、用 `--root` 指定 C4 根。启动一个带控制管道的内核，以 `control attach --spec FILE` 逐条提交单域规格。应用通过注册和启动握手后，内核保存规格并发布路由。内核重启后根据同一数据库恢复。参见 [快速开始](QUICKSTART.md) 与 [两域示例](../examples/README.md#attach-the-two-domains)。
+用 `--db` 选择实例、用 `--root` 指定 C4 根。启动一个带控制管道的内核，以 `control attach --spec FILE` 或直接 CLI 参数逐条提交单域规格；同时提供时显式参数优先。应用通过注册和启动握手、装配规格成功持久提交后，内核发布路由，数据库成为唯一权威。原 JSON 只是一次性启动参数，可修改或删除，不影响已提交规格；内核重启根据同一数据库恢复，省略规格的滚动更新也不读取原文件。参见 [控制通道](control-plane.md) 的 attach 说明、[快速开始](QUICKSTART.md) 与 [两域示例](../examples/README.md#attach-the-two-domains)。
 
 使用 `atelier_request` 等待单个目标终态，或 `atelier_begin` 注册完成回调；`atelier_fanout` 返回逐目标结果。回执中的 message_id 用于关联；公共 ABI 没有独立按 ID 重取已释放结果槽的方法。详见 [消息与回执](../protocol/MESSAGE_IDENTITY.md)。
 

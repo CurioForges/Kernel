@@ -33,9 +33,9 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         op: "attach",
-        operands: " --spec <FILE>",
-        summary: "Start a domain from a JSON process spec.",
-        detail: "--spec <FILE> is one domain object (domain_id, command, optional args, env,\nports and restart policy).\nUse absolute entry paths. The kernel sets the domain C4 working directory. Returns\ndomain, pid and operation_id after process attachment. Assembly is pending\nuntil registration, startup and SQLite commit. Use update to replace a running domain. Failures can include\ndiagnostics. Use operation_id with kernel.logger QueryLogs.",
+        operands: " [--spec <FILE>] [--domain-id <ID>] [--command <PROGRAM>] [PROCESS OPTIONS]",
+        summary: "Start a domain from explicit parameters or a JSON process spec.",
+        detail: "Use --spec <FILE> or supply --domain-id and --command directly.\nExplicit CLI fields override the matching JSON fields; other fields use the JSON or existing defaults.\nThe file is an optional, one-time submission input, not a persistent runtime configuration.\nUse absolute entry paths. The kernel sets the domain C4 working directory. Returns\ndomain, pid and operation_id after process attachment. Assembly is pending\nuntil registration, startup and SQLite commit. After commit the instance database owns the spec;\nrestart and update without a spec do not read the original file. Use update to replace a running domain.\nFailures can include diagnostics. Use operation_id with kernel.logger QueryLogs.",
     },
     Command {
         op: "detach",
@@ -85,6 +85,7 @@ pub fn run(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
     })?;
     let mut request = json!({"op": cmd.op});
     let (mut pipe, mut domain, mut spec, mut timeout) = (None, None, None, None);
+    let mut attach_fields = serde_json::Map::new();
     let mut discovery = discovery_cli::Output::default();
     let mut args = args[1..].iter();
     while let Some(arg) = args.next() {
@@ -101,6 +102,7 @@ pub fn run(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
             "--timeout-ms" if cmd.op == "update" && timeout.is_none() => {
                 timeout = Some(value(&mut args, arg)?);
             }
+            _ if cmd.op == "attach" && attach_option(arg, &mut args, &mut attach_fields)? => {}
             _ if cmd.op == "handlers"
                 && discovery.option(arg, &mut args, &mut request, false)? => {}
             _ if matches!(cmd.op, "detach" | "update" | "snapshot")
@@ -127,15 +129,20 @@ pub fn run(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
             request["domain"] = json!(domain);
         }
     }
-    if cmd.op == "attach" && spec.is_none() {
-        return Err(invalid("attach requires --spec <FILE>").into());
-    }
-    if let Some(file) = spec {
+    let mut submitted_spec = if let Some(file) = spec {
         let contents = std::fs::read(file)?;
         let value: Value = serde_json::from_slice(&contents)?;
         if !value.is_object() {
             return Err(invalid("--spec must contain a JSON object").into());
         }
+        Some(value)
+    } else {
+        None
+    };
+    if cmd.op == "attach" {
+        submitted_spec = Some(merge_attach_spec(submitted_spec, attach_fields)?);
+    }
+    if let Some(value) = submitted_spec {
         request["spec"] = value;
     }
     if let Some(timeout) = timeout {
@@ -156,7 +163,192 @@ pub fn run(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
     Ok(reply["ok"] == true)
 }
 
-pub(crate) fn value<'a>(args: &mut std::slice::Iter<'a, String>, flag: &str) -> io::Result<&'a String> {
+// Translate process options into existing spec fields; the control server still
+// validates every field and owns all lifecycle and persistence semantics.
+fn attach_option(
+    flag: &str,
+    args: &mut std::slice::Iter<'_, String>,
+    fields: &mut serde_json::Map<String, Value>,
+) -> io::Result<bool> {
+    let scalar = match flag {
+        "--domain-id" => Some(("domain_id", json!(value(args, flag)?))),
+        "--command" => Some(("command", json!(value(args, flag)?))),
+        "--windows-job" | "--auto-restart" => {
+            let field = if flag == "--windows-job" {
+                "windows_job"
+            } else {
+                "auto_restart"
+            };
+            let enabled = value(args, flag)?
+                .parse::<bool>()
+                .map_err(|_| invalid(format!("{flag} requires true or false")))?;
+            Some((field, json!(enabled)))
+        }
+        "--max-restarts" => {
+            let raw = value(args, flag)?;
+            let limit =
+                if raw == "null" {
+                    None
+                } else {
+                    Some(raw.parse::<u32>().map_err(|_| {
+                        invalid("--max-restarts requires an unsigned integer or null")
+                    })?)
+                };
+            Some(("max_restarts", json!(limit)))
+        }
+        "--restart-delay-ms" => {
+            let delay = value(args, flag)?
+                .parse::<u64>()
+                .map_err(|_| invalid("--restart-delay-ms requires an unsigned integer"))?;
+            Some(("restart_delay_ms", json!(delay)))
+        }
+        "--arg" => {
+            // A process argument may itself be a flag (e.g. -u or --help).
+            let arg = args
+                .next()
+                .ok_or_else(|| invalid("--arg requires a value"))?;
+            fields
+                .entry("args")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .expect("CLI args array")
+                .push(json!(arg));
+            None
+        }
+        "--env" => {
+            let raw = value(args, flag)?;
+            let (key, val) = raw
+                .split_once('=')
+                .ok_or_else(|| invalid("--env requires NAME=VALUE"))?;
+            let env = fields
+                .entry("env")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .expect("CLI env object");
+            if env.insert(key.into(), json!(val)).is_some() {
+                return Err(invalid("duplicate --env name"));
+            }
+            None
+        }
+        "--port" => {
+            let raw = value(args, flag)?;
+            let (name, listen) = raw
+                .split_once('=')
+                .ok_or_else(|| invalid("--port requires NAME=IP:PORT"))?;
+            fields
+                .entry("ports")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .expect("CLI ports array")
+                .push(json!({"name": name, "listen": listen}));
+            None
+        }
+        _ => return Ok(false),
+    };
+    if let Some((key, val)) = scalar {
+        if fields.insert(key.into(), val).is_some() {
+            return Err(invalid(format!("duplicate {flag}")));
+        }
+    }
+    Ok(true)
+}
+
+fn merge_attach_spec(
+    file: Option<Value>,
+    fields: serde_json::Map<String, Value>,
+) -> io::Result<Value> {
+    let from_file = file.is_some();
+    let mut spec = file.unwrap_or_else(|| json!({}));
+    let object = spec
+        .as_object_mut()
+        .ok_or_else(|| invalid("--spec must contain a JSON object"))?;
+    object.extend(fields);
+    if !from_file && (!object.contains_key("domain_id") || !object.contains_key("command")) {
+        return Err(invalid(
+            "attach requires domain_id and command from --spec or --domain-id and --command",
+        ));
+    }
+    Ok(spec)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_attach_options_merge_only_explicit_fields() {
+        let argv: Vec<String> = [
+            "--domain-id",
+            "worker",
+            "--command",
+            "python3",
+            "--arg",
+            "-u",
+            "--arg",
+            "--help",
+            "--arg",
+            "",
+            "--env",
+            "KEY=A=B",
+            "--port",
+            "http=127.0.0.1:8080",
+            "--windows-job",
+            "false",
+            "--auto-restart",
+            "false",
+            "--max-restarts",
+            "null",
+            "--restart-delay-ms",
+            "0",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let mut fields = serde_json::Map::new();
+        let mut args = argv.iter();
+        while let Some(flag) = args.next() {
+            assert!(attach_option(flag, &mut args, &mut fields).unwrap());
+        }
+        let direct = merge_attach_spec(None, fields.clone()).unwrap();
+        let spec: atelier_kernel::DomainProcessSpec =
+            serde_json::from_value(direct.clone()).unwrap();
+        assert_eq!(spec.domain_id, "worker");
+        assert_eq!(spec.command, "python3");
+        assert_eq!(spec.args, ["-u", "--help", ""]);
+        assert_eq!(spec.env["KEY"], "A=B");
+        assert_eq!(spec.ports[0].listen, "127.0.0.1:8080".parse().unwrap());
+        assert!(!spec.windows_job && !spec.auto_restart);
+        assert_eq!(spec.max_restarts, None);
+        assert_eq!(spec.restart_delay_ms, 0);
+        let mixed = merge_attach_spec(Some(json!({"domain_id":"old","command":"old","args":["old"], "env":{"OLD":"1"},"ports":[],"unknown":true})), fields).unwrap();
+        assert_eq!(mixed["args"], direct["args"]);
+        assert_eq!(mixed["env"], direct["env"]);
+        assert_eq!(mixed["ports"], direct["ports"]);
+        // Unknown fields are still forwarded for the authoritative server to reject.
+        assert_eq!(mixed["unknown"], true);
+        let partial = serde_json::Map::from_iter([("command".into(), json!("python3"))]);
+        let retained = merge_attach_spec(
+            Some(json!({"domain_id":"worker","command":"old","auto_restart":false})),
+            partial,
+        )
+        .unwrap();
+        assert_eq!(
+            retained,
+            json!({"domain_id":"worker","command":"python3","auto_restart":false})
+        );
+        assert!(merge_attach_spec(None, serde_json::Map::new()).is_err());
+        // Preserve invalid file-only specs for the existing server diagnostic.
+        assert_eq!(
+            merge_attach_spec(Some(json!({})), serde_json::Map::new()).unwrap(),
+            json!({})
+        );
+    }
+}
+
+pub(crate) fn value<'a>(
+    args: &mut std::slice::Iter<'a, String>,
+    flag: &str,
+) -> io::Result<&'a String> {
     args.next()
         .filter(|arg| !arg.starts_with('-'))
         .ok_or_else(|| invalid(format!("{flag} requires a value")))
@@ -218,9 +410,20 @@ fn print_help(command: Option<&Command>) {
         if matches!(cmd.op, "attach" | "update") {
             print_spec_help();
         }
+        if cmd.op == "attach" {
+            println!(
+                "\nDirect process options (repeat --arg, --env and --port as needed):\n  --domain-id <ID>             Domain identity\n  --command <PROGRAM>          Executable name or path\n  --arg <VALUE>                One process argument, including flags\n  --env <NAME=VALUE>           One environment override\n  --port <NAME=IP:PORT>        One managed port\n  --windows-job <true|false>   Windows process-tree management\n  --auto-restart <true|false>  Unexpected exit restart policy\n  --max-restarts <N|null>      Restart limit\n  --restart-delay-ms <MS>      Restart delay\nIf any repeated group is supplied, its complete CLI collection replaces that JSON field.\nExample (no file): atelier-kernel control attach --domain-id worker --command python3 --arg -u --arg /absolute/worker.py --pipe atelier-control-dev"
+            );
+        }
         if cmd.op == "handlers" {
-            println!("\nDiscovery options  {}\nLegacy JSON  --view full --json --scope business", discovery_cli::OPTIONS);
-            println!("Runtime guarantees and responsibilities: {}", discovery_cli::TRUST_HELP);
+            println!(
+                "\nDiscovery options  {}\nLegacy JSON  --view full --json --scope business",
+                discovery_cli::OPTIONS
+            );
+            println!(
+                "Runtime guarantees and responsibilities: {}",
+                discovery_cli::TRUST_HELP
+            );
         }
         let example = match cmd.op {
             "attach" => " --spec ./worker.json",
