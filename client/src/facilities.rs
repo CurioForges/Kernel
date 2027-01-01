@@ -93,8 +93,9 @@ impl AtelierDomain {
     /// or cursors return invalid_storage_query in the error data.
     pub async fn storage_query(&self,params:Value)->Result<Value>{self.call("kernel.storage","StorageQuery",params,json!({})).await}
     /// Read persisted logs newest-first with a kernel default limit of 200.
-    /// Returns logs, total, has_more and next_before_id. To continue, pass that
-    /// ID as before_id when has_more is true.
+    /// Raw pages return logs, total, has_more and next_before_id. Set group_id to
+    /// select one group's raw records. Supplying parent_group_id (including null)
+    /// returns groups, total, has_more and next_before_group_id instead.
     pub async fn query_logs(&self,params:Value)->Result<Value>{self.call("kernel.logger","QueryLogs",params,json!({})).await}
     /// Queries the shared handler catalog. An empty object returns full business contracts.
     /// Supports view, scope, domain, target, handler, message_type and include_inactive.

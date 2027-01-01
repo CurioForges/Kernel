@@ -570,15 +570,40 @@ fn logger() -> Vec<Value> {
     let record_example = json!({"source_domain":"worker","id":null,"ts":1700000000.0,"level":"INFO",
         "layer":"worker","component":"worker","message":"Ready","phase":"","console_only":false,
         "ephemeral":false,"key":null,"frac":null,"waiting":false,"done":false});
+    let group = object(
+        &["group_id", "parent_group_id", "parent_missing", "summary", "log_count", "child_group_count"],
+        json!({
+            "group_id":string(),
+            "parent_group_id":{"type":["string","null"]},
+            "parent_missing":{"type":"boolean","description":"The recorded parent group has no retained records, independent of query filters."},
+            "summary":record.clone(),
+            "log_count":{"type":"integer","minimum":1,"description":"Matching records in this group, including retained terminals."},
+            "child_group_count":{"type":"integer","minimum":0,"description":"Distinct direct child groups with matching records."},
+        }),
+    );
+    let mut log_result = object(&["total", "has_more"], json!({
+        "logs":array(record.clone()),"groups":array(group),"total":count(),"has_more":boolean(),
+        "next_before_id":{"type":["integer","null"]},
+        "next_before_group_id":{"type":["string","null"]},
+        "coverage":{"const":"observed"},"records_missed":count(),
+        "period_ends_unknown":array(json!({"type":"object"})),
+    }));
+    log_result["oneOf"] = json!([
+        {"required":["logs","next_before_id"]},
+        {"required":["groups","next_before_group_id"]},
+    ]);
     vec![
         query(
             MSG_QUERY_LOGS,
-            "Read ordinary logs and retained progress terminals newest-first across the UTC day files with 72-hour retention. A terminal has ephemeral=true, a key, its reported frac and terminal state, and causal.event=progress_terminal. Logger retains one terminal per verified producing period and key. Running updates remain live only. Filter by message_id or by message_id and period_instance for one explicit period. Use next_before_id to continue while has_more is true, retaining the same filters.",
+            "Read imported log history across UTC day files with 72-hour retention. Omit parent_group_id for newest-first raw records and use group_id to select one group's own records. Raw pages use before_id. Set parent_group_id to null for true roots and separately marked groups with missing parents, or to a group ID for its direct children. Group pages use before_group_id in descending group ID order. Each summary is the latest matching original record by ID. Keep the same filters for continuations. Retained progress terminals include ephemeral=true, a key, the reported fraction, terminal state and causal.event=progress_terminal. Running updates remain live only.",
             object(
                 &[],
                 json!({"limit":{"type":"integer","minimum":1,"default":200,
                 "description":format!("Clamped to {LOG_PAGE_MAX_ROWS}")},
                 "before_id":{"type":["integer","null"],"minimum":1},"layer":string(),"level":string(),
+                "group_id":{"type":["string","null"],"minLength":1,"description":"Select raw records belonging to this group. Omit parent_group_id."},
+                "parent_group_id":{"type":["string","null"],"minLength":1,"description":"Omit for raw records. Null requests roots and marked missing-parent groups. A string requests direct children. Omit group_id and before_id for group pages."},
+                "before_group_id":{"type":["string","null"],"minLength":1,"description":"Continue a group page using next_before_group_id with the same parent_group_id and filters."},
                 "component":string(),"phase":string(),"since_ts":{"type":["number","null"]},
                 "domain_id":string(),"domain":string(),"source_domain":string(),"keyword":string(),"query":string(),"operation_id":{"type":["string","null"],"minLength":1},
                 "message_id":string(),"logical_id":string(),"period_instance":{"type":"integer","minimum":1},
@@ -586,12 +611,7 @@ fn logger() -> Vec<Value> {
                 "source_generation":{"type":"integer","minimum":1},"producer_generation":{"type":"integer","minimum":1},
                 "execution_generation":{"type":"integer","minimum":1},"until_ts":{"type":"number"}}),
             ),
-            object(&["logs", "total", "has_more", "next_before_id"], json!({
-                "logs":array(record.clone()),"total":count(),"has_more":boolean(),
-                "next_before_id":{"type":["integer","null"]},
-                "coverage":{"const":"observed"},"records_missed":count(),
-                "period_ends_unknown":array(json!({"type":"object"})),
-            })),
+            log_result,
             json!({"level":"ERROR","limit":20}),
             json!({"logs":[],"total":0,"has_more":false,"next_before_id":null}),
         ),

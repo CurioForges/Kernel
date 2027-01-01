@@ -238,12 +238,18 @@ fn query_logs_wire_preserves_shape_and_rejects_invalid_cursor() {
         .as_object()
         .unwrap();
     assert!(params.contains_key("before_id"));
+    for field in ["group_id", "parent_group_id", "before_group_id"] {
+        assert!(params.contains_key(field));
+    }
     assert!(!params.contains_key("relation"));
     assert!(!params.contains_key("relation_cursor"));
     assert_eq!(description["result_schema"]["type"], "object");
     assert_eq!(
-        description["result_schema"]["required"],
-        json!(["logs", "total", "has_more", "next_before_id"])
+        description["result_schema"]["oneOf"],
+        json!([
+            {"required":["logs","next_before_id"]},
+            {"required":["groups","next_before_group_id"]},
+        ])
     );
     for (params, status) in [
         (json!({}), ContractStatus::Completed),
@@ -255,6 +261,11 @@ fn query_logs_wire_preserves_shape_and_rejects_invalid_cursor() {
         (json!({"before_id":-1}), ContractStatus::ContractInvalid),
         (json!({"before_id":"1"}), ContractStatus::ContractInvalid),
         (json!({"limit":0}), ContractStatus::ContractInvalid),
+        (json!({"parent_group_id":false}), ContractStatus::ContractInvalid),
+        (json!({"group_id":""}), ContractStatus::ContractInvalid),
+        (json!({"before_group_id":"group"}), ContractStatus::ContractInvalid),
+        (json!({"parent_group_id":null,"group_id":"group"}), ContractStatus::ContractInvalid),
+        (json!({"parent_group_id":"parent","before_id":1}), ContractStatus::ContractInvalid),
     ] {
         let ids = client.send(vec!["kernel.logger".into()], "QueryLogs", params, json!({}));
         let receipt = crate::receipt_fixture::through_terminal(&client, Some(&ids[0]))
@@ -273,5 +284,13 @@ fn query_logs_wire_preserves_shape_and_rejects_invalid_cursor() {
                 json!({"logs":[],"total":0,"has_more":false,"next_before_id":null})
             );
         }
+    }
+    for params in [json!({"parent_group_id":null}), json!({"parent_group_id":"missing"})] {
+        let id = client.send_one(vec!["kernel.logger".into()], "QueryLogs", params, json!({}));
+        let receipt = crate::receipt_fixture::terminal(&client, Some(&id));
+        assert_eq!(receipt.status, ContractStatus::Completed);
+        assert_eq!(receipt.data.unwrap(), json!({
+            "groups":[],"total":0,"has_more":false,"next_before_group_id":null,
+        }));
     }
 }

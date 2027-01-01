@@ -88,6 +88,9 @@ Exactly nine facility exports (distinct from the 38 total ABI exports, including
 `atelier_logger` also serves `QueryLogs`, which can return terminal progress
 alongside ordinary logs in `ok.logs`. The record's existing progress fields
 carry the terminal state and value. See [progress state](../capabilities/progress.md).
+With `input.params.parent_group_id`, QueryLogs returns `ok.groups` and a group
+cursor. Use `input.params.group_id` to retrieve a group's own raw records.
+See [log groups and cursors](../capabilities/log-query-pagination.md#browse-log-groups).
 
 For `StorageInsert` and `StorageUpdate`, `params.permanent: true` registers
 the record permanently in the same transaction as the write. The existing

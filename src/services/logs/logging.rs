@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use super::causal::Period;
+use super::history_groups::{self, LogGroupListing, LogGroupPage};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread;
@@ -155,8 +156,151 @@ impl<'a> LogQuery<'a> {
                 .filter(|value| !value.is_empty()),
         })
     }
+
+    pub(super) fn page_limit(&self) -> Result<usize, StorageError> {
+        if self.limit == 0
+            || self.before_id.is_some_and(|id| id <= 0)
+            || self.since_ts.is_some_and(|ts| !ts.is_finite()) || self.until_ts.is_some_and(|ts| !ts.is_finite())
+        {
+            return Err(StorageError::InvalidLogQuery(
+                "invalid limit, before_id or since_ts".into(),
+            ));
+        }
+        Ok(self.limit.min(LOG_PAGE_MAX_ROWS))
+    }
+
+    pub(super) fn history_predicate(
+        &self,
+        retention: Option<f64>,
+        group_id: Option<&str>,
+    ) -> (String, Vec<Box<dyn rusqlite::ToSql>>) {
+        let LogQuery {
+            level,
+            layer,
+            component,
+            phase,
+            since_ts,
+            source_domain,
+            operation_id,
+            keyword,
+            message_id,
+            logical_id,
+            period_instance,
+            source_route,
+            producer_route,
+            status,
+            source_generation,
+            producer_generation,
+            execution_generation,
+            until_ts,
+            ..
+        } = *self;
+        let mut sql = String::from("1=1");
+        let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+        if let Some(cutoff) = retention {
+            sql.push_str(" AND ts > ?");
+            params_vec.push(Box::new(cutoff));
+        }
+        if message_id.is_none() && logical_id.is_none() && period_instance.is_none()
+            && source_route.is_none() && producer_route.is_none() && status.is_none()
+            && source_generation.is_none() && producer_generation.is_none()
+            && execution_generation.is_none()
+        {
+            sql.push_str(" AND (causal IS NULL OR json_extract(causal,'$.event') IN ('log','progress_terminal'))");
+        }
+
+        if let Some(lvl) = level {
+            if !lvl.is_empty() {
+                // 写入侧保留原始大小写（SDK 通常写 info/warn/error），筛选必须大小写无关；
+                // 同时把 WARN 与 WARNING 视为同一级，与内核的级别权重表保持一致。
+                let normalized = lvl.trim().to_lowercase();
+                let aliases: Vec<String> = match normalized.as_str() {
+                    "warning" | "warn" => vec!["warn".into(), "warning".into()],
+                    other => vec![other.to_string()],
+                };
+                sql.push_str(" AND lower(level) IN (");
+                for index in 0..aliases.len() {
+                    if index > 0 {
+                        sql.push(',');
+                    }
+                    sql.push('?');
+                }
+                sql.push(')');
+                for alias in aliases {
+                    params_vec.push(Box::new(alias));
+                }
+            }
+        }
+        if let Some(lyr) = layer {
+            if !lyr.is_empty() {
+                sql.push_str(" AND layer = ?");
+                params_vec.push(Box::new(lyr.to_string()));
+            }
+        }
+        if let Some(cmp) = component {
+            if !cmp.is_empty() {
+                sql.push_str(" AND component = ?");
+                params_vec.push(Box::new(cmp.to_string()));
+            }
+        }
+        if let Some(ph) = phase {
+            if !ph.is_empty() {
+                sql.push_str(" AND phase = ?");
+                params_vec.push(Box::new(ph.to_string()));
+            }
+        }
+        if let Some(word) = keyword {
+            if !word.is_empty() {
+                let escaped = word
+                    .replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_");
+                sql.push_str(" AND message LIKE ? ESCAPE '\\'");
+                params_vec.push(Box::new(format!("%{escaped}%")));
+            }
+        }
+        if let Some(ts) = since_ts {
+            sql.push_str(" AND ts >= ?");
+            params_vec.push(Box::new(ts));
+        }
+        if let Some(domain) = source_domain {
+            if !domain.is_empty() {
+                sql.push_str(" AND (source_domain = ? OR component = ?)");
+                params_vec.push(Box::new(domain.to_string()));
+                params_vec.push(Box::new(domain.to_string()));
+            }
+        }
+
+        if let Some(operation_id) = operation_id {
+            sql.push_str(" AND lifecycle IS NOT NULL AND json_extract(lifecycle,'$.operation_id') = ?");
+            params_vec.push(Box::new(operation_id.to_string()));
+        }
+        if let Some(ts) = until_ts {
+            sql.push_str(" AND ts <= ?");
+            params_vec.push(Box::new(ts));
+        }
+        for (field, value) in [
+            ("group_id", group_id), ("message_id", message_id), ("logical_id", logical_id),
+            ("source_route", source_route), ("producer_route", producer_route), ("status", status),
+        ] {
+            if let Some(value) = value {
+                sql.push_str(&format!(" AND causal IS NOT NULL AND json_extract(causal,'$.{field}') = ?"));
+                params_vec.push(Box::new(value.to_owned()));
+            }
+        }
+        for (field, value) in [
+            ("period_instance", period_instance), ("source_generation", source_generation),
+            ("producer_generation", producer_generation), ("execution_generation", execution_generation),
+        ] {
+            if let Some(value) = value {
+                sql.push_str(&format!(" AND causal IS NOT NULL AND json_extract(causal,'$.{field}') = ?"));
+                params_vec.push(Box::new(value));
+            }
+        }
+        (sql, params_vec)
+    }
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub struct LogPage {
     pub logs: Vec<LogRecord>,
     pub total: usize,
@@ -222,7 +366,19 @@ impl LogStore {
         let history = if daily {
             conn_writer.execute_batch("CREATE TABLE IF NOT EXISTS kernel_log_sequence(id INTEGER PRIMARY KEY CHECK(id=1), last_id INTEGER NOT NULL);
                 INSERT OR IGNORE INTO kernel_log_sequence VALUES (1, 0);")?;
-            Some(Arc::new(Mutex::new(crate::services::daily::Files::open(db_path.unwrap().parent().unwrap().to_owned())?)))
+            use crate::services::daily::{Day, Files, RETENTION_MS};
+            let files = Files::open(db_path.unwrap().parent().unwrap().to_owned())?;
+            let cutoff_day = Day::at((now_secs_f64() * 1000.0) as i64 - RETENTION_MS);
+            let _writer = acquire_writer(owner.as_deref());
+            for &day in files.days.range(cutoff_day..) {
+                let schema = day.schema();
+                files.attach_read(&conn_writer, day)?;
+                if Self::history_table_exists(&conn_writer, &schema)? {
+                    history_groups::create_indexes(&conn_writer, &schema)?;
+                }
+                Files::detach(&conn_writer, day)?;
+            }
+            Some(Arc::new(Mutex::new(files)))
         } else {
             let _writer = acquire_writer(owner.as_deref());
             Self::create_history(&conn_writer, "main")?;
@@ -277,6 +433,7 @@ impl LogStore {
         );
         conn.execute_batch(&ddl)?;
         super::causal::create_indexes(conn, schema)?;
+        history_groups::create_indexes(conn, schema)?;
         Ok(())
     }
 
@@ -405,46 +562,55 @@ impl LogStore {
 
     /// Reads a bounded, stable-ID page directly from SQLite. Does not flush or mix live copies.
     pub fn query_page(&self, query: &LogQuery<'_>) -> Result<LogPage, StorageError> {
+        self.query_raw_page(query, None)
+    }
+
+    fn query_raw_page(
+        &self,
+        query: &LogQuery<'_>,
+        group_id: Option<&str>,
+    ) -> Result<LogPage, StorageError> {
+        let limit = query.page_limit()?;
+        self.with_history(query.until_ts, |db, tables, retention| {
+            let source = history_source(tables);
+            let (conditions, mut params_vec) = query.history_predicate(retention, group_id);
+            let mut sql = format!("SELECT {} FROM {source} WHERE {conditions}", LOG_COLUMNS.join(", "));
+            if let Some(id) = query.before_id {
+                sql.push_str(" AND id < ?");
+                params_vec.push(Box::new(id));
+            }
+            sql.push_str(" ORDER BY id DESC LIMIT ?");
+            params_vec.push(Box::new((limit + 1) as i64));
+
+            let mut stmt = db.prepare(&sql)?;
+            let parameters: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
+            let rows = stmt.query_map(parameters.as_slice(), read_log)?;
+            let (logs, has_more) = history_page(rows, limit, 256, |record| {
+                format!("log record id={}", record.id.unwrap())
+            })?;
+            Ok(LogPage {
+                total: logs.len(),
+                next_before_id: if has_more { logs.last().and_then(|r| r.id) } else { None },
+                logs,
+                has_more,
+            })
+        })
+    }
+
+    pub(super) fn with_history<T: Default>(
+        &self,
+        until_ts: Option<f64>,
+        read: impl FnOnce(&Connection, &[String], Option<f64>) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
         use crate::services::daily::{Day, RETENTION_MS};
-        let LogQuery {
-            limit,
-            before_id,
-            level,
-            layer,
-            component,
-            phase,
-            since_ts,
-            source_domain,
-            operation_id,
-            keyword,
-            message_id,
-            logical_id,
-            period_instance,
-            source_route,
-            producer_route,
-            status,
-            source_generation,
-            producer_generation,
-            execution_generation,
-            until_ts,
-        } = *query;
-        if limit == 0
-            || before_id.is_some_and(|id| id <= 0)
-            || since_ts.is_some_and(|ts| !ts.is_finite()) || until_ts.is_some_and(|ts| !ts.is_finite())
-        {
-            return Err(StorageError::InvalidLogQuery(
-                "invalid limit, before_id or since_ts".into(),
-            ));
-        }
-        let limit = limit.min(LOG_PAGE_MAX_ROWS);
         let _guard = self.query_gate.as_ref().map(|g| g.lock());
         let conn = self.query_conn.lock();
         let days = self.daily.as_ref().map(|days| days.lock());
         let reader = days.as_ref().map(|_| Connection::open_in_memory()).transpose()?;
         let db = reader.as_ref().unwrap_or(&conn);
         let cutoff = now_secs_f64() - RETENTION_MS as f64 / 1000.0;
-        let source = if let Some(days) = &days {
-            let mut arms = Vec::new();
+        let tables = if let Some(days) = &days {
+            let mut tables = Vec::new();
             for &day in days.days.range(Day::at((cutoff * 1000.0) as i64)..) {
                 if until_ts.is_some_and(|until| until < day.start() as f64 / 1000.0) {
                     break;
@@ -452,204 +618,92 @@ impl LogStore {
                 let schema = day.schema();
                 days.attach_read(db, day)?;
                 if Self::history_table_exists(db, &schema)? {
-                    arms.push(format!("SELECT * FROM {schema}.{LOGS_TABLE}"));
+                    tables.push(format!("{schema}.{LOGS_TABLE}"));
                 }
             }
-            if arms.is_empty() {
-                return Ok(LogPage { logs: Vec::new(), total: 0, has_more: false, next_before_id: None });
+            if tables.is_empty() {
+                return Ok(T::default());
             }
-            format!("({})", arms.join(" UNION ALL "))
+            tables
         } else {
-            LOGS_TABLE.into()
+            vec![LOGS_TABLE.into()]
         };
-        let mut sql = format!(
-            "SELECT id, ts, level, layer, component, message, phase, source_domain, lifecycle, causal FROM {source} WHERE 1=1"
-        );
-        let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-        if days.is_some() {
-            sql.push_str(" AND ts > ?");
-            params_vec.push(Box::new(cutoff));
-        }
-        if message_id.is_none() && logical_id.is_none() && period_instance.is_none()
-            && source_route.is_none() && producer_route.is_none() && status.is_none()
-            && source_generation.is_none() && producer_generation.is_none()
-            && execution_generation.is_none()
-        {
-            sql.push_str(" AND (causal IS NULL OR json_extract(causal,'$.event') IN ('log','progress_terminal'))");
-        }
-
-        if let Some(lvl) = level {
-            if !lvl.is_empty() {
-                // 写入侧保留原始大小写（SDK 通常写 info/warn/error），筛选必须大小写无关；
-                // 同时把 WARN 与 WARNING 视为同一级，与内核的级别权重表保持一致。
-                let normalized = lvl.trim().to_lowercase();
-                let aliases: Vec<String> = match normalized.as_str() {
-                    "warning" | "warn" => vec!["warn".into(), "warning".into()],
-                    other => vec![other.to_string()],
-                };
-                sql.push_str(" AND lower(level) IN (");
-                for index in 0..aliases.len() {
-                    if index > 0 {
-                        sql.push(',');
-                    }
-                    sql.push('?');
-                }
-                sql.push(')');
-                for alias in aliases {
-                    params_vec.push(Box::new(alias));
-                }
-            }
-        }
-        if let Some(lyr) = layer {
-            if !lyr.is_empty() {
-                sql.push_str(" AND layer = ?");
-                params_vec.push(Box::new(lyr.to_string()));
-            }
-        }
-        if let Some(cmp) = component {
-            if !cmp.is_empty() {
-                sql.push_str(" AND component = ?");
-                params_vec.push(Box::new(cmp.to_string()));
-            }
-        }
-        if let Some(ph) = phase {
-            if !ph.is_empty() {
-                sql.push_str(" AND phase = ?");
-                params_vec.push(Box::new(ph.to_string()));
-            }
-        }
-        if let Some(word) = keyword {
-            if !word.is_empty() {
-                let escaped = word
-                    .replace('\\', "\\\\")
-                    .replace('%', "\\%")
-                    .replace('_', "\\_");
-                sql.push_str(" AND message LIKE ? ESCAPE '\\'");
-                params_vec.push(Box::new(format!("%{escaped}%")));
-            }
-        }
-        if let Some(ts) = since_ts {
-            sql.push_str(" AND ts >= ?");
-            params_vec.push(Box::new(ts));
-        }
-        if let Some(domain) = source_domain {
-            if !domain.is_empty() {
-                sql.push_str(" AND (source_domain = ? OR component = ?)");
-                params_vec.push(Box::new(domain.to_string()));
-                params_vec.push(Box::new(domain.to_string()));
-            }
-        }
-
-        if let Some(operation_id) = operation_id {
-            sql.push_str(" AND lifecycle IS NOT NULL AND json_extract(lifecycle,'$.operation_id') = ?");
-            params_vec.push(Box::new(operation_id.to_string()));
-        }
-        if let Some(ts) = until_ts {
-            sql.push_str(" AND ts <= ?");
-            params_vec.push(Box::new(ts));
-        }
-        for (field, value) in [
-            ("message_id", message_id), ("logical_id", logical_id),
-            ("source_route", source_route), ("producer_route", producer_route), ("status", status),
-        ] {
-            if let Some(value) = value {
-                sql.push_str(&format!(" AND causal IS NOT NULL AND json_extract(causal,'$.{field}') = ?"));
-                params_vec.push(Box::new(value.to_owned()));
-            }
-        }
-        for (field, value) in [
-            ("period_instance", period_instance), ("source_generation", source_generation),
-            ("producer_generation", producer_generation), ("execution_generation", execution_generation),
-        ] {
-            if let Some(value) = value {
-                sql.push_str(&format!(" AND causal IS NOT NULL AND json_extract(causal,'$.{field}') = ?"));
-                params_vec.push(Box::new(value));
-            }
-        }
-        if let Some(id) = before_id {
-            sql.push_str(" AND id < ?");
-            params_vec.push(Box::new(id));
-        }
-        sql.push_str(" ORDER BY id DESC LIMIT ?");
-        params_vec.push(Box::new((limit + 1) as i64));
-
-        let mut stmt = db.prepare(&sql)?;
-        let param_refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
-
-        let rows = stmt.query_map(param_refs.as_slice(), |row| {
-            let lifecycle = row.get::<_, Option<String>>(8)?.map(|text| {
-                serde_json::from_str(&text).map_err(|error| {
-                    rusqlite::Error::FromSqlConversionFailure(8, rusqlite::types::Type::Text, Box::new(error))
-                })
-            }).transpose()?;
-            let causal = row.get::<_, Option<String>>(9)?.map(|text| {
-                serde_json::from_str(&text).map_err(|error| {
-                    rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(error))
-                })
-            }).transpose()?;
-            let mut record = LogRecord {
-                causal,
-                lifecycle,
-                source_domain: row.get(7)?,
-                id: Some(row.get(0)?),
-                ts: row.get(1)?,
-                level: row.get(2)?,
-                layer: row.get(3)?,
-                component: row.get(4)?,
-                message: row.get(5)?,
-                phase: row.get(6)?,
-                console_only: false,
-                ephemeral: false,
-                key: None,
-                frac: None,
-                waiting: false,
-                done: false,
-                state: None,
-                source_instance: None,
-            };
-            super::log_spool::restore_terminal(&mut record).map_err(|error| {
-                rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(error))
-            })?;
-            Ok(record)
-        })?;
-
-        let mut records = Vec::new();
-        // Page accounting includes array punctuation and page metadata.
-        let mut bytes = 256;
-        let mut has_more = false;
-        for row in rows {
-            let record = row?;
-            if records.len() == limit {
-                has_more = true;
-                break;
-            }
-            let size = serde_json::to_vec(&record)?.len() + 1;
-            if bytes + size > LOG_PAGE_MAX_BYTES {
-                if records.is_empty() {
-                    return Err(StorageError::ResourceExhausted(format!(
-                        "log record id={} exceeds {} byte history page budget",
-                        record.id.unwrap(),
-                        LOG_PAGE_MAX_BYTES
-                    )));
-                }
-                has_more = true;
-                break;
-            }
-            bytes += size;
-            records.push(record);
-        }
-        let next_before_id = if has_more {
-            records.last().and_then(|r| r.id)
-        } else {
-            None
-        };
-        Ok(LogPage {
-            total: records.len(),
-            logs: records,
-            has_more,
-            next_before_id,
-        })
+        read(db, &tables, days.as_ref().map(|_| cutoff))
     }
+}
+
+pub(super) fn history_source(tables: &[String]) -> String {
+    if let [table] = tables {
+        return table.clone();
+    }
+    let arms: Vec<_> = tables.iter().map(|table| format!("SELECT * FROM {table}")).collect();
+    format!("({})", arms.join(" UNION ALL "))
+}
+
+pub(super) fn read_log(row: &rusqlite::Row<'_>) -> rusqlite::Result<LogRecord> {
+    let lifecycle = row.get::<_, Option<String>>(8)?.map(|text| {
+        serde_json::from_str(&text).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(8, rusqlite::types::Type::Text, Box::new(error))
+        })
+    }).transpose()?;
+    let causal = row.get::<_, Option<String>>(9)?.map(|text| {
+        serde_json::from_str(&text).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(error))
+        })
+    }).transpose()?;
+    let mut record = LogRecord {
+        causal,
+        lifecycle,
+        source_domain: row.get(7)?,
+        id: Some(row.get(0)?),
+        ts: row.get(1)?,
+        level: row.get(2)?,
+        layer: row.get(3)?,
+        component: row.get(4)?,
+        message: row.get(5)?,
+        phase: row.get(6)?,
+        console_only: false,
+        ephemeral: false,
+        key: None,
+        frac: None,
+        waiting: false,
+        done: false,
+        state: None,
+        source_instance: None,
+    };
+    super::log_spool::restore_terminal(&mut record).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(error))
+    })?;
+    Ok(record)
+}
+
+pub(super) fn history_page<T: Serialize>(
+    rows: impl Iterator<Item = rusqlite::Result<T>>,
+    limit: usize,
+    mut bytes: usize,
+    identity: impl Fn(&T) -> String,
+) -> Result<(Vec<T>, bool), StorageError> {
+    let mut records = Vec::new();
+    for row in rows {
+        let record = row?;
+        if records.len() == limit {
+            return Ok((records, true));
+        }
+        let size = serde_json::to_vec(&record)?.len() + 1;
+        if bytes + size > LOG_PAGE_MAX_BYTES {
+            if records.is_empty() {
+                return Err(StorageError::ResourceExhausted(format!(
+                    "{} exceeds {} byte history page budget",
+                    identity(&record),
+                    LOG_PAGE_MAX_BYTES
+                )));
+            }
+            return Ok((records, true));
+        }
+        bytes += size;
+        records.push(record);
+    }
+    Ok((records, false))
 }
 
 impl Drop for LogStore {
@@ -983,7 +1037,23 @@ impl KernelLogHub {
     }
 
     pub fn query_logs_page(&self, query: &LogQuery<'_>) -> Result<LogPage, StorageError> {
-        self.store()?.query_page(query)
+        self.query_log_records(query, None)
+    }
+
+    pub(crate) fn query_log_records(
+        &self,
+        query: &LogQuery<'_>,
+        group_id: Option<&str>,
+    ) -> Result<LogPage, StorageError> {
+        self.store()?.query_raw_page(query, group_id)
+    }
+
+    pub(crate) fn query_log_groups(
+        &self,
+        query: &LogQuery<'_>,
+        listing: &LogGroupListing<'_>,
+    ) -> Result<LogGroupPage, StorageError> {
+        self.store()?.query_group_page(query, listing)
     }
 
     // --- Ergonomic Kernel Logging Helpers ---

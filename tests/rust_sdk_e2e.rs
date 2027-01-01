@@ -12,6 +12,8 @@ mod preflight_fixture;
 mod domain_events;
 #[path = "cases/sdk/progress.rs"]
 mod progress;
+#[path = "cases/sdk/log_groups.rs"]
+mod log_groups;
 
 use atelier_kernel::{AtelierKernel, ContractStatus, DomainPipeClient, DomainProcessSpec, KernelToDomainFrame as F};
 use serde_json::{json,Value};

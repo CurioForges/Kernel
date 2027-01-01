@@ -1,6 +1,7 @@
 use super::{Invocation, KernelHandlers, Outcome};
 use crate::core::protocol::*;
 use crate::router::LogSubscriptionFilter;
+use crate::services::logs::history_groups::LogHistoryView;
 use crate::services::logs::logging::LogQuery;
 use serde_json::{Value, json};
 
@@ -55,7 +56,9 @@ impl KernelHandlers {
                 );
             }
             MSG_QUERY_LOGS => {
-                let query = match LogQuery::from_params(&msg.params) {
+                let (query, view) = match LogQuery::from_params(&msg.params).and_then(|query| {
+                    LogHistoryView::from_params(&msg.params, &query).map(|view| (query, view))
+                }) {
                     Ok(query) => query,
                     Err(error) => {
                         return (
@@ -64,7 +67,21 @@ impl KernelHandlers {
                         );
                     }
                 };
-                match self.router.logger().query_logs_page(&query) {
+                let group_id = match view {
+                    LogHistoryView::Records(group_id) => group_id,
+                    LogHistoryView::Groups(listing) => {
+                        return match self.router.logger().query_log_groups(&query, &listing) {
+                            Ok(page) => (ContractStatus::Completed, Some(json!(page))),
+                            Err(error) => (
+                                ContractStatus::ExecutionFailed,
+                                Some(
+                                    json!({"error":"query_logs_failed","reason":error.to_string()}),
+                                ),
+                            ),
+                        };
+                    }
+                };
+                match self.router.logger().query_log_records(&query, group_id) {
                     Ok(page) => {
                         let related = query.message_id.is_some()
                             || query.logical_id.is_some()

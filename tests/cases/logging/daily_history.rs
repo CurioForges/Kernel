@@ -49,7 +49,29 @@ fn issue113_log_history_orders_by_global_id_and_reclaims_only_expired_days() {
     assert_eq!(first.next_before_id, first.logs[0].id);
     drop(store);
 
+    // Simulate an already-retained day from before group selection was added.
+    let mut files = Files::open(dir.path().to_owned()).unwrap();
+    let previous = files.path(Day::at(midnight - 1)).unwrap();
+    let old_day = Connection::open(&previous).unwrap();
+    old_day
+        .execute_batch(
+            "DROP INDEX idx_hub_logs_causal_group_id;
+         DROP INDEX idx_hub_logs_causal_parent_group_id;",
+        )
+        .unwrap();
+    drop(old_day);
     let store = LogStore::open_checked(Some(&path), None, true).unwrap();
+    let old_day = Connection::open(&previous).unwrap();
+    let group_indexes: i64 = old_day
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE type='index' AND name IN
+         ('idx_hub_logs_causal_group_id', 'idx_hub_logs_causal_parent_group_id')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(group_indexes, 2);
+    drop(old_day);
     assert_eq!(
         store.query_page(&LogQuery::default()).unwrap().logs[0].frac,
         Some(0.25)
@@ -68,9 +90,7 @@ fn issue113_log_history_orders_by_global_id_and_reclaims_only_expired_days() {
             .collect::<Vec<_>>(),
         ["today", "older"]
     );
-    let mut files = Files::open(dir.path().to_owned()).unwrap();
     assert_eq!(files.days.len(), 2);
-    let previous = files.path(Day::at(midnight - 1)).unwrap();
     drop(store);
     LogStore::collect_expired(&mut files, last_yesterday - 0.001).unwrap();
     assert!(previous.exists());
