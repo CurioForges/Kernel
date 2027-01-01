@@ -6,7 +6,9 @@
 
 <p align="center">一个用 Rust 编写的单机微内核，用来运行由独立业务进程组成的应用。</p>
 
-[English](README.md) · [快速开始](docs/current/operations/QUICKSTART.md) · [Agent Skill 安装与示例](docs/current/operations/agent-skill.md#中文) · [文档索引](docs/INDEX.md) · [发行版](https://github.com/CurioForges/Kernel/releases)
+<p align="center">
+  <a href="README.md">English</a> · <a href="docs/versions/v0.1.0/source/operations/QUICKSTART.md">快速开始</a> · <a href="docs/current/operations/agent-skill.md#中文">Agent Skill 安装与示例</a> · <a href="docs/INDEX.md">文档索引</a> · <a href="https://github.com/CurioForges/Kernel/releases">发行版</a>
+</p>
 
 ## 为什么用 Atelier Kernel？
 
@@ -20,13 +22,13 @@
 
 ## 快速开始
 
-历史预览版为 [v0.0.10 预览版](https://github.com/CurioForges/Kernel/releases/tag/v0.0.10)，请参阅[冻结版本说明](docs/versions/v0.0.10/README.md)。旧版 SDK 不要与新内核开发版混用。0.1.0 请按[当前快速开始](docs/current/operations/QUICKSTART.md)操作。[正式平台范围](docs/current/release/README.md#platform-support)仅 Windows x86_64 与 Linux x86_64，分别依赖真实 WinFsp 和 FUSE。Linux ARM64 仅可选补测，不阻塞发版；macOS 全部架构及 Windows ARM64 不属于适配、测试或发布目标。0.1.0 是否正式发布及产物可用性请以[发布页](https://github.com/CurioForges/Kernel/releases)为准，不以源码版本号判断。
+**[v0.1.0](https://github.com/CurioForges/Kernel/releases/tag/v0.1.0) 已正式发布，是首个稳定版本。对外契约永久冻结。** 下载对应运行包与校验文件，按 [0.1.0 冻结快速开始](docs/versions/v0.1.0/source/operations/QUICKSTART.md) 操作。[正式平台范围](docs/current/release/README.md#platform-support)为 Windows x86_64 与 Linux x86_64，分别依赖 WinFsp 与 FUSE；Linux ARM64 仅可选补测，macOS 全架构与 Windows ARM64 不属于适配、测试或发布目标。[当前开发文档](docs/current/operations/QUICKSTART.md)随主干更新，[版本说明与勘误](docs/current/release/README.md)注明发版后的 CLI 和初始化示例差异。[v0.0.10 历史预览版](docs/versions/v0.0.10/README.md)使用旧 SDK，不能与 ABI 2.0 混用。
 
-维护者请使用 [Gitea 与 GitHub 的手动发版入口](docs/current/operations/GITHUB_DISTRIBUTION.md#release-entry-points)；合并与标签镜像不会自动发版。
+维护者请按[正式发版流程](docs/current/operations/GITHUB_DISTRIBUTION.md#release-entry-points)，从 Gitea 手动发版入口启动，正式标签同步到 GitHub 后触发对应分发。普通 PR 合并不启动发版。
 
 ## 原生客户端
 
-当前源码构建一个 Rust 客户端动态库。Python、Node.js、C、Go 和 Rust 业务进程通过 [C ABI](docs/current/protocol/CLIENT_ABI.md) 调用，参阅[快速开始](docs/current/operations/QUICKSTART.md)和[消息契约](docs/current/protocol/SDK_CONTRACT.md)。旧发行版请使用对应的版本文档。
+运行包包含一个 Rust 原生客户端动态库与对应的生成语言绑定。Python、Node.js、C、Go 和 Rust 业务进程通过 [C ABI](docs/current/protocol/CLIENT_ABI.md) 调用，参阅[快速开始](docs/current/operations/QUICKSTART.md)和[消息契约](docs/current/protocol/SDK_CONTRACT.md)。旧发行版请使用对应的版本文档。
 
 ## 使用 Atelier Kernel 构建
 
@@ -36,7 +38,7 @@
 
 ## 设计与贡献
 
-以[最高宪法](docs/current/architecture/CONSTITUTION.md)为准：C1–C4 定义核心契约，M1–M7 由 `--check` 检查，B1–B6 规定行为边界。可从[架构图谱](docs/current/architecture/ARCHITECTURE.md)或[文档索引](docs/INDEX.md)开始。提交前请阅读[贡献指南](CONTRIBUTING.md)、[安全报告](SECURITY.md)、[社区行为规范](CODE_OF_CONDUCT.md)和[变更记录](CHANGELOG.md)。
+以[最高宪法](docs/current/architecture/CONSTITUTION.md)为准：C1–C4 定义核心契约，M1–M7 按各规则由运行时、启动自检与 `--check` 共同执行，B1–B6 规定行为边界。可从[架构图谱](docs/current/architecture/ARCHITECTURE.md)或[文档索引](docs/INDEX.md)开始。提交前请阅读[贡献指南](CONTRIBUTING.md)、[安全报告](SECURITY.md)、[社区行为规范](CODE_OF_CONDUCT.md)和[变更记录](CHANGELOG.md)。
 
 Atelier Kernel 和原生客户端 使用 [MIT 许可证](LICENSE)。第三方依赖保留其原授权，见[第三方说明](THIRD_PARTY_NOTICES.md)。
 

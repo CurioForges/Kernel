@@ -1,6 +1,6 @@
 # Quickstart
 
-These instructions use the current development runtime and its matching client. For a released runtime, follow the instructions in its versioned documentation.
+These instructions use the current master runtime and its matching client. For the published v0.1.0 runtime, follow its [frozen quickstart](../../versions/v0.1.0/source/operations/QUICKSTART.md). The generated-binding init sample and direct CLI attach parameters were added to master after that release; see [version notes and errata](../release/README.md).
 
 [中文](#中文) · [Distribution and checksums](GITHUB_DISTRIBUTION.md)
 
@@ -15,7 +15,7 @@ cargo build --locked --release
 python3 client/bindings/generate.py target/release/bindings
 ```
 
-Linux initialization requires access to `/dev/fuse` and mount permissions. For an unprivileged mount, install the system's fusermount3 helper. Initialization and managed domains require native C4. Select Windows x86_64 (WinFsp) or Linux x86_64 (FUSE); Linux ARM64 is optional supplementary validation only. macOS (all architectures) and Windows ARM64 are out of scope; do not follow current installation steps on them. See [platform support](../release/README.md#platform-support). Use the 0.1.0 executable and matching native client, not the older v0.0.10 SDK.
+Linux initialization requires access to `/dev/fuse` and mount permissions. For an unprivileged mount, install the system's fusermount3 helper. Initialization and managed domains require native C4. Select Windows x86_64 (WinFsp) or Linux x86_64 (FUSE); Linux ARM64 is optional supplementary validation only. macOS (all architectures) and Windows ARM64 are out of scope; do not follow current installation steps on them. See [platform support](../release/README.md#platform-support). Use an executable and native client built from the same revision, not the older v0.0.10 SDK.
 
 With the kernel on PATH, initialize and check the demo, then leave the host running:
 

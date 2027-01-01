@@ -1,8 +1,8 @@
 # Atelier Kernel 当前开发文档
 
-本目录跟随主干，可能包含尚未发布的能力。安装发行包时请查看对应[版本归档](../versions/README.md)和发布资产。
+本目录跟随主干。首个稳定版 [v0.1.0](https://github.com/CurioForges/Kernel/releases/tag/v0.1.0) 已发布且对外契约永久冻结；使用发行包时请查看[对应版本归档](../versions/v0.1.0/README.md)及[版本差异和勘误](release/README.md)。
 
-[已发布预览与 SHA-256](https://github.com/CurioForges/Kernel/releases) · [快速开始](operations/QUICKSTART.md) · [版本与正式平台范围](release/README.md) · [统一能力索引](capabilities/INDEX.md)
+[正式发行版与 SHA-256](https://github.com/CurioForges/Kernel/releases) · [快速开始](operations/QUICKSTART.md) · [版本与正式平台范围](release/README.md) · [统一能力索引](capabilities/INDEX.md)
 
 | 分类 | 正文 |
 | --- | --- |

@@ -24,7 +24,7 @@ With no target, the CLI prints a directory. With a target, it prints schemas and
 For an ordinary handler that declares streaming results, pass `--stream` to `atelier-kernel call`.
 The command prints increment frames and then the terminal receipt as newline-delimited JSON.
 Its exit status follows the terminal receipt. See the
-[streaming contract](../protocol/SDK_CONTRACT.md#streaming-results-development).
+[streaming contract](../protocol/SDK_CONTRACT.md#streaming-results).
 
 ### Lifecycle diagnostics
 
@@ -44,7 +44,7 @@ atelier-kernel handlers --runtime-trust --json
 
 This opt-in help describes the installed kernel's guarantees, their preconditions, caller responsibilities, authoritative results, failure semantics and diagnostics. It reads no local instance or database, does not execute requests, and does not change the handler directory or its existing JSON. Text and JSON use the same [contract source](../protocol/runtime-trust.json); JSON reports the installed version as `data.kernel_version`. For business calls, discover the active processor's own contract rather than treating this offline reference as its schema.
 
-Check the control reply's `ok` flag; read its error information when false. For a processor call, `completed` supplies the authoritative business `data` under the processor contract. Consume it directly. Other terminal statuses report failure; a local argument or IPC error can end the call without a receipt. See [Completed and producer authority](../protocol/SDK_CONTRACT.md#completed-and-producer-authority). Storage and process supervision options on unmerged branches are not part of this reference.
+Check the control reply's `ok` flag; read its error information when false. For a processor call, `completed` supplies the authoritative business `data` under the processor contract. Consume it directly. Other terminal statuses report failure; a local argument or IPC error can end the call without a receipt. See [Completed and producer authority](../protocol/SDK_CONTRACT.md#completed-and-producer-authority). This reference follows master; consult the versioned help for an installed release.
 
 ## 域源码静态检查
 
