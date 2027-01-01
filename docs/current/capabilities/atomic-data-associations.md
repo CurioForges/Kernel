@@ -2,6 +2,10 @@
 
 域可以将本域字段加入一个有名称的关联组。各域读写各自的存储记录，内核在同一个 SQLite 事务中提交源记录、权威值、所有已绑定副本、索引与版本。单次读取只能看见提交前或提交后的状态。
 
+![存储关联：域通过 Ready 声明成员，一次事务同步提交权威值、绑定副本、索引与版本；正式与 TMP 记录生命周期不同。](../figures/storage-zh.svg)
+
+图例：实线为逻辑数据与事务方向；橙色 TMP 和绿色正式记录为不同生命周期。源码：[Storage](../../../src/services/storage.rs)、[关联组](../../../src/services/storage/associations.rs)、[生命周期](../../../src/services/storage/lifecycle.rs)、[索引](../../../src/services/storage/indexes.rs)。
+
 ## Ready 声明
 
 域完成注册和启动回调后，客户端用 Ready 的 `storage_associations` 提交该代的全部本域位置。每个位置只需 `group_id`、`record_id` 和 `path`。内核从认证管道识别域，按相同组 ID 自动聚合。

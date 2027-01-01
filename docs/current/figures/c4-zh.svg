@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 885" width="800" height="885" role="img" aria-labelledby="title desc">
+<title id="title">C4 文件对象与代际挂载</title>
+<desc id="desc">TMP 工作文件、显式提交、跨域相对路径，以及代际退役旧读句柄。</desc>
+<style>
+svg{font-family:Arial,"Microsoft YaHei","Noto Sans CJK SC",sans-serif}
+.bg{fill:#f8fafc;stroke:#94a3b8}.card{fill:#fff;stroke:#a5b4c3}.primary{fill:#e0f2fe;stroke:#0369a1}.green{fill:#dcfce7;stroke:#15803d}.amber{fill:#fff7ed;stroke:#b45309}.quiet{fill:#f1f5f9;stroke:#64748b;stroke-dasharray:5 4}
+.title{font-size:29px;font-weight:700;fill:#0f172a}.subtitle{font-size:17px;fill:#475569}.head{font-size:21px;font-weight:700;fill:#0f172a}.body{font-size:17px;fill:#334155}.small{font-size:15px;fill:#475569}.edge{fill:none;stroke:#475569;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}.dash{stroke-dasharray:6 5}.legend{font-size:15px;fill:#334155}
+@media(prefers-color-scheme:dark){.bg{fill:#111827;stroke:#64748b}.card{fill:#1e293b;stroke:#64748b}.primary{fill:#0c4a6e;stroke:#7dd3fc}.green{fill:#14532d;stroke:#86efac}.amber{fill:#431407;stroke:#fdba74}.quiet{fill:#1e293b;stroke:#94a3b8}.title,.head{fill:#f8fafc}.subtitle,.body,.small,.legend{fill:#e2e8f0}.edge{stroke:#cbd5e1}}
+</style><defs><marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5 0 10z" fill="#64748b"/></marker></defs>
+<rect class="bg" x="1" y="1" width="798" height="883" rx="16"/>
+<text x="30" y="44" class="title" text-anchor="start">C4 文件对象与代际挂载</text>
+<text x="30" y="72" class="subtitle" text-anchor="start">业务域使用标准文件 API；ObjectHub 维护正式对象索引</text>
+<g><rect class="primary" x="35" y="100" width="730" height="100" rx="12"/>
+<text x="50" y="129" class="head" text-anchor="start">来源域 → 本代 C4 根（工作目录）</text>
+<text x="50" y="155" class="body" text-anchor="start">FFmpeg / 普通文件 API 写 clip.mp4，默认 TMP</text>
+<text x="50" y="178" class="body" text-anchor="start">原生 WinFsp / Linux FUSE（支持时可直通）</text>
+</g>
+<polyline points="400,200 400,215 210,215 210,230" class="edge" marker-end="url(#arr)"/>
+<g><rect class="amber" x="35" y="230" width="350" height="125" rx="12"/>
+<text x="50" y="259" class="head" text-anchor="start">TMP</text>
+<text x="50" y="285" class="body" text-anchor="start">读取、写入刷新寿命</text>
+<text x="50" y="308" class="body" text-anchor="start">默认 3 天；独立线程回收</text>
+<text x="50" y="331" class="body" text-anchor="start">关闭 / 改名 ≠ 提交</text>
+</g>
+<g><rect class="green" x="415" y="230" width="350" height="125" rx="12"/>
+<text x="430" y="259" class="head" text-anchor="start">正式对象</text>
+<text x="430" y="285" class="body" text-anchor="start">objects/&lt;owner&gt;/&lt;virtual_path&gt;</text>
+<text x="430" y="308" class="body" text-anchor="start">正式索引由 ObjectHub 维护</text>
+<text x="430" y="331" class="body" text-anchor="start">无 TMP TTL</text>
+</g>
+<polyline points="385,287 415,287" class="edge" marker-end="url(#arr)"/>
+<text x="38" y="379" class="small" text-anchor="start">关闭写句柄 → StorageObjectPut 显式提交（同卷）；Completed 返回对象。</text>
+<polyline points="590,355 590,408" class="edge" marker-end="url(#arr)"/>
+<g><rect class="primary" x="35" y="408" width="730" height="100" rx="12"/>
+<text x="50" y="437" class="head" text-anchor="start">接收域 → 本域 C4 根</text>
+<text x="50" y="463" class="body" text-anchor="start">直接打开对象的 access_path；无需宿主物理路径</text>
+<text x="50" y="486" class="body" text-anchor="start">已存在对象可跨域读、改、替换、查询和删除</text>
+</g>
+<polyline points="400,508 400,524 210,524 210,540" class="edge" marker-end="url(#arr)"/>
+<polyline points="400,524 590,524 590,540" class="edge" marker-end="url(#arr)"/>
+<g><rect class="card" x="35" y="540" width="350" height="126" rx="12"/>
+<text x="50" y="569" class="head" text-anchor="start">原子替换</text>
+<text x="50" y="595" class="body" text-anchor="start">新 TMP → Put 替换正式对象</text>
+<text x="50" y="618" class="body" text-anchor="start">新打开解析新版本</text>
+<text x="50" y="641" class="body" text-anchor="start">旧读句柄仍读原版本</text>
+</g>
+<g><rect class="card" x="415" y="540" width="350" height="126" rx="12"/>
+<text x="430" y="569" class="head" text-anchor="start">退役</text>
+<text x="430" y="595" class="body" text-anchor="start">解除本代挂载名称</text>
+<text x="430" y="618" class="body" text-anchor="start">Linux 已开读句柄不阻塞退役</text>
+<text x="430" y="641" class="body" text-anchor="start">最后引用释放后会话退出</text>
+</g>
+<g><rect class="card" x="35" y="701" width="730" height="138" rx="12"/>
+<text x="50" y="730" class="head" text-anchor="start">对象归属与生命周期</text>
+<text x="50" y="756" class="body" text-anchor="start">创建域是事实归属，不是跨域编辑权限；只能在本域新建。</text>
+<text x="50" y="779" class="body" text-anchor="start">新代不继承旧代 TMP 的提交能力；过期 TMP 独立回收。</text>
+<text x="50" y="802" class="body" text-anchor="start">StorageObjectGet / List / Delete 为正式索引操作。</text>
+<text x="50" y="825" class="body" text-anchor="start">Windows 按打开句柄保留版本；Linux 普通 FUSE 同语义。</text>
+</g>
+<text x="30" y="860" class="legend" text-anchor="start">实线 = 文件访问或提交；颜色区分 TMP（橙）与正式对象（绿）。</text>
+</svg>

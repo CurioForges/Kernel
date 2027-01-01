@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 880" width="800" height="880" role="img" aria-labelledby="title desc">
+<title id="title">Causal logs and receipts</title>
+<desc id="desc">Cross-domain invocation A→B→C→D; only A and D log, D’s visible parent A, direct source C. Ledger separate.</desc>
+<style>
+svg{font-family:Arial,"Microsoft YaHei","Noto Sans CJK SC",sans-serif}
+.bg{fill:#f8fafc;stroke:#94a3b8}.card{fill:#fff;stroke:#a5b4c3}.primary{fill:#e0f2fe;stroke:#0369a1}.green{fill:#dcfce7;stroke:#15803d}.amber{fill:#fff7ed;stroke:#b45309}.quiet{fill:#f1f5f9;stroke:#64748b;stroke-dasharray:5 4}
+.title{font-size:29px;font-weight:700;fill:#0f172a}.subtitle{font-size:17px;fill:#475569}.head{font-size:21px;font-weight:700;fill:#0f172a}.body{font-size:17px;fill:#334155}.small{font-size:15px;fill:#475569}.edge{fill:none;stroke:#475569;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}.dash{stroke-dasharray:6 5}.legend{font-size:15px;fill:#334155}
+@media(prefers-color-scheme:dark){.bg{fill:#111827;stroke:#64748b}.card{fill:#1e293b;stroke:#64748b}.primary{fill:#0c4a6e;stroke:#7dd3fc}.green{fill:#14532d;stroke:#86efac}.amber{fill:#431407;stroke:#fdba74}.quiet{fill:#1e293b;stroke:#94a3b8}.title,.head{fill:#f8fafc}.subtitle,.body,.small,.legend{fill:#e2e8f0}.edge{stroke:#cbd5e1}}
+</style><defs><marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5 0 10z" fill="#64748b"/></marker></defs>
+<rect class="bg" x="1" y="1" width="798" height="878" rx="16"/>
+<text x="30" y="44" class="title" text-anchor="start">Causal logs and receipts</text>
+<text x="30" y="72" class="subtitle" text-anchor="start">Actual log records determine display groups; receipt state stays separate.</text>
+<g><rect class="green" x="35" y="100" width="350" height="100" rx="12"/>
+<text x="50" y="129" class="head" text-anchor="start">A: logs</text>
+<text x="50" y="155" class="body" text-anchor="start">Message A; group A</text>
+<text x="50" y="178" class="body" text-anchor="start">Successful journal append</text>
+</g>
+<g><rect class="primary" x="415" y="100" width="350" height="100" rx="12"/>
+<text x="430" y="129" class="head" text-anchor="start">Receipt lifecycle</text>
+<text x="430" y="155" class="body" text-anchor="start">Ledger → Observer</text>
+<text x="430" y="178" class="body" text-anchor="start">Sent / Received / Started / terminal</text>
+</g>
+<polyline points="210,200 210,224" class="edge" marker-end="url(#arr)"/>
+<polyline points="590,200 590,224" class="edge" marker-end="url(#arr)"/>
+<g><rect class="quiet" x="35" y="224" width="350" height="80" rx="12"/>
+<text x="50" y="253" class="head" text-anchor="start">B: silent</text>
+<text x="50" y="279" class="body" text-anchor="start">No log row / no log group</text>
+</g>
+<polyline points="210,304 210,328" class="edge" marker-end="url(#arr)"/>
+<g><rect class="quiet" x="35" y="328" width="350" height="80" rx="12"/>
+<text x="50" y="357" class="head" text-anchor="start">C: silent</text>
+<text x="50" y="383" class="body" text-anchor="start">No log row / no log group</text>
+</g>
+<polyline points="210,408 210,432" class="edge" marker-end="url(#arr)"/>
+<g><rect class="green" x="35" y="432" width="350" height="100" rx="12"/>
+<text x="50" y="461" class="head" text-anchor="start">D: logs</text>
+<text x="50" y="487" class="body" text-anchor="start">Direct source: C</text>
+<text x="50" y="510" class="body" text-anchor="start">Nearest visible ancestor: A</text>
+</g>
+<polyline points="385,460 400,460 400,150 385,150" class="edge dash" marker-end="url(#arr)"/>
+<g><rect class="amber" x="415" y="224" width="350" height="165" rx="12"/>
+<text x="430" y="253" class="head" text-anchor="start">Not a logging source</text>
+<text x="430" y="279" class="body" text-anchor="start">Submission, lifecycle receipts,</text>
+<text x="430" y="302" class="body" text-anchor="start">entry / exit, period management</text>
+<text x="430" y="325" class="body" text-anchor="start">and restart settlement do not</text>
+<text x="430" y="348" class="body" text-anchor="start">generate business log rows.</text>
+</g>
+<g><rect class="primary" x="415" y="432" width="350" height="100" rx="12"/>
+<text x="430" y="461" class="head" text-anchor="start">Logger journal</text>
+<text x="430" y="487" class="body" text-anchor="start">Accept real log → causal fields</text>
+<text x="430" y="510" class="body" text-anchor="start">Then publish and import history</text>
+</g>
+<polyline points="385,505 415,505" class="edge" marker-end="url(#arr)"/>
+<polyline points="590,532 590,560" class="edge" marker-end="url(#arr)"/>
+<g><rect class="green" x="35" y="560" width="730" height="123" rx="12"/>
+<text x="50" y="589" class="head" text-anchor="start">Reconstruct directly from accepted log records</text>
+<text x="50" y="615" class="body" text-anchor="start">group_id / parent_group_id select display cards; source_message_id</text>
+<text x="50" y="638" class="body" text-anchor="start">retains the direct sender. Earlier accepted relationships never change.</text>
+<text x="50" y="661" class="body" text-anchor="start">Accepted children retain ancestry after parents return.</text>
+</g>
+<polyline points="400,683 400,713" class="edge" marker-end="url(#arr)"/>
+<g><rect class="card" x="35" y="713" width="730" height="123" rx="12"/>
+<text x="50" y="742" class="head" text-anchor="start">QueryLogs / SubscribeLogs</text>
+<text x="50" y="768" class="body" text-anchor="start">History cursor pages and live delivery expose accepted metadata.</text>
+<text x="50" y="791" class="body" text-anchor="start">No recursive ancestor query or standalone causal tree interface.</text>
+<text x="50" y="814" class="body" text-anchor="start">A log group is neither a receipt nor proof of completion.</text>
+</g>
+<text x="30" y="855" class="legend" text-anchor="start">Solid arrow: call or output. Dashed arrow: selected visible log parent, not caller.</text>
+</svg>

@@ -35,7 +35,15 @@
 
 信息正确性的责任与消费边界遵循宪法的[信息权威归属](CONSTITUTION.md#producer-authority)。域间共享契约，不另立同一业务事实的第二来源。
 
+![内核整体架构：业务域、原生客户端、AK02、运行时、基础设施及其存储边界。](../figures/overview-zh.svg)
+
+图例：实线双箭头表示运行时交互；此图为逻辑视图，并非模块导入图。
+
 ## 二、模块划分与源码映射
+
+![实际源码模块：AtelierKernel 装配、传输入口、Supervisor、Router、内建域及服务的职责。](../figures/modules-zh.svg)
+
+图例：箭头表示主要运行时调用或装配关系，同排卡片表示并列职责；下表是详细源码映射。图示入口为 [src/lib.rs](../../../src/lib.rs)、[Router](../../../src/router.rs)、[Supervisor](../../../src/supervisor/mod.rs)、[内建域](../../../src/kernel_domain/mod.rs) 与 [Nucleus](../../../src/core/nucleus.rs)。
 
 | 模块 | 源码文件 | 核心职责 |
 | :--- | :--- | :--- |

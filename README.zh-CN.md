@@ -16,6 +16,8 @@
 
 适合在一台主机上运行多个独立演进的业务域，尤其是同时用到 Python、Node.js、C、Go 和 Rust 时。小型单进程工具通常不必引入它。它不是分布式集群调度器、容器编排器，也不是操作系统安全沙箱。
 
+![Atelier Kernel 整体架构：独立业务进程通过生成绑定、统一原生客户端和 AK02 访问内核运行时与基础设施。](docs/current/figures/overview-zh.svg)
+
 ## 快速开始
 
 历史预览版为 [v0.0.10 预览版](https://github.com/CurioForges/Kernel/releases/tag/v0.0.10)，请参阅[冻结版本说明](docs/versions/v0.0.10/README.md)。旧版 SDK 不要与新内核开发版混用。0.1.0 请按[当前快速开始](docs/current/operations/QUICKSTART.md)操作。[正式平台范围](docs/current/release/README.md#platform-support)仅 Windows x86_64 与 Linux x86_64，分别依赖真实 WinFsp 和 FUSE。Linux ARM64 仅可选补测，不阻塞发版；macOS 全部架构及 Windows ARM64 不属于适配、测试或发布目标。0.1.0 是否正式发布及产物可用性请以[发布页](https://github.com/CurioForges/Kernel/releases)为准，不以源码版本号判断。
