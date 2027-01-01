@@ -22,7 +22,7 @@ Windows 11 x86_64 build 26300，NTFS，WinFsp 2.2.26323（`ada6de1`），Rust 1.
 | 修复后 `mounted_versions` 及其他原生回归 | 旧打开句柄保留旧内容，从相同可读路径重开取得新内容，正式对象物理 UUID 路径连续。并发读取、正式文件删除、TMP 回收、大小写和 Unicode 路径通过。共 8 项通过，6.42 秒。 |
 | 同挂载同路径、旧句柄和新句柄同时打开时的文件编号 | 未通过。旧句柄替换前后均报告 `1688849863056816`，新句柄也报告 `1688849863056816`。新底层 NTFS 文件报告 `1970324839767475`。在 `mounted_versions` 中于替换前记录 `old` 的 `GetFileInformationByHandle` 高低位，在 `drop(old)` 前以相同 API 读取 `old`、重新打开的 `alias` 和 `new.physical_path`，即可复现。 |
 
-WinFsp 2.2 按名称查找并复用仍打开的内核文件节点。初次创建该节点时从 `Open` 回调记录编号，Windows 句柄查询随后读取节点上的编号。新打开实例获取正确的底层文件句柄及内容，但用户态回调提供的新编号不会替换同名旧节点的编号。WinFsp 的文件变更通知清除元数据缓存，文件节点仍存在。业主最终确认接受这一并存版本边界，不修改原子替换、正式 C4 UUID、可读路径或引入第二份身份管理。[最终验收决定](https://github.com/CurioForges/Kernel/issues/153#issuecomment-8281799322)[WinFsp 节点复用及通知](https://github.com/winfsp/winfsp/blob/ada6de1/src/sys/file.c) · [打开时记录编号](https://github.com/winfsp/winfsp/blob/ada6de1/src/sys/create.c) · [查询时读取编号](https://github.com/winfsp/winfsp/blob/ada6de1/src/sys/fileinfo.c)
+WinFsp 2.2 按名称查找并复用仍打开的内核文件节点。初次创建该节点时从 `Open` 回调记录编号，Windows 句柄查询随后读取节点上的编号。新打开实例获取正确的底层文件句柄及内容，但用户态回调提供的新编号不会替换同名旧节点的编号。WinFsp 的文件变更通知清除元数据缓存，文件节点仍存在。业主最终确认接受这一并存版本边界，不修改原子替换、正式 C4 UUID、可读路径或引入第二份身份管理。[最终验收决定](https://github.com/CurioForges/Kernel/issues/153#issuecomment-8281799322) · [WinFsp 节点复用及通知](https://github.com/winfsp/winfsp/blob/ada6de1/src/sys/file.c) · [打开时记录编号](https://github.com/winfsp/winfsp/blob/ada6de1/src/sys/create.c) · [查询时读取编号](https://github.com/winfsp/winfsp/blob/ada6de1/src/sys/fileinfo.c)
 
 ## 命令
 
