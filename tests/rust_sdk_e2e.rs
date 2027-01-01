@@ -5,6 +5,9 @@ mod strict_contracts;
 mod storage_associations;
 #[path = "cases/receipt_fixture.rs"]
 mod receipt_fixture;
+
+#[path = "cases/preflight_fixture.rs"]
+mod preflight_fixture;
 #[path = "cases/sdk/domain_events.rs"]
 mod domain_events;
 

@@ -525,6 +525,31 @@ fn mounted_retirement_detaches_a_pinned_mount() {
     drop(handle);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a FUSE mount"]
+fn mounted_retirement_reclaims_worker_after_last_open_handle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let hub = open(tmp.path());
+    let mut view = view(&hub, "producer", 1);
+    let point = view.stage.clone();
+    fs::write(point.join("draft"), b"retired but pinned").unwrap();
+    let file = ObjectHub::put_for_generation(&hub, "producer", 1, "producer", "pinned.bin", "draft").unwrap();
+    let mut old = fs::File::open(point.join("objects/producer").join(file.virtual_path)).unwrap();
+    let worker = linux::unmount(view.mount.take().unwrap(), &point).unwrap()
+        .expect("open handle must use lazy detach instead of synchronous join");
+    drop(view);
+    assert_eq!(point.symlink_metadata().unwrap_err().kind(), io::ErrorKind::NotFound);
+    let mut bytes = Vec::new();
+    old.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, b"retired but pinned");
+    assert!(!worker.is_finished(), "old handle must still have a live FUSE connection");
+    drop(old);
+    // The OS releases the connection when the final pin is closed. Do not
+    // measure retirement performance as a correctness threshold.
+    worker.join().unwrap().unwrap();
+}
+
 #[cfg(any(target_os = "linux", windows))]
 #[test]
 #[ignore = "requires a native C4 mount"]

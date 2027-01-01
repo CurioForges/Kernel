@@ -1130,7 +1130,9 @@ fn check_page_scope(rows: i64, samples_per_case: usize, without_rowid: bool) {
         println!("scope {label} p50_ms={:.3}", percentile(&mut samples, 50));
     }
     drop(db);
-    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    let root = path.parent().unwrap();
+    crate::preflight_fixture::wait_probe_cleanup(&[root], || {});
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
