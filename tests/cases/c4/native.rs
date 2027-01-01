@@ -146,6 +146,57 @@ fn mounted_versions() {
     assert!(!alias.exists());
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "requires native WinFsp and Python"]
+fn mounted_windows_file_identity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let hub = open(tmp.path());
+    let writer = view(&hub, "producer", 1);
+    for (stage, logical) in [("one.part", "one.bin"), ("two.part", "two.bin")] {
+        fs::write(writer.stage.join(stage), stage).unwrap();
+        ObjectHub::put_for_generation(&hub, "producer", 1, "producer", logical, stage).unwrap();
+    }
+    assert!(
+        Command::new("python")
+            .current_dir(&writer.stage)
+            .args([
+                "-c",
+                r#"
+import os
+import shutil
+from pathlib import Path
+
+source = Path('jobs/probe-job/work/artifact.txt')
+source.parent.mkdir(parents=True)
+source.write_bytes(b'native kernel artifact')
+target = Path('staging.part')
+target.touch()
+formal = [Path('objects/producer/one.bin'), Path('objects/producer/two.bin')]
+paths = [source, target, *formal]
+ids = [(p, os.stat(p)) for p in paths]
+print([(str(p), s.st_dev, s.st_ino, s.st_size) for p, s in ids], flush=True)
+shutil.copyfile(source, target)
+assert target.read_bytes() == source.read_bytes()
+assert all(s.st_ino for _, s in ids)
+assert len({(s.st_dev, s.st_ino) for _, s in ids}) == len(paths)
+assert os.path.samefile(source, source.absolute())
+assert os.path.samefile(formal[0], formal[0].absolute())
+assert not os.path.samefile(source, target)
+try:
+    shutil.copyfile(source, source.absolute())
+except shutil.SameFileError:
+    pass
+else:
+    raise AssertionError('the same file must be rejected')
+"#,
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
 #[test]
 #[ignore = "requires native filesystem support, Python, FFmpeg and the built client library"]
 fn mounted_process() {
@@ -167,10 +218,11 @@ fn mounted_process() {
         .unwrap();
     let program = tmp.path().join("writer.py");
     fs::write(&program,r#"
-import asyncio, ctypes, os, subprocess, sys
+import asyncio, ctypes, os, shutil, subprocess, sys
 from pathlib import Path
 from atelier_sdk import AtelierDomain, lib, take, U, S, P
 lib.atelier_put_object.argtypes, lib.atelier_put_object.restype = [U,S,S],P
+lib.atelier_new_staging_file.argtypes, lib.atelier_new_staging_file.restype = [U],P
 d = AtelierDomain("producer")
 @d.handler("render", dict(purpose="Native C4",version=1,messages=[
     dict(message_type="Render",params_schema=dict(type="object"),data_schema=True,result_schema=True,
@@ -182,6 +234,11 @@ async def render(msg):
                     stage,msg.data["text"]],check=True)
     if msg.data.get("crash"):
         os._exit(42)
+    if os.name == 'nt':
+        target = Path(take(lib.atelier_new_staging_file(d.scope.get())))
+        shutil.copyfile(stage, target)
+        assert target.read_bytes() == stage.read_bytes()
+        stage = target
     result=take(lib.atelier_put_object(d.scope.get(),b"out/clip.txt",str(stage).encode()))
     return (await d.request("renderer.copy","Copy",{},dict(clip=result)))["data"]
 asyncio.run(d.run_async())
