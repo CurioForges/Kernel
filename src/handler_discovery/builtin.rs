@@ -510,8 +510,8 @@ fn association_query() -> Value {
 fn logger() -> Vec<Value> {
     // Description-only properties preserve the existing validator:
     // sparse/unverified context and future extra fields remain accepted.
-    let causal = json!({"type":"object","description":"Optional kernel-assigned context on actual accepted logs, not message receipts. A log without context omits causal; unverified context can contain only event and attribution. Group/parent identities are fixed when the log is accepted. Rebuild display groups from returned logs; no separate causal-tree query.","properties":{
-            "event":{"description":"log for actual log records."},
+    let causal = json!({"type":"object","description":"Optional kernel-assigned context on actual log and progress records. A log without context omits causal; unverified context can contain only event and attribution. Historical terminals carry their verified producing period and the period's existing log group, when available.","properties":{
+            "event":{"description":"log for ordinary log records and existing live context; progress_terminal for retained progress terminals."},
             "attribution":{"description":"root, verified or unverified; unverified does not establish a parent."},
             "message_id":{"description":"Current executing message ID (string, when established)."},
             "logical_id":{"description":"Logical submission ID shared by the message's targets (string)."},
@@ -529,9 +529,9 @@ fn logger() -> Vec<Value> {
             "period_id":{"description":"Actual producing period ID (string); for a handler root the message ID."},
             "period_instance":{"description":"Explicit named child period instance (integer); omitted for implicit handler period."},
             "period_name":{"description":"Explicit named period name (string); omitted for implicit handler period."},
-            "sequence":{"description":"Journal-accepted log sequence within the kernel instance (integer)."},
-            "event_id":{"description":"Unique log event identity, instance plus sequence (string)."},
-            "group_id":{"description":"First accepted event ID of the producing period under its current effective parent (string). Consecutive outputs sharing that parent share this group."},
+            "sequence":{"description":"Journal-accepted record sequence within the kernel instance (integer)."},
+            "event_id":{"description":"Unique journal event identity, instance plus sequence (string)."},
+            "group_id":{"description":"First ordinary log event ID of the producing period under its effective parent (string). A terminal reuses the period's existing group, when available."},
             "parent_group_id":{"description":"Nearest ancestor with an accepted log group, string or null if none."},
             "parent_period_id":{"description":"Period ID of that effective ancestor, string or null if none."}
         }});
@@ -573,7 +573,7 @@ fn logger() -> Vec<Value> {
     vec![
         query(
             MSG_QUERY_LOGS,
-            "Read persisted logs newest-first across the retained UTC day files; history reads do not renew their default three-day retention. Filter by message_id or by message_id and period_instance for one explicit period. Use next_before_id to continue while has_more is true, retaining the same filters. Causal metadata belongs to actual log records and supports direct group reconstruction.",
+            "Read ordinary logs and retained progress terminals newest-first across the UTC day files with 72-hour retention. A terminal has ephemeral=true, a key, its reported frac and terminal state, and causal.event=progress_terminal. Logger retains one terminal per verified producing period and key. Running updates remain live only. Filter by message_id or by message_id and period_instance for one explicit period. Use next_before_id to continue while has_more is true, retaining the same filters.",
             object(
                 &[],
                 json!({"limit":{"type":"integer","minimum":1,"default":200,
@@ -597,7 +597,7 @@ fn logger() -> Vec<Value> {
         ),
         query(
             MSG_QUERY_PROGRESS,
-            "Read currently active progress records.",
+            "Read currently active progress records. Retained progress terminals are available through QueryLogs.",
             json!(true),
             object(
                 &["progress", "count"],

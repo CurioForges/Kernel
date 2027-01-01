@@ -29,7 +29,7 @@ pub enum ProgressState {
 ///
 /// Supports 3 core operational patterns:
 /// 1. **Hierarchical / Lifecycle Logs**: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` with `layer`, `component`, and `phase` execution pairing.
-/// 2. **Ephemeral Progress**: `ephemeral=true` with `key`, `frac`, `waiting`, and `done`. Dispatched only in-memory / SSE, never written to SQLite `hub_logs`.
+/// 2. **Progress**: `ephemeral=true` with `key`, `frac`, `waiting`, and `done`. Running updates are live only. Logger also retains keyed terminal records from verified periods.
 /// 3. **Console Only**: `console_only=true` (high-frequency heartbeats). Printed only to terminal, excluded from both `hub_logs` and SSE fanout.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LogRecord {
@@ -59,7 +59,7 @@ pub struct LogRecord {
     /// High-frequency telemetry visible only on console/terminal (no DB, no SSE).
     #[serde(default)]
     pub console_only: bool,
-    /// Live progress/telemetry dispatched only via SSE/pub-sub (never pollutes SQLite disk tables).
+    /// Distinguishes progress records in both the live stream and terminal history.
     #[serde(default)]
     pub ephemeral: bool,
     /// Stable key for in-place frontend progress bar updating.
