@@ -99,7 +99,7 @@ Name-only registration and inferred descriptions are unsupported. Migrate produc
 as part of the same deployment. Built-in operations use the same handler admission, delivery and
 receipt mechanisms. One-way native frames and events retain their transport protocols.
 
-### Streaming results (development)
+### Streaming results
 
 A message declaration can set `result_mode` to `stream` and supply `chunk_schema` and
 `example.chunk`. The kernel validates increments against the compiled contract bound to
@@ -129,7 +129,7 @@ carrying `message_id` and `cause` on that generation's transport. The native cli
 waiters and exposes cancellation via `atelier_wait_cancelled`. Ordinary streams use this mechanism without an event subscription.
 The execution domain owns stopping work and cleaning up resources.
 
-### Handler sessions (development)
+### Handler sessions
 
 `interaction_mode` defaults to `ordinary` and is independent of `result_mode`. A session
 invocation uses optional `session` metadata in `send`, separate from business `params` and
@@ -271,7 +271,7 @@ Async storage helpers send existing kernel.storage CRUD messages and return kern
 response data. They do not implement storage, transactions, migration or paging.
 
 The current `atelier_storage` / StorageQuery operation forwards `aggregate` (`count` or `exists`) within params without inserting a default limit. Explicit paging options reach the kernel for rejection.
-See the [StorageQuery contract](../capabilities/storage-query-pagination.md#精确聚合开发分支未发布)
+See the [StorageQuery contract](../capabilities/storage-query-pagination.md#精确聚合)
 for result shapes, matching and snapshot scope.
 
 The client submits complete domain declarations and forwards association queries

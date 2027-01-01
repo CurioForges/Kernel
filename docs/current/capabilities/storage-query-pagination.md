@@ -2,9 +2,9 @@
 
 通过现有的 kernel.storage / StorageQuery 使用分页。旧调用继续按 created_at、record_id 升序查询，保留原有的 limit、过滤行为和 domain/count/items 回包。新功能自 v0.0.7 正式发布起可用，需要支持该契约的内核。客户端调用 `atelier_storage(scope, "StorageQuery", input)`，在 input.params 传入参数。
 
-## 精确聚合（开发分支，未发布）
+## 精确聚合
 
-以当前内核公开 StorageQuery 契约为准。旧预览包请使用其冻结说明。使用支持聚合的内核和匹配客户端。先通过目标实例的处理器发现查看 `kernel.storage` 的 `StorageQuery` 参数是否声明 `aggregate`。旧版本可能忽略新参数，普通列表或分页响应的 `count` 只代表本次返回的记录数。
+精确聚合（count / exists）已随正式 v0.1.0 发布，以该版本 StorageQuery 公开契约为准。旧预览包请使用其冻结说明；使用匹配的内核和客户端。先通过目标实例的处理器发现查看 `kernel.storage` 的 `StorageQuery` 参数是否声明 `aggregate`。旧版本可能忽略新参数，普通列表或分页响应的 `count` 只代表本次返回的记录数。
 
 沿用同一只读入口和目标域规则。省略 `domain` 查询本域，可选 `record_id`、`category`、`filter` 同时生效。每个过滤键须在 `data` 或 `params` 中精确匹配，双列命中只计一条。显式 null 与缺失键不同，布尔值与整数不同。
 

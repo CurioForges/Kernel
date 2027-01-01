@@ -1,6 +1,6 @@
 # Release notes
 
-This documentation describes Atelier Kernel 0.1.0. See the release page for published artifacts and checksums; a versioned checkout is not a publication claim. The v0.0.10 preview used an older ABI and remains documented separately. Native platform acceptance is backed by #52 and the [real three-domain integration report](../../archive/v0.1.0-integration/README.md).
+[Atelier Kernel v0.1.0](https://github.com/CurioForges/Kernel/releases/tag/v0.1.0) was published on 2027-01-01 as the first stable release. The public contract is permanently frozen. The GitHub release contains Windows x86_64 and Linux x86_64 runtime archives with per-archive SHA-256 files and a combined checksum manifest. The v0.0.10 preview used an older ABI and remains documented separately. Native platform acceptance is backed by #52 and the [real three-domain integration report](../../archive/v0.1.0-integration/README.md).
 
 ## Platform support
 
@@ -17,7 +17,25 @@ The two mandatory platforms must have real native execution evidence, not cross-
 
 ## Published versions and distribution
 
-- [Published previews and checksums](https://github.com/CurioForges/Kernel/releases) · [v0.0.10 frozen docs](../../versions/v0.0.10/README.md)
+- [v0.1.0 release and checksums](https://github.com/CurioForges/Kernel/releases/tag/v0.1.0) · [v0.1.0 frozen docs](../../versions/v0.1.0/README.md) · [v0.0.10 frozen docs](../../versions/v0.0.10/README.md)
 - [Change history](../../../CHANGELOG.md)
 - [Frozen documentation archives](../../versions/README.md)
 - [Build and distribution process](../operations/GITHUB_DISTRIBUTION.md)
+
+## v0.1.0 documentation errata and later master changes
+
+The published tag and its frozen documentation remain unchanged. These corrections distinguish the already released contract from old labels in that snapshot.
+
+| Frozen document | Correction verified against v0.1.0 |
+| --- | --- |
+| [StorageQuery aggregation](../../versions/v0.1.0/source/capabilities/storage-query-pagination.md) | The “development branch, unreleased” heading is stale. `aggregate=count/exists` is released in v0.1.0. The [current contract](../capabilities/storage-query-pagination.md#精确聚合) already describes the same behavior. |
+| [Message and processor contract](../../versions/v0.1.0/source/protocol/SDK_CONTRACT.md) | Streaming results and handler sessions are released features, not development-only. Their ordinary/session and single/stream modes are independent. |
+| [Native client ABI](../../versions/v0.1.0/source/protocol/CLIENT_ABI.md) | ABI 2.0 is the stable public ABI; the “pre-release revision” wording was left before publication. |
+| [Constitution](../../versions/v0.1.0/source/architecture/CONSTITUTION.md) | Four receipt stages and nine built-in facilities are the current mechanism. The old “three-level ledger” label can be confused with the four receipt stages; “10 types” is stale. The contract body lists the nine facilities and actual stages. Static checking is only one part of enforcement. |
+
+Changes on master after the stable release, **not in the published v0.1.0 binaries**:
+
+- [#142](https://github.com/CurioForges/Kernel/pull/142): the initialized Python example uses the matching generated binding instead of generating its own ctypes helper. v0.1.0 itself uses the original generated example and ABI 2.0.
+- [#147](https://github.com/CurioForges/Kernel/pull/147): `control attach` accepts explicit process parameters as an alternative to a file, with explicit parameters taking priority. The v0.1.0 CLI requires `--spec FILE` for first attachment. Both versions persist the effective spec in the instance database after successful assembly; neither rereads the original file on restart.
+
+The current documentation and website follow master. Use the frozen documentation and actual binary help for the installed release.

@@ -1,7 +1,7 @@
 # Atelier Kernel 宪法与核心契约（V4.1）
 
 > 本文档是 **Atelier Kernel（Rust 单机多域微内核）** 的最高架构宪法与契约基线。
-> 内核只做一件事的地基：**跨语言子进程物理端点通信中转站 + 三级投递幂等账本 + 按域存储枢纽 + 统一结构化日志黑匣子**。
+> 内核只做一件事的地基：**跨语言子进程物理端点通信中转站 + 投递幂等账本（四阶段回执） + 按域存储枢纽 + 统一结构化日志黑匣子**。
 > 一切设计服务于 **进程级认知隔离**：新增或修改一个业务域时，只需理解本域收发的 `<domain>.<handler>` 消息契约与本域目录代码，无需阅读其他域的实现。
 
 > **V4.1 修订（传输机制，2026-11）**：C1 / C2 / M2 / M5 原文描述的"独立双匿名管道 + fd/HANDLE 继承"已由**命名端点**取代——域侧 `ATELIER_IPC_OUT`（域→内核）、核侧 `ATELIER_IPC_IN`（内核→域），Windows 用命名管道、Unix 用 domain socket。**不变量本身未变**：身份仍由"消息到达哪条专用端点为该域所有"决定，端点仍与 `stdout`/`stderr` 物理隔离，仍禁止域代码触碰。机制细节见 [capabilities/transport.md](../capabilities/transport.md)。
@@ -18,7 +18,7 @@
   - 专属存储表固定为 `store_<domain_id>`；
   - 入站日志、`stdout` 与 `stderr` 来源固定由内核覆写为 `source_domain = domain_id`，不采信业务自行声明的来源。内核不是操作系统安全沙箱。
 
-### C2 · 两层消息结构与 10 类标准 `message_type` 契约
+### C2 · 两层消息结构与内置基础设施契约
 - **上层为内核契约元数据**：包含 `logical_id`、`message_id`、`source_domain`、`targets`、`message_type`、`params`、`timestamp`。
 - **内层为业务数据包（`data`）**。线上 AK02 将 params/data 编码成独立载荷，逻辑信封与实际帧分区不是同一概念。业务域定义结构和版本，负责业务语义、授权和脱敏。内核按生产者声明的契约统一校验调用边界的 JSON 结构。[按域存储索引](../capabilities/storage-indexes.md) 由内核按通用 JSON 规则维护。
 - **`message_type` 与内置基础设施契约**：
@@ -39,8 +39,8 @@
      - `kernel.events`：`SubscribeDomainEvents`、`UnsubscribeDomainEvents`（向实际参与代际定向交付已提交的权威运行时事件）；
      - `kernel.supervisor`：`StartDomain`、`StopDomain`、`RestartDomain`、`UpdateDomain`（域进程管控与滚动更新）。替换现有代际前，候选必须完成处理器注册和应用启动握手，即使没有托管端口。
   3. **系统事件推流与零发布订阅约束**：
-     - 域间不做发布订阅。调用显式指定目标地址；`request` 只接受一个目标，`send` 支持[显式扇出](../protocol/MESSAGE_IDENTITY.md)，每个不同目标有独立消息身份和回执。
-     - 仅有内核流（`LogEvent`、`TelemetryEvent`、`NotifyEvent`、`ObservationEvent`）由统一客户端显式订阅，并强制采用 `DeliveryPolicy::Ephemeral` 瞬态直推（**零 Receipt 确认帧产生**，域断开或崩溃时内核自动解绑注销）。
+     - 域间不做发布订阅。调用显式指定目标地址；`atelier_request` 只接受一个目标，`atelier_fanout` 支持[显式扇出](../protocol/MESSAGE_IDENTITY.md)，每个不同目标有独立消息身份和回执。
+     - 仅有内核流（`LogEvent`、`TelemetryEvent`、`NotifyEvent`、`ObservationEvent`、`DomainEvent`）由统一客户端显式订阅，并强制采用 `DeliveryPolicy::Ephemeral` 瞬态直推（**零 Receipt 确认帧产生**，域断开或崩溃时内核自动解绑注销）。
      - 统一客户端按内核投递帧的目标和消息类型识别系统事件。同名消息投递到业务路由时，按该路由的处理器契约执行并产生业务回执。
      - 观察流由内核异步分发。普通事件超过代际出口的内存窗口时使用公共临时传输库；状态快照可合并。域退出时回收积压，历史补查仅覆盖仍保留的窗口。每条转发的生命周期观察事件在 `data.stats` 中携带累计计数（`sent_total` / `terminal_total` / `emitted_total` / `dropped_total` / `kernel_instance`），`QueryRuntime` 亦返回 `observations.dropped_total`。速率计算使用[同一计数器的跨时间差](../capabilities/observation.md#观察计数与速率)。
 
@@ -60,7 +60,7 @@
 - **观察查询不得自包含放大**：`QueryObserver` 的完整结果只交付请求方；其自身生命周期事件的 details 只记录返回条数等有界元信息，不再次嵌入 events 快照。`kernel.observer` / `QueryObserver` 与 `kernel.runtime` 的只读查询按 Ephemeral 处理，保留在途四阶段回执，终态后不在投递账本保存查询结果；业务 Durable 消息的持久化与回执不变。此约束在内核实现，客户端透传完整返回结构。
 - **历史账本恢复按需取载荷**：启动时在事务中终结旧代际非终态。终态回执按结算时刻归入 UTC 日级文件，保留满 72 小时，读取不续期。保留期内按原 message_id/logical_id 从 SQLite 按需读取，不建立全量内存索引。启动恢复保留尚在有效期内的历史，未完成的消息进入正常恢复流程。跨重启回执查询、终态不可覆盖和消息身份保持不变。
 - **StorageQuery 分页**：通过同一查询显式启用，沿用存储域访问规则、精确 JSON 过滤和 Ephemeral 回执。结果页与游标边界遵循 [StorageQuery 排序与游标分页](../capabilities/storage-query-pagination.md)。
-- **StorageQuery 聚合**：同一只读查询可在单次读取视图中返回精确总数或存在性，沿用 M3、精确过滤和 Ephemeral 回执。查询不为后续写入预留资源。见[聚合契约](../capabilities/storage-query-pagination.md#精确聚合开发分支未发布)。
+- **StorageQuery 聚合**：同一只读查询可在单次读取视图中返回精确总数或存在性，沿用 M3、精确过滤和 Ephemeral 回执。查询不为后续写入预留资源。见[聚合契约](../capabilities/storage-query-pagination.md#精确聚合)。
 - **只读基础设施结果不做重复常驻缓存**：registry/QueryHandlers、storage/StorageQuery、logger/QueryLogs/QueryProgress 与上述 runtime/observer 查询统一使用 Ephemeral 四阶段回执；完整查询结果交付请求方，其 Completed 观察事件仅携带有界条数元信息。存储写入、注册变更、业务消息的投递策略和数据本身不变。客户端需要重新读取时调用同一 C ABI 设施查询，不依赖查询消息终态常驻。
 - **提交身份随来源代际和整组生命周期管理**：登记时一次确定 logical_id 及所有有序子 ID。全部子消息终态之前保留原身份。整组终态后，纯 Ephemeral 释放身份，含 Durable 或 Volatile 的提交将完整身份转入 Ledger 的代际临时 SQLite，覆盖该来源的整个代际，无数量或时间窗口。临时写入失败保留内存身份并记录内核错误，已成立的业务终态保持原语义。查询失败明确拒绝本次提交，只有确认身份不存在才适用高水位规则。代际退役清除内存身份、临时历史与高水位。历史身份只用于判重，各策略的结果与回执按原契约保留。详见[消息身份](../protocol/MESSAGE_IDENTITY.md)。
 - `QueryRuntime` / `QueryDomainAssembly` 的 `ledger` 是非原子诊断快照，不含业务载荷。`sent_total` 累计新分配身份的目标数，`terminal_total` 累计进入终态的消息数。两者相减不是速率，也不当作精确在途数。见[观察计数与速率](../capabilities/observation.md#观察计数与速率)。
