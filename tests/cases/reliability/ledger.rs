@@ -191,6 +191,100 @@ fn outbox_and_ledger_admission_are_one_transaction_and_failure_replay_does_not_e
             .all(|f| matches!(f,Frame::Receipt(r) if r.status==ContractStatus::ExecutionFailed))
     );
 }
+
+#[test]
+fn durable_fanout_isolates_a_failed_envelope_and_replays_each_original_outcome() {
+    let path = database("fanout-admission");
+    let kernel = AtelierKernel::open_with_db(&path).unwrap();
+    let sender = kernel.attach_domain("sender");
+    let a = kernel.attach_domain("a");
+    let b = kernel.attach_domain("b");
+    for (worker, handlers) in [(&a, vec!["first", "fail"]), (&b, vec!["last"])] {
+        let handlers: Vec<_> = handlers.into_iter()
+            .map(|name| crate::handler_fixture::handler(name, &["Run"]))
+            .collect();
+        crate::receipt_fixture::registered(worker, &worker.register_handlers(&handlers));
+    }
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_child BEFORE INSERT ON kernel_outbox
+         WHEN EXISTS (SELECT 1 FROM messages
+                      WHERE message_id = NEW.delivery_id AND target = 'a.fail')
+         BEGIN SELECT RAISE(FAIL, 'injected fanout envelope failure'); END;",
+    ).unwrap();
+
+    let targets = ["b.last", "a.fail", "missing.run", "a.first"];
+    let send = |seq| sender.send_with_seq(
+        seq, targets.map(str::to_owned).to_vec(), "Run", json!({}), json!({"work": 1}),
+    );
+    let ids = send(50);
+    let check_receipts = || {
+        let receipts = sender.drain_frames();
+        let statuses = [
+            ContractStatus::Sent, ContractStatus::ExecutionFailed,
+            ContractStatus::TargetInvalid, ContractStatus::Sent,
+        ];
+        assert_eq!(receipts.len(), ids.len());
+        let Frame::Receipt(first) = &receipts[0] else { panic!("expected first receipt") };
+        for (i, frame) in receipts.iter().enumerate() {
+            let Frame::Receipt(receipt) = frame else { panic!("expected a receipt") };
+            assert_eq!(receipt.message_id, ids[i]);
+            assert_eq!(receipt.target, targets[i]);
+            assert_eq!(receipt.status, statuses[i]);
+            assert_eq!(receipt.logical_id, first.logical_id);
+            if i == 1 {
+                assert_eq!(receipt.data.as_ref().unwrap()["persisted"], false);
+            }
+        }
+    };
+    check_receipts();
+
+    let rows: Vec<String> = db.prepare(
+        "SELECT m.message_id FROM messages AS m
+         JOIN kernel_outbox AS o ON o.delivery_id = m.message_id
+         WHERE m.source_domain = 'sender' AND m.status = 'sent' ORDER BY o.id",
+    ).unwrap().query_map([], |row| row.get(0)).unwrap()
+        .collect::<rusqlite::Result<_>>().unwrap();
+    assert_eq!(rows, [ids[0].clone(), ids[3].clone()]);
+    assert!(kernel.ledger().get_persisted_record(&ids[1]).is_none());
+    for (worker, index) in [(&a, 3), (&b, 0)] {
+        let frames = worker.drain_frames();
+        let [Frame::Deliver(message)] = frames.as_slice() else { panic!("expected one delivery") };
+        assert_eq!(message.message_id, ids[index]);
+        assert_eq!(message.data, json!({"work": 1}));
+    }
+    db.execute_batch("DROP TRIGGER reject_child").unwrap();
+    assert_eq!(send(50), ids);
+    check_receipts();
+    assert!(a.drain_frames().is_empty());
+    assert!(b.drain_frames().is_empty());
+
+    // A SQLite rollback of the outer transaction must reach every admissible
+    // sibling, including the one preceding the error in the submitted order.
+    db.execute_batch(
+        "CREATE TRIGGER reject_transaction BEFORE INSERT ON kernel_outbox
+         WHEN EXISTS (SELECT 1 FROM messages
+                      WHERE message_id = NEW.delivery_id AND target = 'a.fail')
+         BEGIN SELECT RAISE(ROLLBACK, 'injected group transaction rollback'); END;",
+    ).unwrap();
+    let rolled_back = send(51);
+    let receipts = sender.drain_frames();
+    assert_eq!(receipts.len(), rolled_back.len());
+    for (i, frame) in receipts.iter().enumerate() {
+        let Frame::Receipt(receipt) = frame else { panic!("expected a receipt") };
+        assert_eq!(receipt.message_id, rolled_back[i]);
+        if i == 2 {
+            assert_eq!(receipt.status, ContractStatus::TargetInvalid);
+        } else {
+            assert_eq!(receipt.status, ContractStatus::ExecutionFailed);
+            assert_eq!(receipt.data.as_ref().unwrap()["persisted"], false);
+            assert!(kernel.ledger().get_persisted_record(&rolled_back[i]).is_none());
+        }
+    }
+    assert!(a.drain_frames().is_empty());
+    assert!(b.drain_frames().is_empty());
+}
+
 #[test]
 fn locked_durable_writer_does_not_hold_unrelated_runtime_query_or_routes() {
     let path = database("lock");

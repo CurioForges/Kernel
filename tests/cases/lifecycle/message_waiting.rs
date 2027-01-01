@@ -195,6 +195,56 @@ fn assert_stages(kernel: &AtelierKernel, id: &str) {
 }
 
 #[test]
+fn durable_fanout_keeps_the_offline_child_staged_while_online_children_complete() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new(root.path());
+    let kernel = fixture.open("files");
+    fixture.assemble(&kernel, "worker");
+    assert!(kernel.supervisor().stop_process_domain("worker"));
+    let caller = kernel.attach_domain("caller");
+    let online = kernel.attach_domain("online");
+    receipt_fixture::registered(&online, &online.register_handlers(&[
+        handler_fixture::handler("first", &["Echo"]),
+        handler_fixture::handler("last", &["Echo"]),
+    ]));
+
+    let payload = json!({"label": "fanout"});
+    let ids = caller.send(
+        ["online.first", "worker.echo", "missing.echo", "online.last"]
+            .map(str::to_owned).to_vec(),
+        "Echo", json!({}), payload.clone(),
+    );
+    let deliveries = online.drain_frames();
+    assert_eq!(deliveries.len(), 2);
+    for (frame, index) in deliveries.into_iter().zip([0, 3]) {
+        let KernelToDomainFrame::Deliver(message) = frame else { panic!("expected a delivery") };
+        assert_eq!(message.message_id, ids[index]);
+        assert_eq!(message.data, payload);
+        for status in [Status::Received, Status::Started, Status::Completed] {
+            let data = (status == Status::Completed).then(|| payload.clone());
+            online.report_receipt(&message.message_id, &message.target, status, data);
+        }
+    }
+    let receipts = terminal_receipts(&caller, &[&ids[0], &ids[2], &ids[3]]);
+    assert_eq!(receipts[&ids[0]].data.as_ref(), Some(&payload));
+    assert_eq!(receipts[&ids[2]].status, Status::TargetInvalid);
+    assert_eq!(receipts[&ids[3]].data.as_ref(), Some(&payload));
+    let staged = kernel.ledger().get_persisted_record(&ids[1]).unwrap();
+    assert_eq!(staged.status, Status::AwaitingTarget);
+    assert_eq!(staged.logical_id, receipts[&ids[0]].logical_id);
+    assert!(kernel.ledger().receipts_for_message(&ids[1]).is_empty());
+    assert!(kernel.observer().events_for_message(&ids[1]).is_empty());
+    assert!(!root.path().join("handled-fanout").exists());
+
+    fixture.assemble(&kernel, "worker");
+    let completed = terminal(&caller, &ids[1]);
+    assert_eq!(completed.status, Status::Completed);
+    assert_eq!(completed.data, Some(payload));
+    assert_eq!(completed.logical_id, staged.logical_id);
+    assert_stages(&kernel, &ids[1]);
+}
+
+#[test]
 fn issue125_policy_matrix_readiness_deduplication_and_causal_delivery() {
     let root = tempfile::tempdir().unwrap();
     let fixture = Fixture::new(root.path());
