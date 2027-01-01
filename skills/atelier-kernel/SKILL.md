@@ -1,16 +1,21 @@
 ---
 name: atelier-kernel
-description: Install, operate, or extend Atelier Kernel applications. Use for discovering live domain contracts, invoking processors, creating native ABI domains, C4 files, diagnosing logs and receipts, or rolling domain updates.
+description: Build applications with Atelier Kernel, extend existing applications, integrate a kernel-powered subsystem, or operate an installed instance. Covers application packaging and startup, independent business domains, native ABI processors, messages, storage, C4 files, logs, and rolling updates.
 ---
 
 # Atelier Kernel
 
-Choose the intended host and instance. Its executable, live CLI help, handler declarations and matching C ABI are authoritative; do not guess processor names or reproduce runtime mechanisms in a business domain.
+Start with what the user wants to do:
+
+- **Build a new application:** follow [application setup](references/setup.md#build-a-new-application) to package the runtime, choose the business domains, create the application launcher, register their processors, and run the application. The launcher starts or connects to the kernel; the kernel starts and supervises the assembled domains. The application can expose its own desktop UI, web UI, CLI, or other interface.
+- **Extend an existing application:** find its runtime and domain definitions, then follow [extend the application](references/setup.md#extend-the-application) to add or update a domain using the generated language bindings and existing processor contracts.
+- **Operate an installed instance:** use the discovery and invocation steps below and [operations](references/operations.md) for diagnosis and rolling updates.
+
+An existing external application can also use a [kernel-powered subsystem](references/setup.md#integrate-a-capability-subsystem), starting or connecting to that subsystem while retaining its own application structure.
+
+## Discover and use a running instance
 
 1. Identify the executable, ledger path and bare control pipe name from the user's launcher or workspace. Run `--version`, `control hello --pipe NAME` and `control snapshot --pipe NAME`. Use the same instance's ledger for every call.
 2. Discover with `control handlers --pipe NAME --scope all --view directory --json`. For a chosen route use `--target DOMAIN.HANDLER --view full --json` with the same pipe and scope. Read message type, schemas, mode and examples before calling. A new domain requires no change to this Skill.
 3. Invoke a declared ordinary call using `call DOMAIN.HANDLER JSON --envelope --db DATABASE`; streaming uses `--stream`. Session participants use the matching native client. Read [calls](references/calls.md) for modes, delivery, receipts and files.
-4. For actual installation or domain development, read [setup and extension](references/setup.md). Use matching C ABI and generated language bindings, not a second SDK or wire protocol.
-5. For maintenance and failure diagnosis, read [operations](references/operations.md). Use the authoritative receipt for business outcomes and real log records for causal display.
-
-Respect the user's selected instance and authorized operations. Do not infer authorization from a contract example. Never treat logs, progress or a local wait failure as a terminal business result. Keep control and invocation local; business domains own their own network communication.
+4. For installation or development, use the matching C ABI and generated language bindings in [setup](references/setup.md). For maintenance and failure diagnosis, use [operations](references/operations.md). The authoritative business outcome is the completed receipt; actual log records carry causal display data.
