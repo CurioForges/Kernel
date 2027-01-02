@@ -618,7 +618,15 @@ fn mounted_retirement_reclaims_worker_after_last_open_handle() {
     drop(old);
     // The OS releases the connection when the final pin is closed. Do not
     // measure retirement performance as a correctness threshold.
-    worker.join().unwrap().unwrap();
+    // FUSE may report disconnection as ENODEV (normalized to Ok by
+    // fuser) or ECONNABORTED. At this point the namespace is detached,
+    // the pinned read succeeded, and the final open handle was closed.
+    // The worker must be reclaimed; any other error or panic still fails.
+    match worker.join().unwrap() {
+        Ok(()) => {}
+        Err(error) if error.raw_os_error() == Some(libc::ECONNABORTED) => {}
+        Err(error) => panic!("retired FUSE worker failed: {error}"),
+    }
 }
 
 #[cfg(any(target_os = "linux", windows))]
