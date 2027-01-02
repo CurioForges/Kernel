@@ -1,5 +1,7 @@
 # Diagnose and maintain
 
+For a failed invocation, follow [trace a failed request and verify a repair](troubleshooting.md) for the executable CLI sequence from receipt through causal logs, process diagnostics and rolling update.
+
 Use the selected instance's `control snapshot [DOMAIN] --pipe NAME` and installed help. Discover `kernel.observer` and `kernel.logger` before use.
 
 - For a known business invocation start from the authoritative receipt's message_id; logical_id groups one submission. Observer/receipt history describe message phases; Logger returns actual logs only. The four receipt stages are not automatically written as business logs.
