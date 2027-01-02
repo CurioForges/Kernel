@@ -32,6 +32,7 @@ jobs:
       full_gate: ${{ steps.plan.outputs.full_gate }}
       revision: ${{ steps.plan.outputs.revision }}
       profile: ${{ steps.plan.outputs.profile }}
+      release_tag: ${{ steps.plan.outputs.release_tag }}
     steps:
       - id: plan
         shell: bash
@@ -39,10 +40,15 @@ jobs:
           SELECTED: ${{ inputs.platform || 'both' }}
           PROFILE: ${{ inputs.profile || 'full' }}
           REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+          RELEASE_BRANCH: ${{ github.event_name == 'pull_request' && github.head_ref || '' }}
         run: |
           python - <<'PY'
-          import json, os
-          choices = {'linux-x86_64':'ubuntu-24.04','windows-x86_64':'windows-2022','linux-aarch64':'ubuntu-24.04-arm'}
+          import json, os, re
+          branch = os.environ['RELEASE_BRANCH']
+          if branch and not re.fullmatch(r'release/v[0-9]+\.[0-9]+\.[0-9]+', branch):
+              raise SystemExit('invalid release branch')
+          tag = branch.removeprefix('release/') if branch else ''
+          choices = {'linux-x86_64':'ubuntu-22.04' if tag else 'ubuntu-24.04','windows-x86_64':'windows-2022','linux-aarch64':'ubuntu-24.04-arm'}
           selected = os.environ['SELECTED']
           profile = os.environ['PROFILE']
           targets = ['linux-x86_64','windows-x86_64'] if selected == 'both' else [selected]
@@ -52,6 +58,7 @@ jobs:
               f.write('full_gate='+str(selected=='both' and profile=='full').lower()+'\n')
               f.write('revision='+os.environ['REVISION']+'\n')
               f.write('profile='+profile+'\n')
+              f.write('release_tag='+tag+'\n')
           PY
   native:
     needs: plan
@@ -69,6 +76,11 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
+      - name: Validate the versioned release source
+        if: needs.plan.outputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ needs.plan.outputs.release_tag }}
+        run: python ci/release_pr.py source --tag ${{ needs.plan.outputs.release_tag }}
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
@@ -116,7 +128,16 @@ jobs:
         if: always()
         with:
           name: native-${{ matrix.platform }}
+          overwrite: true
           path: evidence/
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: needs.plan.outputs.release_tag != ''
+        with:
+          name: release-runtime-${{ matrix.platform }}
+          overwrite: true
+          path: dist/packages/*
           if-no-files-found: error
           retention-days: 30
   gate:
@@ -146,5 +167,47 @@ jobs:
         if: always()
         with:
           name: native-contract-gate
+          overwrite: true
           path: native-gate.json
           if-no-files-found: error
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.release_tag != ''
+        with:
+          pattern: release-runtime-*
+          merge-multiple: true
+          path: candidate/packages
+      - name: Bind exact tested runtime archives to the release PR
+        if: needs.plan.outputs.release_tag != ''
+        env:
+          TAG: ${{ needs.plan.outputs.release_tag }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          python ci/test_release_pr.py
+          python ci/release_pr.py candidate --tag "$TAG" --pr "$PR" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --directory candidate --gate native-gate.json --evidence evidence
+      - uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6
+        if: needs.plan.outputs.release_tag != ''
+        with:
+          version: '1.3.0'
+      - name: Verify release distribution OCI round trip
+        if: needs.plan.outputs.release_tag != ''
+        env:
+          TAG: ${{ needs.plan.outputs.release_tag }}
+          REVISION: ${{ needs.plan.outputs.revision }}
+        run: |
+          (
+            cd candidate/packages
+            oras push --oci-layout "../oci:$TAG" --artifact-type application/vnd.atelier.kernel.distribution.v1 \
+              --annotation "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --annotation "org.opencontainers.image.revision=$REVISION" \
+              --annotation "org.opencontainers.image.version=${TAG#v}" ./*
+          )
+          oras pull --oci-layout "candidate/oci:$TAG" --output roundtrip
+          python ci/github_distribution.py --version "${TAG#v}" verify roundtrip
+          diff -qr candidate/packages roundtrip
+      - uses: actions/upload-artifact@v4
+        if: needs.plan.outputs.release_tag != ''
+        with:
+          name: release-candidate-${{ needs.plan.outputs.revision }}-${{ github.run_attempt }}
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 30

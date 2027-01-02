@@ -2,9 +2,7 @@
 
 import json
 import os
-from pathlib import Path
 import subprocess
-import sys
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -39,7 +37,7 @@ def upload(release, files):
     repo = os.environ["GITHUB_REPOSITORY"]
     for file in files:
         if file.name in existing:
-            request("DELETE", f"{path}/{existing[file.name]}")
+            raise ValueError(f"Refusing to overwrite release asset {file.name}")
         query = urlencode({"name": file.name})
         subprocess.run(
             [
@@ -52,47 +50,3 @@ def upload(release, files):
             check=True,
         )
         print(f"  uploaded {file.name} ({file.stat().st_size} bytes)", flush=True)
-
-
-def prepare():
-    tag = os.environ["TAG"]
-    sha = os.environ["COMMIT_SHA"]
-    tag_info = find(f"/tags/{tag}")
-    if tag_info is None:
-        request("POST", "/tags", {"tag_name": tag, "target": sha, "message": f"release {tag}"})
-    elif tag_info["commit"]["sha"] != sha:
-        raise SystemExit(f"{tag} points to a different commit")
-
-    release = find(f"/releases/tags/{tag}")
-    if release is None:
-        release = request("POST", "/releases", {
-            "tag_name": tag,
-            "name": f"Atelier Kernel {tag}",
-            "body": Path("release-notes.md").read_text(encoding="utf-8"),
-            "draft": True,
-        })
-    if not release["draft"]:
-        raise SystemExit(f"{tag} is already published")
-    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-        output.write(f"release_id={release['id']}\n")
-
-
-def publish():
-    release_id = os.environ["RELEASE_ID"]
-    tag = os.environ["TAG"]
-    # Formal release target inventory; Linux ARM64 verification is supplemental.
-    expected = {
-        f"Atelier-Kernel-runtime-linux-x86_64-{tag}.tar.gz",
-        f"Atelier-Kernel-runtime-windows-x86_64-{tag}.zip",
-    }
-    expected |= {name + ".sha256" for name in expected}
-    release = request("GET", f"/releases/{release_id}")
-    missing = expected - {asset["name"] for asset in release["assets"]}
-    if missing:
-        raise SystemExit("Missing release assets: " + ", ".join(sorted(missing)))
-    release = request("PATCH", f"/releases/{release_id}", {"draft": False})
-    print(f"Published {release['html_url']}")
-
-
-if __name__ == "__main__":
-    {"prepare": prepare, "publish": publish}[sys.argv[1]]()

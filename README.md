@@ -24,7 +24,7 @@ Use it when one host runs multiple independently evolving business domains, espe
 
 **[v0.1.2](https://github.com/CurioForges/Kernel/releases/tag/v0.1.2) is the next stable maintenance release. The public contract remains permanently frozen since v0.1.0.** Check release availability, download the matching runtime and checksum, and follow its [frozen quickstart](docs/versions/v0.1.2/source/operations/QUICKSTART.md). The [supported platform scope](docs/current/release/README.md#platform-support) is Windows x86_64 and Linux x86_64, using WinFsp and FUSE respectively. Linux ARM64 is optional supplementary verification, not a release gate; macOS (all architectures) and Windows ARM64 are outside the target scope. [Current development instructions](docs/current/operations/QUICKSTART.md) track master; [version notes and errata](docs/current/release/README.md) distinguish post-release CLI/sample changes. Historical [v0.0.10 preview](docs/versions/v0.0.10/README.md) uses the older SDK; do not mix it with ABI 2.0.
 
-Maintainers: [formal releases](docs/current/operations/GITHUB_DISTRIBUTION.md#release-entry-points) start through the manual Gitea release entry point; the released tag's arrival on GitHub triggers its distribution workflow. Ordinary merges do not start a release.
+Maintainers: [formal releases](docs/current/operations/GITHUB_DISTRIBUTION.md#release-entry-points) run the full qualification and build on a versioned release PR. Merging the verified PR automatically tags and publishes the accepted artifacts; Gitea may import the same published bytes. Ordinary merges do not start a release.
 
 ## Native client
 

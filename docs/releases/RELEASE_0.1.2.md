@@ -10,8 +10,8 @@ Stable maintenance release. The public contract is permanently frozen starting w
 
 ## Platforms and validation
 
-Formal release targets remain Windows x86_64 and Linux x86_64. Targeted native issue acceptance and ordinary Linux x64 quick check passed before version preparation. The final versioned archives are subject to the existing formal release workflow.
+Formal release targets remain Windows x86_64 and Linux x86_64. Targeted native issue acceptance and ordinary Linux x64 quick check passed before version preparation. The versioned release PR runs full native qualification and produces the exact archives that are automatically published after merge.
 
 ## Distribution
 
-Use the matching runtime archive, native library and generated language bindings. Check the archive checksums from the selected release host. Gitea is the release/tag authority; GitHub publishes the same tagged commit. Downstream rebuild is a separate explicit action.
+Use the matching runtime archive, native library and generated language bindings. Check the archive checksums from the selected release host. GitHub publishes the verified release PR archives; Gitea can import the same tag and bytes after source synchronization. Downstream rebuild is a separate explicit action.

@@ -24,7 +24,7 @@
 
 **[v0.1.2](https://github.com/CurioForges/Kernel/releases/tag/v0.1.2) 是稳定维护版本。自 v0.1.0 起，对外契约永久冻结。** 在发布页确认可用后下载对应运行包与校验文件，按 [0.1.2 冻结快速开始](docs/versions/v0.1.2/source/operations/QUICKSTART.md) 操作。[正式平台范围](docs/current/release/README.md#platform-support)为 Windows x86_64 与 Linux x86_64，分别依赖 WinFsp 与 FUSE；Linux ARM64 仅可选补测，macOS 全架构与 Windows ARM64 不属于适配、测试或发布目标。[当前开发文档](docs/current/operations/QUICKSTART.md)随主干更新，[版本说明与勘误](docs/current/release/README.md)注明发版后的 CLI 和初始化示例差异。[v0.0.10 历史预览版](docs/versions/v0.0.10/README.md)使用旧 SDK，不能与 ABI 2.0 混用。
 
-维护者请按[正式发版流程](docs/current/operations/GITHUB_DISTRIBUTION.md#release-entry-points)，从 Gitea 手动发版入口启动，正式标签同步到 GitHub 后触发对应分发。普通 PR 合并不启动发版。
+维护者请按[正式发版流程](docs/current/operations/GITHUB_DISTRIBUTION.md#release-entry-points)，版本 PR 待审执行完整验收及构建，合并后自动打标签并发布已验收产物，Gitea 可手动导入同一批产物。普通 PR 合并不启动发版。
 
 ## 原生客户端
 

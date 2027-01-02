@@ -92,6 +92,24 @@ class SnapshotTests(unittest.TestCase):
         self.write("docs/versions/v0.1.0/source/README.md", "# Altered old snapshot\n")
         self.snap("guard", base, fail=True, reason="Normal pull requests cannot modify frozen docs")
 
+    def test_only_untagged_release_branch_can_refresh_prepared_snapshot(self):
+        self.snap("create", "v0.1.0")
+        self.git("add", "docs/versions")
+        self.git("commit", "-qm", "Prepare candidate")
+        base = self.git("rev-parse", "HEAD").strip()
+        self.write("docs/current/README.md", "# Changed candidate docs\n")
+        self.git("add", "docs/current")
+        self.git("commit", "-qm", "Revise documentation")
+        self.snap("refresh", "v0.1.0", fail=True, reason="Refusing to overwrite")
+        self.git("checkout", "-qb", "release/v0.1.0")
+        self.snap("refresh", "v0.1.0")
+        self.git("add", "docs/versions")
+        self.git("commit", "-qm", "Refresh untagged snapshot")
+        self.snap("guard", base)
+        self.git("tag", "v0.1.0")
+        self.snap("refresh", "v0.1.0", fail=True, reason="Refusing to overwrite")
+        self.snap("guard", base, fail=True, reason="Normal pull requests cannot modify frozen docs")
+
     def test_manifest_is_checked_against_tag(self):
         self.prepare_release()
         self.write("docs/versions/v0.1.0/pages.json", '[["Start","index","Renamed","README.md"]]\n')

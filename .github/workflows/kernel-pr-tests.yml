@@ -8,6 +8,14 @@ on:
       - '.github/workflows/kernel-pr-tests.yml'
       - '.github/workflows/native-bindings.yml'
       - 'ci/github_distribution.py'
+      - 'ci/release_pr.py'
+      - 'ci/test_release_pr.py'
+      - 'ci/gitea_release_mirror.py'
+      - 'ci/kernel_release.py'
+      - '.github/workflows/build-kernel.yml'
+      - '.github/workflows/native-client.yml'
+      - '.github/workflows/kernel-site-publish.yml'
+      - '.gitea/workflows/release.yml'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain*'
@@ -25,6 +33,14 @@ on:
       - '.github/workflows/kernel-pr-tests.yml'
       - '.github/workflows/native-bindings.yml'
       - 'ci/github_distribution.py'
+      - 'ci/release_pr.py'
+      - 'ci/test_release_pr.py'
+      - 'ci/gitea_release_mirror.py'
+      - 'ci/kernel_release.py'
+      - '.github/workflows/build-kernel.yml'
+      - '.github/workflows/native-client.yml'
+      - '.github/workflows/kernel-site-publish.yml'
+      - '.gitea/workflows/release.yml'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain*'
@@ -45,7 +61,13 @@ concurrency:
 
 jobs:
   test:
-    if: github.event_name == 'push' || !github.event.pull_request.draft
+    # Release PRs already run the full native gate, including this workspace test.
+    if: >-
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+       !startsWith(github.head_ref, 'release/v')) ||
+      (github.event_name == 'push' &&
+       !startsWith(github.event.head_commit.message, 'release: v') &&
+       !contains(github.event.head_commit.message, '/release/v'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -71,6 +93,7 @@ jobs:
           sudo apt-get install -y fuse3
           test -c /dev/fuse || sudo modprobe fuse
           test -c /dev/fuse
+      - run: python ci/test_release_pr.py
       - run: npm install --no-save --ignore-scripts koffi@2.16.4
       - run: cargo build --locked -p atelier-client
       - run: cargo test --locked

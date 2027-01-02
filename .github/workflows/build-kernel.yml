@@ -1,231 +1,170 @@
-name: Build Kernel and native client
+name: Publish Kernel release
 
+# A merged, same-repository release/vX.Y.Z PR is release authorization.
+# No tag-push build: publication consumes the exact full-gate artifact.
 on:
+  pull_request_target:
+    branches: [master]
+    types: [closed]
   workflow_dispatch:
-  push:
-    tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+'
+    inputs:
+      pr_number:
+        description: Retry publication of an already merged release PR (no rebuild)
+        required: true
+        type: number
 
 permissions:
   contents: read
+  actions: read
+  pull-requests: read
 
 concurrency:
-  group: kernel-build-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+  group: kernel-publish-${{ github.event.pull_request.number || inputs.pr_number }}
+  cancel-in-progress: false
 
 jobs:
-  metadata:
-    if: github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted)
+  resolve:
+    if: >-
+      github.repository == 'CurioForges/Kernel' &&
+      ((github.event_name == 'pull_request_target' &&
+        github.event.pull_request.merged == true &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        startsWith(github.event.pull_request.head.ref, 'release/v')) ||
+       (github.event_name == 'workflow_dispatch' && github.ref_name == 'master'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
     outputs:
-      version: ${{ steps.package.outputs.version }}
-      revision: ${{ steps.package.outputs.revision }}
+      tag: ${{ steps.pr.outputs.tag }}
+      head: ${{ steps.pr.outputs.head }}
+      merge: ${{ steps.pr.outputs.merge }}
+      pr: ${{ steps.pr.outputs.pr }}
+      run: ${{ steps.pr.outputs.run }}
+      attempt: ${{ steps.pr.outputs.attempt }}
+      artifact: ${{ steps.pr.outputs.artifact }}
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: master
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
-      - name: Resolve release version
-        id: package
-        shell: bash
-        run: |
-          set -euo pipefail
-          version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then python scripts/docs_snapshot.py verify "$GITHUB_REF_NAME"; fi
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-  runtime:
-    needs: metadata
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: windows-2022
-            platform: windows-x86_64
-          - runner: ubuntu-22.04
-            platform: linux-x86_64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.11'
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '22'
-          package-manager-cache: false
-      - name: Rust stable
-        run: rustup update stable && rustup default stable
-      - name: Enable Linux FUSE mounts
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y fuse3
-          test -c /dev/fuse || sudo modprobe fuse
-          test -c /dev/fuse
-      - name: Test and build
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm install --no-save --ignore-scripts koffi@2.16.4
-          cargo build --locked -p atelier-client
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            cargo build --locked --bin atelier-kernel
-            python -c "from ci.github_distribution import Path, stage_winfsp; stage_winfsp(Path('target/debug'))"
-            target/debug/atelier-kernel.exe --init "$RUNNER_TEMP/c4-init"
-          fi
-          cargo test --locked
-          cargo build --locked -p atelier-client --example domain
-          cargo test --locked --test rust_sdk_e2e -- --ignored --test-threads=1
-          cargo build --release --locked
-      - name: Package and smoke test
-        shell: bash
+      - name: Resolve merged PR and successful full-gate artifact
+        id: pr
         env:
-          PLATFORM: ${{ matrix.platform }}
-        run: |
-          set -euo pipefail
-          python ci/github_distribution.py bundle "$PLATFORM"
-          binary=atelier-kernel
-          if [[ "$PLATFORM" == windows-* ]]; then binary=atelier-kernel.exe; fi
-          python scripts/smoke_runtime.py "dist/kernel-runtime-$PLATFORM/$binary"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: runtime-${{ matrix.platform }}
-          path: dist/packages/*
-          if-no-files-found: error
-          retention-days: 14
-
-  distribution:
-    needs: [metadata, runtime]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    env:
-      VERSION: ${{ needs.metadata.outputs.version }}
-      REVISION: ${{ needs.metadata.outputs.revision }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.11'
-      - uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6 # v1.2.4
-        with:
-          version: '1.3.0'
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: 'runtime-*'
-          path: packages
-          merge-multiple: true
-      - name: Verify distribution and round trip through an OCI layout
-        shell: bash
-        run: |
-          set -euo pipefail
-          python ci/github_distribution.py --version "$VERSION" checksums packages
-          (
-            cd packages
-            oras push --oci-layout "../oci:v$VERSION" \
-              --artifact-type application/vnd.atelier.kernel.distribution.v1 \
-              --annotation "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-              --annotation "org.opencontainers.image.revision=$REVISION" \
-              --annotation "org.opencontainers.image.version=$VERSION" \
-              ./*
-          )
-          oras pull --oci-layout "oci:v$VERSION" --output roundtrip
-          python ci/github_distribution.py --version "$VERSION" verify roundtrip
-      - uses: actions/upload-artifact@v4
-        with:
-          name: atelier-kernel-distribution
-          path: packages/*
-          if-no-files-found: error
-          retention-days: 14
-      - uses: actions/upload-artifact@v4
-        if: github.ref_type == 'tag'
-        with:
-          name: atelier-kernel-oci
-          path: oci/
-          if-no-files-found: error
-          retention-days: 1
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number || inputs.pr_number }}
+        run: python ci/release_pr.py resolve --pr "$PR"
 
   publish:
-    needs: [metadata, distribution]
-    if: github.repository == 'CurioForges/Kernel' && github.ref_type == 'tag' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: resolve
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: write
       packages: write
+      actions: read
     env:
       GH_TOKEN: ${{ github.token }}
-      VERSION: ${{ needs.metadata.outputs.version }}
-      REVISION: ${{ needs.metadata.outputs.revision }}
+      TAG: ${{ needs.resolve.outputs.tag }}
+      HEAD: ${{ needs.resolve.outputs.head }}
+      MERGE: ${{ needs.resolve.outputs.merge }}
+      PR: ${{ needs.resolve.outputs.pr }}
+      RUN: ${{ needs.resolve.outputs.run }}
+      ATTEMPT: ${{ needs.resolve.outputs.attempt }}
+      ARTIFACT: ${{ needs.resolve.outputs.artifact }}
     steps:
       - uses: actions/checkout@v5
         with:
-          persist-credentials: false
+          ref: ${{ needs.resolve.outputs.merge }}
+          fetch-depth: 0
       - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
-      - uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6 # v1.2.4
+      - uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6
         with:
           version: '1.3.0'
-      - uses: actions/download-artifact@v4
-        with:
-          name: atelier-kernel-oci
-          path: oci
-      - name: Register version in GitHub Packages and verify downloaded files
-        shell: bash
+      - name: Recover and verify the exact candidate
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
-          test "$tag" = "v$VERSION"
+          git fetch origin master:refs/remotes/origin/master
+          gh run download "$RUN" --name "$ARTIFACT" --dir candidate
+          python ci/release_pr.py verify --tag "$TAG" --pr "$PR" --run "$RUN" --attempt "$ATTEMPT" --head "$HEAD" --merge "$MERGE" --directory candidate
+          oras pull --oci-layout "candidate/oci:$TAG" --output roundtrip
+          python ci/github_distribution.py --version "${TAG#v}" verify roundtrip
+          diff -qr candidate/packages roundtrip
+      - name: Create or verify the immutable version tag
+        run: |
+          set -euo pipefail
+          if ! git show-ref --verify --quiet "refs/tags/$TAG"; then
+            git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" tag -a "$TAG" "$MERGE" -m "release $TAG"
+            git push origin "refs/tags/$TAG"
+          fi
+          test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$MERGE"
+          test "$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -1 | cut -f1)" = "$MERGE"
+      - name: Publish verified OCI artifact
+        run: |
+          set -euo pipefail
           repository="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/atelier-kernel"
-          ref="$repository:$tag"
+          ref="$repository:$TAG"
           printf '%s' "$GH_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           if ! oras resolve "$ref" >/dev/null 2>registry-error; then
             if ! grep -Fq ': not found' registry-error; then cat registry-error >&2; exit 1; fi
-            oras cp --from-oci-layout "oci:$tag" "$ref"
+            oras cp --from-oci-layout "candidate/oci:$TAG" "$ref"
           fi
           digest=$(oras resolve "$ref")
           oras manifest fetch "$repository@$digest" > manifest.json
-          jq -e --arg revision "$REVISION" --arg version "$VERSION" --arg source "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" '
+          jq -e --arg revision "$HEAD" --arg version "${TAG#v}" --arg source "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" '
             .artifactType == "application/vnd.atelier.kernel.distribution.v1"
             and .annotations["org.opencontainers.image.revision"] == $revision
             and .annotations["org.opencontainers.image.version"] == $version
             and .annotations["org.opencontainers.image.source"] == $source
           ' manifest.json >/dev/null
           oras pull "$repository@$digest" --output published
-          python ci/github_distribution.py --version "$VERSION" verify published
+          python ci/github_distribution.py --version "${TAG#v}" verify published
+          diff -qr candidate/packages published
           printf 'GitHub Packages: %s@%s\n' "$repository" "$digest" >> "$GITHUB_STEP_SUMMARY"
-      - name: Publish matching assets in GitHub Releases
-        shell: bash
+      - name: Publish or verify matching GitHub Release assets
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
-          if ! release=$(gh release view "$tag" --json isDraft,assets 2>release-error); then
+          if ! release=$(gh release view "$TAG" --json isDraft,assets 2>release-error); then
             if ! grep -Fq 'release not found' release-error; then cat release-error >&2; exit 1; fi
-            gh release create "$tag" --verify-tag --draft --title "Atelier Kernel $tag" --generate-notes
-            release=$(gh release view "$tag" --json isDraft,assets)
+            {
+              printf '> **发布状态：稳定维护版（%s）**。自 v0.1.0 起，对外契约永久冻结。\n>\n> **Release status: stable maintenance release (%s).** Starting with v0.1.0, the public contract is permanently frozen.\n\n' "${TAG#v}" "${TAG#v}"
+              cat "docs/releases/RELEASE_${TAG#v}.md"
+              printf '\n\n'
+              gh api --method POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" -f target_commitish="$MERGE" --jq .body
+            } > release-notes.md
+            gh release create "$TAG" --verify-tag --draft --title "Atelier Kernel $TAG" --notes-file release-notes.md
+            release=$(gh release view "$TAG" --json isDraft,assets)
           fi
           if [[ $(jq -r .isDraft <<<"$release") == true ]]; then
             for file in published/*; do
               if ! jq -e --arg name "${file##*/}" '.assets | any(.name == $name)' <<<"$release" >/dev/null; then
-                gh release upload "$tag" "$file"
+                gh release upload "$TAG" "$file"
               fi
             done
           fi
           mkdir release-check
-          gh release download "$tag" --pattern '*' --dir release-check
+          gh release download "$TAG" --pattern '*' --dir release-check
           diff -qr published release-check
           if [[ $(jq -r .isDraft <<<"$release") == true ]]; then
-            gh release edit "$tag" --draft=false
+            gh release edit "$TAG" --draft=false
           fi
+          gh release view "$TAG" --json isDraft,tagName | jq -e --arg tag "$TAG" '.isDraft == false and .tagName == $tag'
+          jq -n --arg tag "$TAG" --arg revision "$MERGE" --arg head "$HEAD" '{tag:$tag,revision:$revision,built_from:$head}' > published-release.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: published-release
+          path: published-release.json
+          if-no-files-found: error
+
+  website:
+    needs: [resolve, publish]
+    uses: ./.github/workflows/kernel-site-publish.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    with:
+      tag: ${{ needs.resolve.outputs.tag }}
+      revision: ${{ needs.resolve.outputs.merge }}
