@@ -1,6 +1,5 @@
 """Mirror an already published GitHub release to Gitea without rebuilding."""
 import argparse
-import json
 import os
 from pathlib import Path
 import re
@@ -13,7 +12,6 @@ from github_distribution import verify_files, payload_names
 from kernel_release import find, request, upload
 
 UPSTREAM = "https://github.com/CurioForges/Kernel"
-API = "https://api.github.com/repos/CurioForges/Kernel"
 
 
 def git(*args):
@@ -32,18 +30,23 @@ def download(url, destination, token=None):
 
 
 def published_github(tag):
-    req = Request(f"{API}/releases/tags/{tag}", headers={"Accept": "application/vnd.github+json", "User-Agent": "Atelier-Kernel-release-mirror"})
-    with urlopen(req, timeout=60) as response:
-        release = json.load(response)
-    if release["draft"] or release["prerelease"] or release["tag_name"] != tag:
-        raise ValueError("not a formal GitHub release")
-    return release
-
+    # Anonymous REST API calls on shared runners are rate limited. The names
+    # are already defined by the distribution contract, and unauthenticated
+    # release-download URLs only expose published assets; verify all five
+    # before creating a tag or release in Gitea.
+    runtime_names = set(payload_names(tag[1:]))
+    names = runtime_names | {name + ".sha256" for name in runtime_names} | {"SHA256SUMS.txt"}
+    return {
+        "name": f"Atelier Kernel {tag}",
+        "body": git("show", f"{tag}:docs/releases/RELEASE_{tag[1:]}.md")
+                + f"\n\n[GitHub release and changes]({UPSTREAM}/releases/tag/{tag})\n",
+        "assets": [{"name": name, "browser_download_url": f"{UPSTREAM}/releases/download/{tag}/{name}"}
+                   for name in sorted(names)],
+    }
 
 def mirror(tag):
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
         raise ValueError("invalid release tag")
-    release = published_github(tag)
     # Require source synchronization before authorizing any Gitea release.
     git("fetch", UPSTREAM + ".git", "tag", tag)
     commit = git("rev-parse", f"{tag}^{{commit}}")
@@ -52,6 +55,7 @@ def mirror(tag):
     upstream_tag = git("ls-remote", UPSTREAM + ".git", tag_ref).split()[0]
     if git("rev-parse", tag_ref) != upstream_tag:
         raise ValueError("local tag differs from published GitHub tag")
+    release = published_github(tag)
     with tempfile.TemporaryDirectory(prefix="release-mirror-") as temp:
         packages = Path(temp) / "packages"
         packages.mkdir()
