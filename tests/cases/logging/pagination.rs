@@ -238,7 +238,7 @@ fn query_logs_wire_preserves_shape_and_rejects_invalid_cursor() {
         .as_object()
         .unwrap();
     assert!(params.contains_key("before_id"));
-    for field in ["group_id", "parent_group_id", "before_group_id"] {
+    for field in ["group_id", "parent_group_id", "before_group_id", "ungrouped_only"] {
         assert!(params.contains_key(field));
     }
     assert!(!params.contains_key("relation"));
@@ -261,6 +261,13 @@ fn query_logs_wire_preserves_shape_and_rejects_invalid_cursor() {
         (json!({"before_id":-1}), ContractStatus::ContractInvalid),
         (json!({"before_id":"1"}), ContractStatus::ContractInvalid),
         (json!({"limit":0}), ContractStatus::ContractInvalid),
+        (json!({"ungrouped_only":true}), ContractStatus::Completed),
+        (json!({"ungrouped_only":false}), ContractStatus::Completed),
+        (json!({"ungrouped_only":"true"}), ContractStatus::ContractInvalid),
+        (json!({"ungrouped_only":null}), ContractStatus::ContractInvalid),
+        (json!({"ungrouped_only":true,"group_id":"group"}), ContractStatus::ContractInvalid),
+        (json!({"ungrouped_only":true,"parent_group_id":null}), ContractStatus::ContractInvalid),
+        (json!({"ungrouped_only":true,"before_group_id":"group"}), ContractStatus::ContractInvalid),
         (json!({"parent_group_id":false}), ContractStatus::ContractInvalid),
         (json!({"group_id":""}), ContractStatus::ContractInvalid),
         (json!({"before_group_id":"group"}), ContractStatus::ContractInvalid),

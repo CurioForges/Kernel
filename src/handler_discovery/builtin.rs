@@ -595,13 +595,14 @@ fn logger() -> Vec<Value> {
     vec![
         query(
             MSG_QUERY_LOGS,
-            "Read imported log history across UTC day files with 72-hour retention. Omit parent_group_id for newest-first raw records and use group_id to select one group's own records. Raw pages use before_id. Set parent_group_id to null for true roots and separately marked groups with missing parents, or to a group ID for its direct children. Group pages use before_group_id in descending group ID order. Each summary is the latest matching original record by ID. Keep the same filters for continuations. Retained progress terminals include ephemeral=true, a key, the reported fraction, terminal state and causal.event=progress_terminal. Running updates remain live only.",
+            "Read imported log history across UTC day files with 72-hour retention. Omit parent_group_id for newest-first raw records and use group_id to select one group's own records. Raw pages use before_id. Set ungrouped_only to true to select raw records without a group ID; omit group selectors. Set parent_group_id to null for true roots and separately marked groups with missing parents, or to a group ID for its direct children. Group pages use before_group_id in descending group ID order. Each summary is the latest matching original record by ID. Keep the same filters for continuations. Retained progress terminals include ephemeral=true, a key, the reported fraction, terminal state and causal.event=progress_terminal. Running updates remain live only.",
             object(
                 &[],
                 json!({"limit":{"type":"integer","minimum":1,"default":200,
                 "description":format!("Clamped to {LOG_PAGE_MAX_ROWS}")},
                 "before_id":{"type":["integer","null"],"minimum":1},"layer":string(),"level":string(),
                 "group_id":{"type":["string","null"],"minLength":1,"description":"Select raw records belonging to this group. Omit parent_group_id."},
+                "ungrouped_only":{"type":"boolean","default":false,"description":"True selects only raw records without a causal group ID, including ungrouped retained terminal progress. Omit group selectors; use before_id."},
                 "parent_group_id":{"type":["string","null"],"minLength":1,"description":"Omit for raw records. Null requests roots and marked missing-parent groups. A string requests direct children. Omit group_id and before_id for group pages."},
                 "before_group_id":{"type":["string","null"],"minLength":1,"description":"Continue a group page using next_before_group_id with the same parent_group_id and filters."},
                 "component":string(),"phase":string(),"since_ts":{"type":["number","null"]},

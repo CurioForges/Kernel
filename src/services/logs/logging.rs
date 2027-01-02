@@ -30,6 +30,8 @@ pub const LOG_PAGE_MAX_BYTES: usize = 2 * 1024 * 1024;
 pub struct LogQuery<'a> {
     pub limit: usize,
     pub before_id: Option<i64>,
+    /// Select records without a retained causal group identity.
+    pub ungrouped_only: bool,
     pub level: Option<&'a str>,
     pub layer: Option<&'a str>,
     pub component: Option<&'a str>,
@@ -55,6 +57,7 @@ impl Default for LogQuery<'_> {
         Self {
             limit: 200,
             before_id: None,
+            ungrouped_only: false,
             level: None,
             layer: None,
             component: None,
@@ -119,7 +122,14 @@ impl<'a> LogQuery<'a> {
                 StorageError::InvalidLogQuery("until_ts must be a finite number".into())
             })?),
         };
+        let ungrouped_only = match params.get("ungrouped_only") {
+            None => false,
+            Some(value) => value.as_bool().ok_or_else(|| {
+                StorageError::InvalidLogQuery("ungrouped_only must be a boolean".into())
+            })?,
+        };
         Ok(Self {
+            ungrouped_only,
             message_id: string("message_id")?,
             logical_id: string("logical_id")?,
             period_instance: positive("period_instance")?,
@@ -278,6 +288,9 @@ impl<'a> LogQuery<'a> {
         if let Some(ts) = until_ts {
             sql.push_str(" AND ts <= ?");
             params_vec.push(Box::new(ts));
+        }
+        if self.ungrouped_only {
+            sql.push_str(" AND json_extract(causal,'$.group_id') IS NULL");
         }
         for (field, value) in [
             ("group_id", group_id), ("message_id", message_id), ("logical_id", logical_id),

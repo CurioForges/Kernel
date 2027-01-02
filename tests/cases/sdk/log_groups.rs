@@ -50,6 +50,12 @@ async def emit(msg):
                            ephemeral=True, key="fixture", frac=0.75, state="failed")
     return {}
 
+@domain.handler("progress_only", contract)
+def progress_only(msg):
+    domain.logger.info("unscoped terminal", ts=msg.data["yesterday"], component=component,
+                       ephemeral=True, key="progress-only", frac=1.0, state="completed")
+    return {}
+
 @domain.handler("read", contract)
 def read(msg):
     return take(lib.atelier_logger(domain.scope.get(), b"QueryLogs", encode(dict(params=msg.data))))
@@ -133,6 +139,9 @@ fn grouped_log_history_matches_four_native_domains() {
         );
     }
     host.logger().info("FIXTURE", COMPONENT, "unscoped");
+    let id = reader.send_one(vec!["group_silent.progress_only".into()], "IntegrationTest",
+                             json!({}), json!({"yesterday":today-1.0}));
+    assert_eq!(crate::receipt_fixture::terminal(&reader, Some(&id)).status, ContractStatus::Completed);
 
     // Real-time subscribers still receive the actual record before history retention.
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -168,7 +177,7 @@ fn grouped_log_history_matches_four_native_domains() {
     let deadline = Instant::now() + Duration::from_secs(20);
     let all = loop {
         let page = read(json!({"component":COMPONENT}));
-        if page["total"] == 34 {
+        if page["total"] == 35 {
             assert_eq!(page["has_more"], false);
             break page["logs"].as_array().unwrap().clone();
         }
@@ -180,12 +189,18 @@ fn grouped_log_history_matches_four_native_domains() {
     };
     let raw = paginate(&mut read, json!({"component":COMPONENT}), false, 4);
     assert_eq!(raw, all);
-    assert_eq!(
-        all.iter()
-            .filter(|r| r["causal"]["group_id"].is_null())
-            .count(),
-        1
-    );
+    let ungrouped: Vec<_> = all.iter()
+        .filter(|r| r["causal"]["group_id"].is_null())
+        .cloned().collect();
+    assert_eq!(ungrouped.len(), 2);
+    assert!(ungrouped.iter().any(|r| r["ephemeral"] == true && r["done"] == true));
+    assert!(ungrouped.iter().any(|r| r["ephemeral"] == false));
+    assert_eq!(paginate(&mut read, json!({"component": COMPONENT, "ungrouped_only": true}), false, 1), ungrouped);
+    assert_eq!(paginate(&mut read, json!({"component": COMPONENT, "ungrouped_only": false}), false, 4), all);
+    assert_eq!(paginate(&mut read, json!({"component": COMPONENT, "group_id": null}), false, 4), all);
+    let recent_ungrouped = paginate(&mut read, json!({"component": COMPONENT, "ungrouped_only": true, "since_ts":today}), false, 1);
+    assert_eq!(recent_ungrouped.len(), 1);
+    assert_eq!(recent_ungrouped[0]["message"], "unscoped");
     let mut facts = BTreeMap::<String, Vec<Value>>::new();
     for record in raw {
         if let Some(id) = record["causal"]["group_id"].as_str() {

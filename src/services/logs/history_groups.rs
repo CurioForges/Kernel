@@ -49,6 +49,13 @@ impl<'a> LogHistoryView<'a> {
             None | Some(Value::Null) => None,
             Some(value) => Some(string("before_group_id", value)?),
         };
+        if query.ungrouped_only && (group_id.is_some() || params.get("parent_group_id").is_some()
+            || before_group_id.is_some())
+        {
+            return Err(StorageError::InvalidLogQuery(
+                "ungrouped_only cannot be combined with group_id, parent_group_id or before_group_id".into(),
+            ));
+        }
         let Some(parent) = params.get("parent_group_id") else {
             if before_group_id.is_some() {
                 return Err(StorageError::InvalidLogQuery(

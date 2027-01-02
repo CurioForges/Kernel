@@ -25,9 +25,12 @@ Use the same QueryLogs handler and `input.params` for each view.
 | Params | Result |
 | --- | --- |
 | Omit `parent_group_id` and `group_id` | Ordinary raw history, including ungrouped logs |
+| `{"ungrouped_only":true}` | Raw history without a group ID (including ungrouped retained terminal progress); use the original row cursor |
 | `{"parent_group_id":null}` | True roots and separately marked groups whose recorded parent has no retained records |
 | `{"parent_group_id":"GROUP_ID"}` | Direct child groups of the specified ID, including when that parent is missing |
 | `{"group_id":"GROUP_ID"}` | Raw history for the specified group's own records, with the original row cursor |
+
+Omit `ungrouped_only` (or use false) for existing behavior. Null `group_id` continues to mean ordinary raw history. Do not combine true with a non-null `group_id`, any `parent_group_id`, or `before_group_id`. Other history filters and row-cursor pagination apply before returning the ungrouped page.
 
 A group page returns `groups`, `total`, `has_more` and `next_before_group_id`. Each group has `group_id`, its recorded `parent_group_id`, `parent_missing`, `summary`, `log_count` and `child_group_count`. A true root has a null parent ID. A missing-parent group retains its non-null parent ID and has `parent_missing: true`. Parent presence is determined across the retained history, independently of the request filters.
 
