@@ -2,6 +2,10 @@
 
 [Atelier Kernel v0.1.0](https://github.com/CurioForges/Kernel/releases/tag/v0.1.0) was published on 2027-01-01 as the first stable release. The public contract is permanently frozen. The GitHub release contains Windows x86_64 and Linux x86_64 runtime archives with per-archive SHA-256 files and a combined checksum manifest. The v0.0.10 preview used an older ABI and remains documented separately. Native platform acceptance is backed by #52 and the [real three-domain integration report](../../archive/v0.1.0-integration/README.md).
 
+## v0.1.2 maintenance release
+
+[v0.1.2 release](https://github.com/CurioForges/Kernel/releases/tag/v0.1.2) and [frozen documentation](../../versions/v0.1.2/README.md). ABI 2.0 and existing public contracts remain permanently frozen. QueryLogs adds the optional ungrouped-only history filter (#164); Windows WinFsp Mount Manager registration is opt-in (#162). See [release notes](../../releases/RELEASE_0.1.2.md). Published assets and checksums on each release host are authoritative for availability.
+
 ## v0.1.1 maintenance release
 
 [v0.1.1 release](https://github.com/CurioForges/Kernel/releases/tag/v0.1.1) and [frozen documentation](../../versions/v0.1.1/README.md). The published assets and checksums on each release host are authoritative for availability. The public ABI and existing contracts remain permanently frozen; the optional QueryLogs dimensions preserve existing requests. See [release notes](../../releases/RELEASE_0.1.1.md).
