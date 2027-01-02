@@ -43,6 +43,13 @@ fn mounted_versions() {
     }
     fs::rename(&draft, &output).unwrap();
     assert_eq!(fs::read(&output).unwrap(), b"XB_");
+    #[cfg(windows)]
+    if std::env::var("C4_TEST_MODE").as_deref() == Ok("winfsp-mountmgr") {
+        let resolved = dunce::canonicalize(&output).unwrap();
+        assert_eq!(resolved, output);
+        assert_eq!(fs::read(resolved).unwrap(), b"XB_");
+        assert_eq!(dunce::canonicalize(&writer.stage).unwrap(), writer.stage);
+    }
     assert!(!alias.exists());
     assert!(hub.lock().list("producer").is_empty());
     for (owner, id) in [("consumer", 2), ("producer", 3)] {
@@ -82,6 +89,13 @@ fn mounted_versions() {
     );
     assert!(!output.exists());
     assert_eq!(fs::read(&alias).unwrap(), b"XB_");
+    #[cfg(windows)]
+    if std::env::var("C4_TEST_MODE").as_deref() == Ok("winfsp-mountmgr") {
+        let resolved = dunce::canonicalize(&alias).unwrap();
+        assert_eq!(resolved, alias);
+        assert_eq!(fs::read(resolved).unwrap(), b"XB_");
+        assert_eq!(dunce::canonicalize(&reader.stage).unwrap(), reader.stage);
+    }
     assert!(fs::OpenOptions::new().write(true).open(&alias).is_ok());
     assert_eq!(fs::read_dir(alias.parent().unwrap()).unwrap().count(), 1);
     let foreign = alias.with_file_name("unpublished.bin");

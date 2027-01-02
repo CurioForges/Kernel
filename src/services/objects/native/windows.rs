@@ -1,6 +1,10 @@
 use super::*;
 use std::fs::File;
-use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle};
+use std::os::windows::{
+    ffi::{OsStrExt, OsStringExt},
+    fs::OpenOptionsExt,
+    io::AsRawHandle,
+};
 use windows_sys::Win32::Storage::FileSystem::*;
 
 pub(super) fn expire(path: &Path, cutoff: std::time::SystemTime) -> io::Result<()> {
@@ -144,7 +148,81 @@ pub(super) struct Volume {
     stage: PathBuf,
 }
 
-pub(super) fn mount(hub: Arc<Mutex<ObjectHub>>, stage: &Path, point: &Path) -> io::Result<Mount> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mode {
+    Winfsp,
+    MountManager,
+}
+impl Mode {
+    pub(super) fn parse(mode: Option<&str>) -> io::Result<Self> {
+        let mode = match mode {
+            None | Some("winfsp") => Self::Winfsp,
+            Some("winfsp-mountmgr") => Self::MountManager,
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "ATELIER_C4_MODE must be winfsp or winfsp-mountmgr on Windows",
+                ));
+            }
+        };
+        // The actual driver mount is authoritative: an administrator or the
+        // explicitly configured WinFsp driver can register the volume.
+        check()?;
+        Ok(mode)
+    }
+
+    fn mount_point(self, point: &Path) -> io::Result<PathBuf> {
+        use std::path::{Component, Prefix};
+        if self == Self::Winfsp {
+            return Ok(point.to_owned());
+        }
+        // WinFsp treats the \\.\ prefix as a Mount Manager request. Only
+        // this driver argument changes; the application's C4 root does not.
+        let mut name = point.as_os_str().encode_wide().collect::<Vec<_>>();
+        match point.components().next() {
+            Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)) => {}
+            Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::VerbatimDisk(_)) => {
+                name.drain(..4);
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "C4 winfsp-mountmgr requires a local drive directory",
+                ));
+            }
+        }
+        let mut mount = r"\\.\".encode_utf16().collect::<Vec<_>>();
+        mount.extend(name);
+        Ok(PathBuf::from(std::ffi::OsString::from_wide(&mount)))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn mount_manager_uses_local_directory_prefix_only() {
+    let point = Path::new(r"G:\temp\c4-卷\root");
+    assert_eq!(Mode::Winfsp.mount_point(point).unwrap(), point);
+    let expected = Path::new(r"\\.\G:\temp\c4-卷\root");
+    assert_eq!(Mode::MountManager.mount_point(point).unwrap(), expected);
+    assert_eq!(
+        Mode::MountManager
+            .mount_point(Path::new(r"\\?\G:\temp\c4-卷\root"))
+            .unwrap(),
+        expected
+    );
+    assert!(
+        Mode::MountManager
+            .mount_point(Path::new(r"\\server\share\root"))
+            .is_err()
+    );
+}
+
+pub(super) fn mount(
+    hub: Arc<Mutex<ObjectHub>>,
+    stage: &Path,
+    point: &Path,
+    mode: Mode,
+) -> io::Result<Mount> {
     let mut params = VolumeParams::new();
     // Zero timeout disables cached data I/O. Reads must reach us even on a
     // long-lived handle, and opens after publication must see the new file.
@@ -168,7 +246,16 @@ pub(super) fn mount(hub: Arc<Mutex<ObjectHub>>, stage: &Path, point: &Path) -> i
         },
     )
     .map_err(fail)?;
-    host.mount(point.to_owned()).map_err(fail)?;
+    host.mount(mode.mount_point(point)?).map_err(|error| {
+        if mode == Mode::MountManager {
+            io::Error::other(format!(
+                "C4 WinFsp Mount Manager mount {}: {error:?}. Requires an authorized WinFsp driver configuration or administrator startup",
+                point.display()
+            ))
+        } else {
+            fail(error)
+        }
+    })?;
     host.start_with_threads(4).map_err(fail)?;
     Ok(host)
 }
