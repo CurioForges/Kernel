@@ -63,5 +63,3 @@ if __name__ == "__main__":
         take(api.run(handle, None, start, None))
     finally:
         take(api.close(handle))
-
-
