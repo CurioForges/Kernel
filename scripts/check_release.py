@@ -8,6 +8,10 @@ import os
 import re
 import sys
 
+# The hosted Windows console may default to CP1252; version diagnostics are UTF-8.
+for stream in (sys.stdout, sys.stderr):
+    stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 problems = []
 

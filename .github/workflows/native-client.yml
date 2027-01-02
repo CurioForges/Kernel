@@ -123,9 +123,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - run: npm install --no-save --ignore-scripts koffi@2.16.4
       - name: Native qualification
+        id: qualification
         run: python ci/native_contracts.py run ${{ matrix.platform }} --profile ${{ needs.plan.outputs.profile }} --out evidence
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && (steps.qualification.outcome == 'success' || steps.qualification.outcome == 'failure')
         with:
           name: native-${{ matrix.platform }}
           overwrite: true
