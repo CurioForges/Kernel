@@ -1,6 +1,6 @@
 # Examples
 
-For agent-driven discovery, a local call and a domain added through the generated Python binding, see the [Agent Skill walkthrough](../operations/agent-skill.md).
+For agent-driven discovery, a local call and a domain added through the generated Python binding, see the [Agent Skill walkthrough](../operations/agent-skill.md). For a genuine cross-domain failure and rolling repair without a UI, see the [troubleshooting exercise](../operations/agent-skill.md#trace-a-failed-request-and-roll-forward).
 
 ## Run a two-domain application
 

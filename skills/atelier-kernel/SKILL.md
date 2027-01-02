@@ -1,6 +1,6 @@
 ---
 name: atelier-kernel
-description: Build applications with Atelier Kernel, extend existing applications, integrate a kernel-powered subsystem, or operate an installed instance. Covers application packaging and startup, independent business domains, native ABI processors, messages, storage, C4 files, logs, and rolling updates.
+description: Build applications with Atelier Kernel, extend existing applications, integrate a kernel-powered subsystem, or operate an installed instance. Covers application packaging and startup, independent business domains, native ABI processors, messages, storage, C4 files, logs, failed-request tracing, and rolling updates.
 ---
 
 # Atelier Kernel
@@ -9,7 +9,7 @@ Start with what the user wants to do:
 
 - **Build a new application:** follow [application setup](references/setup.md#build-a-new-application) to package the runtime, choose the business domains, create the application launcher, register their processors, and run the application. The launcher starts or connects to the kernel; the kernel starts and supervises the assembled domains. The application can expose its own desktop UI, web UI, CLI, or other interface.
 - **Extend an existing application:** find its runtime and domain definitions, then follow [extend the application](references/setup.md#extend-the-application) to add or update a domain using the generated language bindings and existing processor contracts.
-- **Operate an installed instance:** use the discovery and invocation steps below and [operations](references/operations.md) for diagnosis and rolling updates.
+- **Operate an installed instance:** use the discovery and invocation steps below and [operations](references/operations.md) for maintenance and [failed-request tracing](references/troubleshooting.md) using receipts, real causal logs, process state and rolling updates.
 
 An existing external application can also use a [kernel-powered subsystem](references/setup.md#integrate-a-capability-subsystem), starting or connecting to that subsystem while retaining its own application structure.
 
