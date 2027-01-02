@@ -222,7 +222,8 @@ fn registry_mutations_preserve_caller_order_while_runtime_queries_continue() {
     let path = dir.path().join("registry.db");
     let kernel = AtelierKernel::open_with_db(&path).unwrap();
     let caller = kernel.attach_domain("ordered_registry");
-    let db = rusqlite::Connection::open(path).unwrap();
+    // Registration creates its domain table in the sharded business database.
+    let db = rusqlite::Connection::open(crate::receipt_fixture::business_path(&path)).unwrap();
     db.execute_batch("BEGIN IMMEDIATE").unwrap();
     let register = caller.register_handlers(&[crate::handler_fixture::handler("work", &["Work"])]);
     loop {
