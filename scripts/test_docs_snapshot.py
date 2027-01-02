@@ -15,6 +15,8 @@ class SnapshotTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.env = os.environ | {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+        # Fixture repository owns its branch; do not inherit the outer PR branch.
+        self.env.pop("GITHUB_HEAD_REF", None)
         self.git("init", "-q")
         self.git("config", "user.email", "docs-fixture@example.invalid")
         self.git("config", "user.name", "Docs fixture")
