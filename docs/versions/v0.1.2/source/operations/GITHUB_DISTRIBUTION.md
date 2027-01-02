@@ -6,49 +6,48 @@ Windows development packages include the original signed installer for [WinFsp -
 
 ## Release entry points
 
-Gitea is the version authority. Merging a PR or pushing a branch does not
-start a formal release.
+**GitHub release PRs are the formal release entry point.** An ordinary PR never
+publishes a release. Prepare the version, release notes and documentation
+snapshot on `release/vX.Y.Z`, and keep it draft until ready for review.
 
-- **Gitea:** Merge the version updates and documentation snapshot through a PR.
-  The version commit on the first-parent history of `master` must be titled
-  `release: vX.Y.Z` without a CI-skip marker, which can suppress the GitHub
-  tag-push workflow. Gitea still recognizes the historical
-  `release: vX.Y.Z [skip ci]` title for retries. Run **Kernel release** from
-  `master` with `release_tag=vX.Y.Z`. Use the same tag to retry a failed release;
-  the workflow never bumps versions or pushes to `master`. Formal releases
-  verify the committed documentation snapshot and release notes before tagging.
-  Publishing the Kernel does not rebuild downstream domains. Run the independent
-  manual `notify_tag=vX.Y.Z` entry point to notify domain repositories about an
-  already published release; this does not build or publish the Kernel.
-- **GitHub:** When a new `vX.Y.Z` tag reaches GitHub, **Build Kernel and native client**
-  builds and tests that tag, then publishes its artifacts to GitHub Packages
-  (GHCR) and the matching GitHub Release. To retry on the same tag, run
-  `gh workflow run build-kernel.yml --ref vX.Y.Z --repo CurioForges/Kernel`.
-  Historical tags retain their original workflow definitions. The tag, kernel
-  and native client must agree on the version. GitHub creates neither version
-  commits nor tags.
-  After the successful build and matching published Release, **Deploy Kernel website**
-  independently builds and verifies the default-branch website and deploys it to
-  GitHub Pages. Run `gh workflow run kernel-site-publish.yml --ref master --repo CurioForges/Kernel`
-  to update documentation alone without rebuilding or publishing Kernel artifacts.
-- **CI and mirrors:** Ordinary PRs do not start the full distribution build.
-  Manual GitHub branch builds produce CI artifacts only. Website previews
-  are unchanged. The CNB/GitLab mirror job copies already published Gitea
-  releases; it does not choose or increment a new Kernel version.
-- **Binding generation:** After a successful quick check for a code merge on
-  GitHub master, the separate Native language bindings workflow checks out the
-  exact successful commit, verifies ABI metadata and deterministic generation,
-  and uploads the commit-identified source bindings. A release packages the
-  same generated bindings with its matching native library; this workflow does
-  not publish or deploy a runtime.
+- **Release gate:** On a ready, same-repository version PR, the Native client
+  acceptance workflow checks the branch against the committed version, runs
+  the full Windows x86_64 and Linux x86_64 native qualification, builds the
+  release binaries, bundles the generated bindings, and verifies those exact
+  archives, their checksums and the OCI round trip. Linux release qualification
+  uses Ubuntu 22.04 to preserve the distribution baseline. A candidate is bound
+  to the exact PR head, source tree, workflow run/attempt and archive digests.
+- **Publish automatically:** Merging that release PR authorizes publication,
+  not downstream deployment. Publish Kernel release verifies the merged source
+  tree against the accepted candidate, creates the version tag at the merge
+  commit, and publishes the original verified bytes to GitHub Packages (GHCR)
+  and GitHub Releases. It does not compile or run the suite again. No tag-push
+  build is triggered. The OCI revision records the actual built PR head; the
+  tagged merge tree is verified identical. A retry uses
+  `gh workflow run build-kernel.yml --ref master -f pr_number=NUMBER --repo CurioForges/Kernel`
+  and the retained successful candidate, never a rebuild or replacement of
+  published assets.
+- **Gitea:** After the existing source sync, run Kernel release manually from
+  `master` with `release_tag=vX.Y.Z` to import the published GitHub tag and
+  byte-verified archives/checksums. No cross-repository credential is required
+  on GitHub, no Gitea recompile takes place, and no tag is moved. Independent
+  `notify_tag=vX.Y.Z` remains an explicit downstream-rebuild operation.
+- **Website:** Deploy Kernel website runs after successful automatic
+  publication and verifies the matching published tag and Release. The manual
+  documentation-only deployment and website preview remain independent.
+- **Other CI:** Ordinary ready code PRs use the single Linux x64 quick check;
+  draft and documentation-only PRs do not run that check. The separate Native
+  language bindings workflow follows successful ordinary code merges.
+  Manual Native client acceptance profiles remain available for diagnostics
+  without publication. CNB/GitLab continue to mirror published Gitea releases.
 
 The [final platform scope](../release/README.md#platform-support) is Windows x86_64 and Linux x86_64 only as mandatory native adaptation and release gates. Linux ARM64 (AArch64) is an optional native supplement, not a release blocker or guaranteed published artifact. macOS (all architectures) and Windows ARM64 are removed from adaptation, test and release targets.
 
-The formal GitHub and Gitea release workflows use the two-platform inventory. A successful historical build or a prior release asset is not current support. Linux forced passthrough requires actual kernel capability; ordinary FUSE is supported on the formal Linux target.
+The formal GitHub release and Gitea import use the same two-platform inventory and identical archives. A successful historical build or a prior release asset is not current support. Linux forced passthrough requires actual kernel capability; ordinary FUSE is supported on the formal Linux target.
 
 The runtime archive names and root layout match Gitea. Each runtime archive
-contains the executable, the [native library and generated header](../protocol/CLIENT_ABI.md), generated Rust/Python/Node.js/Go bindings under `bindings/`, demos, docs and the unified Skill under `skills/atelier-kernel/`. Each runtime archive has a SHA-256 sidecar; GitHub also publishes a combined
-`SHA256SUMS.txt`.
+contains the executable, the [native library and generated header](../protocol/CLIENT_ABI.md), generated Rust/Python/Node.js/Go bindings under `bindings/`, demos, docs and the unified Skill under `skills/atelier-kernel/`. Each runtime archive has a SHA-256 sidecar and the release has a combined
+`SHA256SUMS.txt`; Gitea imports those same bytes.
 
 The historical preview [v0.0.10](https://github.com/CurioForges/Kernel/releases/tag/v0.0.10) has four runtime archives and three old SDK artifacts; use its [versioned reference](../../versions/v0.0.10/README.md), not ABI 2.0 instructions.
 
