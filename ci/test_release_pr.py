@@ -105,6 +105,14 @@ class ReleaseCandidateTests(unittest.TestCase):
 
 
 class MirrorTests(unittest.TestCase):
+    def test_public_download_inventory_does_not_require_api_credentials(self):
+        with patch.object(gitea, "git", return_value="release notes"):
+            release = gitea.published_github(TAG)
+        expected = {runtime_name(TAG[1:], p) for p in PLATFORMS}
+        expected |= {n + ".sha256" for n in expected} | {"SHA256SUMS.txt"}
+        self.assertEqual({a["name"] for a in release["assets"]}, expected)
+        self.assertTrue(all(a["browser_download_url"] == f"{gitea.UPSTREAM}/releases/download/{TAG}/{a['name']}" for a in release["assets"]))
+
     def test_mirror_uses_only_exact_published_archive_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp)

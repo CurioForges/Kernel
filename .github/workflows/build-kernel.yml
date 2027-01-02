@@ -157,14 +157,3 @@ jobs:
           name: published-release
           path: published-release.json
           if-no-files-found: error
-
-  website:
-    needs: [resolve, publish]
-    uses: ./.github/workflows/kernel-site-publish.yml
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    with:
-      tag: ${{ needs.resolve.outputs.tag }}
-      revision: ${{ needs.resolve.outputs.merge }}
