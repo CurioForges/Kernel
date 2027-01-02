@@ -23,6 +23,7 @@
 | Linux x86_64 默认 `auto` | 使用真实 FUSE。若内核协商提供 FUSE_PASSTHROUGH，且实际 backing 注册成功，文件打开走直通。内核缺该能力或 backing 不支持注册时使用同一挂载的普通 FUSE 数据回调。需 /dev/fuse 和挂载权限。非特权运行需要 fusermount3。 |
 | Linux x86_64 显式 `passthrough` 或 `ordinary` | `passthrough` 要求实际直通，能力协商或 backing 注册失败会报错。协议起点为 [Linux 6.9 UAPI 7.40](https://github.com/torvalds/linux/blob/v6.9/include/uapi/linux/fuse.h)，还需 CONFIG_FUSE_PASSTHROUGH、支持的 backing 文件系统与 [CAP_SYS_ADMIN](https://github.com/torvalds/linux/blob/v6.18/Documentation/filesystems/fuse/fuse-passthrough.rst)。`ordinary` 固定使用用户态数据回调。 |
 | Windows x86_64 默认 `winfsp` | 必须具备 [WinFsp](https://winfsp.dev/rel/) 2.1 以上的 2.x 运行库和驱动。本机实测 2.2.26323、Windows 11 x64 build 26300、NTFS 挂载父目录和 [FileRenameInfoEx](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information)。最低可用 Windows 版本未核证。Windows ARM64 不属于适配目标。 |
+| Windows x86_64 可选 `winfsp-mountmgr` | 保持 C4 原生目录挂载，通过 Windows Mount Manager 注册卷；显式设置 `ATELIER_C4_MODE=winfsp-mountmgr`；通过系统管理员已授权的 WinFsp 驱动设置或管理员启动注册卷。让 `Path.resolve()`、`canonicalize()` 等需要规范卷路径的标准 API 可用；权限不足直接报错，不隐式降级、不自动提权。无需盘符，也不改业务域相对路径。 |
 | Linux ARM64 | 仅可用资源下的补充验证；实际 FUSE 能力与制品须单独核实，不阻塞正式发布。 |
 | macOS 全架构、Windows ARM64 | 不属于适配、测试及发布目标，不提供当前版本安装承诺。源码中 macOS 无真实 C4 后端。 |
 
@@ -33,6 +34,8 @@
 1. 在解压的完整 Windows 包中运行 `atelier-kernel.exe --init ./demo`。若已安装，内核按系统注册位置载入对应架构的 DLL，检查版本和驱动，不重复安装。开发构建另需可供 bindgen 使用的 libclang，运行包无需 libclang。
 2. 仅当未安装时，初始化从内核程序同目录读取官方签名的 `winfsp-2.2.26323.msi`，比对编入内核的 SHA-256。打包时从官方发布页取原件、匹配固定摘要并验证 Authenticode。通过系统管理员授权仅提升 Windows Installer，安装不自动重启。源码构建可预装相应运行库或把同一 MSI 放到可执行程序旁边。
 3. 初始化用真实 C4 挂载做写入、读取、删除，成功后继续生成示例。普通运行检查依赖，只在 `--init` 请求安装。若 MSI 缺失或摘要不匹配，请重新取得完整包。授权取消或 MSI 错误时按实际错误码处理。3010 表示需要重启后再初始化。已有驱动版本不兼容或挂载失败时检查系统驱动、挂载根权限和卷支持。
+
+可选正式卷模式使用已有 WinFsp 驱动，不改变一次性安装步骤。管理员可通过 [WinFsp 官方设置](https://github.com/winfsp/winfsp/wiki/WinFsp-Registry-Settings) 中的 `MountUseMountmgrFromFSD` 允许驱动代办正式卷注册，之后以普通权限启动内核并显式选择 `winfsp-mountmgr`，业务域沿原有普通进程启动方式运行。此设置对整机 WinFsp 生效，官方不建议普遍启用；内核不会自动修改或启用它。也可在管理员终端显式选择该模式，此时受管进程可能继承内核权限。无需此兼容性时保持默认 `winfsp`。
 
 ## 平台边界与恢复
 

@@ -18,6 +18,8 @@ pub(crate) struct Root {
     base: PathBuf,
     #[cfg(target_os = "linux")]
     mode: linux::Mode,
+    #[cfg(windows)]
+    mode: windows::Mode,
     stages: BTreeMap<(String, u64), PathBuf>,
 }
 
@@ -76,16 +78,11 @@ impl ObjectHub {
         #[cfg(target_os = "linux")]
         let mode = linux::Mode::parse(mode)?;
         #[cfg(windows)]
-        {
-            if !matches!(mode, None | Some("winfsp")) {
-                return Err(io::Error::other("expected C4 winfsp on Windows"));
-            }
-            windows::check()?;
-        }
+        let mode = windows::Mode::parse(mode)?;
         fs::create_dir_all(base).map_err(|e| mount_error(base, e))?;
         self.native = Some(Root {
             base: dunce::canonicalize(base).map_err(|e| mount_error(base, e))?,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             mode,
             stages: BTreeMap::new(),
         });
@@ -226,7 +223,6 @@ impl View {
             .prefix("c4-")
             .tempdir_in(&root.base)
             .map_err(|e| mount_error(&root.base, e))?;
-        #[cfg(target_os = "linux")]
         let mode = root.mode;
         let parent = guard.staging_root.join(owner).join(".atelier-native");
         drop(guard);
@@ -239,8 +235,8 @@ impl View {
         #[cfg(target_os = "linux")]
         let stage = point.path().to_owned();
         #[cfg(windows)]
-        let mount =
-            windows::mount(hub.clone(), temp.path(), &stage).map_err(|e| mount_error(&stage, e))?;
+        let mount = windows::mount(hub.clone(), temp.path(), &stage, mode)
+            .map_err(|e| mount_error(&stage, e))?;
         #[cfg(target_os = "linux")]
         let mount =
             linux::mount(hub, temp.path(), &stage, mode).map_err(|e| mount_error(&stage, e))?;
