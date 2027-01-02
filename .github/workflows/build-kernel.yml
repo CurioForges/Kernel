@@ -3,7 +3,7 @@ name: Publish Kernel release
 # A merged, same-repository release/vX.Y.Z PR is release authorization.
 # No tag-push build: publication consumes the exact full-gate artifact.
 on:
-  pull_request_target:
+  pull_request:
     branches: [master]
     types: [closed]
   workflow_dispatch:
@@ -26,7 +26,7 @@ jobs:
   resolve:
     if: >-
       github.repository == 'CurioForges/Kernel' &&
-      ((github.event_name == 'pull_request_target' &&
+      ((github.event_name == 'pull_request' &&
         github.event.pull_request.merged == true &&
         github.event.pull_request.head.repo.full_name == github.repository &&
         startsWith(github.event.pull_request.head.ref, 'release/v')) ||
