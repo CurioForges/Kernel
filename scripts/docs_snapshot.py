@@ -2,6 +2,7 @@
 """Freeze docs in the authoritative release commit; never overwrite an archive."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -25,7 +26,16 @@ def write_json(path, data):
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
-def create(tag):
+def untagged_release_candidate(tag):
+    branch = os.environ.get("GITHUB_HEAD_REF") or git("branch", "--show-current").decode().strip()
+    if branch != "release/" + tag:
+        return False
+    # A released tag is immutable; only a cancelled, never-tagged candidate
+    # may refresh its prepared snapshot from the new committed current docs.
+    return subprocess.run(["git", "show-ref", "--verify", "--quiet", "refs/tags/" + tag]).returncode == 1
+
+
+def create(tag, refresh=False):
     if not TAG.fullmatch(tag):
         raise ValueError("Expected a stable release tag: vMAJOR.MINOR.PATCH")
     manifest = Path("Cargo.toml").read_text(encoding="utf-8")
@@ -36,8 +46,10 @@ def create(tag):
     if "v" + version != tag:
         raise ValueError("Document snapshot tag must match the kernel release version")
     dest = VERSIONS / tag
-    if dest.exists() or dest.is_symlink():
+    if dest.is_symlink() or (dest.exists() and not (refresh and untagged_release_candidate(tag))):
         raise ValueError(f"Refusing to overwrite frozen documentation: {dest}")
+    if refresh and (not dest.is_dir() or not untagged_release_candidate(tag)):
+        raise ValueError("Refresh requires an existing untagged snapshot on its release branch")
     prefix = CURRENT.as_posix() + "/"
     entries = git("ls-tree", "-r", "-z", "HEAD", "--", CURRENT.as_posix()).decode().split("\0")
     tracked = {}
@@ -61,7 +73,16 @@ def create(tag):
             f"[Documentation website](https://curioforges.github.io/Kernel/docs/{tag}/) · "
             f"[Release assets](https://github.com/CurioForges/Kernel/releases/tag/{tag})\n",
             encoding="utf-8", newline="\n")
-        prepared.rename(dest)
+        if refresh:
+            previous = Path(tmp) / "previous"
+            dest.rename(previous)
+            try:
+                prepared.rename(dest)
+            except OSError:
+                previous.rename(dest)
+                raise
+        else:
+            prepared.rename(dest)
     print(f"Prepared immutable documentation snapshot for {tag}")
 
 
@@ -147,6 +168,20 @@ def guard(base):
                     verify_snapshot(prefix, "HEAD")
                     print(f"Verified new release snapshot {tag}; existing snapshots unchanged")
                     changed.clear()
+    if changed and baseline:
+        # The only existing-snapshot exception is a new release PR for an
+        # unpublished current version (e.g. a cancelled pre-publication run).
+        after = re.search(r'^version = "([^"]+)"$', git("show", "HEAD:Cargo.toml").decode(), re.MULTILINE)
+        if after:
+            tag = "v" + after[1]
+            prefix = VERSIONS / tag
+            if TAG.fullmatch(tag) and untagged_release_candidate(tag) and all(
+                    n.startswith(prefix.as_posix() + "/") for n in changed):
+                allowed = {prefix / f for f in ("README.md", "pages.json", "snapshot.json")}
+                allowed.update(prefix / "source" / f for f in archive_paths(prefix / "source"))
+                if {prefix / f for f in archive_paths(prefix)} == allowed:
+                    verify_snapshot(prefix, "HEAD")
+                    changed.clear()
     if changed:
         raise ValueError("Normal pull requests cannot modify frozen docs: " + ", ".join(sorted(changed)))
     print("Frozen documentation guard passed")
@@ -154,14 +189,14 @@ def guard(base):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["create", "verify", "guard"])
+    parser.add_argument("action", choices=["create", "refresh", "verify", "guard"])
     parser.add_argument("ref")
     args = parser.parse_args()
-    if args.action in ("create", "verify") and not TAG.fullmatch(args.ref):
+    if args.action in ("create", "refresh", "verify") and not TAG.fullmatch(args.ref):
         parser.error("Expected a stable release tag")
     try:
-        if args.action == "create":
-            create(args.ref)
+        if args.action in ("create", "refresh"):
+            create(args.ref, refresh=args.action == "refresh")
         elif args.action == "verify":
             verify_snapshot(VERSIONS / args.ref)
         else:

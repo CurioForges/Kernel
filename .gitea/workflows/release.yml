@@ -1,20 +1,15 @@
 name: Kernel release
 
-# 仅从 master 手动发版：
-# 1. prepare：从已合并的版本提交创建 Tag 和草稿 Release
-# 2. build-runtime：编译 Gitea 支持的运行时，上传产物到草稿
-# 3. publish：核对产物清单并公开 Release
-# 独立手动入口 notify_tag：按 topic 通知域仓库重建，不随发布自动触发
-
+# Manual import of published GitHub runtime archives; no local rebuild.
 on:
   workflow_dispatch:
     inputs:
       notify_tag:
-        description: 仅重新通知域仓库使用已发布的版本（例如 v0.0.5）
+        description: Independently notify downstream repositories about an already published version
         type: string
         required: false
       release_tag:
-        description: 发布主分支已有版本提交对应的版本（例如 v0.0.10）
+        description: Mirror an already published GitHub tag (vMAJOR.MINOR.PATCH)
         type: string
         required: false
 
@@ -23,249 +18,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  prepare:
-    if: github.ref_name == 'master' && !inputs.notify_tag
+  mirror-release:
+    if: github.ref_name == 'master' && inputs.release_tag && !inputs.notify_tag
     runs-on: linux-x64
-    timeout-minutes: 30
-    outputs:
-      version: ${{ steps.ver.outputs.version }}
-      tag: ${{ steps.ver.outputs.tag }}
-      release_id: ${{ steps.rel.outputs.release_id }}
-      commit_sha: ${{ steps.ver.outputs.commit_sha }}
+    timeout-minutes: 15
     env:
       GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
       GITEA_URL: ${{ github.server_url }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           token: ${{ secrets.ATELIER_PAT }}
           fetch-depth: 0
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Resolve committed version and notes
-        id: ver
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import os, re, subprocess, tomllib
-
-          def git(*args):
-              return subprocess.check_output(["git", *args], text=True).strip()
-
-          tag = os.environ.get("RELEASE_TAG", "").strip()
-          if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
-              raise SystemExit("Specify release_tag (vMAJOR.MINOR.PATCH) for an already merged version")
-          subject = f"release: {tag}"
-          candidates = git("log", "--first-parent", "--format=%H", "--fixed-strings", f"--grep={subject}")
-          commit = next(
-              (sha for sha in candidates.splitlines() if git("show", "-s", "--format=%s", sha) in (subject, f"{subject} [skip ci]")),
-              "",
-          )
-          if not commit:
-              raise SystemExit(f"No version commit for {tag} on master")
-          ver = tag[1:]
-          commit_version = tomllib.loads(git("show", f"{commit}:Cargo.toml"))["package"]["version"]
-          if commit_version != ver:
-              raise SystemExit(f"{commit} has version {commit_version}, expected {ver}")
-          notes_head = f"{commit}^"
-          tags = git("tag", "--merged", notes_head, "--list", "v*", "--sort=-v:refname").splitlines()
-          latest = tags[0] if tags else "v0.0.0"
-
-          subject = git("log", "-1", "--pretty=%s", notes_head)
-          body = git("log", "-1", "--pretty=%b", notes_head)
-          changes = git("log", "--pretty=- %s (%h)", f"{latest}..{notes_head}") if tags else ""
-          platform_note = "Formal release targets: Windows x86_64 and Linux x86_64. Linux ARM64 is supplemental, not a release requirement."
-          notes = "\n".join([subject, "", body, "", platform_note, "", f"### Changes since {latest}", changes]).strip()
-          with open("release-notes.md", "w", encoding="utf-8") as f:
-              f.write(notes + "\n")
-
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              out.write(f"prev={latest}\n")
-              out.write(f"tag={tag}\n")
-              out.write(f"version={ver}\n")
-              out.write(f"commit_sha={commit}\n")
-          print(f"release: {latest} -> {tag} ({commit})")
-          PY
-        env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
-
-      - name: Check out existing version commit
-        shell: bash
-        env:
-          COMMIT_SHA: ${{ steps.ver.outputs.commit_sha }}
-        run: |
-          cp ci/kernel_release.py "$RUNNER_TEMP/kernel_release.py"
-          git checkout --detach "$COMMIT_SHA"
-
-      - name: Validate formal release before creating tag
-        shell: bash
-        env:
-          TAG: ${{ steps.ver.outputs.tag }}
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import os, subprocess
-          from pathlib import Path
-
-          tag = os.environ["TAG"]
-          if tuple(map(int, tag[1:].split("."))) >= (0, 1, 0):
-              from scripts.docs_snapshot import verify_snapshot
-              verify_snapshot(Path("docs/versions") / tag, "HEAD")
-              subprocess.run(["python3", "scripts/check_release.py"], check=True)
-          PY
-
-      - name: Create draft
-        id: rel
-        shell: bash
-        env:
-          TAG: ${{ steps.ver.outputs.tag }}
-          COMMIT_SHA: ${{ steps.ver.outputs.commit_sha }}
-        run: |
-          set -euo pipefail
-          python3 "$RUNNER_TEMP/kernel_release.py" prepare
-
-
-  build-runtime:
-    needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: linux-x64
-            platform: linux-x86_64
-            python_shell: "python3 {0}"
-            ext: tar.gz
-          - runner: windows-x64
-            platform: windows-x86_64
-            python_shell: "python {0}"
-            ext: zip
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    env:
-      GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
-      GITEA_URL: ${{ github.server_url }}
-      PLATFORM: ${{ matrix.platform }}
-      ARCHIVE_EXT: ${{ matrix.ext }}
-      TAG: ${{ needs.prepare.outputs.tag }}
-      VERSION: ${{ needs.prepare.outputs.version }}
-      RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
-    steps:
-      - name: Checkout release commit
-        uses: actions/checkout@v4
-        with:
-          token: ${{ secrets.ATELIER_PAT }}
-          ref: ${{ needs.prepare.outputs.commit_sha }}
-          fetch-depth: 0
-
-      - name: Set up Rust for Linux runtime builds
-        if: startsWith(matrix.platform, 'linux-')
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: stable
-
-      - name: Build Linux kernel
-        if: startsWith(matrix.platform, 'linux-')
-        run: cargo build --release --locked
-
-      - name: Build Windows kernel
-        if: matrix.platform == 'windows-x86_64'
-        shell: pwsh
-        run: |
-          function Invoke-Checked {
-            $command = $args[0]
-            $arguments = $args[1..($args.Length - 1)]
-            & $command @arguments
-            if ($LASTEXITCODE -ne 0) { throw "$command exited with code $LASTEXITCODE" }
-          }
-          $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
-          $toolchain = 'stable-x86_64-pc-windows-msvc'
-          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
-            $installer = Join-Path $env:RUNNER_TEMP 'rustup-init.exe'
-            Invoke-WebRequest 'https://win.rustup.rs/x86_64' -OutFile $installer
-            Invoke-Checked $installer -y --profile minimal --default-host x86_64-pc-windows-msvc --default-toolchain stable
-          }
-          Invoke-Checked rustup toolchain install $toolchain --profile minimal
-          $env:RUSTUP_TOOLCHAIN = $toolchain
-          Invoke-Checked cargo build --release --locked
-
-      - name: Assemble and upload runtime bundle
-        shell: ${{ matrix.python_shell }}
-        run: |
-          import hashlib, os, pathlib, runpy, shutil, subprocess, tarfile, urllib.request, zipfile
-
-          helper = pathlib.Path(os.environ["RUNNER_TEMP"]) / "kernel_release.py"
-          helper.write_bytes(subprocess.check_output(
-              ["git", "show", f"{os.environ['GITHUB_SHA']}:ci/kernel_release.py"]
-          ))
-          release_api = runpy.run_path(str(helper))
-
-          platform = os.environ["PLATFORM"]
-          ext = os.environ["ARCHIVE_EXT"]
-          tag = os.environ["TAG"]
-          rel_id = os.environ["RELEASE_ID"]
-          tok = os.environ["GITEA_TOKEN"]
-
-          exe = "atelier-kernel.exe" if platform.startswith("windows") else "atelier-kernel"
-          bin_path = pathlib.Path("target") / "release" / exe
-          if not bin_path.exists():
-              raise RuntimeError(f"kernel binary missing: {bin_path}")
-
-          rt = pathlib.Path(f"dist/kernel-runtime-{platform}")
-          if rt.exists():
-              shutil.rmtree(rt)
-          rt.mkdir(parents=True)
-          shutil.copy2(bin_path, rt / exe)
-          for name in ("README.md", "README.zh-CN.md", "SHOWCASE.md", "CONTRIBUTING.md", "SECURITY.md",
-                       "CODE_OF_CONDUCT.md", "CHANGELOG.md", "LICENSE", "THIRD_PARTY_NOTICES.md",
-                       "THIRD_PARTY_LICENSES.txt"):
-              shutil.copy2(name, rt / name)
-          shutil.copytree("docs", rt / "docs", dirs_exist_ok=True)
-          runpy.run_path("ci/github_distribution.py")["stage_client"](rt, platform)
-          release = release_api["request"]("GET", f"/releases/{rel_id}")
-
-          archive_name = f"Atelier-Kernel-runtime-{platform}-{tag}.{ext}"
-          archive_path = pathlib.Path("dist") / archive_name
-          if ext == "zip":
-              with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as zf:
-                  for f in sorted(rt.rglob("*")):
-                      if f.is_file():
-                          zf.write(f, f.relative_to(rt))
-          else:
-              with tarfile.open(archive_path, "w:gz") as tf:
-                  for f in sorted(rt.rglob("*")):
-                      tf.add(f, arcname=str(f.relative_to(rt)))
-
-          sha_hex = hashlib.sha256(archive_path.read_bytes()).hexdigest()
-          sha_path = archive_path.with_name(archive_name + ".sha256")
-          sha_path.write_text(f"{sha_hex}  {archive_name}\n", encoding="ascii")
-
-          release_api["upload"](release, [archive_path, sha_path])
-
-  publish:
-    needs: [prepare, build-runtime]
-    runs-on: local
-    timeout-minutes: 10
-    env:
-      GITEA_TOKEN: ${{ secrets.ATELIER_PAT }}
-      GITEA_URL: ${{ github.server_url }}
-      TAG: ${{ needs.prepare.outputs.tag }}
-      RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
-    steps:
-      - name: Checkout release workflow
-        uses: actions/checkout@v4
-        with:
-          token: ${{ secrets.ATELIER_PAT }}
-
-      - name: Publish complete release
-        shell: ${{ runner.os == 'Windows' && 'python {0}' || 'python3 {0}' }}
-        run: |
-          import runpy, sys
-          sys.argv = ['ci/kernel_release.py', 'publish']
-          runpy.run_path('ci/kernel_release.py', run_name='__main__')
+      - name: Import and verify the published GitHub artifacts
+        run: python3 ci/gitea_release_mirror.py "$RELEASE_TAG"
 
   notify-domains:
     if: github.ref_name == 'master' && inputs.notify_tag

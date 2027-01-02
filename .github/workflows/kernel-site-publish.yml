@@ -1,8 +1,13 @@
 name: Deploy Kernel website
 on:
-  workflow_run:
-    workflows: ['Build Kernel and native client']
-    types: [completed]
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      revision:
+        required: true
+        type: string
   workflow_dispatch:
 
 permissions:
@@ -14,25 +19,20 @@ concurrency:
 
 jobs:
   build:
-    if: >-
-      github.repository == 'CurioForges/Kernel' &&
-      github.ref_name == github.event.repository.default_branch &&
-      (github.event_name == 'workflow_dispatch' ||
-       (github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.head_repository.full_name == github.repository &&
-        startsWith(github.event.workflow_run.head_branch, 'v')))
+    if: github.repository == 'CurioForges/Kernel' && github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: master
           fetch-depth: 0
           persist-credentials: false
       - name: Confirm the completed build published a release
-        if: github.event_name == 'workflow_run'
+        if: inputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.workflow_run.head_branch }}
-          REVISION: ${{ github.event.workflow_run.head_sha }}
+          TAG: ${{ inputs.tag }}
+          REVISION: ${{ inputs.revision }}
         shell: bash
         run: |
           set -euo pipefail

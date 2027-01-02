@@ -15,6 +15,8 @@ class SnapshotTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.env = os.environ | {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+        # Fixture repository owns its branch; do not inherit the outer PR branch.
+        self.env.pop("GITHUB_HEAD_REF", None)
         self.git("init", "-q")
         self.git("config", "user.email", "docs-fixture@example.invalid")
         self.git("config", "user.name", "Docs fixture")
@@ -90,6 +92,24 @@ class SnapshotTests(unittest.TestCase):
         self.snap("guard", base, fail=True, reason="Snapshot differs")
         self.git("restore", "docs/versions/v0.1.1/source/README.md")
         self.write("docs/versions/v0.1.0/source/README.md", "# Altered old snapshot\n")
+        self.snap("guard", base, fail=True, reason="Normal pull requests cannot modify frozen docs")
+
+    def test_only_untagged_release_branch_can_refresh_prepared_snapshot(self):
+        self.snap("create", "v0.1.0")
+        self.git("add", "docs/versions")
+        self.git("commit", "-qm", "Prepare candidate")
+        base = self.git("rev-parse", "HEAD").strip()
+        self.write("docs/current/README.md", "# Changed candidate docs\n")
+        self.git("add", "docs/current")
+        self.git("commit", "-qm", "Revise documentation")
+        self.snap("refresh", "v0.1.0", fail=True, reason="Refusing to overwrite")
+        self.git("checkout", "-qb", "release/v0.1.0")
+        self.snap("refresh", "v0.1.0")
+        self.git("add", "docs/versions")
+        self.git("commit", "-qm", "Refresh untagged snapshot")
+        self.snap("guard", base)
+        self.git("tag", "v0.1.0")
+        self.snap("refresh", "v0.1.0", fail=True, reason="Refusing to overwrite")
         self.snap("guard", base, fail=True, reason="Normal pull requests cannot modify frozen docs")
 
     def test_manifest_is_checked_against_tag(self):
