@@ -1,6 +1,6 @@
 # Quickstart
 
-These instructions use the current master runtime and its matching client. For v0.1.1 follow its [frozen quickstart](../../versions/v0.1.1/source/operations/QUICKSTART.md) when the matching release is available. The generated-binding init sample and direct CLI attach parameters are included in v0.1.1; v0.1.0 users should follow their [frozen quickstart](../../versions/v0.1.0/source/operations/QUICKSTART.md). See [version notes and errata](../release/README.md).
+These instructions use the current master runtime and its matching client. For v0.1.2 follow its [frozen quickstart](../../versions/v0.1.2/source/operations/QUICKSTART.md) when the matching release is available. The generated-binding init sample and direct CLI attach parameters are included in v0.1.1; v0.1.0 users should follow their [frozen quickstart](../../versions/v0.1.0/source/operations/QUICKSTART.md). See [version notes and errata](../release/README.md).
 
 [中文](#中文) · [Distribution and checksums](GITHUB_DISTRIBUTION.md)
 

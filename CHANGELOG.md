@@ -2,6 +2,12 @@
 
 Published entries below refer to repository tags, not to the historical architecture documents' own version numbers. Gitea remains the tag authority.
 
+## [0.1.2](https://github.com/CurioForges/Kernel/releases/tag/v0.1.2)
+
+- Preserve ABI 2.0 and the permanently frozen public contract. Add an optional QueryLogs ungrouped-only filter for original records and terminal progress, with unchanged grouped and ordinary paging (#164).
+- Support opt-in Windows WinFsp Mount Manager directory registration without changing default mounts (#162).
+- Correct the registry ordering test fixture to lock the actual business database after service sharding.
+
 ## [0.1.1](https://github.com/CurioForges/Kernel/releases/tag/v0.1.1)
 
 - Preserve ABI 2.0 and the permanently frozen public contract; extend existing QueryLogs with optional grouped paging and retained terminal progress.

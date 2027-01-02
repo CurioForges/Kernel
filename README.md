@@ -7,7 +7,7 @@
 <p align="center">A single-host Rust microkernel for applications made of independent business processes.</p>
 
 <p align="center">
-  <a href="README.zh-CN.md">简体中文</a> · <a href="docs/versions/v0.1.1/source/operations/QUICKSTART.md">Quickstart</a> · <a href="docs/current/operations/agent-skill.md">Agent Skill</a> · <a href="docs/INDEX.md">Documentation</a> · <a href="https://github.com/CurioForges/Kernel/releases">Releases</a>
+  <a href="README.zh-CN.md">简体中文</a> · <a href="docs/versions/v0.1.2/source/operations/QUICKSTART.md">Quickstart</a> · <a href="docs/current/operations/agent-skill.md">Agent Skill</a> · <a href="docs/INDEX.md">Documentation</a> · <a href="https://github.com/CurioForges/Kernel/releases">Releases</a>
 </p>
 
 ## Why Atelier Kernel?
@@ -22,7 +22,7 @@ Use it when one host runs multiple independently evolving business domains, espe
 
 ## Quickstart
 
-**[v0.1.1](https://github.com/CurioForges/Kernel/releases/tag/v0.1.1) is the next stable maintenance release. The public contract remains permanently frozen since v0.1.0.** Check release availability, download the matching runtime and checksum, and follow its [frozen quickstart](docs/versions/v0.1.1/source/operations/QUICKSTART.md). The [supported platform scope](docs/current/release/README.md#platform-support) is Windows x86_64 and Linux x86_64, using WinFsp and FUSE respectively. Linux ARM64 is optional supplementary verification, not a release gate; macOS (all architectures) and Windows ARM64 are outside the target scope. [Current development instructions](docs/current/operations/QUICKSTART.md) track master; [version notes and errata](docs/current/release/README.md) distinguish post-release CLI/sample changes. Historical [v0.0.10 preview](docs/versions/v0.0.10/README.md) uses the older SDK; do not mix it with ABI 2.0.
+**[v0.1.2](https://github.com/CurioForges/Kernel/releases/tag/v0.1.2) is the next stable maintenance release. The public contract remains permanently frozen since v0.1.0.** Check release availability, download the matching runtime and checksum, and follow its [frozen quickstart](docs/versions/v0.1.2/source/operations/QUICKSTART.md). The [supported platform scope](docs/current/release/README.md#platform-support) is Windows x86_64 and Linux x86_64, using WinFsp and FUSE respectively. Linux ARM64 is optional supplementary verification, not a release gate; macOS (all architectures) and Windows ARM64 are outside the target scope. [Current development instructions](docs/current/operations/QUICKSTART.md) track master; [version notes and errata](docs/current/release/README.md) distinguish post-release CLI/sample changes. Historical [v0.0.10 preview](docs/versions/v0.0.10/README.md) uses the older SDK; do not mix it with ABI 2.0.
 
 Maintainers: [formal releases](docs/current/operations/GITHUB_DISTRIBUTION.md#release-entry-points) start through the manual Gitea release entry point; the released tag's arrival on GitHub triggers its distribution workflow. Ordinary merges do not start a release.
 

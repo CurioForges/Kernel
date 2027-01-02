@@ -8,7 +8,7 @@ Windows 无界面内核为宿主提供 `Local\\AtelierKernelShutdown-<PID>` 命�
 
 ## 一、发布包组成结构
 
-以[正式平台范围](../release/README.md#platform-support)为准：Windows x86_64、Linux x86_64。Linux ARM64 仅可选补测；macOS（全部架构）与 Windows ARM64 不属于适配、测试或发布目标。v0.1.1 使用[对应冻结说明](../../versions/v0.1.1/README.md)，发布状态以发布页为准；以下初始化示例与直接 CLI 装配参数已纳入 v0.1.1。v0.1.0 使用[历史冻结说明](../../versions/v0.1.0/README.md)，详见[版本差异](../release/README.md)。历史预览包使用各自冻结说明。
+以[正式平台范围](../release/README.md#platform-support)为准：Windows x86_64、Linux x86_64。Linux ARM64 仅可选补测；macOS（全部架构）与 Windows ARM64 不属于适配、测试或发布目标。v0.1.2 使用[对应冻结说明](../../versions/v0.1.2/README.md)，发布状态以发布页为准；以下初始化示例与直接 CLI 装配参数已纳入 v0.1.1。v0.1.0 使用[历史冻结说明](../../versions/v0.1.0/README.md)，详见[版本差异](../release/README.md)。历史预览包使用各自冻结说明。
 
 从 GitHub Actions Artifacts / Releases（或本地运行 `./scripts/build_dist.sh` 后的 `dist/` 目录）获取的发布包包含两大核心部分：
 
